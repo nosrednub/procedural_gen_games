@@ -349,24 +349,25 @@ interface StyleSpec {
 }
 
 const SPECS: Record<StyleId, StyleSpec> = {
+  // `music` levels are matched by measurement so every style plays about as loud as ambient.
   // Exactly the original behaviour: every multiplier is 1 and every extra part is off.
   ambient: { tempo: 1, pad: 1, cut: 1, melody: 1, leads: 'scene', bass: 'long', keys: false, work: false, arp: true, gestures: true, slow: false, crackle: false, music: 1, bed: 1 },
   // A wind-up music box: slow, sparse and high, with almost no pad.
-  musicbox: { tempo: 1.15, pad: 0.3, cut: 0.8, melody: 0.55, leads: ['celesta', 'bell'], bass: 'none', keys: false, work: false, arp: false, gestures: true, slow: false, crackle: false, music: 1, bed: 1 },
+  musicbox: { tempo: 1.15, pad: 0.3, cut: 0.8, melody: 0.55, leads: ['celesta', 'bell'], bass: 'none', keys: false, work: false, arp: false, gestures: true, slow: false, crackle: false, music: 6, bed: 1 },
   // A quiet beat at the scene's tempo; the elves' work joins in as tuned percussion.
   groove: {
     tempo: 1, pad: 0.75, cut: 0.8, melody: 0.3, leads: 'solo', bass: 'pluck', bassTone: { wave: 'sawtooth', cutoff: 650, level: 0.16 },
     beat: { kick: 1, snare: 0.8, hat: 0.8, snareAt: 0.25, hatAt: 0.4, ghostAt: 0.7, swing: 0, kickExtra: 0 },
-    keys: false, work: true, arp: false, gestures: true, slow: false, crackle: false, music: 1, bed: 1,
+    keys: false, work: true, arp: false, gestures: true, slow: false, crackle: false, music: 3, bed: 1,
   },
   // Slow, swung, dusty: soft drums, warm keys on the off-beats.
   lofi: {
     tempo: 1, bpm: [60, 72], pad: 0.35, cut: 0.7, melody: 0.45, leads: 'solo', bass: 'pluck', bassTone: { wave: 'triangle', cutoff: 500, level: 0.22 },
     beat: { kick: 0.8, snare: 0.5, hat: 0.6, snareAt: 0, hatAt: 0.1, ghostAt: 0.5, swing: 0.14, kickExtra: 0.35 },
-    keys: true, work: false, arp: false, gestures: true, slow: false, crackle: true, music: 1, bed: 1,
+    keys: true, work: false, arp: false, gestures: true, slow: false, crackle: true, music: 3.2, bed: 1,
   },
   // No rhythm, no melody: long pad chords over a tonic pedal, with the bed brought forward.
-  drone: { tempo: 1, pad: 1.25, cut: 0.9, melody: 0, leads: 'solo', bass: 'pedal', keys: false, work: false, arp: false, gestures: false, slow: true, crackle: false, music: 0.85, bed: 1.7 },
+  drone: { tempo: 1, pad: 1.25, cut: 0.9, melody: 0, leads: 'solo', bass: 'pedal', keys: false, work: false, arp: false, gestures: false, slow: true, crackle: false, music: 2.6, bed: 1.7 },
 };
 
 /** Everything a style plays with. Each style gets its own, on its own fader, so two styles can crossfade. */
@@ -1172,7 +1173,8 @@ export class Ambience {
       this.nextTime += skipped * stepDur;
     }
     while (this.nextTime < now + 0.4) {
-      if (this.pendingStyle && this.stepIdx % 16 === 0) this.swapStyle(this.nextTime); // style changes only on a bar line
+      // A new style comes in on the next beat (well under a second), crossfading in.
+      if (this.pendingStyle && this.stepIdx % 2 === 0) this.swapStyle(this.nextTime);
       this.stepTime = this.nextTime;
       this.stepLen = comp.beat / 2;
       comp.scheduleStep(this.stepIdx, this.nextTime, this.night);
