@@ -59,6 +59,32 @@ export class PixelPass {
     this.target.setSize(lowW, lowH);
   }
 
+  /**
+   * Draw several small scenes into one frame, each in its own box of the low-res
+   * image (x, y from the top-left, in low-res pixels), on a `frame` colour. Used
+   * by the gallery: every box shares the same pixel grid, palette and dither.
+   */
+  renderCells(cells: { scene: THREE.Scene; camera: THREE.Camera; x: number; y: number; w: number; h: number }[], frame: number): void {
+    const r = this.renderer;
+    const t = this.target;
+    r.setRenderTarget(t);
+    r.setScissorTest(false);
+    r.setClearColor(frame, 1);
+    r.clear();
+    r.setScissorTest(true);
+    for (const c of cells) {
+      // WebGL's origin is bottom-left; ours is top-left.
+      const y = t.height - c.y - c.h;
+      r.setViewport(c.x, y, c.w, c.h);
+      r.setScissor(c.x, y, c.w, c.h);
+      r.render(c.scene, c.camera);
+    }
+    r.setScissorTest(false);
+    r.setViewport(0, 0, t.width, t.height);
+    r.setRenderTarget(null);
+    r.render(this.quadScene, this.quadCam);
+  }
+
   render(scene: THREE.Scene, camera: THREE.Camera): void {
     this.renderer.setRenderTarget(this.target);
     this.renderer.render(scene, camera);
