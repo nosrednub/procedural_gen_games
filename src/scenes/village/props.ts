@@ -107,6 +107,8 @@ export interface Palette {
   gold: THREE.MeshBasicMaterial;
   nose: THREE.MeshBasicMaterial;
   ember: THREE.MeshBasicMaterial;
+  /** Greenhouse glass: pale by day, a soft green glow at night. */
+  glass: THREE.MeshBasicMaterial;
 }
 
 export const BULB_HUES = [0xff5a4a, 0xffd24a, 0x5ad07a, 0x58a8ff, 0xff8ad8];
@@ -125,6 +127,7 @@ export function makePalette(glows: Glows): Palette {
     gold: glows.add(0xffe08a, 0.85),
     nose: glows.add(0xff3a2a, 0.9),
     ember: glows.add(0xff8a3a, 0.6),
+    glass: glows.add(0xd8f0e0, 0.8),
   };
 }
 

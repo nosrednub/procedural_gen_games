@@ -16,27 +16,9 @@ import { Aurora } from './props';
 import { WORK } from './work';
 import { ANIMALS } from './animals';
 import { PLAY } from './play';
+import { TOWN } from './town';
 
-// When an activity finishes, it gives back the ground it reserved, so the next
-// sleigh or shopper can use the same yard or stall. (The engine keeps every
-// activity's reserved circle as an obstacle; this wrapper lifts it on `done`.)
-const POOL: ActivityDef[] = [...WORK, ...ANIMALS, ...PLAY].map((d): ActivityDef => ({
-  ...d,
-  spawn(w, x, z, rng, home) {
-    const act = d.spawn(w, x, z, rng, home);
-    const update = act.update.bind(act);
-    let freed = false;
-    act.update = (dt, t) => {
-      update(dt, t);
-      if (act.done && !freed) {
-        freed = true;
-        const i = w.obstacles.indexOf(home);
-        if (i >= 0) w.obstacles.splice(i, 1);
-      }
-    };
-    return act;
-  },
-}));
+const POOL: ActivityDef[] = [...WORK, ...ANIMALS, ...PLAY, ...TOWN];
 
 // A polar day: the sun never climbs high, so light stays pink and shadows
 // long. Then a long blue twilight with the sun gone (OFF) before the moon

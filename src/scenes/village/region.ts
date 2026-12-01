@@ -9,9 +9,12 @@ import * as THREE from 'three';
 import { RNG, Noise2D, fbm, hash3, smoothstep } from '../../engine/rng';
 import type { Chunk } from '../../engine/chunks';
 import type { Place } from '../../engine/world';
-import { Builder, makePalette, setPalette, Smoke } from './props';
+import { Builder, Palette, makePalette, setPalette, Smoke } from './props';
 import { buildHouse, houseSize, addTree, House, Door, Kind } from './houses';
 import { lantern, bigTree, marker, stall, stable, strand, fence, yardProp } from './landmarks';
+import { buildPlaza, paintPlaza, HALF, DEEP } from './square';
+import { buildSpecial, specialSize, type Special } from './specials';
+import { SHOP_KINDS } from './shops';
 
 /** Where the first view centres: the heart of the village (Santa's square). */
 export const HEART = { x: 24, z: 24 };
@@ -59,8 +62,15 @@ export function makePlan(seed: number, noise: Noise2D) {
     let k = Math.floor((z - HEART.z - 3) / LZ);
     if (z < cross(i, k).z) k--;
     else if (z >= cross(i, k + 1).z) k++;
+    if (i === 0 && k === -1) return false; // the town hall stands at the head of the square
     return h(i, k, 12) < 0.15 + 0.75 * village(X0(i), (cross(i, k).z + cross(i, k + 1).z) / 2);
   };
+  // Some villages have a frozen canal: one long meander running up the screen
+  // between two cross lanes, clear of the town square, bridged where lanes cross.
+  const canalOn = h(0, 0, 20) < 0.5;
+  const canalBase = HEART.x + (h(0, 0, 21) < 0.5 ? 1 : -1) * (LX * 0.6 + (h(0, 0, 22) - 0.5) * 4);
+  const canalW = 3.4 + h(0, 0, 23) * 1.8;
+  const canalX = (z: number) => canalBase + Math.sin(z / (16 + h(0, 0, 24) * 12) + h(0, 0, 25) * 6.28) * 2.6 + Math.sin(z / 7.3) * 0.5;
   /** A square at some crossings (always at the heart): a big tree, or a market. */
   const square = (i: number, j: number) => {
     const c = cross(i, j);
@@ -101,6 +111,21 @@ export function makePlan(seed: number, noise: Noise2D) {
     square,
     near,
     southRow,
+    /** Inside the heart's cobbled plaza (plus a margin)? */
+    inPlaza(x: number, z: number, m = 0) {
+      const h0 = cross(0, 0);
+      return Math.abs(x - h0.x) < HALF + m && z > h0.z - 1.3 - m && z < h0.z + DEEP + m;
+    },
+    /** The high street: the long lane through the heart, lined with shops. */
+    high(j: number, x: number) {
+      return j === 0 && Math.abs(x - cross(0, 0).x) < 48;
+    },
+    heart: () => cross(0, 0),
+    canal: canalOn ? { x: canalX, w: canalW } : null,
+    /** On the canal or its banks (plus a margin)? */
+    inCanal(x: number, z: number, m = 0) {
+      return canalOn && Math.abs(x - canalX(z)) < canalW / 2 + m;
+    },
     /** In a strip where a row of houses stands (north of a lane, or south of it on a street)? */
     inRow(x: number, z: number) {
       const n = near(x, z);
@@ -223,13 +248,18 @@ const doorPlace = (d: Door): DoorPlace => ({ ...d, rx: 0.6, rz: 0.6 });
 /** All door places of a world (door0, door1, ...). */
 export const doorsOf = (places: Record<string, Place>) => Object.keys(places).filter((k) => k.startsWith('door')).map((k) => places[k] as DoorPlace);
 
-function pickKind(r: RNG, v: number): Kind {
+/** What stands at the next spot along a row: shops crowd the high street, landmarks are rare. */
+function pickKind(r: RNG, v: number, high: boolean, specials: Set<string>): Kind | Special {
   const k = r.next();
-  if (k < 0.07) return 'bakery';
-  if (k < 0.12) return 'post';
-  if (k < 0.18 && v > 0.55) return 'workshop';
+  const town = SHOP_KINDS.filter((s) => s !== 'feed' && s !== 'repair');
+  if (high) return k < 0.9 ? r.pick(town) : k < 0.95 && !specials.has('church') ? 'church' : 'cottage';
+  if (k < 0.1) return r.pick(town);
+  if (k < 0.13 && v > 0.5) return 'workshop';
+  if (k < 0.16) return r.pick(['feed', 'repair'] as const);
+  if (k < 0.19 && !specials.size) return r.pick(['church', 'tower', 'factory'] as const);
   return 'cottage';
 }
+const SPECIALS = ['townhall', 'church', 'tower', 'factory', 'greenhouse', 'windmill'];
 
 export function buildChunk(c: Chunk, o: BuildOpts): void {
   const { plan, noise } = o;
@@ -304,7 +334,7 @@ export function buildChunk(c: Chunk, o: BuildOpts): void {
   for (let j = jRange[0]; j <= jRange[1]; j++)
     for (let i = iRange[0]; i <= iRange[1]; i++) {
       const s = plan.square(i, j);
-      if (!s) continue;
+      if (!s || s.heart) continue; // the heart gets the full town square below
       circles.push(s);
       if (!own(s.x, s.z)) continue;
       w.places.square = { x: s.x, z: s.z, rx: s.r, rz: s.r };
@@ -340,18 +370,36 @@ export function buildChunk(c: Chunk, o: BuildOpts): void {
   const sq0 = plan.square(0, 0)!;
   const heart = own(sq0.x, sq0.z);
   const side = r.chance(0.5) ? 1 : -1;
+  const specials = new Set<string>();
   if (heart) {
-    // Santa's house on the heart square's row, the sleigh yard and stable across the lane.
-    const sz = houseSize(r, 'santa');
-    const hx = sq0.x + side * (sq0.r + sz.w / 2 + 2.5);
-    const zl = plan.zAt(0, hx);
-    const house = buildHouse(b, r, P, hx, zl - 2.4 - sz.d / 2, 0, { kind: 'santa', ...sz });
-    addHouse(house, zl);
-    w.places.santa = doorPlace(house.door);
-    const yx = sq0.x + side * (sq0.r + 7);
-    w.places.sleigh = { x: yx, z: plan.zAt(0, yx) + 6, rx: 3, rz: 1.5 };
-    const st = sq0.x - side * (sq0.r + 9.5);
-    stable(c, b, P, st, plan.zAt(0, st) + 6.6, -side);
+    // The town square, with the town hall, Santa's house and shops round it.
+    const out = buildPlaza(c, b, P, sq0.x, sq0.z, side, (x) => plan.zAt(0, x));
+    for (const { house, zl } of out.houses) {
+      addHouse(house, zl);
+      registerShop(house);
+    }
+    specials.add('townhall');
+  }
+  // Beside the heart: the reindeer stable to the west and the sleigh yard to the east.
+  const hc = { cx: Math.floor(sq0.x / c.size), cz: Math.floor(sq0.z / c.size) };
+  const besideHeart = c.cz === hc.cz && Math.abs(c.cx - hc.cx) === 1 ? c.cx - hc.cx : 0;
+  function registerShop(h: House) {
+    if (h.kind === 'cottage' || h.kind === 'santa') return;
+    const d = doorPlace(h.door);
+    w.places[`shop_${h.kind}`] ??= d;
+    if (h.kind === 'bakery') w.places.bakery ??= d;
+    if (h.kind === 'post') w.places.post ??= d;
+    if (h.kind === 'workshop' || h.kind === 'repair' || h.kind === 'toys') w.places.hall ??= d;
+  }
+  // Out where the village thins, sometimes a lake: houses and trees keep clear of it.
+  if (!heart && !besideHeart && plan.village(c.x, c.z) < 0.5 && r.chance(0.35)) {
+    const lk = { x: c.x + r.range(-6, 6), z: c.z + r.range(-6, 6), rx: r.range(9, 13), rz: r.range(5.5, 8) };
+    if (!plan.inCanal(lk.x, lk.z, lk.rx + 2)) {
+      c.ground.styles[1] = { add: [60, 46, 30], decay: 0.007 };
+      paintPond(c, lk);
+      w.places.pond = lk;
+      w.block(lk.x, lk.z, lk.rx * 1.1, lk.rz * 1.15);
+    }
   }
   let bare = !w.places.bare && r.chance(0.6);
   for (let j = jRange[0]; j <= jRange[1]; j++) for (const sideZ of [-1, 1]) {
@@ -365,8 +413,9 @@ export function buildChunk(c: Chunk, o: BuildOpts): void {
         continue;
       }
       const v = plan.village(x, plan.zAt(j, x));
-      const kind = pickKind(r, v);
-      const sz = houseSize(r, kind);
+      const kind = pickKind(r, v, plan.high(j, x) && sideZ < 0, specials);
+      const special = SPECIALS.includes(kind);
+      const sz = special ? specialSize(kind as Special) : houseSize(r, kind as Kind);
       const hx = x + sz.w / 2;
       if (hx + sz.w / 2 > x1 - 0.5) break;
       const zl = plan.zAt(j, hx);
@@ -380,6 +429,9 @@ export function buildChunk(c: Chunk, o: BuildOpts): void {
         plan.hOn(j, hx) &&
         Math.abs(hx - n.xl) > sz.w / 2 + 2.4 &&
         plan.near(hx, hz).sq > Math.max(sz.w, sz.d) / 2 &&
+        !plan.inPlaza(hx, hz, Math.max(sz.w, sz.d) / 2) &&
+        !plan.inCanal(hx, hz, sz.w / 2 + 1.2) &&
+        !plan.inCanal(hx, zl, sz.w / 2 + 1.2) &&
         v > 0.3 + r.next() * 0.15 &&
         w.isFree(hx, hz, 0.3);
       if (!ok) {
@@ -387,19 +439,22 @@ export function buildChunk(c: Chunk, o: BuildOpts): void {
         prev = null;
         continue;
       }
-      const house = { ...buildHouse(b, r, P, hx, hz, 0, { kind, ...sz, bare: bare && kind === 'cottage' }), front };
+      const built = special ? buildSpecial(b, r, P, kind as Special, hx, hz) : buildHouse(b, r, P, hx, hz, 0, { kind: kind as Kind, ...sz, bare: bare && kind === 'cottage' });
+      if (special) specials.add(kind);
+      const house = { ...built, front };
       if (house.eave) bare = false;
       addHouse(house, sideZ < 0 ? zl : front + 1.2);
-      if (kind === 'bakery' && !w.places.bakery) w.places.bakery = doorPlace(house.door);
-      if (kind === 'post' && !w.places.post) w.places.post = doorPlace(house.door);
-      if (kind === 'workshop' && !w.places.hall) {
-        w.places.hall = doorPlace(house.door);
+      registerShop(house);
+      if ((kind === 'workshop' || kind === 'repair') && !w.places.sleigh) {
         const sx = hx + r.pick([-1, 1]) * 3;
-        if (!w.places.sleigh && !plan.inRow(sx, zl + 6) && !plan.inRow(sx + 5, zl + 6)) w.places.sleigh = { x: sx, z: zl + 6, rx: 3, rz: 1.5 };
+        if (!plan.inRow(sx, zl + 6) && !plan.inRow(sx + 5, zl + 6) && !plan.inPlaza(sx, zl + 6, 4)) w.places.sleigh = { x: sx, z: zl + 6, rx: 3, rz: 1.5 };
       }
       // Garlands strung across the gap to the neighbour.
       const gap = x - (prev ? prev.x + prev.w / 2 : -1e9);
-      if (prev && gap > 1 && gap < 4.5 && r.chance(0.6))
+      if (prev && gap > 1 && gap < 4.5 && !w.places.gap && sideZ < 0 && r.chance(0.5)) {
+        // Left bare: elves will come with ladders and string a garland here.
+        w.places.gap = { x: x - gap / 2, z: front + 1.2, rx: 0.5, rz: 0.5, ax: prev.x + prev.w / 2 - 0.1, ay: prev.H - 0.2, az: prev.front + 0.35, bx: hx - sz.w / 2 + 0.1, by: house.H - 0.2, bz: front + 0.35 } as Place;
+      } else if (prev && gap > 1 && gap < 4.5 && r.chance(0.6))
         strand(b, P, prev.x + prev.w / 2 - 0.1, prev.H - 0.2, prev.front + 0.35, hx - sz.w / 2 + 0.1, house.H - 0.2, front + 0.35, r.range(0.3, 0.7), doorN);
       prev = house;
       x = hx + sz.w / 2 + (r.chance(0.3) ? 0 : r.range(1.4, 3.8));
@@ -412,7 +467,7 @@ export function buildChunk(c: Chunk, o: BuildOpts): void {
     for (let x = c.x0 + r.range(1, 4); x < x1 - 0.5; x += r.range(6, 9)) {
       const z = plan.zAt(j, x) + 1.9;
       const n = plan.near(x, z);
-      if (!own(x, z) || !plan.hOn(j, x) || plan.southRow(j, x) || Math.abs(n.dv) < 2.4 || n.sq < 0.8 || !w.isFree(x, z, 0.4)) continue;
+      if (!own(x, z) || !plan.hOn(j, x) || plan.southRow(j, x) || plan.inPlaza(x, z, 1.5) || plan.inCanal(x, z, 1.5) || Math.abs(n.dv) < 2.4 || n.sq < 0.8 || !w.isFree(x, z, 0.4)) continue;
       lantern(c, b, P, x, z, (lit = !lit), r.int(0, 2));
       // A stretch of picket fence along the yard edge, now and then.
       const len = r.range(2.5, 5);
@@ -426,7 +481,7 @@ export function buildChunk(c: Chunk, o: BuildOpts): void {
     for (let z = c.z0 + r.range(1, 5); z < z1; z += r.range(7, 10)) {
       const x = plan.xAt(i, z) + 2.1;
       const n = plan.near(x, z);
-      if (own(x, z) && plan.vOn(i, z) && Math.abs(n.dh) > 2.4 && !plan.inRow(x, z) && w.isFree(x, z, 0.4)) lantern(c, b, P, x, z, r.chance(0.4), r.int(0, 2));
+      if (own(x, z) && plan.vOn(i, z) && Math.abs(n.dh) > 2.4 && !plan.inRow(x, z) && !plan.inPlaza(x, z, 1.5) && !plan.inCanal(x, z, 1.5) && w.isFree(x, z, 0.4)) lantern(c, b, P, x, z, r.chance(0.4), r.int(0, 2));
     }
   }
 
@@ -438,24 +493,49 @@ export function buildChunk(c: Chunk, o: BuildOpts): void {
       const n = plan.near(x, z);
       const sl = w.places.sleigh; // keep the sleigh yard open for landings
       if (sl && Math.abs(x - sl.x - 2) < rx + 6 && Math.abs(z - sl.z) < rz + 3) continue;
-      const clear = !plan.inRow(x - rx, z - rz) && !plan.inRow(x + rx, z - rz) && !plan.inRow(x - rx, z + rz) && !plan.inRow(x + rx, z + rz) && !plan.inRow(x, z);
+      const clear = !plan.inPlaza(x, z, Math.max(rx, rz) + 1.5) && !plan.inCanal(x, z, rx + 1.5) && !plan.inRow(x - rx, z - rz) && !plan.inRow(x + rx, z - rz) && !plan.inRow(x - rx, z + rz) && !plan.inRow(x + rx, z + rz) && !plan.inRow(x, z);
       if (clear && n.dh > rz + 2.4 && n.dh < LZ - 8.2 - rz && Math.abs(n.dv) > rx + 2.4 && n.sq > Math.max(rx, rz) + 1 && w.isFree(x, z, Math.max(rx, rz))) return { x, z };
     }
     return null;
   };
-  if (!heart) {
+  if (besideHeart < 0) {
+    const p = yard(10, 3.4);
+    if (p) stable(c, b, P, p.x - 2.5, p.z, 1);
+  } else if (besideHeart > 0) {
+    const p = yard(5, 2.5);
+    if (p) w.places.sleigh = { x: p.x - 2, z: p.z, rx: 3, rz: 1.5 };
+  } else if (!heart) {
     const roll = r.next();
     if (roll < 0.18) {
       const p = yard(10, 3.4);
       if (p) stable(c, b, P, p.x - 2.5, p.z, 1);
     } else if (roll < 0.5) {
-      const p = yard(6.5, 3.3);
+      // Ponds come in sizes: a little round one, a skating pond, or a long one filling the yard.
+      const size = r.pick([[2.2, 2.0], [4.5, 2.8], [7.5, 3.2]]);
+      const p = yard(size[0] + 0.5, size[1] + 0.3);
       if (p) {
-        const pond = { x: p.x, z: p.z, rx: r.range(4.5, 6), rz: r.range(2.6, 3.2) };
+        const pond = { x: p.x, z: p.z, rx: size[0] * r.range(0.9, 1.1), rz: size[1] * r.range(0.9, 1.05) };
         c.ground.styles[1] = { add: [60, 46, 30], decay: 0.007 }; // skate marks: pale scratches
         paintPond(c, pond);
         w.places.pond = pond;
         w.block(pond.x, pond.z, pond.rx * 1.12, pond.rz * 1.15);
+      }
+    }
+  }
+  // A greenhouse or a windmill in some yards (windmills out where it is open).
+  if (!heart && r.chance(0.35)) {
+    const kind: Special = plan.village(c.x, c.z) < 0.7 && r.chance(0.6) ? 'windmill' : 'greenhouse';
+    const sz = specialSize(kind);
+    const p = yard(sz.w / 2 + 0.5, sz.d / 2 + 0.5);
+    if (p) {
+      const s = buildSpecial(b, r, P, kind, p.x, p.z);
+      w.block(p.x, p.z, s.rx, s.rz);
+      if (s.sails) {
+        // The sails are the one moving part: added outside the static merge and turned each frame.
+        const sails = s.sails;
+        c.group.add(sails);
+        const speed = r.range(0.15, 0.35);
+        c.acts.push({ update: (dt) => void (sails.rotation.z -= dt * speed * (0.6 + w.gust)) });
       }
     }
   }
@@ -472,7 +552,7 @@ export function buildChunk(c: Chunk, o: BuildOpts): void {
     const z = c.z0 + r.next() * c.size;
     const v = plan.village(x, z);
     const n = plan.near(x, z);
-    if (Math.abs(n.dv) < 3.8 || Math.abs(n.dh) < 3.8 || n.sq < 3.5 || plan.inRow(x, z)) continue;
+    if (Math.abs(n.dv) < 3.8 || Math.abs(n.dh) < 3.8 || n.sq < 3.5 || plan.inRow(x, z) || plan.inPlaza(x, z, 3) || plan.inCanal(x, z, 2)) continue;
     if (r.next() > 0.03 + smoothstep(0.7, 0.3, v) * 0.85 || !w.isFree(x, z, 1.4)) continue;
     const sl = w.places.sleigh;
     if (sl && Math.abs(x - sl.x - 2) < 8 && Math.abs(z - sl.z) < 4) continue;
@@ -484,6 +564,8 @@ export function buildChunk(c: Chunk, o: BuildOpts): void {
 
   // ---- Ground: paths over the snow, then freeze the clean paint ------------------------------
   paintPaths(c, strokes, circles);
+  if (plan.canal) canal(c, b, P, plan, jRange);
+  if (heart) paintPlaza(c, sq0.x, sq0.z);
   c.ground.freeze();
   c.ground.reshade(0, c.ground.th, (x, z, kind) => (kind === 0 ? snowAt(noise, x * c.ground.tpu, z * c.ground.tpu, 0) : null));
   b.build(c.group);
@@ -498,3 +580,69 @@ export function buildChunk(c: Chunk, o: BuildOpts): void {
   // ---- Life: the director sizes it to the viewer's "people" setting and keeps it changing ----
   c.populate();
 }
+
+/**
+ * The frozen canal through this chunk: stone banks, ice with skate scratches
+ * (surface 1), little arched bridges where lanes cross, lanterns along one bank.
+ */
+function canal(c: Chunk, b: Builder, P: Palette, plan: Plan, jRange: number[]) {
+  const cn = plan.canal!;
+  const g = c.ground;
+  const w = c.world;
+  const pts: Pt[] = [];
+  for (let z = c.z0 - 4; z <= c.z0 + c.size + 4; z += 1) pts.push({ x: cn.x(z), z });
+  if (!pts.some((p) => p.x > c.x0 - 6 && p.x < c.x0 + c.size + 6)) return;
+  const draw = (cv: CanvasRenderingContext2D, width: number, style: string) => {
+    cv.strokeStyle = style;
+    cv.lineWidth = width * g.tpu;
+    cv.lineCap = 'butt';
+    cv.beginPath();
+    pts.forEach((p, i) => (i ? cv.lineTo(g.tx(p.x), g.ty(p.z)) : cv.moveTo(g.tx(p.x), g.ty(p.z))));
+    cv.stroke();
+  };
+  draw(g.ctx, cn.w + 1.2, 'rgb(150,148,162)'); // stone banks
+  draw(g.ctx, cn.w + 0.7, 'rgb(236,240,252)'); // snow on the coping
+  draw(g.ctx, cn.w, 'rgb(160,192,220)');
+  draw(g.ctx, cn.w * 0.5, 'rgba(190,214,236,0.8)'); // paler middle where the ice is smooth
+  // The ice texels take the skating style.
+  const mask = document.createElement('canvas');
+  mask.width = g.tw;
+  mask.height = g.th;
+  const mc = mask.getContext('2d', { willReadFrequently: true })!;
+  draw(mc, cn.w, '#000');
+  const a = mc.getImageData(0, 0, g.tw, g.th).data;
+  for (let i = 0; i < g.surface.length; i++) if (a[i * 4 + 3] > 128) g.surface[i] = 1;
+  g.styles[1] = { add: [60, 46, 30], decay: 0.007 };
+  const inside = pts.filter((p) => p.z > c.z0 + 1 && p.z < c.z0 + c.size - 1 && p.x > c.x0 && p.x < c.x0 + c.size);
+  if (inside.length > 10) w.places.canal = { x: inside[0].x, z: inside[0].z, rx: cn.w / 2, rz: 1, pts: inside } as Place;
+  // Bridges where the long lanes cross.
+  for (let j = jRange[0]; j <= jRange[1]; j++) {
+    let x = cn.x(plan.zAt(j, cn.x(0)));
+    const z = plan.zAt(j, x);
+    x = cn.x(z);
+    if (!plan.hOn(j, x) || !(x >= c.x0 && x < c.x0 + c.size && z >= c.z0 && z < c.z0 + c.size)) continue;
+    const L = cn.w + 2;
+    b.frame(x, z);
+    const stone = 0xb0aab4;
+    for (let i = 0; i < 5; i++) {
+      const u = i / 4 - 0.5;
+      const y = 0.45 * (1 - 4 * u * u); // a gentle hump
+      b.box(L / 5 + 0.05, 0.3, 2.8, stone, u * (L - L / 5), y, 0).box(L / 5 + 0.05, 0.08, 2.6, SNOW_C, u * (L - L / 5), y + 0.3, 0);
+      for (const s of [-1, 1]) b.box(L / 5 + 0.05, 0.5, 0.18, stone, u * (L - L / 5), y + 0.3, s * 1.35).box(L / 5 + 0.05, 0.08, 0.22, SNOW_C, u * (L - L / 5), y + 0.8, s * 1.35);
+    }
+    b.box(cn.w * 0.6, 0.5, 0.4, 0x8a8494, 0, 0, 1.3).box(cn.w * 0.6, 0.5, 0.4, 0x8a8494, 0, 0, -1.3); // the arch's shadowed underside
+    b.frame();
+    for (const s of [-1, 1]) {
+      b.frame(x + s * (L / 2 + 0.2), z + 1.55).box(0.3, 1.2, 0.3, stone, 0, 0, 0).glow(0.26, 0.3, 0.26, P.lantern, 0, 1.2, 0).box(0.34, 0.08, 0.34, SNOW_C, 0, 1.5, 0).frame();
+    }
+    c.lamp(x, 1.6, z + 1.8, 9, 11);
+  }
+  // Lanterns along the east bank.
+  for (const p of inside) {
+    if (Math.round(p.z) % 9 !== 0) continue;
+    const lx = p.x + cn.w / 2 + 1.0;
+    if (Math.abs(plan.near(lx, p.z).dh) < 2.6 || plan.inRow(lx, p.z) || !w.isFree(lx, p.z, 0.5)) continue;
+    lantern(c, b, P, lx, p.z, false, 1);
+  }
+}
+const SNOW_C = 0xeef2ff;

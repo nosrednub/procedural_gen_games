@@ -15,6 +15,9 @@ const WOODS = [0x7a5232, 0x6a4428, 0x8a6a40, 0x5a3a24];
 
 /** A lamp post; its light comes from the shared pool when near the view. */
 export function lantern(c: Chunk, b: Builder, P: Palette, x: number, z: number, lit: boolean, style = 0) {
+  // Every post is listed (places.lamps) for the lamplighter's round at dusk.
+  const list = (c.world.places.lamps ??= { x, z, rx: 0.3, rz: 0.3, pts: [] } as Place & { pts: { x: number; z: number }[] }) as Place & { pts: { x: number; z: number }[] };
+  list.pts.push({ x, z });
   b.frame(x, z);
   b.box(0.3, 0.3, 0.3, IRON, 0, 0, 0).box(0.14, 2.6, 0.14, IRON, 0, 0, 0);
   if (style === 1) {
