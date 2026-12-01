@@ -209,7 +209,7 @@ export interface Activity {
    * `done` once it reaches a natural stopping point (people standing, nothing
    * mid-air), or when its story is simply finished. The engine then walks its
    * people away and later brings new ones in for something different.
-   * Activities that never set `done` are wrapped up after a grace period.
+   * Activities that never set `done` are wrapped up after a 25 s grace period.
    */
   ending?: boolean;
   endAt?: number;

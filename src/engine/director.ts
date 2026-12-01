@@ -102,7 +102,7 @@ export class Director {
       if (a.arriving) continue;
       if (!a.ending && t - (a.born ?? t) > (a.life ?? 1e9)) this.end(a, t);
       const grace = a.ending ? t - (a.endAt ?? t) : 0;
-      if (a.done || grace > 12 || (a.ending && !inView(a))) this.retire(a, shown(a) > 0 && this.started);
+      if (a.done || grace > 25 || (a.ending && !inView(a))) this.retire(a, shown(a) > 0 && this.started);
     }
 
     // Population: compare people on screen with what the viewer asked for.

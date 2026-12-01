@@ -15,7 +15,7 @@ import { RNG, lerp, clamp } from '../../engine/rng';
 import { box, lam, mesh, vcol } from '../../engine/kit';
 import { coniferGeometry } from '../../engine/flora';
 import { makeFigure, Walker, stride, arms, bend, arc, ball, Figure, HatStyle, COATS, canLeave, canFly } from '../../engine/actors';
-import type { ActivityDef, World, Sfx } from '../../engine/world';
+import type { Activity, ActivityDef, World, Sfx } from '../../engine/world';
 
 const TAU = Math.PI * 2;
 const SNOW = 0xf4f6ff;
@@ -267,6 +267,11 @@ class Bird {
     return this.u < 1;
   }
 
+  /** Wrapping up: stop pecking; once not busy the bird is sitting on the ground. */
+  settle(): void {
+    this.peck = 0;
+  }
+
   hop(tx: number, tz: number): void {
     this.start(tx, tz, 0.26, 0.18, false);
   }
@@ -463,11 +468,19 @@ export const couple: ActivityDef = {
       a.goTo(dx, dz);
       b.goTo(dx + px, dz + pz);
     };
-    return {
+    const self: Activity = {
       update(dt) {
+        if (self.done) return;
+        // Wrapping up: they have stopped (or stop at their next stop); stand up straight.
+        if (self.ending && pause > 0) {
+          bend(a.fig, 0);
+          bend(b.fig, 0);
+          self.done = true;
+          return;
+        }
         if (pause > 0) {
           pause -= dt;
-          if (pause <= 0) pick();
+          if (pause <= 0 && !self.ending) pick();
           return;
         }
         const da = Math.hypot(a.tx - a.x, a.tz - a.z);
@@ -486,6 +499,7 @@ export const couple: ActivityDef = {
         }
       },
     };
+    return self;
   },
 };
 
@@ -536,10 +550,18 @@ export const shovelPath: ActivityDef = {
     let swished = false;
     const T = 2.1;
     p.goTo(door.x, z0);
-    return {
+    const self: Activity = {
       update(dt) {
+        if (self.done) return;
         if (st === 0) {
           if (!p.update(dt)) {
+            if (self.ending) {
+              // Wrapping up between spots: just stand, shovel down.
+              bend(fig, 0);
+              arms(fig, 0);
+              self.done = true;
+              return;
+            }
             st = 1;
             s = 0;
             scoops = rng.int(2, 3);
@@ -588,10 +610,12 @@ export const shovelPath: ActivityDef = {
               for (let i = -2; i <= 2; i++) w.stamp(door.x + i * 0.5, p.z + 0.3, 0.5, 1);
               bend(fig, 0);
               step++;
-              if (step >= steps) {
+              if (step >= steps || self.ending) {
+                // The path is clear (or we were asked to stop after this spot): the job is done.
+                arms(fig, 0);
+                self.done = true;
                 st = 2;
                 rest = rng.range(15, 30);
-                arms(fig, -0.2, -0.5);
               } else {
                 p.goTo(door.x, z0 + step * 1.1);
                 st = 0;
@@ -609,6 +633,7 @@ export const shovelPath: ActivityDef = {
         }
       },
     };
+    return self;
   },
 };
 
@@ -642,9 +667,24 @@ export const woodcutter: ActivityDef = {
     showLogs(pile, count);
     let s = 0; // seconds into the swing cycle
     let wait = 0;
-    return {
+    let lower = -1; // >= 0 while lowering the axe at the end
+    const self: Activity = {
       update(dt) {
+        if (self.done) return;
+        if (lower >= 0) {
+          // Wrapping up, swing finished: let the axe down and stand easy.
+          lower += dt;
+          const u = ease(Math.min(1, lower / 0.7));
+          bend(fig, 0.05 * (1 - u));
+          arms(fig, -0.9 * (1 - u));
+          if (lower >= 0.7) self.done = true;
+          return;
+        }
         if (wait > 0) {
+          if (self.ending) {
+            lower = 0;
+            return;
+          }
           wait -= dt;
           if (wait <= 0) {
             count = 0;
@@ -687,6 +727,7 @@ export const woodcutter: ActivityDef = {
             showLogs(pile, count);
             s = -rng.range(0.4, 1.6);
             if (count >= pile.length - 1) wait = rng.range(8, 14);
+            if (self.ending) lower = 0; // finished this chop: wrap up
           }
         }
         if (s < 0) {
@@ -695,6 +736,7 @@ export const woodcutter: ActivityDef = {
         }
       },
     };
+    return self;
   },
 };
 
@@ -725,9 +767,17 @@ export const firewoodCarry: ActivityDef = {
     let st = 0; // 0 load up, 1 to door, 2 inside, 3 back
     let timer = rng.range(1, 6);
     p.face(x, z);
-    return {
+    const self: Activity = {
       update(dt) {
+        if (self.done) return;
         if (st === 0) {
+          if (self.ending) {
+            // At the pile with empty hands: that's it.
+            bend(fig, 0);
+            arms(fig, 0);
+            self.done = true;
+            return;
+          }
           if (timer > 0) {
             timer -= dt;
             if (timer <= 0) {
@@ -751,6 +801,7 @@ export const firewoodCarry: ActivityDef = {
           }
           arms(fig, -1.2);
         } else if (st === 2) {
+          if (self.ending && timer > 1.5) timer = 1.5; // don't stay inside: come back out to finish
           timer -= dt;
           if (timer <= 0) {
             fig.group.visible = true;
@@ -772,6 +823,7 @@ export const firewoodCarry: ActivityDef = {
         }
       },
     };
+    return self;
   },
 };
 
@@ -812,8 +864,30 @@ export const birdFeeder: ActivityDef = {
     let toss = rng.range(3, 7); // countdown to the next throw
     let tossing = 0; // 0 idle, else elapsed seconds of the throw
     let flush = rng.range(25, 60);
-    return {
+    let standT = -1; // >= 0 while wrapping up: the grandparent gets off the bench
+    const self: Activity = {
       update(dt, t) {
+        if (self.done) return;
+        // Wrapping up: the crumb in flight has landed; birds stop pecking and land, the
+        // grandparent stands up from the bench.
+        if (self.ending && tossing === 0 && standT < 0) {
+          standT = 0;
+          for (const bd of birds) bd.settle();
+        }
+        if (standT >= 0) {
+          standT += dt;
+          const u = ease(Math.min(1, standT / 0.8));
+          bend(fig, 0.05 * (1 - u), 1 - u);
+          arms(fig, -0.25 * (1 - u), -0.2 * (1 - u));
+          w.cam.place(fig.group, b.x, b.z - 0.7, 0.22 * (1 - u));
+          let calm = standT >= 0.8;
+          for (const bd of birds) {
+            bd.update(dt, t);
+            if (bd.busy) calm = false;
+          }
+          if (calm) self.done = true;
+          return;
+        }
         // The grandparent rests, then flicks an arm and a crumb arcs onto the snow.
         if (tossing === 0) {
           toss -= dt;
@@ -856,6 +930,7 @@ export const birdFeeder: ActivityDef = {
         }
       },
     };
+    return self;
   },
 };
 
@@ -913,8 +988,12 @@ export const deer: ActivityDef = {
       wk.face(wk.x + rng.range(-1, 1), wk.z + rng.range(-1, 1));
       herd.push({ wk, q, mode: 0, timer: rng.range(2, 10), k: rng.range(0, 1), up: false, t2: rng.range(1, 5) });
     }
-    return {
+    const self: Activity = {
       update(dt) {
+        if (self.done) return;
+        // Wrapping up: finish the current wander, then stand still with heads up, alert and calm.
+        const wrap = !!self.ending;
+        let calm = wrap;
         for (const d of herd) {
           // Head: graze (down) most of the time, with a look up every few seconds.
           d.t2 -= dt;
@@ -922,13 +1001,15 @@ export const deer: ActivityDef = {
             d.up = !d.up;
             d.t2 = d.up ? rng.range(1.5, 3.5) : rng.range(3, 8);
           }
+          if (wrap) d.up = true;
+          if (wrap && (d.mode !== 0 || d.k > 0.03)) calm = false;
           const want = d.mode === 0 && !d.up ? 1 : 0;
           d.k = lerp(d.k, want, Math.min(1, dt * 2.2));
           d.q.neck.rotation.x = lerp(0.45, 2.5, d.k);
           d.q.head.rotation.x = -0.6 * d.k;
           d.q.tail.rotation.x = -0.35 + Math.sin(d.timer * 3) * 0.04;
           if (d.mode === 0) {
-            d.timer -= dt;
+            if (!wrap) d.timer -= dt;
             if (d.timer <= 0) {
               const a = rng.range(0, TAU);
               const r = rng.range(1, (home.rx - 1.2));
@@ -943,8 +1024,17 @@ export const deer: ActivityDef = {
             stride(d.q, 0);
           }
         }
+        if (calm) {
+          for (const d of herd) {
+            d.k = 0;
+            d.q.neck.rotation.x = 0.45;
+            d.q.head.rotation.x = 0;
+          }
+          self.done = true;
+        }
       },
     };
+    return self;
   },
 };
 
@@ -993,7 +1083,12 @@ class Rabbit {
     this.w.cam.place(this.g, this.x, this.z, this.y);
   }
 
-  update(dt: number, t: number, rng: RNG, cx: number, cz: number, r: number): void {
+  /** Sitting still (not partway through a series of hops). */
+  get still(): boolean {
+    return this.u >= 1;
+  }
+
+  update(dt: number, t: number, rng: RNG, cx: number, cz: number, r: number, ending = false): void {
     if (this.u < 1) {
       this.u = Math.min(1, this.u + dt / 0.36);
       this.x = lerp(this.sx, this.tx, this.u);
@@ -1020,7 +1115,7 @@ class Rabbit {
       this.body.rotation.x = -0.2;
       this.earL.rotation.z = 0.12 + Math.max(0, Math.sin(t * 9 + this.sx)) * 0.15;
       this.earR.rotation.z = -0.12;
-      if (this.wait <= 0) {
+      if (this.wait <= 0 && !ending) {
         this.left = rng.int(2, 4);
         this.body.rotation.x = 0;
         this.go(rng, cx, cz, r);
@@ -1055,11 +1150,19 @@ export const rabbits: ActivityDef = {
     const n = rng.int(1, 3);
     const fur = rng.pick([0x9a8470, 0xc8b8a0, 0x8a7a6a, 0xe8e8f0]);
     const list = Array.from({ length: n }, () => new Rabbit(w, rng, fur, x + rng.range(-2, 2), z + rng.range(-2, 2)));
-    return {
+    const self: Activity = {
       update(dt, t) {
-        for (const r of list) r.update(dt, t, rng, x, z, 4);
+        if (self.done) return;
+        // Wrapping up: each rabbit finishes its run of hops, then sits still.
+        let calm = !!self.ending;
+        for (const r of list) {
+          r.update(dt, t, rng, x, z, 4, !!self.ending);
+          if (!r.still) calm = false;
+        }
+        if (calm) self.done = true;
       },
     };
+    return self;
   },
 };
 
@@ -1093,8 +1196,9 @@ export const fox: ActivityDef = {
       q.torso.rotation.x = 0;
       q.torso.position.y = q.legH;
     };
-    return {
+    const self: Activity = {
       update(dt) {
+        if (self.done) return;
         spray.update(dt);
         q.tail.rotation.x = -0.35 + Math.sin(wk.x * 2 + wk.z) * 0.06;
         if (st === 0) {
@@ -1103,6 +1207,11 @@ export const fox: ActivityDef = {
             timer = rng.range(1.2, 4.5);
           }
         } else if (st === 1) {
+          if (self.ending) {
+            // Wrapping up at a pause: standing, tail still.
+            self.done = true;
+            return;
+          }
           timer -= dt;
           if (timer <= 0) {
             if (rng.chance(0.4)) {
@@ -1145,10 +1254,19 @@ export const fox: ActivityDef = {
           }
         } else {
           timer -= dt;
-          if (timer <= 0) next();
+          if (timer <= 0) {
+            if (self.ending) {
+              // The pounce is over: stand up again and stay put.
+              q.torso.rotation.x = 0;
+              q.torso.position.y = q.legH;
+              stride(q, 0);
+              self.done = true;
+            } else next();
+          }
         }
       },
     };
+    return self;
   },
 };
 
@@ -1175,9 +1293,15 @@ export const birdFlock: ActivityDef = {
     }
     let st = 0; // 0 away, 1 landing, 2 feeding, 3 leaving
     let timer = rng.range(2, 14);
-    return {
+    const self: Activity = {
       update(dt, t) {
+        if (self.done) return;
         if (st === 0) {
+          // Still away (out of sight): nothing to wrap up.
+          if (self.ending) {
+            self.done = true;
+            return;
+          }
           timer -= dt;
           if (timer <= 0) {
             st = 1;
@@ -1208,7 +1332,7 @@ export const birdFlock: ActivityDef = {
         } else if (st === 2) {
           timer -= dt;
           for (const b of birds) b.think(rng, x, z, 3.6, 1.9);
-          if (timer <= 0) {
+          if (timer <= 0 || self.ending) {
             st = 3;
             side = rng.chance(0.5) ? 1 : -1;
             for (let i = 0; i < n; i++) {
@@ -1233,11 +1357,14 @@ export const birdFlock: ActivityDef = {
           if (done) {
             st = 0;
             timer = rng.range(20, 60);
+            // Wrapping up: the flock has flown off, everyone is gone.
+            if (self.ending) self.done = true;
           }
         }
         for (const b of birds) b.update(dt, t);
       },
     };
+    return self;
   },
 };
 
@@ -1272,8 +1399,10 @@ export const carolers: ActivityDef = {
       });
     };
     slots(cx, cz);
-    return {
+    let amp = 1; // sway strength: eased to 0 when wrapping up, so the song winds down
+    const self: Activity = {
       update(dt, t) {
+        if (self.done) return;
         const nowNight = w.night > (night ? 0.4 : 0.55);
         if (nowNight !== night) {
           night = nowNight;
@@ -1289,12 +1418,18 @@ export const carolers: ActivityDef = {
         if (!moving) {
           if (night) {
             // Face the audience (toward the viewer) and sway in unison, lanterns lifted.
+            if (self.ending) amp = Math.max(0, amp - dt / 1.5);
             singers.forEach((s, i) => {
               s.face(s.x, s.z + 6);
-              s.fig.torso.rotation.z = Math.sin(t * 1.6) * 0.07;
-              s.fig.armR.rotation.x = -0.9 + Math.sin(t * 1.6) * 0.1;
-              s.fig.armL.rotation.x = i % 2 ? -0.4 : 0;
+              s.fig.torso.rotation.z = Math.sin(t * 1.6) * 0.07 * amp;
+              s.fig.armR.rotation.x = (-0.9 + Math.sin(t * 1.6) * 0.1) * amp;
+              s.fig.armL.rotation.x = (i % 2 ? -0.4 : 0) * amp;
             });
+            if (self.ending && amp <= 0) self.done = true;
+          } else if (self.ending) {
+            // Daytime stroll: they have stopped, so just stand.
+            for (const s of singers) s.fig.torso.rotation.z = 0;
+            self.done = true;
           } else {
             walkPause -= dt;
             if (walkPause <= 0) {
@@ -1307,6 +1442,7 @@ export const carolers: ActivityDef = {
         } else for (const s of singers) s.fig.torso.rotation.z = 0;
       },
     };
+    return self;
   },
 };
 
@@ -1333,9 +1469,28 @@ export const lanternWalker: ActivityDef = {
     const p = new Pacer(w, fig, start.x, start.z, { speed: rng.range(1.2, 1.5), stride: 0.55 });
     const nx = pt(i + dirn);
     p.goTo(nx.x, nx.z);
-    return {
+    let lowerT = -1; // >= 0 while lowering the lantern at the end
+    let a0 = 0;
+    let l0 = 0;
+    const self: Activity = {
       update(dt, t) {
+        if (self.done) return;
         glow.set(w.night);
+        if (lowerT >= 0) {
+          // Wrapping up at a waypoint: the lantern comes down and stops swinging.
+          lowerT += dt;
+          const u = ease(Math.min(1, lowerT / 0.7));
+          fig.armR.rotation.x = a0 * (1 - u);
+          lan.rotation.z = l0 * (1 - u);
+          if (lowerT >= 0.7) self.done = true;
+          return;
+        }
+        if (p.arrived && self.ending) {
+          lowerT = 0;
+          a0 = fig.armR.rotation.x;
+          l0 = lan.rotation.z;
+          return;
+        }
         if (p.arrived) {
           i = (i + dirn + N) % N;
           const q = pt(i + dirn);
@@ -1346,6 +1501,7 @@ export const lanternWalker: ActivityDef = {
         lan.rotation.z = Math.sin(t * 2.5) * 0.15;
       },
     };
+    return self;
   },
 };
 
@@ -1430,9 +1586,15 @@ export const sleigh: ActivityDef = {
     let wait = rng.range(1, 15);
     let chime = 0;
     let phase = 0;
-    return {
+    const self: Activity = {
       update(dt) {
+        if (self.done) return;
         if (wait > 0) {
+          // Off stage: nothing to wrap up.
+          if (self.ending) {
+            self.done = true;
+            return;
+          }
           wait -= dt;
           if (wait <= 0) {
             s = -L;
@@ -1461,11 +1623,14 @@ export const sleigh: ActivityDef = {
           if (Math.abs(wx) < w.cam.hx) w.sound('chime', wx);
         }
         if (s > L) {
+          // Crossing complete (it keeps going until off screen): the story is told.
           rig.visible = false;
           wait = rng.range(30, 80);
+          self.done = true;
         }
       },
     };
+    return self;
   },
 };
 
@@ -1512,18 +1677,42 @@ export const photographer: ActivityDef = {
       tri.visible = false;
       bend(fig, 0);
     };
-    return {
+    let packT = -1; // >= 0 while packing up the tripod
+    const self: Activity = {
       update(dt) {
+        if (self.done) return;
         if (flashT > 0) {
           flashT -= dt;
           if (flashT <= 0) flash.visible = false;
         }
+        if (packT >= 0) {
+          // Wrapping up: lower the camera, stand straight, tripod folded away.
+          packT += dt;
+          const u = ease(Math.min(1, packT / 0.7));
+          bend(fig, 0.2 * (1 - u));
+          arms(fig, -1.1 * (1 - u));
+          if (packT >= 0.7) {
+            tri.visible = false;
+            self.done = true;
+          }
+          return;
+        }
         if (st === 0) {
           if (timer > 0) {
+            if (self.ending) {
+              self.done = true;
+              return;
+            }
             timer -= dt;
             if (timer <= 0) go();
             return;
           }
+          if (self.ending && !wk.update(dt)) {
+            // Arrived but asked to stop: no set-up, just stand.
+            self.done = true;
+            return;
+          }
+          if (self.ending) return;
           if (!wk.update(dt)) {
             // Frame the decorated tree if there is one, else a random view.
             const tr = w.places.tree;
@@ -1542,6 +1731,10 @@ export const photographer: ActivityDef = {
             arms(fig, -1.1);
           }
         } else {
+          if (self.ending && flashT <= 0) {
+            packT = 0;
+            return;
+          }
           timer -= dt;
           nextShot -= dt;
           if (nextShot <= 0) {
@@ -1557,6 +1750,7 @@ export const photographer: ActivityDef = {
         }
       },
     };
+    return self;
   },
 };
 
@@ -1628,21 +1822,41 @@ export const painter: ActivityDef = {
     recolor();
     let done = 0;
     let dab = rng.range(1, 3);
-    let hold = 0;
-    return {
+    let stepT = -1; // >= 0 once the picture is finished: step back from the easel
+    let a0 = 0;
+    let a1 = 0;
+    let z1 = 0;
+    const self: Activity = {
       update(dt, t) {
-        if (hold > 0) {
-          hold -= dt;
-          if (hold <= 0) {
-            recolor();
-            done = 0;
+        if (self.done) return;
+        if (stepT >= 0) {
+          // Picture finished: lower the brush and palette, step back to look at it.
+          stepT += dt;
+          const u = Math.min(1, stepT / 1.2);
+          const e = ease(u);
+          bend(fig, 0.08 * (1 - e));
+          arms(fig, a0 * (1 - e), a1 * (1 - e));
+          fig.armR.rotation.z = z1 * (1 - e);
+          fig.group.position.z = lerp(0.85, 1.7, e);
+          const sw = Math.sin(u * Math.PI * 3) * 0.3 * Math.sin(u * Math.PI);
+          fig.legL.rotation.x = sw;
+          fig.legR.rotation.x = -sw;
+          if (u >= 1) {
+            fig.legL.rotation.x = fig.legR.rotation.x = 0;
+            self.done = true;
           }
-        } else {
-          dab -= dt;
-          if (dab <= 0) {
-            dab = rng.range(1.1, 2.4);
-            cells[order[done]].visible = true;
-            if (++done >= cells.length) hold = rng.range(25, 50);
+          return;
+        }
+        dab -= dt;
+        if (dab <= 0) {
+          // Asked to wrap up: the last strokes go on quickly, so the picture is finished.
+          dab = self.ending ? 0.04 : rng.range(1.1, 2.4);
+          cells[order[done]].visible = true;
+          if (++done >= cells.length) {
+            stepT = 0;
+            a0 = fig.armL.rotation.x;
+            a1 = fig.armR.rotation.x;
+            z1 = fig.armR.rotation.z;
           }
         }
         // Brush hand: small circling strokes toward the canvas; the other arm holds the palette.
@@ -1651,6 +1865,7 @@ export const painter: ActivityDef = {
         fig.armR.rotation.z = Math.sin(t * 1.7) * 0.12;
       },
     };
+    return self;
   },
 };
 
@@ -1703,8 +1918,10 @@ export const cocoaStand: ActivityDef = {
     }
     let serving = -1;
     let serve = 0;
-    return {
+    let fade = -1; // >= 0 once every customer is settled: the vendor eases down
+    const self: Activity = {
       update(dt, t) {
+        if (self.done) return;
         // Steam: three cubes rise, shrink and restart out of phase.
         steam.forEach((s, i) => {
           const u = (t * 0.35 + i / 3) % 1;
@@ -1722,10 +1939,29 @@ export const cocoaStand: ActivityDef = {
             c.timer = rng.range(5, 9);
             serving = -1;
           }
+        } else if (fade >= 0) {
+          fade += dt;
+          const u = 1 - ease(Math.min(1, fade / 0.7));
+          arms(vendor, (-0.5 + Math.sin(t * 1.5) * 0.15) * u, -0.3 * u);
+          if (fade >= 0.7) {
+            arms(vendor, 0);
+            self.done = true;
+            return;
+          }
         } else arms(vendor, -0.5 + Math.sin(t * 1.5) * 0.15, -0.3);
+        // Wrapping up: whoever has not been served is left alone; those in the middle of a
+        // purchase finish it (get the cup, take a few sips), then everyone stands calmly.
+        let settled = !!self.ending && serve <= 0 && serving < 0;
         for (let i = 0; i < cust.length; i++) {
           const c = cust[i];
-          if (c.st === 0) {
+          if (self.ending && c.st === 0) {
+            if (!c.wk.update(dt)) {
+              c.st = 4;
+              c.wk.fig.armR.rotation.x = 0;
+            }
+          } else if (c.st === 4) {
+            // Standing with the cup (if any) at their side.
+          } else if (c.st === 0) {
             c.timer -= dt;
             if (c.wk.update(dt) === false && c.timer > 0 && rng.chance(dt * 0.3)) c.wk.wander(rng);
             if (c.timer <= 0 && serving < 0) {
@@ -1744,10 +1980,14 @@ export const cocoaStand: ActivityDef = {
             c.wk.fig.armR.rotation.x = -0.9;
           } else {
             // Sipping: the cup hand lifts to the face now and then.
+            if (self.ending && c.timer > 2.5) c.timer = 2.5;
             c.timer -= dt;
             const sip = Math.max(0, Math.sin(t * 0.9 + i * 2));
             c.wk.fig.armR.rotation.x = -1.0 - sip * 1.1;
-            if (c.timer <= 0) {
+            if (c.timer <= 0 && self.ending) {
+              c.st = 4;
+              c.wk.fig.armR.rotation.x = 0;
+            } else if (c.timer <= 0) {
               c.wk.wander(rng);
               c.st = 0;
               c.timer = rng.range(20, 50);
@@ -1756,9 +1996,12 @@ export const cocoaStand: ActivityDef = {
               if (rng.chance(0.5)) c.cup.visible = false;
             }
           }
+          if (c.st !== 4) settled = false;
         }
+        if (settled && fade < 0) fade = 0;
       },
     };
+    return self;
   },
 };
 
@@ -1828,8 +2071,26 @@ export const iceFishing: ActivityDef = {
     // Rig-local -> world, so the flying fish can use world coordinates.
     const wx = (lx: number, lz: number) => x + lx * cy + lz * sy;
     const wz = (lx: number, lz: number) => z - lx * sy + lz * cy;
-    return {
+    let upT = -1; // >= 0 while the angler gets up from the stool
+    const self: Activity = {
       update(dt, t) {
+        if (self.done) return;
+        if (upT >= 0) {
+          // Wrapping up: line stilled, the angler stands up and steps back from the stool.
+          upT += dt;
+          const u = ease(Math.min(1, upT / 1.0));
+          bend(fig, 0.1 * (1 - u), 1 - u);
+          arms(fig, -1.0 * (1 - u));
+          fig.group.position.set(0, 0.08 * (1 - u), -0.6 * u);
+          if (upT >= 1.0) self.done = true;
+          return;
+        }
+        if (self.ending && s < 0) {
+          rod.rotation.x = 0;
+          tip.rotation.x = 0;
+          upT = 0;
+          return;
+        }
         arms(fig, -1.0 + Math.sin(t * 0.5) * 0.03, -1.0);
         if (s < 0) {
           // Waiting: the line twitches a very little.
@@ -1877,6 +2138,7 @@ export const iceFishing: ActivityDef = {
         tip.rotation.x = -rod.rotation.x;
       },
     };
+    return self;
   },
 };
 
@@ -1908,9 +2170,15 @@ export const mailCarrier: ActivityDef = {
     let st = 0; // 0 away, 1 walk in, 2 to door, 3 knock, 4 back, 5 walk out
     let timer = rng.range(4, 25);
     fig.group.visible = false;
-    return {
+    const self: Activity = {
       update(dt) {
+        if (self.done) return;
         if (st === 0) {
+          // Not on the scene at the moment: nothing to wrap up.
+          if (self.ending) {
+            self.done = true;
+            return;
+          }
           timer -= dt;
           if (timer <= 0) {
             side = rng.chance(0.5) ? 1 : -1;
@@ -1962,12 +2230,15 @@ export const mailCarrier: ActivityDef = {
             st = 5;
           }
         } else if (!wk.update(dt)) {
+          // Delivered and gone again: the story is complete.
           fig.group.visible = false;
           st = 0;
           timer = rng.range(60, 150);
+          self.done = true;
         }
       },
     };
+    return self;
   },
 };
 
@@ -1992,8 +2263,23 @@ export const jogger: ActivityDef = {
     const n = at(u + 0.1 * dirn);
     p.goTo(n.x, n.z);
     let bob = 0;
-    return {
+    const v0 = p.speed;
+    let slow = 1; // 1 = running; eased to 0 when wrapping up (slows to a walk, then stops)
+    const self: Activity = {
       update(dt) {
+        if (self.done) return;
+        if (self.ending) slow = Math.max(0, slow - dt / 2.5);
+        if (slow <= 0) {
+          // Stopped: catching breath, arms down.
+          p.goTo(p.x, p.z);
+          p.update(dt);
+          arms(fig, 0);
+          fig.torso.rotation.x = 0;
+          p.place();
+          self.done = true;
+          return;
+        }
+        p.speed = v0 * slow;
         if (p.arrived || Math.hypot(p.tx - p.x, p.tz - p.z) < 0.6) {
           u += 0.18 * dirn;
           const q = at(u + 0.18 * dirn);
@@ -2002,12 +2288,13 @@ export const jogger: ActivityDef = {
         p.update(dt);
         bob += dt * p.speed * 3.3;
         // Elbows bent: arms pump forward a bit more than a walk, with a little body bounce.
-        fig.armL.rotation.x = -0.4 + Math.sin(bob) * -0.7;
-        fig.armR.rotation.x = -0.4 + Math.sin(bob) * 0.7;
-        p.place(Math.abs(Math.sin(bob)) * 0.08);
-        fig.torso.rotation.x = 0.1;
+        fig.armL.rotation.x = (-0.4 + Math.sin(bob) * -0.7) * slow;
+        fig.armR.rotation.x = (-0.4 + Math.sin(bob) * 0.7) * slow;
+        p.place(Math.abs(Math.sin(bob)) * 0.08 * slow);
+        fig.torso.rotation.x = 0.1 * slow;
       },
     };
+    return self;
   },
 };
 
@@ -2047,9 +2334,28 @@ export const decorateFir: ActivityDef = {
     let timer = 0;
     const stand = (k: number) => p.goTo(x + Math.cos(bulbs[k].a) * (bulbs[k].r + 0.95), z + Math.sin(bulbs[k].a) * (bulbs[k].r + 0.95));
     stand(0);
-    return {
+    const v0 = p.speed;
+    let admire = -1; // seconds of admiring left once the tree is finished
+    let lowerT = -1; // >= 0 while lowering the arms at the end
+    const self: Activity = {
       update(dt, t) {
+        if (self.done) return;
         for (const g of glows) g.set(w.night);
+        // Asked to wrap up before the tree is finished: hurry, so the lights all get hung.
+        const hurry = self.ending ? 4 : 1;
+        p.speed = v0 * (hurry > 1 ? 4 : 1);
+        if (lowerT >= 0) {
+          lowerT += dt;
+          const e = 1 - ease(Math.min(1, lowerT / 0.7));
+          bend(fig, -0.12 * e);
+          arms(fig, 0, (-0.15 + Math.sin(t) * 0.02) * e);
+          if (lowerT >= 0.7) {
+            bend(fig, 0);
+            arms(fig, 0);
+            self.done = true;
+          }
+          return;
+        }
         if (st === 0) {
           if (!p.update(dt)) {
             st = 1;
@@ -2057,7 +2363,7 @@ export const decorateFir: ActivityDef = {
             p.face(x, z);
           }
         } else if (st === 1) {
-          timer += dt;
+          timer += dt * hurry;
           // Reach up (0..0.8), the bulb appears with a soft tap, lower the arms (to 1.4).
           const u = timer < 0.8 ? ease(timer / 0.8) : 1 - ease((timer - 0.8) / 0.6);
           arms(fig, lerp(0, -2.6, u), lerp(0, -0.4, u));
@@ -2084,10 +2390,15 @@ export const decorateFir: ActivityDef = {
             p.face(x, z);
             bend(fig, -0.12);
             arms(fig, 0, -0.15 + Math.sin(t) * 0.02);
+            // The tree is finished and admired for a few seconds; then the story is over.
+            if (admire < 0) admire = rng.range(4, 8);
+            admire -= dt;
+            if (admire <= 0 || self.ending) lowerT = 0;
           }
         }
       },
     };
+    return self;
   },
 };
 
@@ -2158,9 +2469,15 @@ export const owl: ActivityDef = {
     let sz = 0;
     let sy = 0;
     const FLIGHT = 2.2;
-    return {
+    const self: Activity = {
       update(dt, t) {
+        if (self.done) return;
         eyes.set(w.night);
+        // Wrapping up: a flight in progress lands first; then the owl simply stays on its branch.
+        if (self.ending && fly < 0) {
+          self.done = true;
+          return;
+        }
         if (fly < 0) {
           hTimer -= dt;
           if (hTimer <= 0) {
@@ -2209,6 +2526,7 @@ export const owl: ActivityDef = {
         g.rotation.y = yaw;
       },
     };
+    return self;
   },
 };
 

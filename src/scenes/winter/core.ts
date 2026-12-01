@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { RNG } from '../../engine/rng';
 import { box, lam } from '../../engine/kit';
 import { makeFigure, makeDog, Walker, stride, arms, Figure, COATS, SKINS } from '../../engine/actors';
-import type { ActivityDef, World } from '../../engine/world';
+import type { Activity, ActivityDef, World } from '../../engine/world';
 
 /** A sled with a small child wrapped up on it. */
 export function makeSled(rng: RNG, rider = true): THREE.Group {
@@ -34,8 +34,14 @@ export const stroller: ActivityDef = {
       sfx: 'snow',
     });
     let pause = rng.range(0, 3);
-    return {
+    const self: Activity = {
       update(dt) {
+        if (self.done) return;
+        // Wrapping up: finish the current stroll, then simply stand where we stopped.
+        if (self.ending && pause > 0) {
+          self.done = true;
+          return;
+        }
         if (pause > 0) {
           pause -= dt;
           if (pause <= 0) walker.wander(rng);
@@ -44,6 +50,7 @@ export const stroller: ActivityDef = {
         if (!walker.update(dt)) pause = rng.range(2, 7);
       },
     };
+    return self;
   },
 };
 
@@ -57,12 +64,26 @@ export const dogWalk: ActivityDef = {
     const dog = new Walker(w, makeDog(rng), x + 1, z, { speed: 4.2, stride: 0.42, sfx: 'paw', prints: 0.55 });
     let pause = 1;
     let sniff = 0;
-    return {
+    let dogHome = false;
+    const self: Activity = {
       update(dt) {
+        if (self.done) return;
         if (pause > 0) {
           pause -= dt;
-          if (pause <= 0) owner.wander(rng);
+          if (pause <= 0 && !self.ending) owner.wander(rng);
         } else if (!owner.update(dt)) pause = rng.range(2, 5);
+        // Wrapping up: the owner stands still and the dog trots back to sit by them.
+        if (self.ending && pause > 0) {
+          if (!dogHome) {
+            dogHome = true;
+            dog.goTo(owner.x + 0.9, owner.z + 0.5);
+          }
+          if (!dog.update(dt)) {
+            dog.face(owner.x, owner.z);
+            self.done = true;
+          }
+          return;
+        }
         // The dog picks points near its owner; sometimes it stops to sniff.
         if (sniff > 0) {
           sniff -= dt;
@@ -78,6 +99,7 @@ export const dogWalk: ActivityDef = {
         }
       },
     };
+    return self;
   },
 };
 
@@ -94,8 +116,14 @@ export const sledPull: ActivityDef = {
     let sx = x;
     let sz = z - 2.4;
     let pause = 0;
-    return {
+    const self: Activity = {
       update(dt) {
+        if (self.done) return;
+        // Wrapping up: once the puller has stopped (and the sled with it), we are done.
+        if (self.ending && pause > 0) {
+          self.done = true;
+          return;
+        }
         if (pause > 0) {
           pause -= dt;
           if (pause <= 0) puller.wander(rng);
@@ -120,6 +148,7 @@ export const sledPull: ActivityDef = {
         p.needsUpdate = true;
       },
     };
+    return self;
   },
 };
 
@@ -144,36 +173,40 @@ function skater(w: World, rng: RNG, fig: Figure, path: Path, speed: number, wobb
   let u = rng.range(0, 6.28);
   let spin = 0;
   let lastSwish = 0;
+  let slow = 1; // 1 = full glide, 0 = stopped (eased down once the activity is ending)
   return {
-    update(dt: number, t: number) {
+    /** Returns true once the skater has glided to a stop and is standing calmly. */
+    update(dt: number, t: number, ending: boolean): boolean {
+      if (ending && spin <= 0) slow = Math.max(0, slow - dt / 2.5);
       // Every so often a confident skater stops for a slow spin.
-      if (!wobbly && spin <= 0 && rng.chance(dt * 0.02)) spin = 2.5;
+      if (!ending && !wobbly && spin <= 0 && rng.chance(dt * 0.02)) spin = 2.5;
       if (spin > 0) {
         spin -= dt;
         fig.group.rotation.y += dt * 5 * Math.sin((spin / 2.5) * Math.PI);
         arms(fig, -1.4, -1.4);
-        return;
+        return false;
       }
-      u += dt * speed;
+      u += dt * speed * slow;
       const a = path(u);
       const b = path(u + 0.02);
       const x = pond.x + a.x;
       const z = pond.z + a.z;
-      w.stamp(x, z, 0.9);
+      if (slow > 0) w.stamp(x, z, 0.9);
       w.cam.place(fig.group, x, z);
       fig.group.rotation.y = Math.atan2(b.x - a.x, b.z - a.z);
-      const glide = Math.sin(u * 5) * 0.45;
+      const glide = Math.sin(u * 5) * 0.45 * slow;
       stride(fig, glide);
       if (wobbly) {
         // Beginner: arms held out wide, a gentle side-to-side wobble.
-        fig.armL.rotation.z = 1.2 + Math.sin(t * 6) * 0.2;
-        fig.armR.rotation.z = -1.2 + Math.sin(t * 6) * 0.2;
-        fig.group.rotation.z = Math.sin(t * 3.1) * 0.08;
+        fig.armL.rotation.z = (1.2 + Math.sin(t * 6) * 0.2) * slow;
+        fig.armR.rotation.z = (-1.2 + Math.sin(t * 6) * 0.2) * slow;
+        fig.group.rotation.z = Math.sin(t * 3.1) * 0.08 * slow;
       }
-      if (t - lastSwish > 1.1) {
+      if (slow > 0 && t - lastSwish > 1.1) {
         lastSwish = t;
         w.sound('swish', x);
       }
+      return ending && slow <= 0;
     },
   };
 }
@@ -198,7 +231,15 @@ export const skating: ActivityDef = {
       const behind: Path = (u) => path(u - 0.35 * Math.sign(speed));
       acts.push(skater(w, rng, fig, behind, speed, false));
     }
-    return { update: (dt, t) => acts.forEach((a) => a.update(dt, t)) };
+    const self: Activity = {
+      update(dt, t) {
+        if (self.done) return;
+        let stopped = true;
+        for (const a of acts) if (!a.update(dt, t, !!self.ending)) stopped = false;
+        if (stopped) self.done = true;
+      },
+    };
+    return self;
   },
 };
 

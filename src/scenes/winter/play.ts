@@ -25,12 +25,40 @@ const sm = (u: number) => u * u * (3 - 2 * u);
 interface Ctx {
   dt: number;
   t: number;
+  /** The activity being scripted: scripts watch `self.ending` to wrap up. */
+  self: Activity;
 }
 type Co = Generator<void, void, undefined>;
 
 /** Do nothing for `s` seconds. */
 function* wait(c: Ctx, s: number): Co {
   for (let e = 0; e < s; e += c.dt) yield;
+}
+
+/** Like wait(), but cut short as soon as the activity is asked to wrap up. */
+function* idle(c: Ctx, s: number): Co {
+  for (let e = 0; e < s && !c.self.ending; e += c.dt) yield;
+}
+
+/** Ease arms, lean, crouch and tilt back to a calm stance (then call rest() to be exact). */
+function* relax(c: Ctx, f: Figure, dur = 0.5): Co {
+  const lx = f.armL.rotation.x;
+  const rx = f.armR.rotation.x;
+  const lz = f.armL.rotation.z;
+  const rz = f.armR.rotation.z;
+  const lean = f.torso.rotation.x;
+  const crouch = (0.8 - f.torso.position.y) / 0.35;
+  const tilt = f.group.rotation.z;
+  yield* tween(c, dur, (u) => {
+    const v = 1 - sm(u);
+    f.armL.rotation.x = lx * v;
+    f.armR.rotation.x = rx * v;
+    f.armL.rotation.z = lz * v;
+    f.armR.rotation.z = rz * v;
+    f.group.rotation.z = tilt * v;
+    f.torso.rotation.x = lean * v;
+    f.torso.position.y = 0.8 - crouch * v * 0.35;
+  });
 }
 
 /** Run fn(0..1) over `dur` seconds (the workhorse of every animation here). */
@@ -51,18 +79,34 @@ function* walk(c: Ctx, k: Walker, x: number, z: number, each?: () => void, limit
   }
 }
 
-/** Turns coroutine scripts (plus an optional per-frame tick) into an Activity. */
+/**
+ * Turns coroutine scripts (plus an optional per-frame tick) into an Activity.
+ * A script that returns has reached its resting state; once every script has
+ * returned (and the tick has had a moment to let flying snow land) the activity
+ * is `done`. Scripts that loop forever check `c.self.ending` to know when to stop.
+ */
 function act(tick: ((dt: number) => void) | null, ...scripts: Array<(c: Ctx) => Co>): Activity {
-  const c: Ctx = { dt: 0, t: 0 };
+  const c = { dt: 0, t: 0 } as Ctx;
   const gens = scripts.map((s) => s(c));
-  return {
+  const fin = scripts.map(() => false);
+  let settle = 0;
+  const self: Activity = {
     update(dt, t) {
+      if (self.done) return;
       c.dt = Math.min(dt, 0.1);
       c.t = t;
-      for (const g of gens) g.next();
+      let alive = false;
+      for (let i = 0; i < gens.length; i++) {
+        if (fin[i]) continue;
+        if (gens[i].next().done) fin[i] = true;
+        else alive = true;
+      }
       tick?.(c.dt);
+      if (!alive && (settle += c.dt) > 1.2) self.done = true;
     },
   };
+  c.self = self;
+  return self;
 }
 
 // ---- Shared props and helpers -----------------------------------------------------------
@@ -315,7 +359,7 @@ const snowman: ActivityDef = {
     w.cam.place(deco, x, z);
 
     let rolled = 0;
-    let done = false;
+    let built = false;
     // The builder lifts a finished ball onto the stack along a little arc.
     function* lift(c: Ctx, i: number, y: number): Co {
       const b = balls[i];
@@ -351,10 +395,11 @@ const snowman: ActivityDef = {
           sticks.visible = true; // stick arms
           w.sound('puff', x);
           yield* wait(c, 1.0);
-          done = true;
-        } else while (!done) yield;
+          built = true;
+        } else while (!built) yield;
         // Stand back and admire: arms up briefly, then wander the ring slowly.
-        for (;;) {
+        // After a few rounds the story is over: everyone stands calmly and we are done.
+        for (let round = rng.int(2, 3); round > 0 && !c.self.ending; round--) {
           const a = rng.range(0, TAU);
           yield* walk(c, k, ringX(x, rng.range(2.8, 3.8), a), ringZ(z, rng.range(2.8, 3.8), a));
           k.face(x, z);
@@ -365,7 +410,7 @@ const snowman: ActivityDef = {
             });
             rest(k.fig);
           }
-          yield* wait(c, rng.range(2, 6));
+          yield* idle(c, rng.range(2, 6));
         }
       };
     return act(null, ...kids.map((_, j) => script(j)));
@@ -404,7 +449,8 @@ const fight: ActivityDef = {
         const e = new THREE.Vector3();
         const out = new THREE.Vector3();
         yield* wait(c, rng.range(0, 3));
-        for (;;) {
+        // When wrapping up, the throw in flight lands and the kid simply stands.
+        while (!c.self.ending) {
           // Shuffle to a spot in the team's zone (behind the wall if there is one).
           const bx = x + side * (gap + (walled === t ? 0.4 : 0)) + rng.range(-0.5, 0.5);
           yield* walk(c, me, bx, z + rng.range(-2.2, 2.2));
@@ -441,7 +487,7 @@ const fight: ActivityDef = {
           w.stamp(tx, tz, 0.7, 1);
           flakes.burst(tx, 0.2, tz, 5, 1.2, rng);
           rest(me.fig);
-          yield* wait(c, rng.range(1, 3.5));
+          yield* idle(c, rng.range(1, 3.5));
         }
       };
     const scripts: Array<(c: Ctx) => Co> = [];
@@ -476,7 +522,7 @@ const sledHill: ActivityDef = {
         const k = mkKid(w, rng, start - 1, lz, home);
         const tow = new Tow(w, makeSled(rng, false), start - 2, lz, 2.0, hillY);
         yield* wait(c, j * 4 + rng.range(0, 2));
-        for (;;) {
+        while (!c.self.ending) {
           yield* walkTow(c, k, tow, x - 0.2, lz, hillY); // climb up, pulling the sled
           yield* walk(c, k, tow.x, tow.z, () => k.place(hillY(k.x, k.z))); // back to the sled
           tow.rope.visible = false;
@@ -493,12 +539,16 @@ const sledHill: ActivityDef = {
             }
           });
           stand(w, k, tow.x + 0.5, tow.z + 0.7, -1, 0);
+          // Wrapping up after the run: the sled stays at the bottom, the rider stands by it.
+          if (c.self.ending) break;
           tow.rope.visible = true;
           yield* wait(c, 1.2);
           // Back round the foot of the hill, then to the start.
           yield* walkTow(c, k, tow, x + 0.5, z + R + 1.2, hillY);
           yield* walkTow(c, k, tow, start, lz, hillY);
         }
+        tow.rope.visible = false;
+        rest(k.fig);
       };
     return act(null, ...Array.from({ length: n }, (_, j) => rider(j)));
   },
@@ -520,7 +570,9 @@ const angels: ActivityDef = {
         const len = 2.1 * sc;
         yield* wait(c, j * 2 + rng.range(0, 3));
         let first = true;
-        for (;;) {
+        // A few angels each, then the kid is happy with the field of prints (or: wrap up
+        // after the angel being made, never in the middle of one).
+        for (let made = rng.int(2, 4); made > 0 && !c.self.ending; made--) {
           // The first angel is made at home; after that the kid wanders off,
           // sometimes strolling a while, and lies down somewhere fresh.
           let px = ringX(x, rng.range(0, 2.8), rng.range(0, TAU));
@@ -574,7 +626,7 @@ const angels: ActivityDef = {
             k.fig.group.rotation.x = -(1 - sm(u)) * (PI / 2);
           });
           rest(k.fig);
-          yield* wait(c, rng.range(1, 3));
+          yield* idle(c, rng.range(1, 3));
         }
       };
     return act(null, ...Array.from({ length: n }, (_, j) => kid(j)));
@@ -595,8 +647,19 @@ const tag: ActivityDef = {
     const wobble = kids.map(() => rng.range(0, 6));
     let chaser = 0;
     let freeze = 2.5; // the chaser counts with hands on eyes before running
-    return {
+    let tags = 0;
+    const calmAfter = rng.int(6, 10);
+    let endFor = 0; // how long we have been asked to wrap up
+    let calm = -1; // >= 0 once everyone has stopped to catch their breath
+    const self: Activity = {
       update(dt, t) {
+        if (self.done) return;
+        if (calm >= 0) {
+          calm -= dt;
+          if (calm < 0) self.done = true;
+          return;
+        }
+        if (self.ending) endFor += dt;
         const ch = kids[chaser];
         if (freeze > 0) {
           freeze -= dt;
@@ -622,6 +685,19 @@ const tag: ActivityDef = {
               chaser = best; // tag! the tagged kid counts to a couple, others scatter
               freeze = 1.8;
               rest(k.fig);
+              tags++;
+              // The game ends on a tag (after a good few rounds, or when asked to wrap up):
+              // everyone stops, arms down, catching their breath.
+              if ((self.ending && endFor > 0) || tags >= calmAfter) {
+                freeze = 0;
+                calm = 1.5;
+                for (const q of kids) {
+                  q.goTo(q.x, q.z);
+                  rest(q.fig);
+                  q.place();
+                }
+                return;
+              }
             }
           } else {
             k.speed = 2.2;
@@ -647,8 +723,18 @@ const tag: ActivityDef = {
             if (!k.update(dt)) retarget[i] = 0;
           }
         }
+        // Asked to wrap up but nobody got caught for a while: stop where we are.
+        if (self.ending && endFor > 6 && calm < 0) {
+          calm = 1.5;
+          for (const q of kids) {
+            q.goTo(q.x, q.z);
+            rest(q.fig);
+            q.place();
+          }
+        }
       },
     };
+    return self;
   },
 };
 
@@ -666,8 +752,10 @@ const flakeCatcher: ActivityDef = {
         const k = mkKid(w, rng, x + j * 1.6 - 0.8, z, home);
         let ang = rng.range(0, TAU);
         const spin = rng.range(0.25, 0.5) * (rng.chance(0.5) ? 1 : -1);
-        for (;;) {
-          yield* tween(c, rng.range(10, 20), (u) => {
+        // A few spins (cut short when asked to wrap up), then lower the arms and stand.
+        for (let rounds = rng.int(2, 3); rounds > 0 && !c.self.ending; rounds--) {
+          const dur = rng.range(10, 20);
+          for (let e = 0; e < dur && !c.self.ending; e += c.dt) {
             ang += spin * c.dt;
             k.hx = Math.sin(ang);
             k.hz = Math.cos(ang);
@@ -678,11 +766,14 @@ const flakeCatcher: ActivityDef = {
             k.fig.armR.rotation.z = 1.15 - sway;
             k.fig.armL.rotation.x = k.fig.armR.rotation.x = -0.2;
             k.fig.group.rotation.z = Math.sin(c.t * 0.9 + j * 2) * 0.04;
-            void u;
-          });
+            yield;
+          }
+          yield* relax(c, k.fig);
           rest(k.fig);
-          yield* walk(c, k, ringX(x, rng.range(0.5, 1.5), rng.range(0, TAU)), z + rng.range(-1, 1));
+          if (rounds > 1 && !c.self.ending) yield* walk(c, k, ringX(x, rng.range(0.5, 1.5), rng.range(0, TAU)), z + rng.range(-1, 1));
         }
+        yield* relax(c, k.fig, 0.2);
+        rest(k.fig);
       };
     return act(null, ...Array.from({ length: n }, (_, j) => kid(j)));
   },
@@ -730,7 +821,7 @@ const fort: ActivityDef = {
         const k = mkKid(w, rng, px + rng.range(-1, 1), pz + rng.range(1, 2), home);
         const s = k.fig.group.scale.x;
         yield* wait(c, rng.range(0, 3));
-        while (next < slots.length) {
+        while (next < slots.length && !c.self.ending) {
           const id = next++;
           const sl = slots[id];
           const blk = blocks[id];
@@ -762,15 +853,18 @@ const fort: ActivityDef = {
           yield* wait(c, 0.3);
         }
         // Finished: step inside and crouch behind the wall, peeking out now and then.
-        while (placed < slots.length) yield;
-        yield* walk(c, k, x + rng.range(-0.6, 0.6), z + rng.range(-0.2, 0.8));
-        for (;;) {
+        // A couple of peeks later the fort is complete and everyone stands up: done.
+        while (placed < slots.length && !c.self.ending) yield;
+        if (c.self.ending && placed < next) while (placed < next) yield; // block in hand: finished by its builder
+        if (placed >= slots.length) yield* walk(c, k, x + rng.range(-0.6, 0.6), z + rng.range(-0.2, 0.8));
+        for (let peeks = rng.int(2, 3); peeks > 0 && !c.self.ending && placed >= slots.length; peeks--) {
           k.face(x + rng.range(-3, 3), z + rng.range(-4, 3));
           yield* tween(c, 0.6, (u) => bend(k.fig, 0.1 * u, u));
-          yield* wait(c, rng.range(2, 6));
+          yield* idle(c, rng.range(2, 6));
           yield* tween(c, 0.6, (u) => bend(k.fig, 0.1 * (1 - u), 1 - u));
-          yield* wait(c, rng.range(1, 4));
+          yield* idle(c, rng.range(1, 4));
         }
+        rest(k.fig);
       };
     return act(null, ...Array.from({ length: nk }, builder));
   },
@@ -831,19 +925,28 @@ const trackArt: ActivityDef = {
         yield* walk(c, k, x + st[0].x, z + st[0].z);
         k.o.prints = 0.95;
         for (const p of st) {
-          yield* walk(c, k, x + p.x, z + p.z, () => w.stamp(k.x, k.z, 0.95, 1));
+          yield* walk(c, k, x + p.x, z + p.z, () => {
+            w.stamp(k.x, k.z, 0.95, 1);
+            if (c.self.ending) k.speed = 3; // asked to wrap up: hurry to finish the picture
+          });
         }
       }
       k.o.prints = 0.95;
       yield* walk(c, k, x, z + s + 1.5);
       k.face(x, z);
       yield* tween(c, 1.6, (u) => arms(k.fig, -2.6 * Math.sin(u * PI)));
-      for (;;) {
-        yield* wait(c, rng.range(3, 8));
+      rest(k.fig);
+      // Admire it a while, maybe walk round to see it from another side; then the picture is done.
+      for (let looks = rng.int(1, 2); looks > 0 && !c.self.ending; looks--) {
+        yield* idle(c, rng.range(3, 8));
+        if (c.self.ending) break;
+        k.o.prints = 0;
         const a = rng.range(0, TAU);
         yield* walk(c, k, ringX(x, rng.range(s + 1, 4.5), a), ringZ(z, rng.range(s + 1, 4.5), a));
         k.face(x, z);
       }
+      yield* idle(c, rng.range(1, 3));
+      rest(k.fig);
     });
   },
 };
@@ -863,7 +966,7 @@ const bellySlide: ActivityDef = {
         const sc = k.fig.group.scale.x;
         const walkSpeed = k.speed;
         yield* wait(c, j * 4 + rng.range(0, 2));
-        for (;;) {
+        while (!c.self.ending) {
           const a = rng.range(0, TAU);
           const dx = Math.cos(a);
           const dz = Math.sin(a);
@@ -898,8 +1001,9 @@ const bellySlide: ActivityDef = {
             arms(k.fig, -3 * (1 - u));
           });
           rest(k.fig);
-          yield* wait(c, rng.range(1, 2.5));
+          yield* idle(c, rng.range(1, 2.5));
         }
+        k.speed = walkSpeed;
       };
     return act(null, ...Array.from({ length: n }, (_, j) => kid(j)));
   },
@@ -922,6 +1026,21 @@ const fetchGame: ActivityDef = {
     const out = new THREE.Vector3();
     return act(null, function* (c: Ctx): Co {
       for (;;) {
+        if (c.self.ending) {
+          // Wrapping up (the ball is already back in the kid's hands): drop it at their feet.
+          const bx = b.position.x;
+          const bz = b.position.z;
+          const by = b.position.y;
+          const gx = kid.x + kid.hx * 0.5;
+          const gz = kid.z + kid.hz * 0.5;
+          yield* tween(c, 0.5, (u) => {
+            bend(kid.fig, 0.4 * Math.sin(u * PI), 0.4 * Math.sin(u * PI));
+            w.cam.place(b, lerp(bx, gx, u), lerp(bz, gz, u), lerp(by, 0.15, u * u));
+          });
+          rest(kid.fig);
+          dog.face(kid.x, kid.z);
+          return;
+        }
         // Kid holds the ball; the dog waits, watching.
         const ang = rng.range(0, TAU);
         const d = rng.range(3.2, 4.2);
@@ -959,7 +1078,8 @@ const fetchGame: ActivityDef = {
           w.cam.place(b, lerp(dog.x + dog.hx * 0.8, kid.x + kid.hx * 0.35, u), lerp(dog.z + dog.hz * 0.8, kid.z + kid.hz * 0.35, u), lerp(0.5, 1.0 * kid.fig.group.scale.x, u));
         });
         rest(kid.fig);
-        yield* wait(c, rng.range(1, 2));
+        yield* idle(c, rng.range(1, 2));
+        if (c.self.ending) continue;
         // Dog wanders a bit before the next throw.
         yield* walk(c, dog, ringX(kid.x, rng.range(1.2, 2.2), rng.range(0, TAU)), ringZ(kid.z, rng.range(1.2, 2.2), rng.range(0, TAU)));
       }
@@ -982,13 +1102,19 @@ const toboggan: ActivityDef = {
     box(0.08, 0.12, L, 0x5a3a2c, 0.34, 0, 0, sled);
     box(0.8, 0.08, L - 0.1, rng.pick([0xb5523a, 0x3a6aa5, 0x4a8a52]), 0, 0.16, 0, sled);
     const riders: Figure[] = [];
+    const seat: number[] = []; // each rider's place along the sled
     for (let i = 0; i < n; i++) {
       const f = makeFigure(rng, { scale: rng.range(0.58, 0.68) });
       const fk = new Walker(w, f, 0, 0, { home });
       w.scene.remove(f.group);
-      sit(fk, sled, L / 2 - 0.7 - i * 0.85);
+      seat.push(L / 2 - 0.7 - i * 0.85);
+      sit(fk, sled, seat[i]);
       riders.push(f);
     }
+    // Wrap-up: the train stops, the kids hop off beside the sled and stand.
+    const hop = riders.map(() => ({ sx: 0, sy: 0, sz: 0, ex: 0, ez: 0, yaw: 0 }));
+    let phase = 0; // 0 running, 1 stopped (still seated), 2 hopping off, 3 standing about
+    let pt = 0;
     const lead = new Walker(w, makeFigure(rng), x + 3, z, { speed: rng.range(1.3, 1.7), sfx: 'snow', home });
     const tow = new Tow(w, sled, x + 3 - 2.4 - L / 2, z, L / 2 + 1.3);
     const rx = rng.range(3.2, 3.9);
@@ -997,13 +1123,70 @@ const toboggan: ActivityDef = {
     let u = 0;
     let pause = 0;
     let swish = 0;
-    return {
+    const self: Activity = {
       update(dt, t) {
+        if (self.done) return;
+        if (phase > 0) {
+          pt += dt;
+          if (phase === 1) {
+            for (const f of riders) f.armR.rotation.x = -0.7;
+            if (pt > 0.8) {
+              // Work out where each rider is now and where they will land: alternate sides.
+              riders.forEach((f, i) => {
+                const hp = hop[i];
+                const sg = i % 2 ? 1 : -1;
+                const nx = tow.hz * sg;
+                const nz = -tow.hx * sg;
+                hp.sx = tow.x + tow.hx * seat[i];
+                hp.sz = tow.z + tow.hz * seat[i];
+                hp.sy = f.group.position.y;
+                hp.ex = hp.sx + nx * 0.95;
+                hp.ez = hp.sz + nz * 0.95;
+                hp.yaw = Math.atan2(-nx, -nz);
+                w.scene.add(f.group); // leaves the sled, keeping its seat pose for now
+                f.group.rotation.set(0, hp.yaw, 0);
+              });
+              phase = 2;
+              pt = 0;
+            }
+          } else if (phase === 2) {
+            const k = Math.min(1, pt / 0.5);
+            riders.forEach((f, i) => {
+              const hp = hop[i];
+              w.cam.place(f.group, lerp(hp.sx, hp.ex, k), lerp(hp.sz, hp.ez, k), lerp(hp.sy, 0, sm(k)) + Math.sin(k * PI) * 0.35);
+              f.legL.rotation.x = f.legR.rotation.x = -1.5 * (1 - sm(k));
+              arms(f, -0.7 * (1 - k));
+              bend(f, -0.08 * (1 - k));
+            });
+            if (k >= 1) {
+              riders.forEach((f, i) => {
+                rest(f);
+                w.cam.place(f.group, hop[i].ex, hop[i].ez, 0);
+                w.sound('puff', hop[i].ex);
+              });
+              phase = 3;
+              pt = 0;
+            }
+          } else if (pt > 0.6) self.done = true;
+          return;
+        }
         // Leader follows waypoints around the oval; the sled follows the leader.
+        if (self.ending && pause > 0) {
+          phase = 1;
+          pt = 0;
+          return;
+        }
         if (pause > 0) {
           pause -= dt;
           stride(lead.fig, 0);
         } else if (!lead.update(dt)) {
+          if (self.ending) {
+            // Reached a waypoint: this is where the ride ends.
+            stride(lead.fig, 0);
+            phase = 1;
+            pt = 0;
+            return;
+          }
           u += 0.35 * dir;
           lead.goTo(x + Math.cos(u) * rx, z + Math.sin(u) * rz);
           if (rng.chance(0.04)) pause = rng.range(2, 4);
@@ -1021,6 +1204,7 @@ const toboggan: ActivityDef = {
         });
       },
     };
+    return self;
   },
 };
 
@@ -1047,9 +1231,10 @@ const driftJump: ActivityDef = {
         const k = mkKid(w, rng, ringX(x, 3.6, home0), ringZ(z, 3.6, home0), home);
         const sc = k.fig.group.scale.x;
         const walkSpeed = k.speed;
-        for (;;) {
+        while (!c.self.ending) {
           k.face(x, z);
-          while (turn !== j) yield; // waiting in the queue, watching
+          while (turn !== j && !c.self.ending) yield; // waiting in the queue, watching
+          if (c.self.ending) break;
           const a = rng.range(0, TAU);
           k.speed = walkSpeed;
           yield* walk(c, k, ringX(x, 3.6, a), ringZ(z, 3.6, a));
@@ -1123,24 +1308,31 @@ const skier: ActivityDef = {
     let u = rng.range(0, TAU);
     let phase = 0;
     let swish = 0;
-    return {
+    let slow = 1; // 1 = full stride; eased to 0 when wrapping up so the skier glides to a stop
+    const self: Activity = {
       update(dt) {
+        if (self.done) return;
+        if (self.ending) slow = Math.max(0, slow - dt / 3);
         const cur = path(u);
         const nxt = path(u + 0.02 * Math.sign(spd));
         const gl = 0.75 + 0.25 * Math.sin(phase); // speed pulses with each stride
-        u += spd * dt * gl;
-        phase += dt * 2.6;
+        u += spd * dt * gl * slow;
+        phase += dt * 2.6 * slow;
         const hx = nxt.x - cur.x;
         const hz = nxt.z - cur.z;
         const px = x + cur.x;
         const pz = z + cur.z;
         w.cam.place(fig.group, px, pz);
         fig.group.rotation.y = Math.atan2(hx, hz);
-        const g = Math.sin(phase);
-        bend(fig, 0.22, 0.12);
-        arms(fig, -0.5 + g * 0.8, -0.5 - g * 0.8);
+        const g = Math.sin(phase) * slow;
+        bend(fig, 0.22 * slow, 0.12 * slow);
+        arms(fig, (-0.5 + g * 0.8) * slow, (-0.5 - g * 0.8) * slow);
         skiL.position.z = 0.1 + g * 0.35;
         skiR.position.z = 0.1 - g * 0.35;
+        if (slow <= 0) {
+          self.done = true; // standing still on the skis, poles down
+          return;
+        }
         const l = Math.hypot(hx, hz) || 1;
         // Two parallel track lines, one per ski.
         w.stamp(px + (hz / l) * 0.2, pz - (hx / l) * 0.2, 0.8);
@@ -1152,6 +1344,7 @@ const skier: ActivityDef = {
         }
       },
     };
+    return self;
   },
 };
 
@@ -1181,7 +1374,7 @@ const iceShuffle: ActivityDef = {
         k.fig.group.rotation.z = Math.sin(c.t * 2.7) * 0.07;
       };
       let sw = 0;
-      for (;;) {
+      while (!c.self.ending) {
         let tx = k.x;
         let tz = k.z;
         for (let i = 0; i < 20; i++) {
@@ -1203,11 +1396,16 @@ const iceShuffle: ActivityDef = {
           }
         });
         const hold2 = rng.range(1.5, 3.5);
-        yield* tween(c, hold2, () => {
+        for (let e = 0; e < hold2 && !c.self.ending; e += c.dt) {
           arms2();
           k.place();
-        });
+          yield;
+        }
       }
+      // Wrapping up: lower the arms, steady the wobble, stand still on the ice.
+      yield* relax(c, k.fig);
+      rest(k.fig);
+      k.place();
     });
   },
 };
@@ -1244,11 +1442,14 @@ const giantBall: ActivityDef = {
         arms(k.fig, -2.4 * Math.sin(Math.min(1, u * 2) * PI * 0.5));
       });
       rest(k.fig);
-      for (;;) {
-        yield* wait(c, rng.range(3, 7));
+      // Shrug, wander off once or twice, and that is the story: the ball stays.
+      for (let r = rng.int(1, 2); r > 0 && !c.self.ending; r--) {
+        yield* idle(c, rng.range(3, 7));
+        if (c.self.ending) break;
         const q = rng.range(0, TAU);
         yield* walk(c, k, ringX(x, rng.range(1, 4.2), q), ringZ(z, rng.range(1, 3.8), q));
       }
+      rest(k.fig);
     });
   },
 };
@@ -1283,7 +1484,8 @@ const hopscotch: ActivityDef = {
     return act(null, function* (c: Ctx): Co {
       yield* wait(c, rng.range(0, 3));
       let dirn = 1;
-      for (;;) {
+      // Up and back a few times (or until asked to stop); each lap ends with both feet on the ground.
+      for (let laps = rng.int(2, 4); laps > 0 && !c.self.ending; laps--) {
         drawGrid();
         const order = dirn > 0 ? rows.map((_, r) => r) : rows.map((_, r) => rows.length - 1 - r);
         yield* walk(c, k, wx(ru[order[0]] - dirn * 1.1, 0), wz(ru[order[0]] - dirn * 1.1, 0));
@@ -1321,8 +1523,9 @@ const hopscotch: ActivityDef = {
         }
         rest(k.fig);
         dirn = -dirn;
-        yield* wait(c, 0.8);
+        yield* idle(c, 0.8);
       }
+      rest(k.fig);
     });
   },
 };
@@ -1342,7 +1545,7 @@ const snowKicker: ActivityDef = {
       function* (c: Ctx): Co {
         let dist = 0;
         let side = 1;
-        for (;;) {
+        while (!c.self.ending) {
           const a = rng.range(0, TAU);
           const r = rng.range(1, 4);
           yield* walk(c, k, ringX(x, r, a), ringZ(z, r * 0.8, a), () => {
@@ -1369,8 +1572,9 @@ const snowKicker: ActivityDef = {
             rest(k.fig);
             yield* wait(c, rng.range(0.4, 1.0));
           }
-          yield* wait(c, rng.range(0.5, 2));
+          yield* idle(c, rng.range(0.5, 2));
         }
+        rest(k.fig);
       },
     );
   },
@@ -1401,7 +1605,7 @@ const sledRamp: ActivityDef = {
       (dt) => flakes.update(dt),
       function* (c: Ctx): Co {
         yield* wait(c, rng.range(0, 2));
-        for (;;) {
+        while (!c.self.ending) {
           yield* walk(c, k, tow.x, tow.z);
           tow.rope.visible = false;
           sit(k, tow.obj);
@@ -1418,6 +1622,8 @@ const sledRamp: ActivityDef = {
           // 3: slide to a stop.
           yield* tween(c, 1.2, (u) => tow.put(lerp(xl, xl + 1.4, 1 - (1 - u) * (1 - u)), z, 1, 0));
           stand(w, k, tow.x + 0.5, tow.z + 0.8, -1, 0);
+          // Wrapping up after the jump: the sled stays where it stopped, the rider stands by it.
+          if (c.self.ending) break;
           tow.rope.visible = true;
           yield* wait(c, 1.0);
           // Walk back round the side of the ramp, towing the sled.
@@ -1425,6 +1631,8 @@ const sledRamp: ActivityDef = {
           yield* walkTow(c, k, tow, start, z, null);
           yield* walkTow(c, k, tow, start - 1.4, z, null);
         }
+        tow.rope.visible = false;
+        rest(k.fig);
       },
     );
   },
