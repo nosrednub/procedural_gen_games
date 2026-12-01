@@ -2,53 +2,103 @@
 // few chunks near the camera exist at any moment. Each chunk is generated from
 // its own random stream, seeded by (seed, chunk number), so it always comes out
 // the same no matter when or how fast you arrive: restart a seed and you ski the
-// same mountain. Chunks group into sections, and each section has a type
-// (powder field, forest run, moguls...) picked from a table whose odds shift
-// with distance. Through all of it runs a meandering "lane" that is always
-// kept free of anything you could crash into, so there is always a way down.
+// same mountain.
+//
+// Three layers decide what a chunk holds:
+//  - its SECTION type (every 4 chunks): powder field, forest, moguls, rock
+//    garden, slalom, jumps, frozen pond, terrain park, hill village;
+//  - an optional SET PIECE across the slope that forces you to steer or jump:
+//    tree walls and rock bands with one gap, crevasses and rivers with one
+//    bridge, big ramps, a lodge to jump over, a ski-jump tower;
+//  - a rare SECRET (rainbow powder, the yeti's cave, a balloon, a reindeer herd...).
+// A meandering "lane" is always kept passable, so there is always a way down,
+// but after the first few hundred metres it swings wide and narrows: skiing
+// straight down stops being safe.
 import * as THREE from 'three';
 import { RNG, Noise2D, lerp, smoothstep } from '../../engine/rng';
 import type { PixelCamera } from '../../engine/kit';
-import { SnowField, SnowTile, Patch, CHUNK, FIELD_W, ICE, POWDER } from './snowfield';
-import { Shapes, Variant, variantMesh, makeFlag, makeRamp, makePylon, makeLodge, PYLON_GAP, RAMP } from './props';
 import { lam } from '../../engine/kit';
+import { SnowField, SnowTile, Patch, CHUNK, FIELD_W, ICE, POWDER, RAINBOW, CREVASSE, WATER } from './snowfield';
+import {
+  Shapes, Variant, variantMesh, makeFlag, makeRamp, makeRail, makePylon, makeLodge, makeSnowman, makeFort, makePicnic,
+  makeCave, makeBalloon, makeCollectible, makeWaver, makeGlowTree, PYLON_GAP, RAMPS, RAILS, SNOW_HEX,
+} from './props';
+import { FOLK, HERD, SKATERS, COCOA } from './folk';
+import { box } from '../../engine/kit';
+import { arms } from '../../engine/actors';
+import type { Figure } from '../../engine/actors';
 
-export type Kind = 'pine' | 'bare' | 'rock' | 'mound' | 'flag' | 'ramp' | 'pylon' | 'lodge' | 'gate';
+export type Kind =
+  | 'pine' | 'bare' | 'rock' | 'mound' | 'flag' | 'gate' | 'ramp' | 'rail' | 'pylon' | 'lodge' | 'hut' | 'wall'
+  | 'gap' | 'bridge' | 'folk' | 'snowman' | 'picnic' | 'fort' | 'cone' | 'balloon' | 'cave' | 'waver' | 'glowtree' | 'mark';
 /** Kinds you tumble over (unless you're in the air above them). */
-export const SOLID: Record<Kind, boolean> = { pine: true, bare: true, rock: true, pylon: true, lodge: true, mound: false, flag: false, ramp: false, gate: false };
+export const SOLID: Record<Kind, boolean> = {
+  pine: true, bare: true, rock: true, pylon: true, lodge: true, hut: true, wall: true, glowtree: true, gap: true,
+  mound: false, flag: false, gate: false, ramp: false, rail: false, bridge: false, folk: false, snowman: false,
+  picnic: false, fort: false, cone: false, balloon: false, cave: false, waver: false, mark: false,
+};
 
 export interface Item {
   kind: Kind;
+  /** Variant within the kind (ramp size, rail type, folk type, secret...). */
+  sub: number;
   x: number;
   z: number;
-  /** Collision ellipse half-sizes. */
+  /** Collision ellipse (or box, for ramps, rails and gaps) half-sizes. */
   rx: number;
   rz: number;
   /** Height: a jump higher than this clears it. */
   h: number;
   obj: THREE.Object3D | null;
+  /** Pool it came from. */
+  key: string;
   /** Already bumped / passed / launched from (so it only counts once). */
   hit: boolean;
-  /** Animation: a knocked flag's wobble, or a phase. */
+  /** Animation timer or phase. */
   wob: number;
+  /** Motion, and a home point for things that circle or wait. */
+  vx: number;
+  vz: number;
+  bx: number;
+  bz: number;
+  /** Section number (slalom gates count per section). */
+  sec: number;
 }
 
-export type Biome = 'start' | 'powder' | 'forest' | 'moguls' | 'rocks' | 'slalom' | 'jumps' | 'pond';
+export type Biome = 'start' | 'powder' | 'forest' | 'moguls' | 'rocks' | 'slalom' | 'jumps' | 'pond' | 'park' | 'village';
+type Piece = 'treewall' | 'rockband' | 'gully' | 'river' | 'bigramp' | 'cornice' | 'roof' | 'tower' | 'rails';
+type Secret = 'rainbow' | 'cave' | 'waterfall' | 'balloon' | 'fort' | 'herd' | 'waver' | 'snowflake';
 
 /** Odds of each section type at distance d (metres). Harder types fade in. */
 const BIOMES: [Biome, (d: number) => number][] = [
-  ['powder', (d) => Math.max(1, 3 - d / 1200)],
+  ['powder', (d) => Math.max(0.8, 2.5 - d / 1500)],
   ['forest', () => 2],
-  ['slalom', () => 1.2],
-  ['jumps', () => 1.1],
+  ['slalom', () => 1.3],
+  ['jumps', () => 1.2],
+  ['park', (d) => (d > 300 ? 1.3 : 0.4)],
+  ['village', () => 1],
   ['moguls', (d) => (d > 250 ? 1.4 : 0)],
   ['pond', (d) => (d > 350 ? 1.1 : 0.3)],
   ['rocks', (d) => (d > 450 ? 1.5 : 0.2)],
 ];
+const PIECES: [Piece, (d: number) => number][] = [
+  ['treewall', () => 3],
+  ['rockband', () => 2],
+  ['rails', () => 1],
+  ['bigramp', () => 1.2],
+  ['cornice', () => 0.8],
+  ['gully', (d) => (d > 700 ? 1.6 : 0)],
+  ['river', (d) => (d > 1000 ? 1.1 : 0)],
+  ['roof', (d) => (d > 900 ? 0.8 : 0)],
+  ['tower', (d) => (d > 1600 ? 0.6 : 0)],
+];
+const BIG_JUMPS: Piece[] = ['roof', 'tower', 'bigramp'];
 /** Chunks per section. */
-const SECTION = 4;
+export const SECTION = 4;
 /** Chunks per chairlift zone. */
 const LIFT_ZONE = 12;
+/** Where the lane stops being a free ride. */
+export const EASY_M = 400;
 
 /** Mix integers into one well-scrambled 32-bit seed (a tiny hash function). */
 export function hash(a: number, b: number, c = 0): number {
@@ -61,8 +111,14 @@ export function hash(a: number, b: number, c = 0): number {
   return h >>> 0;
 }
 
-/** How busy the slope is at distance d: sparse at first, ramping up slowly. */
-export const density = (d: number) => lerp(0.4, 1.2, smoothstep(80, 4200, d));
+/** How busy the slope is at distance d: sparse at first, ramping up for kilometres. */
+export const density = (d: number) => lerp(0.5, 2.1, smoothstep(150, 6000, d));
+
+/** Weighted pick from a table of [thing, weight(d)]. */
+function weighted<T>(rng: RNG, table: [T, (d: number) => number][], d: number): T {
+  let r = rng.next() * table.reduce((a, [, w]) => a + w(d), 0);
+  return (table.find(([, w]) => (r -= w(d)) < 0) ?? table[0])[0];
+}
 
 /** A stack of hidden objects handed out and taken back, so nothing is built mid-run. */
 class Pool {
@@ -97,46 +153,89 @@ export interface Chunk {
   biome: Biome;
 }
 
+/** Glowing materials the props need (owned by main's Glows, so they brighten at night). */
+export interface Mats {
+  lamp: THREE.Material;
+  window: THREE.Material;
+  lights: THREE.Material[];
+  gold: THREE.Material;
+  cone: THREE.Material;
+}
+
 export class Slope {
   readonly live: Chunk[] = [];
+  /** Slalom gates placed per section, so a perfect run can be recognised. */
+  readonly gatesInSection = new Map<number, number>();
+  /** Set by the game when a perfect slalom earns the hidden glade. */
+  pendingGlade = false;
   private spareTiles: SnowTile[];
   private spareItems: Item[] = [];
-  private pools: Partial<Record<Kind, Pool>>;
+  private pools = new Map<string, Pool>();
   private patches: Patch[] = [];
   private liftX = NaN;
+  /** Landing corridors of ramps already placed (chunks are built in order, top to bottom). */
+  private zones: { x: number; z0: number; z1: number }[] = [];
+  private lanePhase: [number, number];
 
   constructor(
-    scene: THREE.Scene,
+    private scene: THREE.Scene,
     private seed: number,
     private noise: Noise2D,
     private shapes: Shapes,
     private field: SnowField,
     private cam: PixelCamera,
-    lampMat: THREE.Material,
-    windowMat: THREE.Material,
+    mats: Mats,
   ) {
     this.spareTiles = [...field.tiles];
-    this.pools = {
-      pine: new Pool(scene, variantMesh, 900, 500),
-      bare: new Pool(scene, variantMesh, 250, 80),
-      rock: new Pool(scene, variantMesh, 300, 80),
-      mound: new Pool(scene, variantMesh, 300, 80),
-      flag: new Pool(scene, makeFlag, 120, 40),
-      ramp: new Pool(scene, makeRamp, 24, 6),
-      pylon: new Pool(scene, () => makePylon(lampMat), 24, 8),
-      lodge: new Pool(scene, () => makeLodge(windowMat), 3, 2),
-    };
+    const rng = new RNG(seed ^ 0x9001);
+    this.lanePhase = [rng.range(0, 6.28), rng.range(0, 6.28)];
+    const pool = (key: string, make: () => THREE.Object3D, cap: number, warm = 0) => this.pools.set(key, new Pool(scene, make, cap, warm));
+    pool('pine', variantMesh, 1400, 600);
+    pool('bare', variantMesh, 300, 80);
+    pool('rock', variantMesh, 600, 150);
+    pool('mound', variantMesh, 300, 80);
+    pool('flag', makeFlag, 120, 40);
+    RAMPS.forEach((_, i) => pool(`ramp${i}`, () => makeRamp(i), [10, 6, 3, 3, 4, 2][i], 1));
+    RAILS.forEach((_, i) => pool(`rail${i}`, () => makeRail(i), 14, 2));
+    pool('pylon', () => makePylon(mats.lamp), 24, 8);
+    pool('lodge', () => makeLodge(mats.window), 6, 2);
+    pool('hut', () => makeLodge(mats.window, true), 4, 1);
+    pool('bridge', () => {
+      const g = new THREE.Group();
+      for (let x = -3.6; x <= 3.6; x += 0.6) box(0.5, 0.18, 4.2, 0x8a6a4a, x, 0, 0, g);
+      for (const x of [-3.9, 3.9]) box(0.12, 0.9, 4.2, 0x6a4a35, x, 0, 0, g);
+      box(7.6, 0.06, 4.0, SNOW_HEX, 0, 0.18, 0, g);
+      return g;
+    }, 6, 1);
+    FOLK.forEach((f, i) => pool(`folk${i}`, () => f.make(rng.fork()), i === HERD ? 2 : 8, 1));
+    pool('snowman', () => makeSnowman(rng.fork()), 10, 2);
+    pool('picnic', () => makePicnic(rng.fork()), 4, 1);
+    pool('fort', makeFort, 3, 1);
+    pool('cone', () => makeCollectible(mats.cone, mats.gold, false), 80, 20);
+    pool('gold', () => makeCollectible(mats.cone, mats.gold, true), 3, 1);
+    pool('balloon', () => makeBalloon(rng.fork()), 2, 1);
+    pool('cave', () => makeCave(noise, rng.fork()), 2, 1);
+    pool('waver', () => makeWaver(noise, rng.fork()), 2, 1);
+    pool('glowtree', () => makeGlowTree(shapes, rng.fork(), mats.lights), 40, 10);
   }
 
-  /** Centre of the always-clear lane at z: two layers of smooth noise make it meander. */
+  /**
+   * Centre of the always-passable lane at z: two slow sine waves with seeded
+   * phases. Sines are smooth and their steepness is bounded (amplitude x
+   * frequency), so the lane never swings faster than a skier can follow; and a
+   * sine spends most of its time near its peaks, so the lane is usually off to
+   * one side and a straight-down line runs into trouble.
+   */
   lane(z: number): number {
-    const n = this.noise(z / 150, 7.7) * 0.7 + this.noise(z / 55, 3.1) * 0.3;
-    return (n * 2 - 1) * 16 * smoothstep(0, 160, z);
+    const f = smoothstep(EASY_M - 150, 3000, z);
+    const [p1, p2] = this.lanePhase;
+    const v = 0.62 * Math.sin((z / 260) * Math.PI * 2 + p1) + 0.38 * Math.sin((z / 150) * Math.PI * 2 + p2);
+    return v * lerp(11, 22, f) * smoothstep(0, 160, z);
   }
 
   /** Half-width of the lane: generous at the top, narrowing as you go. */
   laneHalf(z: number): number {
-    return lerp(9, 4.6, smoothstep(200, 5000, z));
+    return z < EASY_M ? lerp(9, 6, smoothstep(0, EASY_M, z)) : lerp(6, 3.6, smoothstep(EASY_M, 6000, z));
   }
 
   /** Section type for chunk k. Never the same twice in a row (if it can help it). */
@@ -145,16 +244,44 @@ export class Slope {
     if (s <= 0) return 'start';
     const pick = (s: number, nth: number): Biome => {
       const rng = new RNG(hash(this.seed, s, 101));
-      const d = s * SECTION * CHUNK;
       let b: Biome = 'powder';
-      for (let i = 0; i <= nth; i++) {
-        let r = rng.next() * BIOMES.reduce((a, [, w]) => a + w(d), 0);
-        b = (BIOMES.find(([, w]) => (r -= w(d)) < 0) ?? BIOMES[0])[0];
-      }
+      for (let i = 0; i <= nth; i++) b = weighted(rng, BIOMES, s * SECTION * CHUNK);
       return b;
     };
     const b = pick(s, 0);
     return s > 1 && b === pick(s - 1, 0) ? pick(s, 1) : b;
+  }
+
+  /** The set piece across chunk k, if any. A pure function of (seed, k), so neighbours can ask. */
+  pieceOf(k: number, check = true): Piece | null {
+    const d = k * CHUNK;
+    if (d < EASY_M) return null;
+    const rng = new RNG(hash(this.seed, k, 7));
+    if (!rng.chance(lerp(0.55, 0.85, smoothstep(EASY_M, 5000, d)))) return null;
+    const p = weighted(rng, PIECES, d);
+    // Never two big jumps in a row: the landing zone needs to be clear.
+    if (check && BIG_JUMPS.includes(p) && [this.pieceOf(k - 1, false), this.pieceOf(k - 2, false)].some((q) => q && BIG_JUMPS.includes(q))) return 'treewall';
+    return p;
+  }
+
+  /** A rare secret in chunk k (also pure). */
+  secretOf(k: number): Secret | null {
+    const d = k * CHUNK;
+    if (d < 600) return null;
+    const rng = new RNG(hash(this.seed, k, 9));
+    if (!rng.chance(0.035)) return null;
+    const list: Secret[] = ['rainbow', 'balloon', 'fort', 'herd', 'waver', 'snowflake', 'fort', 'rainbow'];
+    if (d > 1500) list.push('cave', 'cave');
+    if (d > 2000) list.push('waterfall', 'waterfall');
+    return rng.pick(list);
+  }
+
+  /** Where a big jump launched in chunk k lands: a corridor kept clear of solid things. */
+  private landing(k: number): { x: number; z0: number; z1: number } | null {
+    const p = this.pieceOf(k);
+    if (!p || !BIG_JUMPS.includes(p)) return null;
+    const zr = k * CHUNK + 8;
+    return { x: this.lane(zr), z0: zr - 4, z1: zr + (p === 'tower' ? 90 : p === 'roof' ? 70 : 45) };
   }
 
   /** Make sure chunks cover [zTop, zBottom]; recycle the ones that left. */
@@ -179,11 +306,14 @@ export class Slope {
   reset(): void {
     for (const c of this.live) this.release(c);
     this.live.length = 0;
+    this.gatesInSection.clear();
+    this.pendingGlade = false;
+    this.zones.length = 0;
   }
 
   private release(c: Chunk): void {
     for (const it of c.items) {
-      if (it.obj) this.pools[it.kind]?.put(it.obj);
+      if (it.obj) this.pools.get(it.key)?.put(it.obj);
       it.obj = null;
       this.spareItems.push(it);
     }
@@ -193,24 +323,60 @@ export class Slope {
     this.spareTiles.push(c.tile);
   }
 
-  /** Per-frame animation: knocked flags wobble back upright, chairlift chairs ride their cables. */
-  update(dt: number, t: number): void {
+  /** Per-frame life: people and animals move, flags wobble, chairs ride, collectibles spin. */
+  update(dt: number, t: number, px: number, pz: number, pspeed: number): void {
     for (const c of this.live) {
       for (const it of c.items) {
-        if (it.kind === 'flag' && it.wob > 0 && it.obj) {
-          it.wob = Math.max(0, it.wob - dt);
-          it.obj.rotation.z = Math.sin(it.wob * 14) * it.wob * 0.5;
-        } else if (it.kind === 'pylon' && it.obj) {
-          const chairs = it.obj.userData.chairs as THREE.Object3D[];
-          for (let i = 0; i < 4; i++) {
-            const up = i < 2;
-            // Chairs travel up on the left cable and down on the right, evenly spaced.
-            const u = (((t * 1.4 * (up ? 1 : -1)) / PYLON_GAP + (i % 2) * 0.5 + it.wob) % 1 + 1) % 1;
-            chairs[i].position.z = -u * PYLON_GAP;
+        const o = it.obj;
+        if (!o) continue;
+        switch (it.kind) {
+          case 'flag':
+            if (it.wob > 0) {
+              it.wob = Math.max(0, it.wob - dt);
+              o.rotation.z = Math.sin(it.wob * 14) * it.wob * 0.5;
+            }
+            break;
+          case 'pylon': {
+            const chairs = o.userData.chairs as THREE.Object3D[];
+            for (let i = 0; i < 4; i++) {
+              const up = i < 2;
+              const u = ((((t * 1.4 * (up ? 1 : -1)) / PYLON_GAP + (i % 2) * 0.5 + it.wob) % 1) + 1) % 1;
+              chairs[i].position.z = -u * PYLON_GAP;
+            }
+            break;
           }
+          case 'cone':
+            (o.userData.spin as THREE.Object3D).rotation.y = t * 3 + it.bx;
+            (o.userData.spin as THREE.Object3D).position.y = 1 + Math.sin(t * 3 + it.bx) * 0.15;
+            break;
+          case 'balloon':
+            it.z += it.vz * dt;
+            it.x += Math.sin(t * 0.3 + it.bx) * dt;
+            this.cam.place(o, it.x, it.z);
+            break;
+          case 'waver': {
+            const f = o.userData.fig as Figure;
+            arms(f, 0, -2.6 + Math.sin(t * 6) * 0.4);
+            break;
+          }
+          case 'picnic': {
+            const f = o.userData.fig as Figure;
+            arms(f, -1.2 + Math.sin(t * 2 + it.bx) * 0.3);
+            break;
+          }
+          case 'folk':
+            if (it.sub === HERD) {
+              // The herd waits until you come near, then runs alongside you.
+              if (!it.vz && pz > it.z - 24) it.vz = 1;
+              if (it.vz) it.vz = Math.max(12, Math.min(30, pspeed * 1.02));
+            }
+            FOLK[it.sub].update(it, dt, t);
+            this.cam.place(o, it.x, it.z);
+            break;
         }
       }
     }
+    void px;
   }
 
   // ---- Generation ----------------------------------------------------------------
@@ -222,28 +388,40 @@ export class Slope {
     const d = Math.max(0, z0);
     const dens = density(d);
     const biome = this.biomeOf(k);
+    const sec = Math.floor(k / SECTION);
     const c: Chunk = { k, z0, tile, items: [], biome };
     const { shapes } = this;
     const lane = (z: number) => this.lane(z);
     const half = this.laneHalf(z0 + CHUNK / 2);
     const ry = () => rng.range(z0 + 1, z1 - 1);
     this.patches.length = 0;
+    // A z band reserved for this chunk's set piece, and landing corridors of
+    // big jumps launched in this chunk or the two before.
+    let band0 = NaN;
+    let band1 = NaN;
+    const lands = [this.landing(k), this.landing(k - 1), this.landing(k - 2), ...this.zones.filter((zn) => zn.z1 > z0)];
+    this.zones = this.zones.filter((zn) => zn.z1 > z0);
 
     // Try to put something at (x, z). Solid things stay out of the lane, the
-    // lift corridor, and the space around anything already placed.
-    const put = (kind: Kind, x: number, z: number, r: number, h: number, gap: number, inLane = false): Item | null => {
+    // lift corridor, landing zones, the set-piece band and the space around
+    // anything already placed. `force` skips those rules (the set piece itself).
+    const put = (kind: Kind, key: string, x: number, z: number, r: number, h: number, gap: number, inLane = false, force = false): Item | null => {
       if (z < z0 + 0.3 || z > z1 - 0.3 || Math.abs(x) > FIELD_W / 2 - 3) return null;
-      if (SOLID[kind] && !inLane && Math.abs(x - lane(z)) < half + r) return null;
-      if (kind !== 'pylon' && Math.abs(x - this.liftX) < 2.6) return null;
-      for (const it of c.items) {
-        if (it.kind === 'gate') continue; // gates are invisible lines, not things
-        const m = Math.max(it.rx, it.rz) + r + gap;
-        if ((it.x - x) ** 2 + (it.z - z) ** 2 < m * m) return null;
+      if (!force) {
+        if (SOLID[kind] && !inLane && Math.abs(x - lane(z)) < half + r) return null;
+        if (kind !== 'pylon' && Math.abs(x - this.liftX) < 2.6) return null;
+        if (z > band0 - 2 && z < band1 + 2 && Math.abs(x) < 40) return null;
+        if (SOLID[kind]) for (const L of lands) if (L && z > L.z0 && z < L.z1 && Math.abs(x - L.x) < 7 + r) return null;
+        for (const it of c.items) {
+          if (it.kind === 'gate' || it.kind === 'gap' || it.kind === 'mark') continue;
+          const m = Math.max(it.rx, it.rz) + r + gap;
+          if ((it.x - x) ** 2 + (it.z - z) ** 2 < m * m) return null;
+        }
       }
-      const obj = this.pools[kind]?.get() ?? null;
-      if (kind !== 'gate' && !obj) return null; // pool exhausted: skip, never leave an invisible obstacle
+      const obj = key ? this.pools.get(key)?.get() ?? null : null;
+      if (key && !obj) return null; // pool exhausted: skip, never leave an invisible obstacle
       const it = this.spareItems.pop() ?? ({} as Item);
-      Object.assign(it, { kind, x, z, rx: r, rz: r, h, obj, hit: false, wob: 0 });
+      Object.assign(it, { kind, sub: 0, x, z, rx: r, rz: r, h, obj, key, hit: false, wob: 0, vx: 0, vz: 0, bx: x, bz: z, sec });
       c.items.push(it);
       if (obj) {
         obj.visible = true;
@@ -254,10 +432,10 @@ export class Slope {
       return it;
     };
     // Natural shapes: pick a variant, scale and spin it.
-    const nature = (kind: 'pine' | 'bare' | 'rock' | 'mound', list: Variant[], x: number, z: number, gap: number, inLane = false, shadow = true) => {
+    const nature = (kind: 'pine' | 'bare' | 'rock' | 'mound', list: Variant[], x: number, z: number, gap: number, inLane = false, shadow = true, force = false) => {
       const v = rng.pick(list);
       const s = rng.range(0.85, 1.15);
-      const it = put(kind, x, z, v.r * s, v.h * s, gap, inLane);
+      const it = put(kind, kind, x, z, v.r * s, v.h * s, gap, inLane, force);
       if (!it?.obj) return it;
       const m = it.obj as THREE.Mesh;
       m.geometry = v.geo;
@@ -266,14 +444,53 @@ export class Slope {
       m.castShadow = shadow;
       return it;
     };
-    const tree = (x: number, z: number, gap: number, shadow = true) =>
-      rng.chance(0.82) ? nature('pine', shapes.pines, x, z, gap, false, shadow) : nature('bare', shapes.bares, x, z, gap, false, shadow);
+    const tree = (x: number, z: number, gap: number, shadow = true, force = false) =>
+      rng.chance(0.82) ? nature('pine', shapes.pines, x, z, gap, false, shadow, force) : nature('bare', shapes.bares, x, z, gap, false, shadow, force);
     const scatter = (n: number, fn: (x: number, z: number) => unknown, xr = 34) => {
       for (let i = 0; i < Math.round(n); i++) fn(rng.range(-xr, xr), ry());
     };
-    const patch = (kind: number, x: number, z: number, rx: number, rz: number) => {
-      if (z - rz * 1.2 < z0 || z + rz * 1.2 > z1) return; // keep patches inside their own tile
-      this.patches.push({ kind, x, z, rx, rz, w0: rng.range(0, 6.28), w1: rng.range(0, 6.28), w2: rng.range(0, 6.28) });
+    const patch = (kind: number, x: number, z: number, rx: number, rz: number, rect = false) => {
+      if (!rect && (z - rz * 1.2 < z0 || z + rz * 1.2 > z1)) return; // keep patches inside their own tile
+      this.patches.push({ kind, x, z, rx, rz, w0: rng.range(0, 6.28), w1: rng.range(0, 6.28), w2: rng.range(0, 6.28), rect });
+    };
+    const ramp = (sub: number, x: number, z: number, force = false) => {
+      const r = RAMPS[sub];
+      const it = put('ramp', `ramp${sub}`, x, z, r.w / 2, r.h, 1, true, force);
+      if (it) {
+        it.sub = sub;
+        it.rz = r.len / 2;
+        // Keep the landing clear of anything solid (later chunks honour it too).
+        const zone = { x, z0: z - 2, z1: z + (sub === 0 ? 26 : 45) };
+        this.zones.push(zone);
+        lands.push(zone);
+      }
+      return it;
+    };
+    const rail = (sub: number, x: number, z: number, force = false) => {
+      const it = put('rail', `rail${sub}`, x, z, 0.4, RAILS[sub].h, 1, true, force);
+      if (it) {
+        it.sub = sub;
+        it.rz = RAILS[sub].len / 2;
+      }
+      return it;
+    };
+    const folk = (sub: number, x: number, z: number, force = false) => {
+      const f = FOLK[sub];
+      const it = put('folk', `folk${sub}`, x, z, f.rx, 2, 1, true, force);
+      if (it) {
+        it.sub = sub;
+        it.rz = f.rz;
+        it.bx = sub === SKATERS ? x : rng.range(0, 6.28);
+        f.start(it, rng);
+        if (it.obj) it.obj.rotation.y = 0;
+      }
+      return it;
+    };
+    const cones = (x: number, z: number, n: number, dx: number) => {
+      for (let i = 0; i < n; i++) {
+        const it = put('cone', 'cone', x + dx * i, z + i * 2.6, 0.7, 0, 0, true, true);
+        if (it) it.bx = i;
+      }
     };
 
     // 1. A chairlift runs down one side of some zones, a pylon every PYLON_GAP metres.
@@ -281,12 +498,12 @@ export class Slope {
     const zone = Math.floor(k / LIFT_ZONE);
     const lr = new RNG(hash(this.seed, zone, 2));
     if (lr.chance(zone === 0 ? 1 : 0.6)) {
-      this.liftX = (lr.chance(0.5) ? 1 : -1) * lr.range(25.5, 30);
+      this.liftX = (lr.chance(0.5) ? 1 : -1) * lr.range(31, 34);
       const zs = zone * LIFT_ZONE * CHUNK + 6;
       const ze = (zone + 1) * LIFT_ZONE * CHUNK - 6;
       for (let z = zs; z < ze; z += PYLON_GAP) {
         if (z < z0 || z >= z1) continue;
-        const it = put('pylon', this.liftX, z, 0.45, 99, 0, true);
+        const it = put('pylon', 'pylon', this.liftX, z, 0.45, 99, 0, true, true);
         if (it?.obj) {
           (it.obj.userData.cables as THREE.Object3D).visible = z > zs; // the top pylon has nothing above it
           it.wob = lr.next();
@@ -294,55 +511,188 @@ export class Slope {
       }
     }
 
-    // 2. Now and then a lodge beside the run (and one at the very top).
-    const sec = Math.floor(k / SECTION);
+    // 2. A lodge at the very top, and now and then beside the run.
     const lodgeRng = new RNG(hash(this.seed, sec, 3));
     if (k === -1) {
-      const it = put('lodge', -15, z0 + 23, 5.4, 99, 0, true); // just above the start, in view on the title screen
+      const it = put('lodge', 'lodge', -15, z0 + 23, 5.4, 6.8, 0, true, true);
       if (it) it.rz = 3.8;
-    } else if (sec > 1 && k % SECTION === 1 && lodgeRng.chance(0.22)) {
+    } else if (sec > 1 && k % SECTION === 1 && lodgeRng.chance(0.25)) {
       const side = Number.isNaN(this.liftX) ? (lodgeRng.chance(0.5) ? 1 : -1) : -Math.sign(this.liftX);
-      const it = put('lodge', side * lodgeRng.range(31, 33), z0 + 16, 5.4, 99, 0);
+      const it = put('lodge', 'lodge', side * lodgeRng.range(30, 33), z0 + 16, 5.4, 6.8, 0);
       if (it) it.rz = 3.8;
     }
 
-    // 3. The section's own character.
+    // 3. The set piece: something across the slope you must steer through or jump.
+    const piece = this.pieceOf(k);
+    if (piece) {
+      const zc = z0 + rng.range(12, 20);
+      const zr = z0 + 8;
+      const lx = lane(zc);
+      const gapHalf = Math.max(3, half);
+      // A row across the whole slope at depth z, leaving one gap where the lane is.
+      const across = (z: number, step: number, fn: (x: number, z: number) => void) => {
+        for (let x = -40 + rng.range(0, step); x <= 40; x += step) {
+          const zz = z + rng.range(-0.6, 0.6);
+          if (Math.abs(x - lane(zz)) > gapHalf + 1.2) fn(x, zz);
+        }
+      };
+      switch (piece) {
+        case 'treewall':
+          across(zc, 2.3, (x, z) => tree(x, z, 0, true, true));
+          across(zc + 2.6, 2.3, (x, z) => rng.chance(0.6) && tree(x, z, 0, true, true));
+          band0 = zc - 1;
+          band1 = zc + 3;
+          break;
+        case 'rockband':
+          across(zc, 2.6, (x, z) => nature('rock', shapes.rocks.slice(2), x, z, 0, false, true, true));
+          band0 = zc - 1.5;
+          band1 = zc + 1.5;
+          break;
+        case 'gully':
+        case 'river': {
+          // A band across the whole slope with one bridge where the lane crosses.
+          const kind = piece === 'river' ? WATER : CREVASSE;
+          const rz = piece === 'river' ? 2.2 : 1.6;
+          const bw = Math.max(2.6, half);
+          const L = (-60 + lx - bw) / 2;
+          const R = (60 + lx + bw) / 2;
+          patch(kind, L, zc, (lx - bw + 60) / 2, rz, true);
+          patch(kind, R, zc, (60 - lx - bw) / 2, rz, true);
+          const a = put('gap', '', L, zc, (lx - bw + 60) / 2, 0.1, 0, true, true);
+          const b = put('gap', '', R, zc, (60 - lx - bw) / 2, 0.1, 0, true, true);
+          if (a) a.rz = rz;
+          if (b) b.rz = rz;
+          if (piece === 'river') {
+            const br = put('bridge', 'bridge', lx, zc, 0.1, 0, 0, true, true);
+            if (br?.obj) br.obj.scale.set(bw / 3.8, 1, 1);
+          } else patch(POWDER, lx, zc, bw * 0.9, rz * 1.3); // a snow bridge
+          // A kicker off to one side for those who'd rather jump it.
+          ramp(0, lx + (rng.chance(0.5) ? 1 : -1) * rng.range(9, 14), zc - 7, true);
+          band0 = zc - rz - 1;
+          band1 = zc + rz + 1;
+          break;
+        }
+        case 'bigramp':
+          ramp(1, lane(zr), zr, true);
+          break;
+        case 'cornice':
+          ramp(4, lane(zr), zr, true);
+          break;
+        case 'roof': {
+          // A big ramp straight at a lodge: fly over the roof (slow-motion at the top).
+          const x = lane(zr);
+          ramp(2, x, zr, true);
+          const it = put('lodge', 'lodge', x, zr + RAMPS[2].len / 2 + 11, 5.4, 6.8, 0, true, true);
+          if (it) {
+            it.rz = 3.8;
+            it.sub = 1; // a lodge you're meant to jump
+          }
+          break;
+        }
+        case 'tower':
+          ramp(5, lane(zr), zr + 2, true);
+          break;
+        case 'rails':
+          for (let i = 0; i < 3; i++) rail(rng.int(0, 3), lane(zr + i * 9) + rng.range(-1.5, 1.5), zr + i * 9, true);
+          break;
+      }
+    }
+
+    // 4. A rare secret.
+    const secret = this.secretOf(k);
+    if (secret) {
+      const zs = z0 + 22;
+      const x = lane(zs);
+      switch (secret) {
+        case 'rainbow':
+          patch(RAINBOW, x, zs - 6, rng.range(6, 9), 3.2);
+          break;
+        case 'cave': {
+          const it = put('cave', 'cave', x, zs - 6, 3, 99, 0, true, true);
+          if (it) it.rz = 6;
+          for (const s of [-1, 1]) {
+            const w = put('wall', '', x + s * 4.4, zs - 6, 1.3, 6, 0, true, true);
+            if (w) w.rz = 6;
+          }
+          break;
+        }
+        case 'waterfall':
+          ramp(3, x, zs - 8, true);
+          break;
+        case 'balloon': {
+          const it = put('balloon', 'balloon', x + rng.range(-3, 3), zs, 0.9, 99, 0, true, true);
+          if (it) {
+            it.vz = 5;
+            it.bx = rng.range(0, 6);
+          }
+          break;
+        }
+        case 'fort':
+          put('fort', 'fort', x, zs - 4, 2.2, 1.2, 0, true, true);
+          break;
+        case 'herd':
+          folk(HERD, x + (rng.chance(0.5) ? 7 : -7), zs - 10, true);
+          break;
+        case 'waver': {
+          const side = rng.chance(0.5) ? 1 : -1;
+          put('waver', 'waver', side * (hx - 6), zs, 1.8, 99, 0, true, true);
+          break;
+        }
+        case 'snowflake': {
+          const it = put('cone', 'gold', x + rng.range(-2, 2), zs, 0.8, 0, 0, true, true);
+          if (it) it.sub = 1;
+          break;
+        }
+      }
+    }
+    if (this.pendingGlade && k > 2) {
+      // The reward for a perfect slalom: a hidden glade of lit trees, with pine cones down the middle.
+      this.pendingGlade = false;
+      for (let i = 0; i < 18; i++) {
+        const side = i % 2 ? 1 : -1;
+        const z = z0 + 1 + (i >> 1) * 3.4;
+        const it = put('glowtree', 'glowtree', lane(z) + side * (half + 2.5 + rng.range(0, 2)), z, 0.9, 7, 0, false, true);
+        if (it?.obj) it.obj.rotation.y = rng.range(0, 6.28);
+      }
+      put('mark', '', lane(z0 + 16), z0 + 16, half + 1, 0, 0, true, true)!.sub = 1; // the glade's trigger
+      cones(lane(z0 + 4), z0 + 4, 9, 0);
+    }
+
+    // 5. The section's own character, busier with distance.
     switch (biome) {
       case 'start':
         if (k >= 1) scatter(3, (x, z) => tree(x, z, 1.5));
         scatter(2, (x, z) => nature('mound', shapes.mounds, x, z, 1, true));
+        if (k === 2) ramp(0, lane(z0 + 20) + 3, z0 + 20);
+        if (k === 3) rail(0, lane(z0 + 12) - 2, z0 + 12);
         break;
-      case 'powder': {
+      case 'powder':
         for (let i = 0; i < 3; i++) patch(POWDER, rng.range(-26, 26), z0 + 6 + i * 10 + rng.range(-2, 2), rng.range(5, 11), rng.range(2.6, 4.6));
-        // Trees grow in little family clusters.
-        for (let i = 0; i < Math.round(1 + dens * 2); i++) {
+        for (let i = 0; i < Math.round(1 + dens * 2.5); i++) {
           const cx = rng.range(-32, 32);
           const cz = ry();
           for (let j = 0; j < rng.int(3, 6); j++) tree(cx + rng.range(-4, 4), cz + rng.range(-4, 4), 0.6);
         }
         scatter(3 * dens, (x, z) => nature('mound', shapes.mounds, x, z, 1.2, true));
         break;
-      }
       case 'forest':
         scatter(30 * dens, (x, z) => tree(x, z, 0.7));
         scatter(3 * dens, (x, z) => nature('rock', shapes.rocks, x, z, 0.8));
+        if (rng.chance(0.4)) rail(2, lane(z0 + 10) + rng.range(-2, 2), z0 + 10); // a fallen log across the path, ready to ride
         break;
-      case 'moguls': {
-        // A field of bumps: offset rows, like the bumps skiers carve on steep runs.
+      case 'moguls':
         for (let row = 0, z = z0 + 2; z < z1 - 1; z += 3.4, row++) {
-          for (let x = -16 + (row % 2) * 1.9; x < 16; x += 3.8) {
+          for (let x = -18 + (row % 2) * 1.9; x < 18; x += 3.8) {
             if (rng.chance(0.82)) nature('mound', shapes.mounds, lane(z) + x + rng.range(-0.5, 0.5), z + rng.range(-0.4, 0.4), 0.1, true);
           }
         }
-        scatter(8 * dens, (x, z) => tree(x, z, 1));
+        scatter(10 * dens, (x, z) => tree(x, z, 1));
         break;
-      }
       case 'rocks':
-        scatter(14 * dens, (x, z) => {
-          // Small rocks may sit in the lane: you can jump them.
+        scatter(16 * dens, (x, z) => {
           const small = rng.chance(0.3);
           const list = small ? shapes.rocks.slice(0, 2) : shapes.rocks;
-          return nature('rock', list, x, z, 0.9, small && rng.chance(0.5));
+          return nature('rock', list, x, z, 0.9, small && rng.chance(0.4));
         });
         scatter(3, (x, z) => nature('mound', shapes.mounds, x, z, 1, true));
         scatter(5 * dens, (x, z) => tree(x, z, 1));
@@ -352,11 +702,12 @@ export class Slope {
         for (let z = Math.ceil(z0 / 8) * 8 + 4; z < z1 - 1; z += 8) {
           const n = Math.round(z / 8);
           const side = n % 2 ? 1 : -1;
-          const gx = lane(z) + side * Math.min(4.5, half - 2);
+          const gx = lane(z) + side * Math.min(4.5, half - 1.5);
           const color = n % 2 ? 0xd8453c : 0x3a6aa8;
-          put('gate', gx, z, 1.7, 0, 0, true);
+          if (!put('gate', '', gx, z, 1.7, 0, 0, true, true)) continue;
+          this.gatesInSection.set(sec, (this.gatesInSection.get(sec) ?? 0) + 1);
           for (const s of [-1, 1]) {
-            const it = put('flag', gx + s * 1.7, z, 0.25, 1.9, 0, true);
+            const it = put('flag', 'flag', gx + s * 1.7, z, 0.25, 2, 0, true, true);
             const pen = it?.obj?.userData.pennant as THREE.Mesh | undefined;
             if (pen) {
               pen.material = lam(color);
@@ -364,19 +715,45 @@ export class Slope {
             }
           }
         }
-        scatter(8 * dens, (x, z) => tree(x, z, 1));
+        scatter(10 * dens, (x, z) => tree(x, z, 1));
         break;
       }
       case 'jumps': {
         const zr = z0 + rng.range(4, 10);
-        const ramp = (z: number) => {
-          const it = put('ramp', lane(z) + rng.range(-2.5, 2.5), z, RAMP.w / 2, RAMP.h, 1, true);
-          if (it) it.rz = RAMP.len / 2;
-        };
-        ramp(zr);
-        if (dens > 0.6) ramp(zr + 16);
+        ramp(rng.chance(0.3 + dens * 0.2) ? 1 : 0, lane(zr) + rng.range(-1.5, 1.5), zr);
+        ramp(0, lane(zr + 16) + rng.range(-2, 2), zr + 16);
         scatter(4, (x, z) => nature('mound', shapes.mounds, x, z, 1.5, true));
-        scatter(10 * dens, (x, z) => tree(x, z, 1));
+        scatter(12 * dens, (x, z) => tree(x, z, 1));
+        break;
+      }
+      case 'park': {
+        // A terrain park: benches, rails, logs and kickers lined up along the lane.
+        for (let z = z0 + 3; z < z1 - 5; z += rng.range(7, 10)) {
+          if (rng.chance(0.7)) rail(rng.int(0, 3), lane(z) + rng.range(-3, 3), z);
+          else ramp(0, lane(z) + rng.range(-3, 3), z);
+        }
+        scatter(8 * dens, (x, z) => tree(x, z, 1));
+        break;
+      }
+      case 'village': {
+        // Hill life: a cocoa hut, snowmen, a picnic and people about.
+        const side = rng.chance(0.5) ? 1 : -1;
+        const hz = z0 + 14;
+        const hut = put('hut', 'hut', lane(hz) + side * (half + 6), hz, 2.8, 4.6, 1);
+        if (hut) {
+          hut.rz = 2.2;
+          folk(COCOA, hut.x, hz + 3.6, true);
+        }
+        for (let i = 0; i < 2; i++) {
+          const z = ry();
+          put('snowman', 'snowman', lane(z) + rng.range(-half - 4, half + 4), z, 0.7, 3, 1, true);
+        }
+        if (rng.chance(0.5)) {
+          const z = ry();
+          put('picnic', 'picnic', lane(z) - side * (half + rng.range(2, 6)), z, 1.4, 0.5, 1, true);
+        }
+        folk(rng.pick([0, 2, 5, 6]), lane(z0 + 6) - side * (half + 2), z0 + 6);
+        scatter(6 * dens, (x, z) => tree(x, z, 1));
         break;
       }
       case 'pond': {
@@ -385,7 +762,7 @@ export class Slope {
         const rx = rng.range(7, 11);
         const rz = rng.range(4, 6.2);
         patch(ICE, px, zc, rx, rz);
-        // Rocks and trees ring the pond, outside the lane.
+        if (rng.chance(0.6)) folk(SKATERS, px, zc, true);
         for (let i = 0; i < 10; i++) {
           const a = rng.range(0, Math.PI * 2);
           const x = px + Math.cos(a) * rx * 1.25;
@@ -393,28 +770,44 @@ export class Slope {
           if (rng.chance(0.5)) nature('rock', shapes.rocks, x, z, 0.5);
           else tree(x, z, 0.5);
         }
-        scatter(6 * dens, (x, z) => tree(x, z, 1));
+        scatter(8 * dens, (x, z) => tree(x, z, 1));
         break;
       }
     }
-    // A few strays everywhere past the start: loose rocks and drifts.
+
+    // 6. People and animals out on the hill, more of them further down.
     if (biome !== 'start') {
+      const n = Math.round(rng.range(0, 1.3) * lerp(0.6, 2.2, smoothstep(300, 5000, d)));
+      for (let i = 0; i < n; i++) {
+        const sub = rng.int(0, 8);
+        const z = ry();
+        // Crossers start off to one side of the lane; others wait near it.
+        const crossing = FOLK[sub].name === 'Deer' || FOLK[sub].name === 'Dog sled' || sub <= 1;
+        const x = crossing ? lane(z) + (rng.chance(0.5) ? 1 : -1) * rng.range(10, 18) : lane(z) + rng.range(-half - 5, half + 5);
+        const it = folk(sub, x, z);
+        if (it && crossing) it.vx = Math.abs(it.vx) * Math.sign(lane(z) - x); // head toward the lane
+      }
       scatter(2 * dens, (x, z) => nature('rock', shapes.rocks, x, z, 1));
       scatter(1.5, (x, z) => nature('mound', shapes.mounds, x, z, 1, true));
+      // A trail of pine cones to collect, sometimes along the lane, sometimes somewhere riskier.
+      if (rng.chance(0.55)) {
+        const z = z0 + rng.range(2, 14);
+        cones(rng.chance(0.6) ? lane(z) : lane(z) + rng.range(-12, 12), z, rng.int(3, 6), rng.range(-0.6, 0.6));
+      }
     }
 
-    // 4. The forest walls along both sides of the run: a ragged dense edge, then
+    // 7. The forest walls along both sides of the run: a ragged dense edge, then
     // sparser trees out to the edge of the screen (those skip shadows to save time).
     const xMax = hx + 22;
     for (const side of [-1, 1]) {
       for (let z = z0 + rng.range(0, 1.5); z < z1; z += rng.range(2.2, 3.2)) {
-        const edge = 35 + 5 * this.noise(z / 26, side * 5 + 20);
+        const edge = 37 + 5 * this.noise(z / 26, side * 5 + 20);
         for (let x = edge; x < edge + 6; x += rng.range(2.4, 3.4)) tree(side * (x + rng.range(-0.6, 0.6)), z + rng.range(-0.5, 0.5), 0.3);
         if (rng.chance(0.5)) for (let x = edge + 7; x < xMax; x += rng.range(4, 8)) if (rng.chance(0.6)) tree(side * x, z + rng.range(-1, 1), 0.3, false);
       }
     }
 
-    // 5. Paint the snow tile for this chunk (powder and ice).
+    // 8. Paint the snow tile for this chunk (powder, ice, crevasses, rivers).
     this.field.paint(tile, z0, this.patches, rng);
     return c;
   }

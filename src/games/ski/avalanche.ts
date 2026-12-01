@@ -3,13 +3,14 @@
 // billows ahead of it. It moves at a steady pace that rises with distance, so
 // it only gains on you when you slow down, plough through powder or tumble.
 import * as THREE from 'three';
-import { RNG, Noise2D, smoothstep } from '../../engine/rng';
+import { RNG, Noise2D, smoothstep, lerp } from '../../engine/rng';
+import { cruise } from './skier';
 import { mesh, lam, vcol, PixelCamera } from '../../engine/kit';
 import { rockGeometry } from '../../engine/flora';
 import { SNOW_HEX } from './props';
 
-/** The furthest it ever falls behind: just past the top edge of the screen. */
-export const MAX_GAP = 30;
+/** The furthest it ever falls behind (just past the top of the screen), growing a little as it speeds up. */
+export const maxGap = (d: number) => lerp(34, 46, smoothstep(0, 3000, d));
 
 interface Lump {
   m: THREE.Mesh;
@@ -64,14 +65,22 @@ export class Avalanche {
     this.life.fill(0);
   }
 
-  /** Its pace at distance d: gentle at first (you cruise at ~17 m/s), building over the first few kilometres. */
+  /**
+   * Its pace at distance d, as a share of your cruising speed: half at first,
+   * creeping up to three quarters by ~5.5 km, so slow stretches and tumbles cost more and more.
+   */
   pace(d: number): number {
-    return Math.min(17, 6.5 + 7.5 * Math.min(1, d / 4500) + Math.max(0, d - 4500) / 2000);
+    return cruise(d) * lerp(0.47, 0.74, smoothstep(0, 5500, d));
+  }
+
+  /** A tumble shakes snow loose: the avalanche lurches closer (further, the further down you are). */
+  lurch(d: number): void {
+    this.z += 3 + Math.min(6, d / 1000);
   }
 
   /** 0 when far, 1 when it's on top of you. */
   closeness(playerZ: number): number {
-    return 1 - smoothstep(3, MAX_GAP, playerZ - this.z);
+    return 1 - smoothstep(3, 34, playerZ - this.z);
   }
 
   /** `chase`: move (false on the title screen). Returns the gap to the player. */
@@ -79,7 +88,7 @@ export class Avalanche {
     if (chase) {
       this.speed = this.pace(d);
       this.z += this.speed * dt;
-      if (playerZ - this.z > MAX_GAP) this.z = playerZ - MAX_GAP;
+      if (playerZ - this.z > maxGap(d)) this.z = playerZ - maxGap(d);
     }
     const gap = playerZ - this.z;
     // Only animate when it could be on screen (things uphill of the top edge are hidden).

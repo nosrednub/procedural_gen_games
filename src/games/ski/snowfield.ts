@@ -17,6 +17,11 @@ export const FIELD_W = 192;
 export const SNOW = 0;
 export const POWDER = 1;
 export const ICE = 2;
+/** A rare streak of rainbow powder (a secret). */
+export const RAINBOW = 3;
+/** Painted only: a dark crevasse, or open water. The danger itself is an item in slope.ts. */
+export const CREVASSE = 4;
+export const WATER = 5;
 
 /** A blob painted on a tile: a wobbly ellipse of powder or ice. */
 export interface Patch {
@@ -29,6 +34,8 @@ export interface Patch {
   w0: number;
   w1: number;
   w2: number;
+  /** A straight band (crevasse or river) instead of a wobbly ellipse. */
+  rect?: boolean;
 }
 
 /** Radius multiplier around a patch at angle th: a few sines make it lumpy, not a perfect ellipse. */
@@ -179,6 +186,10 @@ export class SnowField {
     tile.surf.fill(SNOW);
 
     for (const p of patches) {
+      if (p.rect) {
+        this.band(tile, z0, p, rng);
+        continue;
+      }
       const pts: [number, number][] = [];
       for (let i = 0; i < 40; i++) {
         const a = (i / 40) * Math.PI * 2;
@@ -215,6 +226,17 @@ export class SnowField {
         outline();
         c.strokeStyle = 'rgba(248,250,255,0.95)';
         c.lineWidth = 3;
+        c.stroke();
+      } else if (p.kind === RAINBOW) {
+        // Rainbow powder: soft pastel bands, a secret.
+        const g = c.createLinearGradient(tx(p.x - p.rx), 0, tx(p.x + p.rx), 0);
+        ['#ffc8d0', '#ffe2b8', '#fff6b8', '#c8f2c8', '#c0e0ff', '#dcc8ff'].forEach((col, i) => g.addColorStop(i / 5, col));
+        c.fillStyle = g;
+        c.fill();
+        c.restore();
+        outline();
+        c.strokeStyle = 'rgba(255,255,255,0.9)';
+        c.lineWidth = 2;
         c.stroke();
       } else {
         // Deep powder: brighter, fluffy and sparkling, with a soft rim.
@@ -260,6 +282,39 @@ export class SnowField {
     tile.moveTo(z0);
   }
 
+  /** A crevasse or a river: a band across the slope from x - rx to x + rx, z +- rz. */
+  private band(tile: SnowTile, z0: number, p: Patch, rng: RNG): void {
+    const c = this.ctx;
+    const x0 = (p.x - p.rx + FIELD_W / 2) * TPU;
+    const w = p.rx * 2 * TPU;
+    const y0 = (p.z - p.rz - z0) * TPU;
+    const h = p.rz * 2 * TPU;
+    const g = c.createLinearGradient(0, y0, 0, y0 + h);
+    if (p.kind === WATER) {
+      g.addColorStop(0, '#6f9cc8');
+      g.addColorStop(0.5, '#4a78ac');
+      g.addColorStop(1, '#6f9cc8');
+    } else {
+      g.addColorStop(0, '#2f3a58');
+      g.addColorStop(0.6, '#56688e');
+      g.addColorStop(1, '#9fb0d0');
+    }
+    c.fillStyle = g;
+    c.fillRect(x0, y0, w, h);
+    // Snowy lips along both edges, a little ragged.
+    c.fillStyle = '#f6f8ff';
+    for (let x = 0; x < w; x += 3) {
+      c.fillRect(x0 + x, y0 - 1, 3, rng.int(1, 3));
+      c.fillRect(x0 + x, y0 + h - rng.int(0, 2), 3, 2);
+    }
+    if (p.kind === WATER) {
+      c.fillStyle = 'rgba(255,255,255,0.45)';
+      for (let i = 0; i < w / 6; i++) c.fillRect(x0 + rng.next() * w, y0 + 2 + rng.next() * (h - 4), rng.int(3, 8), 1);
+    }
+    const s = tile.surf;
+    for (let y = Math.max(0, Math.floor(y0)); y < Math.min(th, y0 + h); y++) for (let x = Math.max(0, Math.floor(x0)); x < Math.min(tw, x0 + w); x++) s[y * tw + x] = p.kind;
+  }
+
   /**
    * Carve a track from (x0, z0) to (x1, z1), one texel at a time so fast skis
    * leave a solid line, not dots. `deep` is 0..1 (light scrape to full groove).
@@ -293,6 +348,7 @@ export class SnowField {
   /** How a track looks depends on the surface: grooves in snow, deep trenches in powder, pale scratches on ice. */
   private groove(t: SnowTile, i: number, deep: number): void {
     const s = t.surf[i];
+    if (s >= CREVASSE) return;
     if (s === ICE) t.press(i, 1, 1, 1, 28 * deep);
     else if (s === POWDER) t.press(i, 1 - 0.3 * deep, 1 - 0.26 * deep, 1 - 0.12 * deep, 0);
     else t.press(i, 1 - 0.17 * deep, 1 - 0.15 * deep, 1 - 0.07 * deep, 0);

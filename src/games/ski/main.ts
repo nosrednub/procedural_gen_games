@@ -1,26 +1,31 @@
-// Powder Run: an endless downhill ski run with an avalanche at your heels.
-// This file is the shell: renderer, game states, input, camera, light and
-// sound. The mountain is in slope.ts, the skiers in skier.ts, the chaser in
-// avalanche.ts.
+// Powder Run: an endless downhill ski run with an avalanche at your heels (and,
+// if you get too good, a yeti). This file is the shell: renderer, game states,
+// input, camera, light, sound, score, tricks feedback and the HUD. The
+// mountain is in slope.ts, the skiers in skier.ts, the chasers in
+// avalanche.ts and yeti.ts, hill life in folk.ts, secrets in secrets.ts.
 import * as THREE from 'three';
 import { RNG, makeNoise2D, smoothstep, clamp, lerp } from '../../engine/rng';
-import { PixelCamera, DayCycle, Glows, Lamps, LightKey, OFF } from '../../engine/kit';
+import { PixelCamera, DayCycle, Glows, Lamps, LightKey, OFF, PPU } from '../../engine/kit';
 import { PixelPass } from '../../engine/pixel';
 import { Ambience, Volumes } from '../../engine/audio';
 import type { Mood } from '../../engine/scene';
 import type { Sfx } from '../../engine/world';
 import { SnowField } from './snowfield';
 import { Shapes } from './props';
-import { Slope, density } from './slope';
-import { Player, Riders } from './skier';
+import { Slope, density, SECTION } from './slope';
+import { Player, Riders, SkierEvent, cruise } from './skier';
 import { Avalanche } from './avalanche';
+import { Yeti, YetiEvent } from './yeti';
+import { Secrets, SECRETS, TOTAL } from './secrets';
 import { Snowfall, Puffs } from './fx';
 
 const MOOD: Mood = { scale: 'mixolydian', roots: [50, 52, 55], bpm: [88, 100], lead: 'marimba', bed: 'wind' };
-/** Metres for one full day: morning at the top, sunset ~1.8 km, moonlit night from ~2.2 km. */
-const DAY_M = 5000;
+/** Metres for one full day: morning at the top, sunset ~2.3 km, a moonlit night from ~2.9 km. */
+const DAY_M = 6500;
 const BEST_KEY = 'powder-run-best';
 const VOL_KEY = 'pixel-scenes-volume';
+/** Trick points that fill the style meter once. */
+const STYLE_FULL = 1500;
 
 // Morning, midday, sunset, a moonlit night, dawn. Shadows sweep from right to
 // left as the sun crosses; the moon sits off to one side.
@@ -82,12 +87,15 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xdfe6f5);
 const cam = new PixelCamera(58);
 // Shadow box just bigger than the view; it follows the camera (sky.follow).
-const SHADOW_EXT = 62;
-const SHADOW_MAP = 2048;
-const sky = new DayCycle(scene, KEYS, SHADOW_EXT, SHADOW_MAP);
+const sky = new DayCycle(scene, KEYS, 62, 2048);
 const glows = new Glows();
-const lampMat = glows.add(0xffd890, 0.25);
-const windowMat = glows.add(0xffc46a, 0.45);
+const mats = {
+  lamp: glows.add(0xffd890, 0.25),
+  window: glows.add(0xffc46a, 0.45),
+  lights: [glows.add(0xff6a5a, 0.85, [1.6, 0]), glows.add(0x6ad0ff, 0.85, [2.1, 1]), glows.add(0xb08aff, 0.85, [1.3, 2]), glows.add(0xffe06a, 0.85, [1.8, 3])],
+  gold: glows.add(0xffd24a, 0.95, [5, 0]),
+  cone: glows.add(0xffe08a, 0.7),
+};
 // Four warm point lights, made now and only ever moved (adding lights later
 // would force every material to recompile). Each frame the four lamp "spots"
 // hop to the pylons and lodges nearest the view.
@@ -95,14 +103,17 @@ const lamps = new Lamps(scene, 4);
 const spots = [0, 1, 2, 3].map(() => lamps.add(0, -50, 0, 16, 16));
 const field = new SnowField(scene, 6, noise, rng.fork());
 const shapes = new Shapes(rng.fork(), noise);
-const slope = new Slope(scene, seed, noise, shapes, field, cam, lampMat, windowMat);
-const puffs = new Puffs(scene, rng.fork());
+const slope = new Slope(scene, seed, noise, shapes, field, cam, mats);
+const puffs = new Puffs(scene, rng.fork(), 320);
 const audio = new Ambience(seed, MOOD);
+audio.setStyle('groove');
 const target = cam.target;
 const sound = (kind: Sfx, x: number) => audio.sfx(kind, clamp((x - target.x) / cam.hx, -1, 1));
 const player = new Player(scene, rng.fork(), cam, field, slope, puffs, sound);
 const riders = new Riders(scene, rng.fork(), cam, field, slope);
 const avalanche = new Avalanche(scene, rng.fork(), noise);
+const yeti = new Yeti(scene, rng.fork(), cam, slope, field, puffs);
+const secrets = new Secrets();
 const heavy = rng.range(0.25, 0.6); // how snowy this seed's day is; night is always thick
 const snow = [new Snowfall(scene, rng.fork(), 1500, 1), new Snowfall(scene, rng.fork(), 260, 2)];
 
@@ -110,6 +121,7 @@ const snow = [new Snowfall(scene, rng.fork(), 1500, 1), new Snowfall(scene, rng.
 type State = 'title' | 'play' | 'paused' | 'caught' | 'over';
 let state: State = 'title';
 let stateT = 0;
+let caughtBy: 'avalanche' | 'yeti' = 'avalanche';
 let best = 0;
 /** Best before this run started, so the card can say "a new best". */
 let bestBefore = 0;
@@ -119,14 +131,27 @@ try {
 } catch {}
 savedTens = Math.floor(best / 10);
 let metres = 0;
+/** Trick points this run; score = metres + tricks. */
+let tricks = 0;
+/** Style meter 0..1: fills with trick points; when full, a short speed boost. */
+let style = 0;
+/** Recent trick points (decays): show off too much and the yeti hears about it. */
+let heat = 0;
+let bestTrick = { pts: 0, label: '' };
 let gap = 40;
 let close = 0;
 let offX = 0;
 let offZ = 0;
 let t = 0;
-const dbg = { autopilot: false, freeze: false };
+/** Slow-motion at the top of a big jump (real seconds left). */
+let slowT = 0;
+let zoomed = false;
+const passedGates = new Map<number, number>();
+const dbg = { autopilot: false as boolean | 'straight', freeze: false };
 let wasDark = false;
 let km = 0;
+let aurora = 0;
+const score = () => Math.floor(metres) + tricks;
 
 function saveBest() {
   savedTens = Math.floor(best / 10);
@@ -135,16 +160,31 @@ function saveBest() {
   } catch {}
 }
 
+function setZoom(out: boolean) {
+  if (out === zoomed) return;
+  zoomed = out;
+  cam.setZoom(out ? PPU - 1 : PPU);
+}
+
 function reset() {
   bestBefore = best;
   slope.reset();
   riders.reset();
   puffs.clear();
   player.reset(startZ);
+  player.dist = startZ;
   avalanche.reset(startZ - 40);
-  metres = 0;
+  yeti.reset();
+  yeti.nextAt = 2500;
+  secrets.newRun();
+  passedGates.clear();
+  metres = tricks = style = heat = 0;
+  bestTrick = { pts: 0, label: '' };
   km = 0;
   close = 0;
+  slowT = 0;
+  aurora = 0;
+  setZoom(false);
   offX = 0;
   offZ = cam.hz * 0.42;
   follow(0);
@@ -153,13 +193,15 @@ function reset() {
 
 /**
  * The camera rig: aim at the skier plus a smoothed look-ahead (more room
- * downhill, less when the avalanche is close so you can see it), then snap to
- * whole screen pixels. Everything else is snapped too, so nothing shimmers.
+ * downhill the faster you go, less when a chaser is close so you can see it),
+ * then snap to whole screen pixels. Everything else is snapped too, so nothing
+ * shimmers. The smoothing gives a little lag on turns, a sense of momentum.
  */
 function follow(dt: number) {
-  const k = dt ? Math.min(1, dt * 1.6) : 1;
-  offZ += (cam.hz * lerp(0.42, 0.02, close) + Math.min(4, player.speed * 0.12) - offZ) * k;
-  offX += (-player.x * 0.62 - offX) * k;
+  const k = dt ? Math.min(1, dt * 1.8) : 1;
+  const lead = cam.hz * lerp(0.42, 0.02, close) + Math.min(9, player.speed * 0.24) * (1 - close);
+  offZ += (lead - offZ) * k;
+  offX += (-player.x * 0.62 - offX) * Math.min(1, dt * 1.2 || 1);
   cam.lookAt(player.x + offX, player.z + offZ); // snaps to whole pixels
 }
 
@@ -193,7 +235,8 @@ function placeLamps() {
   for (const c of slope.live) {
     for (const it of c.items) {
       if (it.kind === 'pylon') offer(it.x, 7.6, it.z + 0.9);
-      else if (it.kind === 'lodge') offer(it.x, 1.8, it.z + 5);
+      else if (it.kind === 'lodge' || it.kind === 'hut') offer(it.x, 1.8, it.z + 5);
+      else if (it.kind === 'waver' && Math.abs(it.z - target.z) < cam.hz) secrets.find('waver');
     }
   }
   for (let i = 0; i < 4; i++) {
@@ -205,22 +248,148 @@ function placeLamps() {
   }
 }
 
+// ---- What happens: tricks, secrets, crashes, chasers ----------------------------------
+function addPoints(pts: number, label: string) {
+  if (state !== 'play') return;
+  tricks += pts;
+  heat += pts;
+  if (pts > bestTrick.pts) bestTrick = { pts, label };
+  style += pts / STYLE_FULL;
+  combo(label, pts);
+  sound('tap', player.x); // a little beat accent
+  if (style >= 1) {
+    style = 0;
+    player.boost = 3.5;
+    puffs.burst(player.x, 1, player.z, 24, 2, 4);
+    sound('chime', player.x);
+    toast('Style boost!');
+  }
+}
+
+player.on = (ev: SkierEvent) => {
+  switch (ev.e) {
+    case 'trick':
+      addPoints(ev.pts, ev.label);
+      break;
+    case 'secret':
+      secrets.find(ev.id);
+      break;
+    case 'launch':
+      if (ev.vy >= 13) setZoom(true);
+      break;
+    case 'apex':
+      slowT = 0.9;
+      break;
+    case 'land':
+      setZoom(false);
+      if (ev.big) sound('wood', player.x);
+      break;
+    case 'crash':
+      setZoom(false);
+      slowT = 0;
+      avalanche.lurch(player.dist);
+      break;
+    case 'cone':
+      addPoints(ev.gold ? 500 : 25, ev.gold ? 'Golden snowflake' : 'Pine cone');
+      break;
+    case 'gate': {
+      // Every gate in a slalom section: a clean sweep, and a hidden glade further down.
+      const n = (passedGates.get(ev.sec) ?? 0) + 1;
+      passedGates.set(ev.sec, n);
+      const all = slope.gatesInSection.get(ev.sec) ?? 99;
+      const complete = slope.live.some((c) => c.k === ev.sec * SECTION + SECTION - 1);
+      if (n === all && complete && all >= 6) {
+        secrets.find('perfect-slalom');
+        addPoints(500, `Clean sweep: ${all} gates`);
+        style = 1;
+        slope.pendingGlade = true;
+      }
+      break;
+    }
+    case 'style':
+      style += ev.amt;
+      break;
+  }
+};
+
+const onYeti = (e: YetiEvent, x: number) => {
+  switch (e) {
+    case 'appear':
+      toast('Thump... thump... something big is coming');
+      sound('puff', x);
+      break;
+    case 'thump':
+      sound('puff', x);
+      break;
+    case 'wall':
+      secrets.find('yeti-wall');
+      addPoints(250, 'Yeti, meet wall');
+      break;
+    case 'tree':
+      addPoints(100, 'Yeti tangled in a tree');
+      break;
+    case 'slip':
+      addPoints(120, 'Yeti on ice');
+      break;
+    case 'picnic':
+      secrets.find('yeti-picnic');
+      addPoints(150, 'Yeti stopped for a snack');
+      break;
+    case 'gone':
+      toast('The yeti gave up... for now');
+      audio.cue('finish', 0);
+      break;
+    case 'caught':
+      if (state === 'play') catchPlayer('yeti');
+      break;
+  }
+};
+
+secrets.onFind = (id, name) => {
+  toast(`Secret found: ${name} (${secrets.found.size} of ${TOTAL})`, true);
+  sound('chime', player.x);
+  audio.cue('finish', 0);
+  void id;
+};
+
+function catchPlayer(by: 'avalanche' | 'yeti') {
+  state = 'caught';
+  caughtBy = by;
+  stateT = 0;
+  player.show(false);
+  setZoom(false);
+  slowT = 0;
+  puffs.burst(player.x, 0.5, player.z, 34, 3, 5, 0, by === 'yeti' ? 2 : avalanche.speed);
+  sound('puff', player.x);
+}
+
 // ---- The frame -------------------------------------------------------------------
 function simulate(dt: number) {
   t += dt;
   stateT += dt;
   const playing = state === 'play';
   const d = Math.max(0, player.z);
+  player.dist = d;
   if (playing) {
     steerRepeat(dt);
     if (dbg.autopilot) autopilot();
     player.update(dt, t);
     metres = Math.max(metres, d - startZ);
     // Keep the best up to date during the run (saved every 10 m), so closing the tab loses nothing.
-    if (metres > best) {
-      best = metres;
+    if (score() > best) {
+      best = score();
       if (Math.floor(best / 10) > savedTens) saveBest();
     }
+    if (metres >= 5000) secrets.find('far');
+    // Show off too much and the yeti comes early.
+    heat *= Math.exp(-dt / 40);
+    if (heat > 3500 && metres > 1500 && !yeti.active) {
+      yeti.nextAt = metres;
+      heat = 0;
+    }
+    yeti.update(dt, t, player.x, player.z, player.y, player.speed, metres, cruise(d), onYeti);
+  } else if (state === 'caught' || state === 'over') {
+    yeti.update(dt, t, player.x, player.z, 0, 0, metres, cruise(d), () => {});
   }
   if (playing || state === 'caught' || state === 'over') {
     riders.update(dt, t, target.z, d, density(d), avalanche.z, avalanche.speed, player, sound);
@@ -228,23 +397,26 @@ function simulate(dt: number) {
   const night = sky.night;
   const shade = 1 - night * 0.55;
   gap = avalanche.update(dt, t, player.z, d, playing || state === 'caught' || state === 'over', cam, target.x, shade);
-  close = avalanche.closeness(player.z);
-  if (playing && gap < 0.6) {
-    // Caught: the snow washes over softly and the screen fades to white.
-    state = 'caught';
-    stateT = 0;
-    player.show(false);
-    puffs.burst(player.x, 0.5, player.z, 30, 3, 5, 0, avalanche.speed);
-    sound('puff', player.x);
-  }
+  const yetiClose = yeti.active && yeti.state !== 'leaving' ? 1 - smoothstep(4, 40, player.z - yeti.z) : 0;
+  close = Math.max(avalanche.closeness(player.z), yetiClose * 0.8);
+  if (playing && gap < 0.6) catchPlayer('avalanche');
   if (state !== 'caught' && state !== 'over') follow(dt);
   slope.ensure(target.z - cam.hz - 6, target.z + cam.hz + 12, cam.hx);
-  slope.update(dt, t);
+  slope.update(dt, t, player.x, player.z, player.speed);
   puffs.update(dt, shade);
 
   // Light: the time of day comes from how far you've skied.
   const p = fixedTime ?? (((d - startZ) / DAY_M + 0.02 + startZ / DAY_M) % 1);
   sky.apply(p);
+  // The midnight aurora: deep in the night, far down the mountain, the sky glows green and violet.
+  aurora += ((metres >= 5000 && sky.night > 0.8 ? 1 : 0) - aurora) * Math.min(1, dt * 0.3);
+  if (aurora > 0.01) {
+    const a = aurora * Math.PI;
+    sky.ambient.color.r += a * 0.05 * (0.5 + 0.5 * Math.sin(t * 0.3));
+    sky.ambient.color.g += a * 0.12 * (0.6 + 0.4 * Math.sin(t * 0.21 + 1));
+    sky.ambient.color.b += a * 0.08;
+    if (aurora > 0.5) secrets.find('aurora');
+  }
   sky.follow(target, Math.max(cam.hx, cam.hz) + 14); // the shadow box follows the view
   glows.update(sky.night, t);
   placeLamps();
@@ -252,10 +424,10 @@ function simulate(dt: number) {
   const gust = smoothstep(0.3, 0.85, noise(t * 0.07, 3.3));
   for (const s of snow) s.update(dt, t, cam, target, 1 + gust * 4, lerp(heavy, 1, sky.night), 1 - sky.night * 0.45);
 
-  // Sound: the wind bed swells into a low rumble as the avalanche closes in.
+  // Sound: the wind bed swells into a low rumble as a chaser closes in.
   audio.setIntensity(Math.max(gust * 0.3, close));
   audio.setNight(sky.night);
-  audio.setEnergy(playing ? Math.min(1, player.speed / 22) : 0.2);
+  audio.setEnergy(playing ? Math.min(1, player.speed / 26) : 0.2);
   // Musical moments: sunset and sunrise, and every kilometre skied.
   const dark = sky.night > 0.5;
   if (dark !== wasDark) {
@@ -265,6 +437,7 @@ function simulate(dt: number) {
   if (playing && Math.floor(metres / 1000) > km) {
     km = Math.floor(metres / 1000);
     audio.cue('finish', 0);
+    toast(`${km} km`);
   }
 }
 
@@ -273,8 +446,10 @@ function frame(now: number) {
   requestAnimationFrame(frame);
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
-  if (state !== 'paused' && !dbg.freeze) simulate(dt);
-  ui();
+  // Slow motion at the top of a big jump: the world runs at half speed for a moment.
+  slowT = Math.max(0, slowT - dt);
+  if (state !== 'paused' && !dbg.freeze) simulate(dt * (slowT > 0 ? 0.45 : 1));
+  ui(dt);
   // Send changed ground pixels to the GPU right before drawing (once per drawn
   // frame: a repainted tile must go up whole before any partial row updates).
   field.upload();
@@ -293,12 +468,12 @@ function steerRepeat(dt: number) {
   repeatT -= dt;
   if (repeatT <= 0) {
     player.turn(want);
-    repeatT = 0.14;
+    repeatT = 0.12;
   }
 }
 function press(want: number) {
   player.turn(want);
-  repeatT = 0.24; // a pause before repeating, like a keyboard
+  repeatT = 0.2; // a pause before repeating, like a keyboard
 }
 
 function begin() {
@@ -323,19 +498,23 @@ const newSeed = () => {
   params.set('seed', String(Math.floor(Math.random() * 1e6)));
   location.search = params.toString();
 };
+const isGrab = (k: string) => k === 'x' || k === 'shift' || k === 'k';
+const isUp = (k: string) => k === 'arrowup' || k === 'w';
 
 addEventListener('keydown', (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   const k = e.key.toLowerCase();
   const steer = k === 'arrowleft' || k === 'a' ? -1 : k === 'arrowright' || k === 'd' ? 1 : 0;
   const down = k === 'arrowdown' || k === 's';
-  if (steer || down || k === ' ' || k === 'arrowup' || k === 'w') e.preventDefault();
+  if (steer || down || k === ' ' || isUp(k)) e.preventDefault();
   if (state === 'title' || state === 'over') {
     if (steer || down || k === ' ' || k === 'enter' || (k === 'r' && state === 'over')) begin();
     if (k === 'n') newSeed();
     if (k === 'm') audio.toggleMute();
     return;
   }
+  if (isGrab(k)) player.grab = true;
+  if (isUp(k)) player.flipKey = true;
   if (e.repeat) return;
   if (steer < 0) held.left = true;
   if (steer > 0) held.right = true;
@@ -343,7 +522,7 @@ addEventListener('keydown', (e) => {
   if (state === 'play') {
     if (steer) press(steer);
     if (down && player.heading) press(-Math.sign(player.heading));
-    if (k === ' ' || k === 'arrowup' || k === 'w') player.jump();
+    if (k === ' ' || (isUp(k) && !player.air)) player.jump();
   }
   switch (k) {
     case 'p':
@@ -370,19 +549,27 @@ addEventListener('keyup', (e) => {
   if (k === 'arrowleft' || k === 'a') held.left = false;
   if (k === 'arrowright' || k === 'd') held.right = false;
   if (k === 'arrowdown' || k === 's') held.down = false;
+  if (isGrab(k)) player.grab = false;
+  if (isUp(k)) player.flipKey = false;
 });
 const away = () => {
   held.left = held.right = held.down = false;
+  player.grab = player.flipKey = false;
   pause(true);
 };
 addEventListener('blur', away);
 document.addEventListener('visibilitychange', () => document.hidden && away());
 
-// Touch (and mouse): hold the left or right half to steer that way; drag
-// sideways for finer steps; drag down to tuck; flick up to jump.
+// Touch (and mouse): hold the left or right half to steer that way (or spin in
+// the air); drag sideways for finer steps; drag down to tuck; flick up to jump;
+// a second finger grabs.
 let touch: { id: number; x: number; y: number; ax: number; t: number } | null = null;
 canvas.addEventListener('pointerdown', (e) => {
   if (state !== 'play') return begin();
+  if (touch) {
+    player.grab = true;
+    return;
+  }
   touch = { id: e.pointerId, x: e.clientX, y: e.clientY, ax: e.clientX, t: performance.now() };
   const side = e.clientX < innerWidth / 2 ? -1 : 1;
   held.left = side < 0;
@@ -401,10 +588,14 @@ addEventListener('pointermove', (e) => {
   held.down = e.clientY - touch.y > 30;
 });
 addEventListener('pointerup', (e) => {
-  if (!touch || e.pointerId !== touch.id) return;
+  if (!touch || e.pointerId !== touch.id) {
+    player.grab = false;
+    return;
+  }
   if (touch.y - e.clientY > 40 && performance.now() - touch.t < 350) player.jump();
   touch = null;
   held.left = held.right = held.down = false;
+  player.grab = false;
 });
 $('card').addEventListener('pointerdown', (e) => {
   if ((e.target as HTMLElement).closest('#vol')) return;
@@ -412,36 +603,76 @@ $('card').addEventListener('pointerdown', (e) => {
   else begin();
 });
 
-// ---- UI: HUD, cards, haze, volume ---------------------------------------------------
+// ---- UI: HUD, cards, combo text, secrets, chaser warnings ----------------------------
 const hud = $('hud');
 const card = $('card');
 const msg = $('msg');
 const haze = $('haze');
 const white = $('white');
+const comboEl = $('combo');
+const toastEl = $('toast');
+const yetiEl = $('yeti');
+const streaks = $('streaks');
+const styleBar = $('stylebar');
+let comboT = 0;
+let toastT = 0;
 let shown = '';
 let hudText = '';
-function ui() {
+function combo(label: string, pts: number) {
+  comboEl.textContent = `${label}  +${pts}`;
+  comboEl.classList.remove('pop');
+  void comboEl.offsetWidth; // restart the CSS pop animation
+  comboEl.classList.add('pop');
+  comboT = 1.6;
+}
+function toast(text: string, secret = false) {
+  toastEl.textContent = text;
+  toastEl.classList.toggle('secret', secret);
+  toastT = secret ? 3.5 : 2.2;
+}
+function ui(dt = 0) {
   const view = state === 'caught' ? '' : state;
   if (view !== shown) {
     shown = view;
     card.classList.toggle('gone', view === 'play' || view === '');
     if (view === 'title')
-      msg.innerHTML = `<h1>Powder Run</h1><p class="sub">An endless mountain. An avalanche behind you. Keep moving.</p>
-        <p class="keys">← → steer &nbsp;·&nbsp; ↓ tuck &nbsp;·&nbsp; space jump<br>P pause &nbsp;·&nbsp; R restart &nbsp;·&nbsp; N new mountain &nbsp;·&nbsp; M mute</p>
+      msg.innerHTML = `<h1>Powder Run</h1><p class="sub">An endless mountain. An avalanche behind you. Keep moving, and show off a little.</p>
+        <p class="keys">← → steer &nbsp;·&nbsp; ↓ tuck &nbsp;·&nbsp; space jump<br>in the air: ← → spin &nbsp;·&nbsp; X grab &nbsp;·&nbsp; ↑ flip (big jumps)<br>
+        land on benches, rails and logs to slide them<br>P pause &nbsp;·&nbsp; R restart &nbsp;·&nbsp; N new mountain &nbsp;·&nbsp; M mute</p>
+        <p class="sub">${secrets.found.size} of ${TOTAL} secrets found</p>
         <p class="go">press a key or tap to start</p>`;
     else if (view === 'paused') msg.innerHTML = `<h1>Paused</h1><p class="go">P or tap to carry on</p>`;
     else if (view === 'over') {
-      const m = Math.floor(metres);
-      const record = m > bestBefore;
+      const s = score();
+      const record = s > bestBefore;
       saveBest();
-      msg.innerHTML = `<h1>Swept away</h1><p class="sub">The powder caught up and carried you gently to a stop.</p>
-        <p class="big">${m} m</p><p class="sub">${record ? 'a new best run' : `best ${Math.floor(best)} m`}${player.gates ? ` · ${player.gates} gates` : ''}</p>
+      const found = secrets.thisRun.map((id) => SECRETS[id]).join(' · ');
+      msg.innerHTML = `<h1>${caughtBy === 'yeti' ? 'Scooped up' : 'Swept away'}</h1>
+        <p class="sub">${caughtBy === 'yeti' ? 'The yeti caught you in a big, soft, snowy hug.' : 'The powder caught up and carried you gently to a stop.'}</p>
+        <p class="big">${s}</p><p class="sub">${Math.floor(metres)} m + ${tricks} trick points · ${record ? 'a new best!' : `best ${Math.floor(best)}`}</p>
+        ${bestTrick.pts ? `<p class="sub">best trick: ${bestTrick.label} (+${bestTrick.pts})</p>` : ''}
+        <p class="sub">${secrets.found.size} of ${TOTAL} secrets found${found ? `<br>this run: ${found}` : ''}</p>
         <p class="go">R or tap to ski again &nbsp;·&nbsp; N new mountain</p>`;
     }
   }
-  const txt = `${Math.floor(metres)} m${best ? ` · best ${Math.floor(best)} m` : ''}`;
+  const txt = `${Math.floor(metres)} m · ★ ${score()}${best ? ` · best ${Math.floor(best)}` : ''}`;
   if (txt !== hudText) hud.textContent = hudText = txt;
-  haze.style.opacity = String(state === 'play' || state === 'caught' ? close ** 1.5 * 0.9 : 0);
+  styleBar.style.width = `${Math.round(style * 100)}%`;
+  styleBar.parentElement!.classList.toggle('boost', player.boost > 0);
+  haze.style.opacity = String(state === 'play' || state === 'caught' ? avalanche.closeness(player.z) ** 1.5 * 0.9 : 0);
+  streaks.style.opacity = String(state === 'play' ? smoothstep(24, 33, player.speed) * 0.7 : 0);
+  comboT = Math.max(0, comboT - dt);
+  comboEl.style.opacity = String(Math.min(1, comboT * 2));
+  toastT = Math.max(0, toastT - dt);
+  toastEl.style.opacity = String(Math.min(1, toastT * 2));
+  // The yeti warning: a little marker at the top edge, brighter as it closes in.
+  if (yeti.active && yeti.state !== 'leaving' && state === 'play') {
+    const behind = player.z - yeti.z;
+    const sx = clamp(0.5 + (yeti.x - target.x) / (cam.hx * 2), 0.04, 0.96);
+    yetiEl.style.left = `${sx * 100}%`;
+    yetiEl.style.opacity = String(behind > 0 ? 0.35 + 0.65 * (1 - smoothstep(4, 50, behind)) : 0);
+    yetiEl.textContent = `▲ yeti ${Math.max(0, Math.round(behind))} m${yeti.state === 'dazed' ? ' (dazed)' : yeti.state === 'distracted' ? ' (snacking)' : ''}`;
+  } else yetiEl.style.opacity = '0';
   if (state === 'caught') {
     white.style.opacity = String(smoothstep(0.2, 1.6, stateT));
     if (stateT > 2) {
@@ -468,27 +699,43 @@ for (const k of ['master', 'music', 'ambience'] as const) {
   });
 }
 
-// ---- Testing aids: window.__ski.step(n) runs n frames instantly; autopilot follows the lane ----
+// ---- Testing aids: window.__ski.step(n) runs n frames instantly ----
+// dbg.autopilot = true follows the passable lane; 'straight' points straight down and tucks.
 function autopilot() {
-  const ahead = 9;
-  const tx = slope.lane(player.z + ahead);
+  if (dbg.autopilot === 'straight') {
+    player.heading = 0;
+    held.down = true;
+    return;
+  }
+  const ahead = 4 + player.speed * 0.18;
+  let tx = slope.lane(player.z + ahead);
+  // Swerve around people and animals in the way, like a careful skier would.
+  for (const c of slope.live)
+    for (const it of c.items)
+      if (it.kind === 'folk' && it.z > player.z && it.z < player.z + 14 && Math.abs(it.x + it.vx * 0.8 - tx) < it.rx + 2) tx += (tx > it.x ? 1 : -1) * (it.rx + 2.5);
   const want = Math.round(Math.atan2(tx - player.x, ahead) / (30 * (Math.PI / 180)));
   player.heading = clamp(want, -2, 2);
-  held.down = player.heading === 0;
+  held.down = Math.abs(player.heading) <= 1;
 }
 Object.assign(window, {
   __ski: {
     renderer,
     player,
     avalanche,
+    yeti,
     slope,
+    secrets,
     dbg,
     get state() {
-      return { state, metres: Math.round(metres), gap: +gap.toFixed(1), speed: +player.speed.toFixed(1), x: +player.x.toFixed(1), heading: player.heading, crashes: player.crashes, biome: slope.live.find((c) => player.z >= c.z0 && player.z < c.z0 + 32)?.biome, night: +sky.night.toFixed(2) };
+      return {
+        state, metres: Math.round(metres), score: score(), tricks, gap: +gap.toFixed(1), speed: +player.speed.toFixed(1), x: +player.x.toFixed(1),
+        heading: player.heading, crashes: player.crashes, lastHit: player.lastHit, yeti: yeti.state, caughtBy,
+        biome: slope.live.find((c) => player.z >= c.z0 && player.z < c.z0 + 32)?.biome, night: +sky.night.toFixed(2),
+      };
     },
     step(n: number, dt = 1 / 60) {
       for (let i = 0; i < n; i++) simulate(dt);
-      ui();
+      ui(dt * n);
       field.upload();
       pass.render(scene, cam.camera); // draw now, even if this tab's animation frames are paused
       return this.state;

@@ -30,6 +30,27 @@
   #vol { margin-top: 26px; display: grid; grid-template-columns: auto 100px; gap: 5px 10px; align-items: center; font-size: 11px;
          background: rgba(18, 20, 38, 0.35); padding: 8px 12px; border-radius: 4px; cursor: default; }
   #vol input { width: 100px; accent-color: #eef2ff; margin: 0; }
+  /* The style meter under the score: fills with trick points; glows during a boost. */
+  #style { position: fixed; left: 12px; top: 44px; width: 150px; height: 6px; border-radius: 3px; background: rgba(18, 20, 38, 0.42); overflow: hidden; }
+  #stylebar { height: 100%; width: 0; background: linear-gradient(90deg, #7ad0ff, #ffd24a); transition: width 0.2s; }
+  #style.boost { box-shadow: 0 0 10px #ffd24a; }
+  /* Trick names pop up above the skier for a moment. */
+  #combo { position: fixed; left: 0; right: 0; top: 22%; text-align: center; font-size: 18px; letter-spacing: 0.08em; pointer-events: none; opacity: 0;
+           color: #fff; text-shadow: 0 2px 0 rgba(20, 24, 48, 0.7); }
+  #combo.pop { animation: pop 0.35s ease-out; }
+  @keyframes pop { from { transform: scale(1.5); } to { transform: scale(1); } }
+  #toast { position: fixed; left: 0; right: 0; bottom: 14%; text-align: center; font-size: 14px; pointer-events: none; opacity: 0;
+           color: #eef2ff; text-shadow: 0 1px 0 rgba(20, 24, 48, 0.8); }
+  #toast.secret { color: #ffe08a; font-size: 16px; }
+  /* Where the yeti is, when it's behind you. */
+  #yeti { position: fixed; top: 8px; transform: translateX(-50%); font-size: 12px; padding: 3px 8px; border-radius: 4px; pointer-events: none; opacity: 0;
+          background: rgba(60, 74, 100, 0.75); color: #e6eeff; white-space: nowrap; }
+  /* Speed: faint streaks of blown snow along the screen edges at top speed. */
+  #streaks { position: fixed; inset: 0; pointer-events: none; opacity: 0;
+             background: repeating-linear-gradient(90deg, rgba(255,255,255,0.5) 0 1px, transparent 1px 23px) left / 9% 100% no-repeat,
+                         repeating-linear-gradient(90deg, rgba(255,255,255,0.5) 0 1px, transparent 1px 19px) right / 9% 100% no-repeat;
+             -webkit-mask-image: linear-gradient(to bottom, transparent, #000 30%, #000 70%, transparent);
+             mask-image: linear-gradient(to bottom, transparent, #000 30%, #000 70%, transparent); }
   #back { margin-top: 14px; font-size: 12px; color: #eef2ff; opacity: 0.75; }
   #back:hover { opacity: 1; }
 </style>
@@ -38,7 +59,12 @@
 <canvas id="view"></canvas>
 <div id="haze"></div>
 <div id="white"></div>
+<div id="streaks"></div>
 <div id="hud"></div>
+<div id="style"><div id="stylebar"></div></div>
+<div id="combo"></div>
+<div id="toast"></div>
+<div id="yeti"></div>
 <div id="card" class="shadowed">
   <div id="msg"></div>
   <div id="vol">
