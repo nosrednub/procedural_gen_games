@@ -18,7 +18,7 @@
 //   spindrift when a front catches them.
 // - Puffs and Streaks: small fixed particle pools for blown snow.
 import * as THREE from 'three';
-import { RNG, Noise2D, fbm, smoothstep, clamp, lerp, hash3 } from '../../engine/rng';
+import { RNG, Noise2D, fbm, smoothstep, clamp, lerp, hash3, cellRand } from '../../engine/rng';
 import { lam } from '../../engine/kit';
 import type { Chunk } from '../../engine/chunks';
 import { Land, ICE } from './land';
@@ -416,7 +416,7 @@ export class Painter {
     const { noise, out } = this;
     const gx = x * tpu;
     const gy = z * tpu;
-    const h = ((Math.imul(gx | 0, 73856093) ^ Math.imul(gy | 0, 19349663)) >>> 0) / 4294967296;
+    const h = cellRand(gx, gy);
     if (h < 0.0012 + this.sparkle * 0.0045) {
       out[0] = out[1] = out[2] = 255;
       return out;

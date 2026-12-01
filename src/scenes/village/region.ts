@@ -4,7 +4,7 @@
 // that crosses it (lanes, the stream, fields, greens, ponds, the square). Every
 // object is built from its own seed, so chunk order never changes anything.
 import * as THREE from 'three';
-import { RNG, Noise2D, fbm } from '../../engine/rng';
+import { RNG, Noise2D, fbm, cellRand } from '../../engine/rng';
 import type { Chunk } from '../../engine/chunks';
 import type { Place } from '../../engine/world';
 import { Builder, Palette, makePalette, setPalette, Smoke } from './props';
@@ -20,7 +20,7 @@ export { HEART };
 export function snowAt(noise: Noise2D, gx: number, gy: number, shift: number): [number, number, number] {
   const n = fbm(noise, (gx - shift) / 130, gy / 130, 4);
   const m = noise(gx / 8, gy / 8); // fine grain stays put; only the big drifts move
-  const k = ((Math.imul(gx | 0, 73856093) ^ Math.imul(gy | 0, 19349663)) >>> 0) / 4294967296;
+  const k = cellRand(gx, gy);
   if (k < 0.0012) return [255, 255, 255];
   const s = 0.86 + 0.12 * n + (m - 0.5) * 0.04 + (k - 0.5) * 0.02;
   return [226 * s, 232 * s, 250 * Math.min(1, s + 0.06)];

@@ -113,6 +113,7 @@ Or give one object its own: `obj.userData.reactions = [{ id, kinds: '*', dur, po
 - Don't overfill. A "clearing" scene should be mostly open with forest at the edges; clutter hides the characters. Vary species and shapes rather than adding more of the same.
 - Close views (interiors) need per-figure detail (`makeFigure(rng, { detail: true })`: faces, belts, boots, hats) and fuller rooms; far views need clear silhouettes.
 - Falling things (leaves) should be real particles that land and deposit where they land; repainting the ground in bands looks jerky.
+- Per-texel randomness (sparkle, grain, scatter) uses `cellRand(x, y)` from `rng.ts`. Quick hashes like `(x * A) ^ (y * B)` show diagonal lines of dots when thresholded.
 
 ## Performance rules
 

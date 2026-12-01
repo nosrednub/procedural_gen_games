@@ -97,6 +97,22 @@ export const smoothstep = (a: number, b: number, v: number) => {
   return t * t * (3 - 2 * t);
 };
 
+/**
+ * A random-looking number in [0, 1) for a grid cell (a texel, a tile), the same
+ * every time for the same cell. Use this for per-pixel sparkle, grain and
+ * scatter. Quick hashes like `(x * A) ^ (y * B)` leave visible diagonal lines
+ * of dots when you threshold them; this one is fully mixed (murmur3 finaliser).
+ */
+export function cellRand(x: number, y: number, seed = 0): number {
+  let h = Math.imul((x | 0) ^ 0x27d4eb2d, 0x85ebca6b) ^ Math.imul((y | 0) + 0x165667b1, 0xc2b2ae35) ^ seed;
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+
 /** Mix a seed and two integers into a new 32-bit seed (for per-chunk randomness). */
 export function hash3(seed: number, a: number, b: number): number {
   let h = (seed ^ 0x9e3779b9) >>> 0;
