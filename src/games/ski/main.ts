@@ -111,9 +111,13 @@ type State = 'title' | 'play' | 'paused' | 'caught' | 'over';
 let state: State = 'title';
 let stateT = 0;
 let best = 0;
+/** Best before this run started, so the card can say "a new best". */
+let bestBefore = 0;
+let savedTens = 0;
 try {
   best = parseFloat(localStorage.getItem(BEST_KEY) ?? '0') || 0;
 } catch {}
+savedTens = Math.floor(best / 10);
 let metres = 0;
 let gap = 40;
 let close = 0;
@@ -124,7 +128,15 @@ const dbg = { autopilot: false, freeze: false };
 let wasDark = false;
 let km = 0;
 
+function saveBest() {
+  savedTens = Math.floor(best / 10);
+  try {
+    localStorage.setItem(BEST_KEY, String(Math.floor(best)));
+  } catch {}
+}
+
 function reset() {
+  bestBefore = best;
   slope.reset();
   riders.reset();
   puffs.clear();
@@ -204,6 +216,11 @@ function simulate(dt: number) {
     if (dbg.autopilot) autopilot();
     player.update(dt, t);
     metres = Math.max(metres, d - startZ);
+    // Keep the best up to date during the run (saved every 10 m), so closing the tab loses nothing.
+    if (metres > best) {
+      best = metres;
+      if (Math.floor(best / 10) > savedTens) saveBest();
+    }
   }
   if (playing || state === 'caught' || state === 'over') {
     riders.update(dt, t, target.z, d, density(d), avalanche.z, avalanche.speed, player, sound);
@@ -415,19 +432,14 @@ function ui() {
     else if (view === 'paused') msg.innerHTML = `<h1>Paused</h1><p class="go">P or tap to carry on</p>`;
     else if (view === 'over') {
       const m = Math.floor(metres);
-      const record = m > best;
-      if (record) {
-        best = m;
-        try {
-          localStorage.setItem(BEST_KEY, String(best));
-        } catch {}
-      }
+      const record = m > bestBefore;
+      saveBest();
       msg.innerHTML = `<h1>Swept away</h1><p class="sub">The powder caught up and carried you gently to a stop.</p>
         <p class="big">${m} m</p><p class="sub">${record ? 'a new best run' : `best ${Math.floor(best)} m`}${player.gates ? ` · ${player.gates} gates` : ''}</p>
         <p class="go">R or tap to ski again &nbsp;·&nbsp; N new mountain</p>`;
     }
   }
-  const txt = `${Math.floor(metres)} m${best ? ` · best ${Math.floor(Math.max(best, metres))} m` : ''}`;
+  const txt = `${Math.floor(metres)} m${best ? ` · best ${Math.floor(best)} m` : ''}`;
   if (txt !== hudText) hud.textContent = hudText = txt;
   haze.style.opacity = String(state === 'play' || state === 'caught' ? close ** 1.5 * 0.9 : 0);
   if (state === 'caught') {

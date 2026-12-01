@@ -351,8 +351,11 @@ interface Npc {
   x: number;
   z: number;
   speed: number;
-  /** Weave: x = lane + amp * sin(z * freq + phase). */
+  /** Weave: x = lane + side + amp * sin(z * freq + phase) + dodge. */
+  side: number;
   amp: number;
+  /** Sidestep away from the player or something in the way, eased in and out. */
+  dodge: number;
   freq: number;
   phase: number;
   dir: number;
@@ -364,9 +367,10 @@ interface Npc {
 }
 
 /**
- * Calm skiers and snowboarders. They appear just below the screen, weave
- * gently down the clear lane slower than you, and leave their own tracks.
- * They only ever follow the lane, so they never hit trees; you might hit them.
+ * Calm skiers and snowboarders. They appear just below the screen and keep to
+ * one side of the clear lane, weaving gently, slower than you, leaving their
+ * own tracks. They look a few metres ahead and step aside for ramps, rocks and
+ * bumps, and they move over when you come up behind them, like polite skiers.
  */
 export class Riders {
   readonly list: Npc[] = [];
@@ -377,7 +381,7 @@ export class Riders {
       const r = makeRider(rng.fork(), i >= 4);
       r.root.visible = false;
       scene.add(r.root);
-      this.list.push({ r, on: false, x: 0, z: 0, speed: 0, amp: 0, freq: 0, phase: 0, dir: 0, wob: 0, lx: 0, lz: 0, rx: 0, rz: 0 });
+      this.list.push({ r, on: false, x: 0, z: 0, speed: 0, side: 0, dodge: 0, amp: 0, freq: 0, phase: 0, dir: 0, wob: 0, lx: 0, lz: 0, rx: 0, rz: 0 });
     }
   }
 
@@ -390,7 +394,24 @@ export class Riders {
   }
 
   private pathX(n: Npc, z: number): number {
-    return this.slope.lane(z) + n.amp * Math.sin(z * n.freq + n.phase);
+    return this.slope.lane(z) + n.side + n.amp * Math.sin(z * n.freq + n.phase) + n.dodge;
+  }
+
+  /** Which way (and how far) to step aside: away from the player, and from anything just ahead. */
+  private avoid(n: Npc, player: Player): number {
+    const dx = n.x - player.x;
+    const dz = n.z - player.z; // > 0: the player is uphill, coming up behind
+    if (dz > -3 && dz < 12 && Math.abs(dx) < 3.2) return (dx >= 0 ? 1 : -1) * 3.6;
+    for (const c of this.slope.live) {
+      if (n.z + 7 < c.z0 || n.z > c.z0 + CHUNK) continue;
+      for (const it of c.items) {
+        if (it.kind === 'gate' || it.kind === 'flag') continue;
+        const ahead = it.z - n.z;
+        const ox = n.x - it.x;
+        if (ahead > -1 && ahead < 7 && Math.abs(ox) < it.rx + 1.1) return (ox >= 0 ? 1 : -1) * (it.rx + 1.6);
+      }
+    }
+    return 0;
   }
 
   update(dt: number, t: number, viewZ: number, dist: number, dens: number, avZ: number, avSpeed: number, player: Player, sound: SoundFn): void {
@@ -404,7 +425,10 @@ export class Riders {
         n.on = true;
         n.z = viewZ + cam.hz + 3;
         n.speed = rng.range(7, 11) * (n.r.board ? 1.1 : 1);
-        n.amp = rng.range(1.5, Math.max(1.6, this.slope.laneHalf(n.z) - 1.5));
+        const half = this.slope.laneHalf(n.z);
+        n.side = (rng.chance(0.5) ? 1 : -1) * half * rng.range(0.35, 0.7);
+        n.amp = rng.range(0.6, 1.3);
+        n.dodge = 0;
         n.freq = (Math.PI * 2) / (n.speed * rng.range(2.5, 4.5));
         n.phase = rng.range(0, 6.28);
         n.x = this.pathX(n, n.z);
@@ -418,6 +442,9 @@ export class Riders {
       if (!n.on) continue;
       // If the avalanche is close behind, they hurry too.
       const v = avZ > n.z - 12 ? Math.max(n.speed, avSpeed + 1.5) : n.speed;
+      const want = this.avoid(n, player);
+      if (want) n.dodge += (want - n.dodge) * Math.min(1, dt * 2.5);
+      else n.dodge *= 1 - Math.min(1, dt * 0.6);
       const nz = n.z + v * dt;
       const nx = this.pathX(n, nz);
       n.dir = Math.atan2(nx - n.x, nz - n.z);

@@ -414,9 +414,8 @@ export class Slope {
       }
     }
 
-    // 5. Paint the snow tile for this chunk (powder, ice, groomed lane).
-    const groomed = biome === 'slalom' || biome === 'start' || biome === 'jumps';
-    this.field.paint(tile, z0, this.patches, groomed ? lane : null, half + 2, rng);
+    // 5. Paint the snow tile for this chunk (powder and ice).
+    this.field.paint(tile, z0, this.patches, rng);
     return c;
   }
 }

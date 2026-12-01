@@ -121,14 +121,13 @@ export class SnowTile {
 /**
  * All the tiles plus the painting tools. The base snow is painted once at
  * start-up (the slow part: fractal noise for every texel); each recycled tile
- * copies it and paints its own chunk's ponds, powder and groomed stripes on top.
+ * copies it and paints its own chunk's ponds and powder on top.
  */
 export class SnowField {
   readonly tiles: SnowTile[] = [];
   private base: ImageData;
   private cv = document.createElement('canvas');
   private ctx: CanvasRenderingContext2D;
-  private stripes: CanvasPattern;
 
   constructor(scene: THREE.Scene, count: number, noise: Noise2D, rng: RNG) {
     this.cv.width = tw;
@@ -153,16 +152,6 @@ export class SnowField {
         d[j + 3] = 255;
       }
     }
-    // Corduroy: the ridged lines a grooming machine leaves, as a tiny repeating pattern.
-    const p = document.createElement('canvas');
-    p.width = 3;
-    p.height = 1;
-    const pc = p.getContext('2d')!;
-    pc.fillStyle = 'rgba(70,80,140,0.06)';
-    pc.fillRect(0, 0, 1, 1);
-    pc.fillStyle = 'rgba(255,255,255,0.12)';
-    pc.fillRect(1, 0, 1, 1);
-    this.stripes = this.ctx.createPattern(p, 'repeat')!;
   }
 
   /** The tile that covers world z, if any (a handful of tiles: a loop is fastest). */
@@ -179,25 +168,15 @@ export class SnowField {
   }
 
   /**
-   * Repaint `tile` for the chunk starting at z0: base snow, then a groomed
-   * strip along the lane, then powder and ice patches. Also fills the surface map.
+   * Repaint `tile` for the chunk starting at z0: base snow, then powder and
+   * ice patches. Also fills the surface map.
    */
-  paint(tile: SnowTile, z0: number, patches: Patch[], lane: ((z: number) => number) | null, laneHalf: number, rng: RNG): void {
+  paint(tile: SnowTile, z0: number, patches: Patch[], rng: RNG): void {
     const c = this.ctx;
     const tx = (x: number) => (x + FIELD_W / 2) * TPU;
     const ty = (z: number) => (z - z0) * TPU;
     c.putImageData(this.base, 0, 0);
     tile.surf.fill(SNOW);
-
-    if (lane) {
-      // A polygon down the left edge of the lane and back up the right edge.
-      c.beginPath();
-      for (let z = z0; z <= z0 + CHUNK; z += 2) c.lineTo(tx(lane(z) - laneHalf), ty(z));
-      for (let z = z0 + CHUNK; z >= z0; z -= 2) c.lineTo(tx(lane(z) + laneHalf), ty(z));
-      c.closePath();
-      c.fillStyle = this.stripes;
-      c.fill();
-    }
 
     for (const p of patches) {
       const pts: [number, number][] = [];
