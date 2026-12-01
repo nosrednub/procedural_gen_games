@@ -1,6 +1,6 @@
 // The workshop: ONE room, laid out fresh from the seed. Seen from above with
 // the near side cut away: a snowy courtyard behind the back wall, the back wall
-// (six slots between posts: the fireplace, Mrs. Claus's kitchen, the Big List,
+// (five slots between posts: the fireplace, Mrs. Claus's kitchen, the Big List,
 // windows, shelves...), low side walls, and the floor with rows of workbenches
 // and an open play area at the front for the floor stations (the train, races,
 // the doll house). Which slot holds what, the woods, colours, rugs, lamps,
@@ -8,7 +8,7 @@
 //
 //   z 0 ........ courtyard (snow, open sky; seen through the windows)
 //   z 5 ........ back wall
-//   z 5.8 ...... floor: three bench rows, then the open front
+//   z 5.8 ...... floor: two bench rows, then the open front
 //   ROOM.near .. the cut-away near edge (the camera side)
 import * as THREE from 'three';
 import { RNG, Noise2D, fbm } from '../../engine/rng';
@@ -17,7 +17,7 @@ import type { Activity } from '../../engine/world';
 import { coniferGeometry } from '../../engine/flora';
 import type { Chunk } from '../../engine/chunks';
 import type { Ground } from '../../engine/ground';
-import { Shop, Bay, Batch, Put, makeBay, extras, BENCH_H, frame, toy, toyGroup, present, crate, TOY_KINDS, TOY_COLS, PAPERS, RIBBONS, WOODS } from './shop';
+import { Shop, Bay, Batch, Put, Dept, DEPTS, makeBay, extras, BENCH_H, frame, toy, toyGroup, present, crate, TOY_KINDS, TOY_COLS, PAPERS, RIBBONS, WOODS } from './shop';
 import { firGeometry, paintBoard } from './decor';
 import { candles, Candles, pegboard, picture, cuckooClock, chalkboard, poinsettia, letterSack, frost, cubby, kitchen, fireside, setupHands } from './fixtures';
 
@@ -25,12 +25,12 @@ export const COURT = 5;
 export const WALL_T = 0.8;
 export const WALL_H = 10.5;
 export const ROOF_Y = 11;
-/** Back-wall slots: six of them, SLOT_W wide, between posts. */
-const SLOT_W = 11;
-const SLOTS = 6;
+/** Back-wall slots: five of them, SLOT_W wide, between posts. */
+const SLOT_W = 9.6;
+const SLOTS = 5;
 /** The room in world units (inside faces of the walls), and the chunk that holds it. */
-export const ROOM = { x0: 5, x1: 5 + SLOT_W * SLOTS, wall: COURT + WALL_T, near: COURT + WALL_T + 40 };
-export const CHUNK = 76;
+export const ROOM = { x0: 5, x1: 5 + SLOT_W * SLOTS, wall: COURT + WALL_T, near: COURT + WALL_T + 28 };
+export const CHUNK = 56;
 const SIDE_H = 2.4; // the side walls are low, so we can see in
 
 // Floor woods as RGB: honey, pine, walnut, cherry, oak, weathered.
@@ -55,7 +55,19 @@ interface Rug {
   w: number;
   d: number;
   round: boolean;
+  /** A plain coloured work mat (a department's zone) instead of a patterned rug. */
+  mat?: string;
 }
+
+/** Each department's colour (its mat and its sign). */
+const DEPT_COL: Record<Dept, [number, string]> = {
+  wood: [0x3f7a4a, '#4a6a3e'],
+  paint: [0x2f6fb0, '#3a5a86'],
+  sew: [0xc8507a, '#8a4a62'],
+  wrap: [0xc8343a, '#8a3a34'],
+  mail: [0xd8a030, '#8a6a34'],
+  toy: [0x7a4ab0, '#5a4a7a'],
+};
 
 export function buildRoom(c: Chunk, shop: Shop, noise: Noise2D): void {
   const { rng, group, world: w } = c;
@@ -100,23 +112,23 @@ export function buildRoom(c: Chunk, shop: Shop, noise: Noise2D): void {
     if (kind === 'kitchen') kitchen(bay, p, rng, cx, cd);
     if (kind === 'tools') {
       // A tool wall: a big pegboard over a narrow bench with a vise, a chalkboard beside it.
-      pegboard(p, rng, cx - 1.4, 2.0, wz, 6.4, 3.6);
-      chalkboard(bay, p, rng, cx + 3.6, 3.0, wz);
-      p(6.6, 0.12, 0.9, rng.pick(WOODS), cx - 1.4, 1.0, wz + 0.5), p(6.4, 1.0, 0.1, shade(rng.pick(WOODS), 0.7), cx - 1.4, 0, wz + 0.1);
-      p(0.4, 0.34, 0.4, 0x5a5a66, cx - 3.8, 1.12, wz + 0.6), p(0.1, 0.1, 0.5, 0x8a8a94, cx - 3.8, 1.36, wz + 0.8);
-      for (let i = 0; i < 4; i++) p(0.3, 0.3, 0.3, rng.pick([0x5a5a66, 0xc8a070, 0xa8302c]), cx - 2 + i * 0.7, 1.12, wz + 0.5);
-      w.block(cx - 1.4, wz + 0.6, 3.4, 0.6);
-      poinsettia(p, rng, cx + 3.6, 0, wz + 0.6);
+      pegboard(p, rng, cx - 1.5, 2.0, wz, 5.4, 3.6);
+      chalkboard(bay, p, rng, cx + 2.9, 3.0, wz);
+      p(5.6, 0.12, 0.9, rng.pick(WOODS), cx - 1.5, 1.0, wz + 0.5), p(5.4, 1.0, 0.1, shade(rng.pick(WOODS), 0.7), cx - 1.5, 0, wz + 0.1);
+      p(0.4, 0.34, 0.4, 0x5a5a66, cx - 3.6, 1.12, wz + 0.6), p(0.1, 0.1, 0.5, 0x8a8a94, cx - 3.6, 1.36, wz + 0.8);
+      for (let i = 0; i < 4; i++) p(0.3, 0.3, 0.3, rng.pick([0x5a5a66, 0xc8a070, 0xa8302c]), cx - 2.2 + i * 0.7, 1.12, wz + 0.5);
+      w.block(cx - 1.5, wz + 0.6, 2.9, 0.6);
+      poinsettia(p, rng, cx + 2.9, 0, wz + 0.6);
     }
     if (kind === 'shelf') {
-      bay.spot('shelf', cx, wz + 2.4).n = shelfUnit(p, rng, cx, wz, 0, rng.int(7, 9));
-      w.block(cx, wz + 0.8, 4.6, 1.2);
+      bay.spot('shelf', cx, wz + 2.4).n = shelfUnit(p, rng, cx, wz, 0, rng.int(6, 8));
+      w.block(cx, wz + 0.8, 4.0, 1.2);
     }
     if (kind === 'board') {
       board(bay, p, cx);
       // Sacks of letters waiting to be read, either side of the List.
-      for (const dx of [-4.3, 4.3]) if (rng.chance(0.75)) letterSack(p, rng, cx + dx, wz + 0.9);
-      w.block(cx - 4.3, wz + 1.1, 0.9), w.block(cx + 4.3, wz + 1.1, 0.9);
+      for (const dx of [-3.3, 3.3]) if (rng.chance(0.75)) letterSack(p, rng, cx + dx, wz + 1.2);
+      w.block(cx - 3.3, wz + 1.4, 0.9), w.block(cx + 3.3, wz + 1.4, 0.9);
     }
     if (kind === 'door') {
       // Big double doors (closed) with iron straps and a wreath above.
@@ -126,9 +138,9 @@ export function buildRoom(c: Chunk, shop: Shop, noise: Noise2D): void {
       }
       wreath(p, cx, 7.6, wz + 0.3);
       rugs.push({ x: cx, z: wz + 1.6, w: 4, d: 2, round: false });
-      for (const dx of [-3.4, 3.4]) poinsettia(p, rng, cx + dx, 0, wz + 0.6, 1.2);
-      letterSack(p, rng, cx + 4.2, wz + 1.0);
-      w.block(cx + 4.2, wz + 1.2, 0.9);
+      for (const dx of [-3.2, 3.2]) poinsettia(p, rng, cx + dx, 0, wz + 0.6, 1.1);
+      letterSack(p, rng, cx + 3.2, wz + 1.8);
+      w.block(cx + 3.2, wz + 2.0, 0.9);
     }
   });
   // Wall boards, one unit wide, split around the window holes.
@@ -161,7 +173,7 @@ export function buildRoom(c: Chunk, shop: Shop, noise: Noise2D): void {
   const r0 = COURT;
   const r1 = near;
   for (const sx of [x0 - 0.3, x1 + 0.3]) roof.put(0.6, ROOF_Y - SIDE_H, r1 - r0, 0, sx, SIDE_H, (r0 + r1) / 2);
-  const sky = rng.chance(0.6) ? { z: rng.range(r0 + 6, r1 - 22), d: rng.range(2.5, 4) } : null; // its light lands ~14 further on
+  const sky = rng.chance(0.6) ? { z: rng.range(r0 + 5, Math.max(r0 + 5.5, r1 - 20)), d: rng.range(2.5, 3.5) } : null; // its light lands ~14 further on
   const slab = (za: number, zb: number) => roof.put(rw, 0.4, zb - za, 0, rx, ROOF_Y, (za + zb) / 2);
   if (!sky) slab(r0, r1);
   else {
@@ -196,12 +208,12 @@ export function buildRoom(c: Chunk, shop: Shop, noise: Noise2D): void {
     const roomy = (k: Slot) => k !== 'fire' && k !== 'kitchen' && k !== 'tools';
     const edges = [1, 2, 3, 4, 5].filter((j) => roomy(slots[j - 1]) && roomy(slots[j]));
     if (edges.length) tree(bay, p, rng, x0 + SLOT_W * rng.pick(edges), wz + 3.4);
-    else tree(bay, p, rng, rng.chance(0.5) ? x0 + 3.2 : x1 - 3.2, wz + 3.6);
+    else tree(bay, p, rng, rng.chance(0.5) ? x0 + 3 : x1 - 3, wz + 3.6);
   }
   for (let k = rng.int(3, 6); k > 0; k--) {
     const j = rng.int(0, SLOTS - 1);
     if (slots[j] === 'fire' || slots[j] === 'door' || slots[j] === 'shelf' || slots[j] === 'kitchen') continue;
-    const sx = x0 + SLOT_W / 2 + j * SLOT_W + rng.range(-3.5, 3.5);
+    const sx = x0 + SLOT_W / 2 + j * SLOT_W + rng.range(-3, 3);
     const sz = wz + rng.range(1.0, 1.8);
     if (!w.isFree(sx, sz, 0.2)) continue;
     bay.stores.push({ x: sx, z: sz + 1.3 });
@@ -213,7 +225,7 @@ export function buildRoom(c: Chunk, shop: Shop, noise: Noise2D): void {
     w.block(sx, sz, 0.9);
   }
   // ---- The floor plan: rows of workbench islands, racks, stacks and open yards ----
-  const islands = hallFloor(bay, p, rng, cd);
+  const islands = hallFloor(bay, p, rng, cd, rugs);
   const benchesAt = islands.slice();
   floorProps(bay, p, rng);
 
@@ -221,8 +233,8 @@ export function buildRoom(c: Chunk, shop: Shop, noise: Noise2D): void {
   const lampStyle = rng.pick(['shade', 'lantern', 'star'] as const);
   const shadeCol = rng.pick([0x3f7a4a, 0xc8503a, 0xe8dcc0, 0xc8a050]);
   // Over the workbenches, where the light is needed (a pool of light per island).
-  const over = [...islands, { x: rng.range(x0 + 12, x1 - 12), z: wz + 33 }];
-  for (let k = 0, n = Math.min(over.length, rng.int(4, 6)); k < n; k++) {
+  const over = [...islands, { x: rng.range(x0 + 10, x1 - 10), z: wz + 22 }];
+  for (let k = 0, n = Math.min(over.length, rng.int(3, 5)); k < n; k++) {
     const { x: lx, z: lz } = over.splice(rng.int(0, over.length - 1), 1)[0];
     const ly = rng.range(6.2, 7.2);
     p(0.08, ROOF_Y - ly - 0.6, 0.08, 0x2a2420, lx, ly + 0.6, lz);
@@ -359,6 +371,16 @@ function paintFloor(g: Ground, rng: RNG, noise: Noise2D, rugs: Rug[], dust: { x:
   ctx.fillRect(left, front, right - left, 3);
 
   for (const r of rugs) {
+    if (r.mat) {
+      // A plain work mat with a darker border: the department's zone.
+      ctx.fillStyle = 'rgba(30,20,14,0.55)';
+      ctx.fillRect(Math.round(g.tx(r.x - r.w / 2)) - 1, Math.round(g.ty(r.z - r.d / 2)) - 1, Math.round(r.w * g.tpu) + 2, Math.round(r.d * g.tpu) + 2);
+      ctx.fillStyle = r.mat;
+      ctx.fillRect(Math.round(g.tx(r.x - r.w / 2)), Math.round(g.ty(r.z - r.d / 2)), Math.round(r.w * g.tpu), Math.round(r.d * g.tpu));
+      ctx.fillStyle = 'rgba(255,255,255,0.12)';
+      for (let q = 3; q < r.d * g.tpu - 2; q += 4) ctx.fillRect(Math.round(g.tx(r.x - r.w / 2)) + 2, Math.round(g.ty(r.z - r.d / 2)) + q, Math.round(r.w * g.tpu) - 4, 1);
+      continue;
+    }
     const col = rng.pick(RUGS);
     const trim = rng.pick(RUGS.filter((q) => q !== col));
     const [rx, rz, rw, rd] = [g.tx(r.x), g.ty(r.z), r.w * g.tpu, r.d * g.tpu];
@@ -437,7 +459,7 @@ function windowHoles(style: 'grid' | 'arch' | 'tall' | 'round' | 'wide', cx: num
   const flat = (v: number) => () => v;
   switch (style) {
     case 'grid': {
-      const hw = rng.pick([3, 4]);
+      const hw = rng.pick([3, 3.6]);
       return [{ x0: cx - hw, x1: cx + hw, lo: flat(2), hi: flat(7.4) }];
     }
     case 'arch':
@@ -450,7 +472,7 @@ function windowHoles(style: 'grid' | 'arch' | 'tall' | 'round' | 'wide', cx: num
       return [{ x0: cx - 3, x1: cx + 3, lo: (x) => 4.8 - disc(x), hi: (x) => 4.8 + disc(x) }];
     }
     case 'wide':
-      return [{ x0: cx - 4.4, x1: cx + 4.4, lo: flat(3), hi: flat(6.6) }];
+      return [{ x0: cx - 3.8, x1: cx + 3.8, lo: flat(3), hi: flat(6.6) }];
   }
 }
 
@@ -563,7 +585,7 @@ function fireplace(bay: Bay, p: Put, rng: RNG, cx: number, cd: Candles): void {
   }
   mesh(boxGeo(2.2, 0.1, 1.0), bay.glow(0xff6a20, 1), cx, 0.06, z0 + 1.2, c.group);
   // A log basket beside the fire; the fire-tending elf fetches from it.
-  const lx = cx + bw / 2 + 1.1;
+  const lx = cx + bw / 2 + 0.5;
   p(1.2, 0.5, 0.9, 0x7a5a34, lx, 0, z0 + 1.0);
   for (let k = 0; k < 4; k++) p(0.3, 0.3, 1.0, 0x5a3624, lx - 0.35 + (k % 2) * 0.5, 0.5 + Math.floor(k / 2) * 0.28, z0 + 1.0);
   c.world.block(cx, z0 + 1.6, bw / 2 + 0.6, 2.2);
@@ -668,18 +690,24 @@ const SLOT = 3.2; // one elf's share of a workbench
 const yards: { x: number; z: number; half: number }[] = [];
 const CLUTTER = ['vise', 'pots', 'tray', 'offcuts', 'toy', 'spools', 'jar', 'tools', 'candle', 'books', 'paper', 'globe'] as const;
 
-function hallFloor(bay: Bay, p: Put, rng: RNG, cd: Candles): { x: number; z: number }[] {
+function hallFloor(bay: Bay, p: Put, rng: RNG, cd: Candles, rugs: Rug[]): { x: number; z: number }[] {
   const { c, wallZ: wz } = bay;
   const w = c.world;
   const islands: { x: number; z: number }[] = [];
   const wood = rng.pick(WOODS);
-  const beltRow = rng.chance(0.3) ? rng.int(1, 2) : -1;
+  const beltRow = rng.chance(0.25) ? 1 : -1;
   const fire = w.places.hearth;
   let sleigh = rng.chance(0.4);
   yards.length = 0;
-  // Three rows of benches; the front of the room stays open for the floor stations.
-  for (let r = 0; r < 3; r++) {
-    const z = wz + 9 + r * 8.5;
+  // Bench islands get departments in a shuffled order, so a room has a bit of everything.
+  const depts = [...DEPTS].sort(() => rng.next() - 0.5);
+  let di = 0;
+  // A runner down the aisle between the rows, and a big play rug at the open front.
+  rugs.push({ x: (ROOM.x0 + ROOM.x1) / 2, z: wz + 11.3, w: ROOM.x1 - ROOM.x0 - 4, d: 1.4, round: false });
+  rugs.push({ x: (ROOM.x0 + ROOM.x1) / 2 + rng.range(-4, 4), z: wz + 22.5, w: rng.range(16, 22), d: rng.range(7, 8.5), round: rng.chance(0.4) });
+  // Two rows of benches; the front of the room stays open for the floor stations.
+  for (let r = 0; r < 2; r++) {
+    const z = wz + 7 + r * 7;
     let opened = false; // at most one open yard per row
     if (r === beltRow) {
       belt(bay, p, rng, z);
@@ -697,19 +725,22 @@ function hallFloor(bay: Bay, p: Put, rng: RNG, cd: Candles): { x: number; z: num
       x += len + rng.range(2.1, 3.2); // the aisle after it
       // Keep clear of what is already there, and leave the hearth side cosy and open.
       if (kind === 'open') yards.push({ x: cx, z, half: len / 2 });
-      if (kind === 'open' || (fire && r === 0 && Math.abs(cx - fire.x) < len / 2 + 5)) continue;
+      if (kind === 'open' || (fire && r === 0 && Math.abs(cx - fire.x) < len / 2 + 3)) continue;
       let free = true;
       for (let u = -len / 2; u <= len / 2 + 0.01; u += 1.5) if (!w.isFree(cx + u, z, 1.2)) free = false;
       if (!free) continue;
       if (kind === 'bench') {
-        workbench(bay, p, rng, cx, z, slots, wood, cd);
+        const dept = depts[di++ % depts.length];
+        workbench(bay, p, rng, cx, z, slots, wood, cd, dept);
+        rugs.push({ x: cx, z: z + 0.5, w: len + 1.6, d: 4.4, round: false, mat: DEPT_COL[dept][1] });
         islands.push({ x: cx, z });
         // Often a row of storage in front: crates, sacks, wrapped presents.
-        if (rng.chance(0.35)) {
+        // Storage in front only sometimes: the bench and its work should read clearly.
+        if (rng.chance(0.15)) {
           rack(p, rng, cx, z + 2.4, len - 1);
           bay.stores.push({ x: cx, z: z + 3.6 });
           for (let u = -len / 2 + 1.2; u <= len / 2 - 1.2; u += 1.6) w.block(cx + u, z + 2.4, 0.9, 0.7);
-        } else if (rng.chance(0.75)) {
+        } else if (rng.chance(0.3)) {
           for (let u = -len / 2 + 0.7; u < len / 2 - 0.5; u += rng.range(1.2, 1.7)) {
             const k = rng.int(0, 2);
             if (k === 0) crate(p, cx + u, z + 2.3, rng.pick(WOODS), 0.9);
@@ -742,18 +773,19 @@ function hallFloor(bay: Bay, p: Put, rng: RNG, cd: Candles): { x: number; z: num
  * and so do its obstacles and its clutter: the middle of each place stays free
  * for a station to come and work there (its centre is registered in bay.benches).
  */
-function workbench(bay: Bay, p: Put, rng: RNG, cx: number, z: number, slots: number, wood: number, cd: Candles): void {
+function workbench(bay: Bay, p: Put, rng: RNG, cx: number, z: number, slots: number, wood: number, cd: Candles, dept: Dept): void {
   const len = slots * SLOT;
+  sign(p, dept, cx - len / 2 - 0.2, z + 0.2);
   p(len, 0.14, 1.1, wood, cx, BENCH_H - 0.14, z);
   p(len - 0.2, 0.08, 0.9, shade(wood, 0.75), cx, 0.2, z); // a shelf underneath
   for (let j = 0; j <= slots; j++) {
     const jx = cx - len / 2 + Math.min(len - 0.1, Math.max(0.1, j * SLOT));
     p(0.14, BENCH_H - 0.14, 0.14, 0x4a2e1e, jx, 0, z - 0.45), p(0.14, BENCH_H - 0.14, 0.14, 0x4a2e1e, jx, 0, z + 0.45);
     bay.c.world.block(jx, z, 0.6, 0.7);
-    clutter(p, rng, rng.pick(CLUTTER), jx + (j === 0 ? 0.35 : j === slots ? -0.35 : 0), BENCH_H, z + rng.range(-0.25, 0.25), cd);
+    if (rng.chance(0.45)) clutter(p, rng, rng.pick(CLUTTER), jx + (j === 0 ? 0.35 : j === slots ? -0.35 : 0), BENCH_H, z + rng.range(-0.3, -0.1), cd);
     if (j < slots) {
       const sx = cx - len / 2 + (j + 0.5) * SLOT;
-      bay.benches.push({ x: sx, z });
+      bay.benches.push({ x: sx, z, dept });
       bay.spot('bench', sx, z);
       // Boxes and offcuts on the shelf underneath (glimpsed past the top).
       if (rng.chance(0.7)) p(0.8, 0.4, 0.6, rng.pick([0xc8a070, 0xb89a6a, rng.pick(PAPERS)]), sx + rng.range(-0.8, 0.8), 0.28, z + 0.1);
@@ -968,7 +1000,7 @@ function floorProps(bay: Bay, p: Put, rng: RNG): void {
   for (let tries = 0; n > 0 && tries < 80; tries++) {
     const x = rng.range(ROOM.x0 + 3, ROOM.x1 - 3);
     // In the aisles between the rows, or around the edges of the open front.
-    const z = rng.chance(0.6) ? wz + 13.3 + rng.int(0, 1) * 8.5 + rng.range(-0.3, 0.3) : rng.pick([wz + 31, ROOM.near - 2]) + rng.range(-0.5, 0.5);
+    const z = rng.pick([wz + 18.3, ROOM.near - 1.8]) + rng.range(-0.4, 0.4);
     if (!w.isFree(x, z, 1.5)) continue;
     if (yards.some((y) => Math.abs(x - y.x) < y.half + 2 && Math.abs(z - y.z) < 5)) continue;
     n--;
@@ -1098,5 +1130,34 @@ function sideWalls(bay: Bay, p: Put, rng: RNG, wood: number, post: number): void
         bay.c.world.block(ix + dir * 0.4, z, 0.7);
       }
     }
+  }
+}
+
+/**
+ * A department sign hanging over the end of a bench island: a board laid
+ * nearly flat (from above, its top face is what reads), in the department's
+ * colour with a white border and a chunky icon: hammer, brush, bear, present,
+ * envelope or star.
+ */
+function sign(p: Put, dept: Dept, x: number, z: number): void {
+  const y = 3.4;
+  const col = DEPT_COL[dept][0];
+  p(0.05, ROOF_Y - y, 0.05, 0x2a2420, x, y, z - 0.3);
+  p(1.7, 0.08, 1.3, 0xf4f0e6, x, y - 0.08, z);
+  p(1.5, 0.1, 1.1, col, x, y - 0.06, z);
+  const I = (w: number, d: number, c: number, dx: number, dz: number) => p(w, 0.05, d, c, x + dx, y + 0.04, z + dz);
+  const W = 0xf8f4ea;
+  if (dept === 'wood') I(0.16, 0.8, 0xc89a62, 0.1, 0.1), I(0.7, 0.24, W, 0.1, -0.3); // hammer
+  else if (dept === 'paint') I(0.14, 0.6, 0xf2d04a, -0.15, 0.2), I(0.3, 0.3, W, -0.15, -0.25), I(0.3, 0.26, 0xf08a2a, 0.3, 0.2); // brush and a blob
+  else if (dept === 'sew') {
+    I(0.6, 0.5, 0xc89a5a, 0, 0.05), I(0.18, 0.18, 0xc89a5a, -0.28, -0.3), I(0.18, 0.18, 0xc89a5a, 0.28, -0.3); // teddy face
+    I(0.08, 0.08, 0x2a2420, -0.12, 0), I(0.08, 0.08, 0x2a2420, 0.12, 0), I(0.12, 0.08, 0x2a2420, 0, 0.18);
+  } else if (dept === 'wrap') I(0.7, 0.6, W, 0, 0.05), I(0.12, 0.6, 0xf2d04a, 0, 0.05), I(0.7, 0.12, 0xf2d04a, 0, 0.05), I(0.3, 0.14, 0xf2d04a, 0, -0.32); // present
+  else if (dept === 'mail') {
+    I(0.9, 0.6, W, 0, 0);
+    for (let i = 0; i < 4; i++) I(0.1, 0.08, 0x8a6a34, -0.3 + i * 0.1, -0.2 + i * 0.07), I(0.1, 0.08, 0x8a6a34, 0.3 - i * 0.1, -0.2 + i * 0.07); // the flap's V
+  } else {
+    I(0.2, 0.7, 0xf2d04a, 0, 0), I(0.7, 0.2, 0xf2d04a, 0, 0); // a star
+    I(0.36, 0.36, 0xf2d04a, 0, 0);
   }
 }

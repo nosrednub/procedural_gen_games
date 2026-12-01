@@ -244,10 +244,10 @@ export function kitchen(bay: Bay, p: Put, rng: RNG, cx: number, cd: Candles): vo
   const wood = rng.pick([0xe8dcc0, 0xb8d0c0, 0xd8c0a0]);
   const top = 0x8a5a34;
   // Back wall: a tiled splashback, shelves of jars and plates, pans on hooks.
-  for (let x = cx - 4.8; x < cx + 4.8; x += 0.6) for (let y = 1.0; y < 2.8; y += 0.6) p(0.56, 0.56, 0.05, (Math.round(x / 0.6) + Math.round(y / 0.6)) % 2 ? 0xf0ece0 : 0x8ab0c8, x + 0.3, y, z0 + 0.03);
-  p(9.6, 0.12, 0.7, top, cx, 4.0, z0 + 0.35);
+  for (let x = cx - 4.2; x < cx + 4.2; x += 0.6) for (let y = 1.0; y < 2.8; y += 0.6) p(0.56, 0.56, 0.05, (Math.round(x / 0.6) + Math.round(y / 0.6)) % 2 ? 0xf0ece0 : 0x8ab0c8, x + 0.3, y, z0 + 0.03);
+  p(8.6, 0.12, 0.7, top, cx, 4.0, z0 + 0.35);
   for (let i = 0; i < 8; i++) {
-    const x = cx - 4.2 + i * 1.15;
+    const x = cx - 3.8 + i * 1.05;
     if (i % 3 === 2) p(0.6, 0.5, 0.06, rng.pick([0xf4f0e6, 0x8ab0c8, 0xd8a0a8]), x, 4.12, z0 + 0.2); // a plate on its edge
     else p(0.4, 0.5, 0.4, 0xd8e4ec, x, 4.12, z0 + 0.4), p(0.42, 0.1, 0.42, rng.pick([0xc83a3a, 0x2f6a44, 0xc8a040]), x, 4.62, z0 + 0.4);
   }
@@ -294,7 +294,7 @@ export function kitchen(bay: Bay, p: Put, rng: RNG, cx: number, cd: Candles): vo
   });
   // A little rug to stand on, a flour sack and a broom against the counter.
   p(1.0, 1.1, 0.8, 0xe8e0d0, cx - 1.9, 0, z0 + 1.5), p(0.7, 0.3, 0.6, 0xe8e0d0, cx - 1.9, 1.1, z0 + 1.5);
-  p(0.1, 2.2, 0.1, 0x9a6a3e, cx + 4.6, 0, z0 + 1.35), p(0.6, 0.5, 0.25, 0xd8b860, cx + 4.6, 0, z0 + 1.45);
+  p(0.1, 2.2, 0.1, 0x9a6a3e, cx + 4.0, 0, z0 + 1.5), p(0.6, 0.5, 0.25, 0xd8b860, cx + 4.0, 0, z0 + 1.6);
   w.block(cx, z0 + 1.0, 4.6, 0.8);
   w.block(cx - 1.9, z0 + 1.5, 0.7);
   const stand = 2.8;

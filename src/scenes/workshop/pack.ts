@@ -8,7 +8,7 @@ import { Walker, Figure, bend, arms, arc, makeMrsClaus, canLeave } from '../../e
 import type { Activity, ActivityDef, Obstacle, World } from '../../engine/world';
 import type { RNG } from '../../engine/rng';
 import {
-  bayOf, spotOf, Crew, Beat, Hop, elf, hold, tool, into, present, bench, stool, reveal, benchAt, stepTo, BENCH_H, walkTo, PAPERS, RIBBONS, WOODS, furniture, solid, Visitor,
+  bayOf, spotOf, Crew, Beat, Hop, elf, hold, tool, into, present, bench, stool, reveal, benchAt, benchFor, stepTo, BENCH_H, walkTo, PAPERS, RIBBONS, WOODS, furniture, solid, Visitor,
 } from './shop';
 
 const CARD = 0xc8a070;
@@ -49,16 +49,16 @@ function wrapStation(w: World, x: number, z: number, rng: RNG, home: Obstacle, m
   // The present being wrapped: [box, ribbon x, ribbon z, bow, bow].
   const gift = new THREE.Group();
   const q = into(gift);
-  q(0.8, 0.6, 0.8, CARD, 0, 0, 0);
+  q(1.1, 0.8, 1.1, CARD, 0, 0, 0);
   const rib = rng.pick(RIBBONS);
-  q(0.84, 0.62, 0.14, rib, 0, 0, 0), q(0.14, 0.62, 0.84, rib, 0, 0, 0);
-  q(0.34, 0.16, 0.16, rib, -0.1, 0.6, 0, 0.6), q(0.34, 0.16, 0.16, rib, 0.1, 0.6, 0, -0.6);
+  q(1.14, 0.82, 0.2, rib, 0, 0, 0), q(0.2, 0.82, 1.14, rib, 0, 0, 0);
+  q(0.46, 0.22, 0.22, rib, -0.14, 0.8, 0, 0.6), q(0.46, 0.22, 0.22, rib, 0.14, 0.8, 0, -0.6);
   const card = lam(CARD);
   const box = gift.children[0] as THREE.Mesh;
   w.cam.place(gift, x, z, BENCH_H);
   w.scene.add(gift);
   const bench0 = gift.position.clone();
-  const pile = stack(4, rng);
+  const pile = stack(6, rng, 0.8); // a tall stack grows beside the bench
   w.cam.place(pile, x + 0.9, z + 1.3); // on the floor in front of the bench
   w.scene.add(pile);
   reveal(pile, 0);
@@ -98,7 +98,7 @@ function wrapStation(w: World, x: number, z: number, rng: RNG, home: Obstacle, m
           stage = 0;
           paper = rng.pick(PAPERS);
           show();
-          if (stacked >= 4) {
+          if (stacked >= 6) {
             gift.position.copy(bench0);
             gift.visible = false; // no fresh box until the stack has gone
             move = 'none';
@@ -177,7 +177,7 @@ export const wrapping: ActivityDef = {
   id: 'wrapping',
   radius: 0.9, // works at one of the hall's benches (see benchAt)
   needs: ['bench'],
-  at: benchAt,
+  at: benchFor('wrap'),
   weight: 3,
   max: 2,
   packUp: true, // the loose things (paper, ribbon, the stack) are tidied away
@@ -192,7 +192,7 @@ export const mrsWrap: ActivityDef = {
   weight: 1.2,
   packUp: true,
   life: [80, 160],
-  at: (w, rng) => (bayOf(w).shop.present('mrs') ? null : benchAt(w, rng)),
+  at: (w, rng) => (bayOf(w).shop.present('mrs') ? null : benchAt(w, rng, 'wrap')),
   spawn: (w, x, z, rng, home) => wrapStation(w, x, z, rng, home, true),
 };
 
@@ -274,7 +274,7 @@ export const letters: ActivityDef = {
   id: 'letters',
   radius: 0.9, // works at one of the hall's benches (see benchAt)
   needs: ['bench'],
-  at: benchAt,
+  at: benchFor('mail'),
   weight: 2,
   max: 2,
   spawn(w, x, z, rng) {
@@ -297,7 +297,7 @@ export const letters: ActivityDef = {
     const mk = (n: number, bx: number, by: number, bz: number) => {
       const g = new THREE.Group();
       const q = into(g);
-      for (let i = 0; i < n; i++) q(0.5, 0.06, 0.34, rng.pick(env), rng.range(-0.08, 0.08), i * 0.07, rng.range(-0.06, 0.06), rng.range(-0.4, 0.4));
+      for (let i = 0; i < n; i++) q(0.72, 0.09, 0.5, rng.pick(env), rng.range(-0.1, 0.1), i * 0.1, rng.range(-0.08, 0.08), rng.range(-0.4, 0.4));
       w.cam.place(g, bx, bz, by);
       w.scene.add(g);
       return g;

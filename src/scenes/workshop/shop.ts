@@ -29,7 +29,7 @@ export interface Bay {
   /** A glow material, shared within this bay (Glows.add makes one per call). */
   glow(hex: number, day?: number, blink?: [number, number]): THREE.MeshBasicMaterial;
   /** Workbench places (centres) laid out by the floor plan; bench stations come to these. */
-  benches: { x: number; z: number }[];
+  benches: { x: number; z: number; dept?: Dept }[];
   /** Where the stations are (centre and radius), so Santa can visit them. */
   stations: { x: number; z: number; r: number }[];
   /** Racks, stacks and sacks a carrier can take a load from (standing spots in front of them). */
@@ -119,15 +119,24 @@ export const BENCH_H = 0.8;
  * A free workbench place in this bay, for stations that work at the hall's
  * benches (their radius is small, 0.9, so it fits between the bench legs).
  */
-export function benchAt(w: World, rng: RNG): { x: number; z: number } | null {
-  const list = bayOf(w).benches;
-  const k = rng.int(0, list.length - 1);
-  for (let i = 0; i < list.length; i++) {
-    const s = list[(k + i) % list.length];
-    if (w.isFree(s.x, s.z, 0.9)) return s;
+export function benchAt(w: World, rng: RNG, dept?: Dept): { x: number; z: number } | null {
+  const all = bayOf(w).benches;
+  // Its own department's benches first (under its sign), then any free bench.
+  for (const list of [all.filter((b) => b.dept === dept), all]) {
+    const k = rng.int(0, list.length - 1);
+    for (let i = 0; i < list.length; i++) {
+      const s = list[(k + i) % list.length];
+      if (w.isFree(s.x, s.z, 0.9)) return s;
+    }
   }
   return null;
 }
+
+/** The departments a bench island can belong to; each has a sign with an icon over it. */
+export type Dept = 'wood' | 'paint' | 'sew' | 'wrap' | 'mail' | 'toy';
+export const DEPTS: Dept[] = ['wood', 'paint', 'sew', 'wrap', 'mail', 'toy'];
+/** A bench finder for stations of one department. */
+export const benchFor = (dept: Dept) => (w: World, rng: RNG) => benchAt(w, rng, dept);
 
 /** A landmark of this bay, typed. */
 export const spotOf = (w: World, kind: string): Spot | undefined => w.places[kind] as Spot | undefined;
@@ -230,7 +239,7 @@ export function elf(rng: RNG, apron = rng.chance(0.65)): Figure {
     hat: rng.pick(TUNICS.filter((c) => c !== coat)),
     legs: rng.pick(LEGS),
     apron: apron ? rng.pick(APRONS) : undefined,
-    scale: rng.range(0.66, 0.76), // a touch bigger than makeElf's default: they must read from above
+    scale: rng.range(0.8, 0.88), // bigger than makeElf's default: they must read from above, at a glance
     detail: true, // the workshop is seen from close by: faces, buckles, curled shoes, bells
   });
   return canLeave(f, 'wood'); // when the crowd thins, they walk off with wooden footsteps
@@ -244,16 +253,35 @@ export function hold(arm: THREE.Object3D, obj: THREE.Object3D, y = -0.75, z = 0.
 }
 
 /** A tool as a small group (handle + head), sized for an elf's hand (elves are scaled ~0.6). */
-export function tool(kind: 'hammer' | 'brush' | 'saw' | 'quill' | 'broom' | 'needle', color = 0xd84a3a): THREE.Group {
-  const g = new THREE.Group();
-  const p = into(g);
-  if (kind === 'hammer') p(0.12, 0.12, 0.6, 0x7a4a2c, 0, -0.06, 0.2), p(0.36, 0.2, 0.2, 0x5a5a66, 0, -0.1, 0.48);
-  if (kind === 'brush') p(0.1, 0.1, 0.55, 0xe8d0a0, 0, -0.05, 0.2), p(0.16, 0.16, 0.2, color, 0, -0.08, 0.5);
-  if (kind === 'saw') p(0.06, 0.4, 1.0, 0xc8ccd4, 0, -0.32, 0.5), p(0.16, 0.24, 0.24, 0x7a4a2c, 0, -0.12, 0.04);
-  if (kind === 'quill') p(0.06, 0.6, 0.12, 0xf4f4f0, 0, -0.1, 0.12);
-  if (kind === 'needle') p(0.05, 0.05, 0.3, 0xd8dce4, 0, 0, 0.15);
-  if (kind === 'broom') p(0.1, 2.2, 0.1, 0x9a6a3e, 0, -1.6, 0.3), p(0.6, 0.5, 0.25, 0xd8b860, 0, -2.05, 0.3);
-  return g;
+/**
+ * A tool for an elf's hand, much bigger than life (pixel-art exaggeration: it
+ * must read from across the room) and in bright colours against the wood.
+ */
+export function tool(kind: 'hammer' | 'brush' | 'saw' | 'quill' | 'broom' | 'needle' | 'magnifier' | 'mallet', color = 0xd84a3a): THREE.Group {
+  return solid((p) => {
+    if (kind === 'hammer') p(0.16, 0.16, 0.9, 0xc83a2a, 0, -0.08, 0.3), p(0.6, 0.3, 0.3, 0xd8dce4, 0, -0.15, 0.78);
+    if (kind === 'mallet') p(0.16, 0.16, 0.8, 0x7a4a2c, 0, -0.08, 0.3), p(0.6, 0.4, 0.4, 0xe8b860, 0, -0.2, 0.75);
+    if (kind === 'brush') p(0.14, 0.14, 0.8, 0xf2d04a, 0, -0.07, 0.3), p(0.26, 0.26, 0.34, color, 0, -0.13, 0.8);
+    if (kind === 'saw') p(0.08, 0.55, 1.5, 0xe8ecf4, 0, -0.45, 0.85), p(0.22, 0.34, 0.34, 0xc83a2a, 0, -0.17, 0.08);
+    if (kind === 'quill') p(0.1, 0.9, 0.2, 0xf8f8f4, 0, -0.1, 0.12), p(0.06, 0.06, 0.14, 0x2a2430, 0, -0.2, 0.12);
+    if (kind === 'needle') p(0.08, 0.08, 0.5, 0xe8ecf4, 0, 0, 0.25), p(0.04, 0.5, 0.04, color, 0, -0.5, 0.45);
+    if (kind === 'broom') p(0.1, 2.2, 0.1, 0x9a6a3e, 0, -1.6, 0.3), p(0.6, 0.5, 0.25, 0xd8b860, 0, -2.05, 0.3);
+    if (kind === 'magnifier') {
+      // A huge magnifying glass: a gold ring round a pale-blue lens.
+      p(0.14, 0.14, 0.6, 0x7a4a2c, 0, -0.07, 0.3);
+      p(0.9, 0.12, 0.9, 0xf2c23a, 0, -0.06, 1.0), p(0.66, 0.14, 0.66, 0xbfe4f8, 0, -0.07, 1.0);
+    }
+  });
+}
+
+/**
+ * A big, readable hammer blow: the arm comes up slowly over the head and down
+ * fast. `u` runs 0..1 per blow; returns the arm angle (about -3 is straight up)
+ * and true on the frame-window where it strikes.
+ */
+export function blow(u: number): number {
+  const k = u < 0.7 ? u / 0.7 : 1 - (u - 0.7) / 0.3; // up slowly, down fast
+  return -0.5 - 2.5 * Math.sin((k * Math.PI) / 2);
 }
 
 // ---- Toys --------------------------------------------------------------------------
@@ -634,4 +662,67 @@ export interface Kitchen {
 /** Mrs. Claus, close-up and ready to walk off with wooden footsteps. */
 export function mrsClaus(rng: RNG): Figure {
   return canLeave(makeMrsClaus(rng, { detail: true }), 'wood');
+}
+
+/**
+ * The proud moment: a finished thing is lifted up over the elf's head and held
+ * there a beat (arms high, a little bounce) so you can see what was made, then
+ * carried off to `dest`. Call update() every frame while busy.
+ */
+export class ShowOff {
+  private stage = 0; // 0 idle, 1 lifting, 2 holding up, 3 carrying away
+  private clock = 0;
+  private readonly hop: Hop;
+  private readonly dest = new THREE.Vector3();
+  private done?: () => void;
+  private baseY = 0;
+  constructor(readonly fig: Figure, obj: THREE.Object3D, readonly hold = 1.4) {
+    this.hop = new Hop(obj, 0.6, 0.3);
+  }
+  get busy(): boolean {
+    return this.stage > 0;
+  }
+  start(obj: THREE.Object3D, dest: THREE.Vector3Like, done?: () => void): void {
+    const g = this.fig.group;
+    const top = g.position.clone();
+    top.x += Math.sin(g.rotation.y) * 0.25;
+    top.z += Math.cos(g.rotation.y) * 0.25;
+    this.baseY = g.position.y;
+    top.y = g.scale.y * 2.25 + this.baseY;
+    this.hop.obj = obj;
+    this.hop.h = 0.3;
+    this.hop.start(obj.position, top, 0.6);
+    this.dest.copy(dest);
+    this.done = done;
+    this.stage = 1;
+    this.clock = 0;
+  }
+  update(dt: number, t: number): void {
+    const f = this.fig;
+    this.clock += dt;
+    if (this.stage === 1) {
+      arms(f, -1.4 - this.clock * 2.4);
+      if (this.hop.update(dt)) (this.stage = 2), (this.clock = 0);
+    } else if (this.stage === 2) {
+      // Arms straight up, a little hop of pride.
+      arms(f, -2.95 + Math.sin(t * 8) * 0.08);
+      f.torso.rotation.x = -0.12;
+      f.group.position.y = this.baseY + Math.max(0, Math.sin(this.clock * 7)) * 0.06;
+      this.hop.obj.position.y = f.group.scale.y * 2.25 + f.group.position.y;
+      if (this.clock > this.hold) {
+        f.group.position.y = this.baseY;
+        f.torso.rotation.x = 0;
+        this.hop.h = 0.8;
+        this.hop.start(this.hop.obj.position, this.dest, 0.9);
+        this.stage = 3;
+      }
+    } else if (this.stage === 3) {
+      arms(f, -1.3);
+      if (this.hop.update(dt)) {
+        this.stage = 0;
+        arms(f, 0);
+        this.done?.();
+      }
+    }
+  }
 }
