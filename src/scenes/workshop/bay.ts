@@ -11,12 +11,12 @@
 //   z1-12..z1 . roof ends: sun through this gap shines through the NEXT row's windows
 import * as THREE from 'three';
 import { RNG, Noise2D, fbm } from '../../engine/rng';
-import { box, boxGeo, mesh, vcol, disposeTree } from '../../engine/kit';
+import { box, boxGeo, mesh, vcol } from '../../engine/kit';
 import type { Activity } from '../../engine/world';
 import { coniferGeometry } from '../../engine/flora';
 import type { Chunk } from '../../engine/chunks';
 import type { Ground } from '../../engine/ground';
-import { Shop, Bay, Batch, Put, makeBay, frame, toy, present, crate, TOY_KINDS, TOY_COLS, PAPERS, RIBBONS, WOODS } from './shop';
+import { Shop, Bay, Batch, Put, makeBay, extras, BENCH_H, frame, toy, toyGroup, present, crate, TOY_KINDS, TOY_COLS, PAPERS, RIBBONS, WOODS } from './shop';
 import { firGeometry, paintBoard } from './decor';
 
 export const COURT = 5;
@@ -145,13 +145,35 @@ export function buildBay(c: Chunk, shop: Shop, noise: Noise2D): void {
   // Invisible to the camera, still casts: the shadow pass ignores colorWrite.
   roofB.build(group)!.material = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
 
+  // ---- A tree with its present pile, then sacks and crates along the wall ----------
+  if (rng.chance(0.5)) {
+    const edges = [1, 2, 3].filter((j) => slots[j - 1] !== 'fire' && slots[j] !== 'fire');
+    const tx = x0 + 12 * (edges.length ? rng.pick(edges) : rng.pick([1, 3]));
+    tree(bay, p, rng, tx, wz + 3.4);
+  }
+  for (let k = rng.int(2, 5); k > 0; k--) {
+    const j = rng.int(0, 3);
+    if (slots[j] === 'fire' || slots[j] === 'door' || slots[j] === 'shelf') continue;
+    const sx = x0 + 6 + j * 12 + rng.range(-4, 4);
+    const sz = wz + rng.range(1.0, 1.8);
+    if (!w.isFree(sx, sz, 0.2)) continue;
+    if (rng.chance(0.5)) sack(p, rng, sx, sz);
+    else {
+      crate(p, sx, sz, rng.pick(WOODS), 1.1, rng.range(-0.3, 0.3));
+      for (let n = rng.int(1, 3); n > 0; n--) toy(p, rng.pick(TOY_KINDS), rng.pick(TOY_COLS), rng.pick(TOY_COLS), sx + rng.range(-0.3, 0.3), 0.3, sz + rng.range(-0.2, 0.2));
+    }
+    w.block(sx, sz, 0.9);
+  }
+  // ---- The floor plan: rows of workbench islands, racks, stacks and open yards ----
+  const islands = hallFloor(bay, p, rng);
+
   // ---- Hanging lamps --------------------------------------------------------------------
   const lampStyle = rng.pick(['shade', 'lantern', 'star'] as const);
   const shadeCol = rng.pick([0x3f7a4a, 0xc8503a, 0xe8dcc0, 0xc8a050]);
-  const nLamps = rng.int(1, 3);
-  for (let k = 0; k < nLamps; k++) {
-    const lx = x0 + ((k + 0.5) / nLamps) * c.size + rng.range(-3, 3);
-    const lz = rng.range(wz + 9, z1 - 16);
+  // Over the workbenches, where the light is needed (a pool of light per island).
+  const over = islands.length ? islands : [{ x: c.x, z: wz + 12 }];
+  for (let k = 0, n = Math.min(over.length, rng.int(2, 4)); k < n; k++) {
+    const { x: lx, z: lz } = over.splice(rng.int(0, over.length - 1), 1)[0];
     const ly = rng.range(6.2, 7.2);
     p(0.08, ROOF_Y - ly - 0.6, 0.08, 0x2a2420, lx, ly + 0.6, lz);
     const bulb = bay.glow(0xffd890, 0.9);
@@ -173,34 +195,6 @@ export function buildBay(c: Chunk, shop: Shop, noise: Noise2D): void {
     c.lamp(lx, ly - 0.3, lz, 14, 17, 0xffc27a, true);
   }
 
-  // ---- A tree with its present pile, then sacks and crates along the wall ----------
-  if (rng.chance(0.5)) {
-    const edges = [1, 2, 3].filter((j) => slots[j - 1] !== 'fire' && slots[j] !== 'fire');
-    const tx = x0 + 12 * (edges.length ? rng.pick(edges) : rng.pick([1, 3]));
-    tree(bay, p, rng, tx, wz + 3.4);
-  }
-  for (let k = rng.int(2, 5); k > 0; k--) {
-    const j = rng.int(0, 3);
-    if (slots[j] === 'fire' || slots[j] === 'door' || slots[j] === 'shelf') continue;
-    const sx = x0 + 6 + j * 12 + rng.range(-4, 4);
-    const sz = wz + rng.range(1.0, 1.8);
-    if (!w.isFree(sx, sz, 0.2)) continue;
-    if (rng.chance(0.5)) sack(p, rng, sx, sz);
-    else {
-      crate(p, sx, sz, rng.pick(WOODS), 1.1, rng.range(-0.3, 0.3));
-      for (let n = rng.int(1, 3); n > 0; n--) toy(p, rng.pick(TOY_KINDS), rng.pick(TOY_COLS), rng.pick(TOY_COLS), sx + rng.range(-0.3, 0.3), 0.3, sz + rng.range(-0.2, 0.2));
-    }
-    w.block(sx, sz, 0.9);
-  }
-  // Set dressing out on the floor: the hall looks busy even where nobody works.
-  for (let k = rng.int(2, 4); k > 0; k--) {
-    const kind = rng.pick(['shelf', 'sleigh', 'heap', 'bench', 'toys', 'bench'] as const);
-    const sp = w.spot(kind === 'sleigh' ? 3.5 : 2.5, rng);
-    if (!sp) continue;
-    dressing(p, rng, kind, sp.x, sp.z);
-    w.block(sp.x, sp.z, kind === 'sleigh' ? 3.2 : 2.2, kind === 'shelf' ? 1.2 : 1.8);
-  }
-
   // ---- Stations --------------------------------------------------------------------------
   const hearth = w.places.hearth;
   if (hearth && rng.chance(0.8)) rugs.push({ x: hearth.x, z: hearth.z + 2.5, w: rng.range(7, 10), d: rng.range(4, 5.5), round: rng.chance(0.4) });
@@ -219,34 +213,29 @@ export function buildBay(c: Chunk, shop: Shop, noise: Noise2D): void {
 }
 
 /**
- * Tidying up after stations. When the engine retires a station its elves walk
- * off, but its furniture and its reserved circle would stay forever and the
- * floor would slowly fill with empty benches. So: forget it at once (Santa
- * and carriers stop visiting), and once it has stood empty a while and is
- * out of view, clear it away so new stations can use the space.
+ * After a station is retired: Santa and carriers stop visiting it at once. The
+ * engine later hides its things and frees its circle; any extra obstacles a
+ * station claimed (a conveyor's ends) are freed here at the same moment.
  */
 function sweeper(c: Chunk, bay: Bay): void {
-  const w = c.world;
-  const since = new Map<Activity, number>();
+  const gone = new Set<Activity>();
   let clock = 0;
   c.acts.push({
     update(dt) {
       if ((clock += dt) < 1) return;
       clock = 0;
-      for (let i = c.acts.length - 1; i >= 0; i--) {
-        const a = c.acts[i];
+      for (const a of c.acts) {
         if (!a.retired || a.x === undefined) continue;
-        if (!since.has(a)) {
-          since.set(a, w.t);
+        if (!gone.has(a)) {
+          gone.add(a);
           const k = bay.stations.findIndex((s) => s.x === a.x && s.z === a.z);
           if (k >= 0) bay.stations.splice(k, 1);
         }
-        if (w.t - since.get(a)! < 40 || w.cam.sees(a.x, a.z!, 8)) continue;
-        for (const o of a.owned ?? []) o.removeFromParent(), disposeTree(o);
-        const k = a.home ? w.obstacles.indexOf(a.home) : -1;
-        if (k >= 0) w.obstacles.splice(k, 1);
-        since.delete(a);
-        c.acts.splice(i, 1);
+        const more = extras.get(a);
+        if (a.cleared && more) {
+          for (const o of more) c.world.obstacles.splice(c.world.obstacles.indexOf(o) >>> 0, 1);
+          extras.delete(a);
+        }
       }
     },
   });
@@ -577,6 +566,166 @@ function tree(bay: Bay, p: Put, rng: RNG, x: number, z: number): void {
   s.data = pile;
   c.lamp(x, 3, z + 2.5, 5, 10, 0xffd0a0, true);
   void p;
+}
+
+// ---- The floor plan --------------------------------------------------------------------
+// Five rows across the hall, 7 units apart. Each row is cut into segments with
+// aisles between: workbench islands (stations come and work AT these), toy
+// racks, stacks of crates and presents, the odd sleigh, and open yards that
+// floor stations (the train, the rocking horse, wind-up races) need. Some bays
+// give one row to a long conveyor belt. Everything here is static: it is the
+// room, and stays whether or not anyone is working.
+
+const SLOT = 3.2; // one elf's share of a workbench
+const CLUTTER = ['vise', 'pots', 'tray', 'offcuts', 'toy', 'spools', 'jar'] as const;
+
+function hallFloor(bay: Bay, p: Put, rng: RNG): { x: number; z: number }[] {
+  const { c, wallZ: wz } = bay;
+  const w = c.world;
+  const islands: { x: number; z: number }[] = [];
+  const wood = rng.pick(WOODS);
+  const beltRow = rng.chance(0.35) ? rng.int(1, 3) : -1;
+  const fire = w.places.hearth;
+  let sleigh = rng.chance(0.4);
+  for (let r = 0; r < 5; r++) {
+    const z = wz + 8.5 + r * 7;
+    let opened = false; // at most one open yard per row
+    if (r === beltRow) {
+      belt(bay, p, rng, z);
+      continue;
+    }
+    let x = c.x0 + rng.range(1.5, 4);
+    for (;;) {
+      let kind = sleigh && rng.chance(0.2) ? 'sleigh' : rng.pick(['bench', 'bench', 'bench', 'bench', 'open', 'racks', 'stack'] as const);
+      if (kind === 'open' && opened) kind = 'bench';
+      if (kind === 'open') opened = true;
+      const slots = rng.int(2, 4);
+      const len = kind === 'bench' ? slots * SLOT : kind === 'sleigh' ? 6 : rng.range(5, 9);
+      if (x + len > c.x0 + c.size - 1.5) break;
+      const cx = x + len / 2;
+      x += len + rng.range(2.4, 3.6); // the aisle after it
+      // Keep clear of what is already there, and leave the hearth side cosy and open.
+      if (kind === 'open' || (fire && r === 0 && Math.abs(cx - fire.x) < len / 2 + 5)) continue;
+      let free = true;
+      for (let u = -len / 2; u <= len / 2 + 0.01; u += 1.5) if (!w.isFree(cx + u, z, 1.2)) free = false;
+      if (!free) continue;
+      if (kind === 'bench') {
+        workbench(bay, p, rng, cx, z, slots, wood);
+        islands.push({ x: cx, z });
+        // Often a row of storage in front: crates, sacks, wrapped presents.
+        if (rng.chance(0.35)) {
+          rack(p, rng, cx, z + 2.4, len - 1);
+          for (let u = -len / 2 + 1.2; u <= len / 2 - 1.2; u += 1.6) w.block(cx + u, z + 2.4, 0.9, 0.7);
+        } else if (rng.chance(0.75)) {
+          for (let u = -len / 2 + 0.7; u < len / 2 - 0.5; u += rng.range(1.2, 1.7)) {
+            const k = rng.int(0, 2);
+            if (k === 0) crate(p, cx + u, z + 2.3, rng.pick(WOODS), 0.9);
+            else if (k === 1) sack(p, rng, cx + u, z + 2.3);
+            else present(p, 0.8, 0.6, 0.8, rng.pick(PAPERS), rng.pick(RIBBONS), cx + u, 0, z + 2.3, rng.range(-0.3, 0.3));
+            w.block(cx + u, z + 2.3, 0.7);
+          }
+        }
+      } else if (kind === 'racks') {
+        rack(p, rng, cx, z, len);
+        for (let u = -len / 2 + 0.8; u <= len / 2 - 0.8; u += 1.6) w.block(cx + u, z, 0.9, 0.7);
+      } else if (kind === 'stack') {
+        dressing(p, rng, rng.pick(['heap', 'toys', 'shelf'] as const), cx, z);
+        for (let u = -len / 2 + 1; u <= len / 2 - 1; u += 2) crate(p, cx + u, z + 1.6, rng.pick(WOODS), rng.range(0.8, 1.1), rng.range(-0.3, 0.3));
+        w.block(cx, z + 0.6, len / 2, 1.8);
+      } else {
+        dressing(p, rng, 'sleigh', cx, z);
+        w.block(cx, z, 3.2, 1.8);
+        sleigh = false;
+      }
+    }
+  }
+  return islands;
+}
+
+/**
+ * A long workbench of `slots` places. Its legs sit at the joints between places,
+ * and so do its obstacles and its clutter: the middle of each place stays free
+ * for a station to come and work there (its centre is registered in bay.benches).
+ */
+function workbench(bay: Bay, p: Put, rng: RNG, cx: number, z: number, slots: number, wood: number): void {
+  const len = slots * SLOT;
+  p(len, 0.14, 1.1, wood, cx, BENCH_H - 0.14, z);
+  p(len - 0.2, 0.08, 0.9, shade(wood, 0.75), cx, 0.2, z); // a shelf underneath
+  for (let j = 0; j <= slots; j++) {
+    const jx = cx - len / 2 + Math.min(len - 0.1, Math.max(0.1, j * SLOT));
+    p(0.14, BENCH_H - 0.14, 0.14, 0x4a2e1e, jx, 0, z - 0.45), p(0.14, BENCH_H - 0.14, 0.14, 0x4a2e1e, jx, 0, z + 0.45);
+    bay.c.world.block(jx, z, 0.6, 0.7);
+    clutter(p, rng, rng.pick(CLUTTER), jx + (j === 0 ? 0.35 : j === slots ? -0.35 : 0), BENCH_H, z + rng.range(-0.25, 0.25));
+    if (j < slots) {
+      const sx = cx - len / 2 + (j + 0.5) * SLOT;
+      bay.benches.push({ x: sx, z });
+      bay.spot('bench', sx, z);
+      // Boxes and offcuts on the shelf underneath (glimpsed past the top).
+      if (rng.chance(0.7)) p(0.8, 0.4, 0.6, rng.pick([0xc8a070, 0xb89a6a, rng.pick(PAPERS)]), sx + rng.range(-0.8, 0.8), 0.28, z + 0.1);
+    }
+  }
+}
+
+/** Small things that live on benches between the work places. */
+function clutter(p: Put, rng: RNG, kind: (typeof CLUTTER)[number], x: number, y: number, z: number): void {
+  if (kind === 'vise') p(0.34, 0.3, 0.34, 0x5a5a66, x, y, z), p(0.1, 0.1, 0.5, 0x8a8a94, x, y + 0.2, z);
+  else if (kind === 'pots') for (let i = 0; i < 3; i++) p(0.24, 0.26, 0.24, rng.pick(TOY_COLS), x - 0.25 + i * 0.25, y, z + (i % 2) * 0.15);
+  else if (kind === 'tray') p(0.6, 0.08, 0.4, 0x6a4a34, x, y, z), p(0.4, 0.08, 0.1, 0x8a8a94, x, y + 0.08, z), p(0.12, 0.1, 0.3, 0x7a4a2c, x + 0.15, y + 0.08, z);
+  else if (kind === 'offcuts') for (let i = 0; i < 3; i++) p(0.5, 0.1, 0.18, 0xd8b07a, x, y + i * 0.1, z, rng.range(-0.6, 0.6));
+  else if (kind === 'toy') toy(p, rng.pick(TOY_KINDS), rng.pick(TOY_COLS), rng.pick(TOY_COLS), x, y, z, 0.8);
+  else if (kind === 'spools') for (let i = 0; i < 2; i++) p(0.22, 0.3, 0.22, rng.pick(RIBBONS), x - 0.15 + i * 0.3, y, z);
+  else p(0.26, 0.34, 0.26, 0xd8dce4, x, y, z), p(0.06, 0.3, 0.06, 0xe8d0a0, x, y + 0.3, z);
+}
+
+/** A low open rack: two shelves of finished toys you can see from above. */
+function rack(p: Put, rng: RNG, cx: number, z: number, len: number): void {
+  const wood = rng.pick(WOODS);
+  for (const y of [0.15, 1.0]) {
+    p(len, 0.1, 0.9, wood, cx, y, z);
+    for (let u = -len / 2 + 0.5; u < len / 2 - 0.4; u += rng.range(0.75, 1.0))
+      if (rng.chance(0.85)) toy(p, rng.pick(TOY_KINDS), rng.pick(TOY_COLS), rng.pick(TOY_COLS), cx + u, y + 0.1, z + rng.range(-0.15, 0.15), y > 0.5 ? 1 : 0.75);
+  }
+  for (let u = -len / 2; u <= len / 2 + 0.01; u += len / Math.ceil(len / 3)) p(0.12, 1.1, 0.9, shade(wood, 0.8), cx + u, 0, z);
+}
+
+/**
+ * A long belt right across the bay, always running: toys drop from a hopper at
+ * one end, glide along and tip into a sack at the other. (A bay job, not a
+ * station: it runs whether or not elves are tending it.)
+ */
+function belt(bay: Bay, p: Put, rng: RNG, z: number): void {
+  const { c } = bay;
+  const xa = c.x0 + 4;
+  const xb = c.x0 + c.size - 4;
+  const col = rng.pick([0x5a3a24, 0x3a4a5a, 0xa8302c, 0x2f6a44]);
+  p(xb - xa, 0.14, 1.1, col, (xa + xb) / 2, 0.6, z);
+  p(xb - xa, 0.04, 0.9, 0x3a3434, (xa + xb) / 2, 0.74, z);
+  for (let x = xa; x <= xb + 0.01; x += 6) {
+    p(0.16, 0.6, 0.9, col, x, 0, z);
+    c.world.block(x, z, 0.6, 0.7);
+  }
+  p(1.4, 1.6, 1.4, col, xa - 0.6, 0, z - 0.2); // hopper
+  p(1.6, 0.3, 1.6, shade(col, 1.2), xa - 0.6, 1.6, z - 0.2);
+  sack(p, rng, xb + 1.0, z + 0.3);
+  c.world.block(xa - 0.6, z, 1.0), c.world.block(xb + 1, z, 1.0);
+  // Places to tend the belt: between its legs (the legs carry the obstacles).
+  const spots: number[] = [];
+  for (let x = xa + 3; x < xb - 1; x += 6) spots.push(x);
+  bay.spot('belt', spots[0], z).data = spots;
+  const toys = [0, 1, 2, 3, 4, 5, 6, 7].map(() => {
+    const g = toyGroup(rng.pick(TOY_KINDS), rng.pick(TOY_COLS), rng.pick(TOY_COLS), 0.9);
+    c.world.scene.add(g);
+    return g;
+  });
+  const L = xb - xa - 0.6;
+  c.acts.push({
+    update(_dt, t) {
+      for (let i = 0; i < toys.length; i++) {
+        const u = (t * 0.6 + (i * L) / toys.length) % L;
+        c.world.cam.place(toys[i], xa + 0.3 + u, z, 0.76);
+      }
+    },
+  });
 }
 
 /** Unattended things: a sleigh in for repairs, a heap of presents, a cluttered bench... */

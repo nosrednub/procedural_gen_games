@@ -5,7 +5,7 @@ import { lam } from '../../engine/kit';
 import { Walker, makeSanta, canLeave, stride, bend, arms } from '../../engine/actors';
 import type { Activity, ActivityDef, World } from '../../engine/world';
 import {
-  bayOf, spotOf, Crew, Beat, elf, hold, tool, into, toyGroup, stool, reveal, walkTo, WOODS, TOY_COLS, TOY_KINDS, furniture,
+  bayOf, spotOf, Crew, Beat, elf, hold, tool, into, toyGroup, stool, reveal, walkTo, extras, WOODS, TOY_COLS, TOY_KINDS, furniture,
 } from './shop';
 
 
@@ -308,6 +308,7 @@ export const conveyor: ActivityDef = {
   radius: 2,
   weight: 1.2,
   at(w, rng) {
+    if (w.places.belt) return null; // this bay already has the long belt
     // A long thing needs room along x: check a row of points, then claim them.
     for (let i = 0; i < 30; i++) {
       const p = w.spot(2, rng);
@@ -317,7 +318,7 @@ export const conveyor: ActivityDef = {
   },
   spawn(w, x, z, rng) {
     const L = 8;
-    for (const dx of [-4.5, 4.5]) w.block(x + dx, z, 2, 1.4); // the ends reach past the home circle
+    const ends = [-4.5, 4.5].map((dx) => w.block(x + dx, z, 2, 1.4)); // the ends reach past the home circle
     const frameCol = rng.pick([0x5a3a24, 0x3a4a5a, 0xa8302c, 0x2f6a44]);
     furniture(w, x, z, (p) => {
       for (const dx of [-L / 2, -L / 6, L / 6, L / 2]) p(0.16, 0.6, 0.9, frameCol, dx, 0, 0);
@@ -384,6 +385,7 @@ export const conveyor: ActivityDef = {
         sack.scale.set(0.8 + fill * 0.2, fill, 0.8 + fill * 0.2);
       },
     };
+    extras.set(self, ends);
     return self;
   },
 };
@@ -451,4 +453,45 @@ export const santa: ActivityDef = {
   },
 };
 
-export const LIFE: ActivityDef[] = [sweeper, fireTend, cocoa, ladder, conveyor, santa];
+// ---- Belt tenders: elves along the bay's long conveyor, checking toys as they pass ----
+
+export const beltTend: ActivityDef = {
+  id: 'belt',
+  radius: 1,
+  weight: 2.5,
+  max: 2,
+  needs: ['belt'],
+  at(w, rng) {
+    const b = spotOf(w, 'belt')!;
+    const xs = b.data as number[];
+    const k = rng.int(0, xs.length - 1);
+    for (let i = 0; i < xs.length; i++) if (w.isFree(xs[(k + i) % xs.length], b.z, 1)) return { x: xs[(k + i) % xs.length], z: b.z };
+    return null;
+  },
+  spawn(w, x, z, rng) {
+    const crew = new Crew(w, x, z, 1.6);
+    const elves = (rng.chance(0.5) ? [-0.8, 0.8] : [0]).map((dx) => crew.add(elf(rng), x + dx, z - 1.0, 0));
+    const stamp = hold(elves[0].armR, tool('hammer'));
+    stamp.visible = rng.chance(0.5); // some stamp a mark on each toy, some just check
+    const ph = elves.map(() => rng.range(0, 6));
+    const tap = new Beat(1.6);
+    const self: Activity = {
+      update(dt, t) {
+        if (self.ending) return void (self.done = true);
+        if (crew.attend(dt, t)) return;
+        elves.forEach((f, i) => {
+          // Eyes follow a toy along the belt, then snap back for the next one.
+          const u = ((t * 0.6 + ph[i]) % 1.6) / 1.6;
+          f.group.rotation.y = -0.6 + u * 1.2;
+          bend(f, 0.3);
+          f.armR.rotation.x = -1.1 - Math.max(0, Math.sin(u * Math.PI * 2)) * (stamp.visible && i === 0 ? 0.9 : 0.3);
+          f.armL.rotation.x = -0.9;
+        });
+        if (stamp.visible && tap.hit(t * 0.6 + ph[0])) w.sound('tap', x, z);
+      },
+    };
+    return self;
+  },
+};
+
+export const LIFE: ActivityDef[] = [sweeper, fireTend, cocoa, ladder, conveyor, santa, beltTend];

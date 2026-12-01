@@ -9,7 +9,7 @@ import { lam } from '../../engine/kit';
 import { bend, arms } from '../../engine/actors';
 import type { Activity, ActivityDef, World } from '../../engine/world';
 import {
-  bayOf, Crew, Beat, elf, hold, tool, toyGroup, reveal, bench, stool, crate, into, WOODS, TOY_COLS, GREY, ToyKind, furniture,
+  bayOf, Crew, Beat, elf, hold, tool, toyGroup, reveal, bench, stool, crate, into, WOODS, TOY_COLS, GREY, ToyKind, furniture, benchAt, BENCH_H,
 } from './shop';
 
 const RAW = [0xd8b07a, 0xc89a62]; // fresh-cut wood, before paint
@@ -114,18 +114,19 @@ export const carpentry: ActivityDef = {
 
 export const tinker: ActivityDef = {
   id: 'tinker',
-  radius: 2.4,
-  weight: 1.2,
+  radius: 0.9, // works at one of the hall's benches (see benchAt)
+  needs: ['bench'],
+  at: benchAt,
+  weight: 2.5,
   max: 2,
   spawn(w, x, z, rng) {
     const wood = rng.pick(WOODS);
     furniture(w, x, z, (p) => {
-      bench(p, 2.0, 1.0, 0.8, wood, 0, 0);
       p(0.3, 0.3, 0.3, 0x5a5a66, -0.75, 0.8, -0.2); // vise
       p(0.2, 0.1, 0.5, 0x8a8a94, 0.7, 0.8, 0.2); // spanner
-      crate(p, 1.8, 0.5, rng.pick(WOODS), 1);
+      crate(p, 0.9, 1.3, wood, 1); // in front of the bench, for finished toys
     });
-    const crew = new Crew(w, x, z, 2.4);
+    const crew = new Crew(w, x, z, 1.6);
     const f = crew.add(elf(rng), x, z - 0.95, 0);
     hold(f.armR, tool('hammer'));
     const kinds: ToyKind[] = ['train', 'drum', 'robot', 'jack', 'boat'];
@@ -133,8 +134,7 @@ export const tinker: ActivityDef = {
     const col = (): [number, number] => [rng.pick(TOY_COLS), rng.pick(TOY_COLS)];
     let [a, b] = col();
     let work = pieces(w, kind, a, b, x, 0.8, z);
-    const box = shelfRow(w, () => kind, col, x + 1.55, 0.3, z + 0.4, 3, 0.25);
-    box.rotation.y = Math.PI / 2;
+    const box = shelfRow(w, () => kind, col, x + 0.65, 0.3, z + 1.3, 3, 0.25);
     let phase = rng.range(0, 5);
     let shown = 0;
     let inBox = 0;
@@ -149,7 +149,7 @@ export const tinker: ActivityDef = {
           // The finished toy hops from the bench into the crate.
           hop += dt * 1.2;
           const u = Math.min(1, hop);
-          work.position.set(from.x + (x + 1.8 - from.x) * u, from.y + Math.sin(u * Math.PI) * 1.4 - u * 0.5, from.z + (z + 0.5 - from.z) * u);
+          work.position.set(from.x + (x + 0.9 - from.x) * u, from.y + Math.sin(u * Math.PI) * 1.4 - u * 0.5, from.z + (z + 1.3 - from.z) * u);
           if (u >= 1) {
             hop = -1;
             work.removeFromParent();
@@ -186,23 +186,24 @@ export const tinker: ActivityDef = {
 
 export const painting: ActivityDef = {
   id: 'painting',
-  radius: 2.6,
-  weight: 1.5,
+  radius: 0.9, // works at one of the hall's benches (see benchAt)
+  needs: ['bench'],
+  at: benchAt,
+  weight: 3,
   max: 2,
   spawn(w, x, z, rng) {
-    const n = rng.int(4, 5);
-    const width = n * 0.9 + 0.6;
+    const n = 3;
+    const width = 3.2;
     const pots = [rng.pick(TOY_COLS), rng.pick(TOY_COLS), rng.pick(TOY_COLS)];
     furniture(w, x, z, (p) => {
-      bench(p, width, 1.1, 0.75, rng.pick(WOODS), 0, 0);
       pots.forEach((c, i) => {
-        p(0.3, 0.3, 0.3, 0xd8d8d0, -width / 2 + 0.3 + i * 0.4, 0.75, 0.35);
-        p(0.24, 0.04, 0.24, c, -width / 2 + 0.3 + i * 0.4, 1.05, 0.35);
+        p(0.3, 0.3, 0.3, 0xd8d8d0, -0.6 + i * 0.4, 0.8, 0.4);
+        p(0.24, 0.04, 0.24, c, -0.6 + i * 0.4, 1.1, 0.4);
       });
       // Paint drips on the floor.
       for (let i = 0; i < 5; i++) p(0.2, 0.02, 0.2, rng.pick(pots), rng.range(-width / 2, width / 2), 0, rng.range(0.6, 1.2));
     });
-    const crew = new Crew(w, x, z, 2.6);
+    const crew = new Crew(w, x, z, 1.6);
     const painters = [crew.add(elf(rng), x - 0.5, z - 1.0, 0)];
     if (rng.chance(0.5)) painters.push(crew.add(elf(rng), x + 0.7, z - 1.0, 0));
     painters.forEach((f, i) => hold(f.armR, tool('brush', pots[i])));
@@ -211,10 +212,10 @@ export const painting: ActivityDef = {
     const bare: THREE.Group[] = [];
     const done: THREE.Group[] = [];
     for (let i = 0; i < n; i++) {
-      const tx = x - width / 2 + 0.75 + i * 0.9;
+      const tx = x - 0.95 + i * 0.95;
       for (const [list, a, b] of [[bare, GREY, 0xa8a49c], [done, rng.pick(pots), rng.pick(TOY_COLS)]] as const) {
         const g = toyGroup(kind, a, b, 1.1);
-        w.cam.place(g, tx, z - 0.05, 0.75);
+        w.cam.place(g, tx, z - 0.15, BENCH_H);
         w.scene.add(g);
         list.push(g);
       }
@@ -264,25 +265,26 @@ export const painting: ActivityDef = {
 
 export const sewing: ActivityDef = {
   id: 'sewing',
-  radius: 2.2,
-  weight: 1.2,
+  radius: 0.9, // works at one of the hall's benches (see benchAt)
+  needs: ['bench'],
+  at: benchAt,
+  weight: 2.5,
+  max: 2,
   spawn(w, x, z, rng) {
     const fur = rng.pick([0xa8763a, 0xc89a5a, 0x8a5a34, 0xe8d8c0, 0xd8a0b0, 0x6a4a3a]);
     const furs = () => [rng.pick([0xa8763a, 0xc89a5a, 0x8a5a34, 0xe8d8c0, 0xd8a0b0]), 0x3a2a24] as [number, number];
     furniture(w, x, z, (p) => {
-      bench(p, 1.4, 0.9, 0.7, rng.pick(WOODS), 0, 0);
-      stool(p, 0, -0.95, rng.pick(WOODS));
-      // A basket of yarn and fabric rolls.
-      p(0.8, 0.4, 0.6, 0x9a7a4a, -1.3, 0, 0.2);
-      for (let i = 0; i < 3; i++) p(0.25, 0.25, 0.25, rng.pick(TOY_COLS), -1.5 + i * 0.22, 0.4, 0.2);
-      p(1.8, 0.4, 0.5, rng.pick(WOODS), 1.6, 0, 0.6); // a low bench for finished bears
+      stool(p, -0.3, -0.95, rng.pick(WOODS));
+      // A basket of yarn and fabric rolls in front of the bench.
+      p(0.8, 0.4, 0.6, 0x9a7a4a, -0.6, 0, 1.2);
+      for (let i = 0; i < 3; i++) p(0.25, 0.25, 0.25, rng.pick(TOY_COLS), -0.82 + i * 0.22, 0.4, 1.2);
     });
-    const crew = new Crew(w, x, z, 2.2);
-    const f = crew.add(elf(rng), x, z - 0.95, 0, 0.15);
+    const crew = new Crew(w, x, z, 1.6);
+    const f = crew.add(elf(rng), x - 0.3, z - 0.95, 0, 0.15);
     bend(f, 0.2, 0.7);
     hold(f.armR, tool('needle'));
-    const bear = pieces(w, 'bear', fur, 0x3a2a24, x, 0.7, z, 1.4);
-    const row = shelfRow(w, () => 'bear', furs, x + 1.1, 0.4, z + 0.6, 3, 0.55);
+    const bear = pieces(w, 'bear', fur, 0x3a2a24, x - 0.3, BENCH_H, z, 1.4);
+    const row = shelfRow(w, () => 'bear', furs, x + 0.55, BENCH_H, z + 0.1, 3, 0.45); // finished bears sit along the bench
     let phase = rng.range(0, 6);
     let shown = 0;
     let sat = 0;
@@ -438,7 +440,7 @@ export const ribbons: ActivityDef = {
     w.scene.add(reel);
     const basket = shelfRow(w, () => 'drum', () => [cols[1], cols[0]], x + 1.45, 0.3, z + 0.6, 3, 0.25);
     basket.scale.setScalar(0.6);
-    const crew = new Crew(w, x, z, 2.4);
+    const crew = new Crew(w, x, z, 1.6);
     const f = crew.add(elf(rng), x - 1.6, z + 0.3, Math.PI / 2);
     let phase = rng.range(0, 6);
     let full = 0;

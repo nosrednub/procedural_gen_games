@@ -8,7 +8,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RNG, clamp, smoothstep } from '../../engine/rng';
 import { box, boxGeo, mesh, vcol } from '../../engine/kit';
 import { makeElf, canLeave, arms, stride, Figure, Walker } from '../../engine/actors';
-import type { World, Place, Shared } from '../../engine/world';
+import type { World, Place, Shared, Activity, Obstacle } from '../../engine/world';
 import type { Chunk } from '../../engine/chunks';
 
 // ---- Shop and Bay: what the hall shares, and what one bay holds -----------------------
@@ -28,6 +28,8 @@ export interface Bay {
   wallZ: number;
   /** A glow material, shared within this bay (Glows.add makes one per call). */
   glow(hex: number, day?: number, blink?: [number, number]): THREE.MeshBasicMaterial;
+  /** Workbench places (centres) laid out by the floor plan; bench stations come to these. */
+  benches: { x: number; z: number }[];
   /** Where the stations are (centre and radius), so Santa can visit them. */
   stations: { x: number; z: number; r: number }[];
   /** Sawdust patches stations ask for; painted on the floor after they spawn. */
@@ -49,6 +51,8 @@ export class Shop {
 }
 
 const BAYS = new WeakMap<World, Bay>();
+/** Obstacles a station claimed beyond its own circle; freed when the engine clears it. */
+export const extras = new WeakMap<Activity, Obstacle[]>();
 /** The bay a chunk world belongs to (stations call this at spawn). */
 export const bayOf = (w: World): Bay => BAYS.get(w)!;
 
@@ -60,6 +64,7 @@ export function makeBay(c: Chunk, shop: Shop, wallZ: number): Bay {
     wallZ,
     dust: [],
     stations: [],
+    benches: [],
     glow(hex, day = 0.6, blink) {
       const k = `${hex},${day},${blink}`;
       let m = cache.get(k);
@@ -74,6 +79,23 @@ export function makeBay(c: Chunk, shop: Shop, wallZ: number): Bay {
   };
   BAYS.set(c.world, b);
   return b;
+}
+
+/** Height of the hall's workbench tops. */
+export const BENCH_H = 0.8;
+
+/**
+ * A free workbench place in this bay, for stations that work at the hall's
+ * benches (their radius is small, 0.9, so it fits between the bench legs).
+ */
+export function benchAt(w: World, rng: RNG): { x: number; z: number } | null {
+  const list = bayOf(w).benches;
+  const k = rng.int(0, list.length - 1);
+  for (let i = 0; i < list.length; i++) {
+    const s = list[(k + i) % list.length];
+    if (w.isFree(s.x, s.z, 0.9)) return s;
+  }
+  return null;
 }
 
 /** A landmark of this bay, typed. */

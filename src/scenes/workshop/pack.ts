@@ -6,7 +6,7 @@ import { lam } from '../../engine/kit';
 import { Walker, bend, arms, arc } from '../../engine/actors';
 import type { Activity, ActivityDef } from '../../engine/world';
 import {
-  bayOf, spotOf, Crew, Beat, elf, hold, tool, into, present, bench, stool, reveal, walkTo, PAPERS, RIBBONS, WOODS, furniture,
+  bayOf, spotOf, Crew, Beat, elf, hold, tool, into, present, bench, stool, reveal, benchAt, BENCH_H, walkTo, PAPERS, RIBBONS, WOODS, furniture,
 } from './shop';
 
 const CARD = 0xc8a070;
@@ -28,16 +28,17 @@ function stack(n: number, rng: { pick<T>(a: readonly T[]): T; range(a: number, b
 
 export const wrapping: ActivityDef = {
   id: 'wrapping',
-  radius: 2.4,
-  weight: 1.8,
+  radius: 0.9, // works at one of the hall's benches (see benchAt)
+  needs: ['bench'],
+  at: benchAt,
+  weight: 3,
   max: 2,
   spawn(w, x, z, rng, home) {
     let paper = rng.pick(PAPERS);
     furniture(w, x, z, (p) => {
-      bench(p, 2.0, 1.1, 0.75, rng.pick(WOODS), 0, 0);
-      p(0.34, 0.34, 1.0, paper, -0.75, 0.75, 0); // paper roll
-      p(0.24, 0.3, 0.24, rng.pick(RIBBONS), 0.75, 0.75, 0.3); // ribbon spool
-      for (let i = 0; i < 3; i++) p(0.7, 0.6, 0.7, CARD, -1.6, i * 0.6, -0.2, i * 0.2); // flat-packed boxes
+      p(0.34, 0.34, 1.0, paper, -0.9, BENCH_H, 0); // paper roll
+      p(0.24, 0.3, 0.24, rng.pick(RIBBONS), 0.9, BENCH_H, 0.3); // ribbon spool
+      for (let i = 0; i < 3; i++) p(0.7, 0.6, 0.7, CARD, -0.9, i * 0.6, -1.7, i * 0.2); // flat-packed boxes behind
     });
     // The present being wrapped: [box, ribbon x, ribbon z, bow, bow].
     const gift = new THREE.Group();
@@ -48,13 +49,13 @@ export const wrapping: ActivityDef = {
     q(0.34, 0.16, 0.16, rib, -0.1, 0.6, 0, 0.6), q(0.34, 0.16, 0.16, rib, 0.1, 0.6, 0, -0.6);
     const card = lam(CARD);
     const box = gift.children[0] as THREE.Mesh;
-    w.cam.place(gift, x, z, 0.75);
+    w.cam.place(gift, x, z, BENCH_H);
     w.scene.add(gift);
     const pile = stack(4, rng);
-    w.cam.place(pile, x + 1.5, z + 0.5);
+    w.cam.place(pile, x + 0.9, z + 1.3); // on the floor in front of the bench
     w.scene.add(pile);
     reveal(pile, 0);
-    const crew = new Crew(w, x, z, 2.4);
+    const crew = new Crew(w, x, z, 1.6);
     const me = crew.walker(new Walker(w, elf(rng), x, z - 0.95, { speed: 1.6, stride: 0.32, sfx: 'wood', home }));
     me.face(x, z + 5);
     const tree = spotOf(w, 'pile');
@@ -87,9 +88,11 @@ export const wrapping: ActivityDef = {
             w.cue('finish', tree.x, tree.z);
             hands.visible = false;
             trip = 'back';
-            me.goTo(x, z - 0.95);
+            me.goTo(x, z - 0.95); // (walkTo stops within 1.2; it snaps back below)
           } else {
             trip = 'none';
+            me.x = x; // back at its place (steering may have stopped it a step short)
+            me.z = z - 0.95;
             me.face(x, z + 5);
           }
           return;
@@ -184,16 +187,18 @@ export const carrier: ActivityDef = {
 
 export const letters: ActivityDef = {
   id: 'letters',
-  radius: 2.4,
-  weight: 1.1,
+  radius: 0.9, // works at one of the hall's benches (see benchAt)
+  needs: ['bench'],
+  at: benchAt,
+  weight: 2,
+  max: 2,
   spawn(w, x, z, rng) {
     const env = [0xf4f0e6, 0xe8e0c8, 0xd8e4f0, 0xf0d8d8];
     furniture(w, x, z, (p) => {
-      bench(p, 2.4, 1.0, 0.75, rng.pick(WOODS), 0, -0.2);
-      stool(p, 0, -1.1, rng.pick(WOODS));
-      p(1.0, 0.9, 0.8, 0xa8865a, -1.8, 0, -0.2); // the mail sack
-      p(0.6, 0.3, 0.5, 0xa8865a, -1.8, 0.9, -0.2);
-      for (let i = 0; i < 3; i++) p(0.7, 0.4, 0.6, 0x9a7a4a, -0.8 + i * 0.8, 0, 0.75); // baskets
+      stool(p, 0, -0.95, rng.pick(WOODS));
+      p(1.0, 0.9, 0.8, 0xa8865a, -1.1, 0, -1.8); // the mail sack, behind
+      p(0.6, 0.3, 0.5, 0xa8865a, -1.1, 0.9, -1.8);
+      for (let i = 0; i < 3; i++) p(0.7, 0.4, 0.6, 0x9a7a4a, -0.8 + i * 0.8, 0, 1.25); // baskets in front
     });
     // The heap on the table and what each basket holds, as visible-count stacks.
     const mk = (n: number, bx: number, by: number, bz: number) => {
@@ -204,13 +209,13 @@ export const letters: ActivityDef = {
       w.scene.add(g);
       return g;
     };
-    const heap = mk(12, x - 0.3, 0.75, z - 0.2);
-    const bins = [0, 1, 2].map((i) => mk(4, x - 0.8 + i * 0.8, 0.12, z + 0.75));
+    const heap = mk(12, x - 0.3, BENCH_H, z);
+    const bins = [0, 1, 2].map((i) => mk(4, x - 0.8 + i * 0.8, 0.12, z + 1.25));
     bins.forEach((b) => reveal(b, 0));
     const fly = mk(1, x, 0, z);
     fly.visible = false;
-    const crew = new Crew(w, x, z, 2.4);
-    const f = crew.add(elf(rng), x, z - 1.1, 0, 0.12);
+    const crew = new Crew(w, x, z, 1.6);
+    const f = crew.add(elf(rng), x, z - 0.95, 0, 0.12);
     bend(f, 0.25, 0.7);
     let left = 12;
     const fill = [0, 0, 0];
@@ -263,7 +268,7 @@ export const letters: ActivityDef = {
         pick = rng.range(0.8, 1.8);
         reveal(heap, --left);
         to = rng.int(0, 2);
-        a.set(x - 0.3, 1.0, z - 0.2);
+        a.set(x - 0.3, 1.0, z);
         b.set(bins[to].position.x, 0.4, bins[to].position.z);
         fly.visible = true;
         u = 0;
