@@ -1,10 +1,11 @@
 // The app shell: picks a scene from the URL, renders it through the low-res
 // pixel pipeline, runs audio, and handles keys, HUD and volume.
 import * as THREE from 'three';
-import { SCENES } from '../scenes';
+import { ENTRIES, SCENES } from '../scenes';
 import { Ambience, Volumes, STYLES, StyleId } from './audio';
 import { PixelPass } from './pixel';
 import { zip } from './zip';
+import { Interact } from './interact';
 
 // ---- Where we start: what the viewer was looking at, never the start screen ----------
 // Two things can reload the page under the viewer: a new version of the
@@ -76,6 +77,8 @@ const handle = def.create(seed, opts);
 const audio = new Ambience(seed, def.mood);
 handle.world.onSfx = (kind, pan) => audio.sfx(kind, pan);
 handle.world.onCue = (name, pan) => audio.cue(name, pan);
+// Click a character and it reacts; standing characters do small things of their own.
+const interact = new Interact({ scene: handle.scene, camera: handle.camera, view: handle.view, world: handle.world, seed, mood: def.mood });
 
 function resize() {
   measure();
@@ -136,12 +139,11 @@ const go = (changes: { scene?: string; seed?: string }) => {
   location.reload();
 };
 const sceneSel = $('c-scene') as HTMLSelectElement;
-for (const sc of SCENES) sceneSel.add(new Option(sc.title, sc.id, false, sc === entry));
-// The skiing game lives on its own page.
-sceneSel.add(new Option('Powder Run (game)', 'ski'));
+for (const e of ENTRIES) sceneSel.add(new Option(e.title, e.id, false, e === entry));
 sceneSel.addEventListener('change', () => {
-  if (sceneSel.value === 'ski') location.href = `ski.html?seed=${seed}`;
-  else go({ scene: sceneSel.value });
+  const e = ENTRIES.find((x) => x.id === sceneSel.value)!;
+  if ('page' in e) location.href = `${e.page}?seed=${seed}`;
+  else go({ scene: e.id });
 });
 const seedIn = $('c-seed') as HTMLInputElement;
 seedIn.value = String(seed);
@@ -185,6 +187,7 @@ muteBtn.addEventListener('click', toggleMute);
 let idleTimer = 0;
 const setIdle = (on: boolean) => {
   document.body.classList.toggle('idle', on);
+  if (on) canvas.style.cursor = '';
   uis.forEach((u) => u.classList.toggle('idle', on || hudHidden));
 };
 const activity = () => {
@@ -203,7 +206,10 @@ for (const el of document.querySelectorAll<HTMLElement>('.panel select, .panel b
   el.addEventListener(el instanceof HTMLButtonElement ? 'click' : 'change', () => el.blur());
 const toggleFullscreen = () =>
   (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {});
-canvas.addEventListener('dblclick', toggleFullscreen);
+let pickedAt = -1e9; // a click that hit a character isn't half of a fullscreen double-click
+canvas.addEventListener('dblclick', () => {
+  if (performance.now() - pickedAt > 600) toggleFullscreen();
+});
 let started = false;
 const begin = () => {
   // Browsers only allow audio after a user gesture, hence the click overlay.
@@ -317,6 +323,18 @@ const view = handle.view;
 const held = new Set<string>();
 let idleFor = 0;
 let drift = 0;
+// Idle drift can be switched off to watch one spot; remembered per browser.
+const DRIFT_KEY = 'pixel-scenes-drift';
+const driftIn = $('c-drift') as HTMLInputElement;
+let drifting = !params.has('still');
+try { drifting = drifting && localStorage.getItem(DRIFT_KEY) !== 'off'; } catch { /* no storage */ }
+driftIn.checked = drifting;
+function setDrift(on: boolean) {
+  drifting = driftIn.checked = on;
+  try { localStorage.setItem(DRIFT_KEY, on ? 'on' : 'off'); } catch { /* no storage */ }
+}
+driftIn.addEventListener('change', () => { setDrift(driftIn.checked); driftIn.blur(); });
+addEventListener('keydown', (e) => { if (!inControl(e) && e.key.toLowerCase() === 'p') setDrift(!drifting); });
 if (view && boot.x !== undefined && boot.z !== undefined) {
   if (boot.ppu) view.setZoom(boot.ppu);
   view.lookAt(boot.x, boot.z);
@@ -342,20 +360,45 @@ $('c-out').addEventListener('click', () => zoomBy(0.8));
 $('c-full').addEventListener('click', toggleFullscreen);
 addEventListener('keyup', (e) => held.delete(e.key.toLowerCase()));
 addEventListener('blur', () => held.clear());
-let drag: { x: number; y: number } | null = null;
+// A press becomes a pan only once it has moved a few pixels; a press that
+// lets go before that (and soon) is a click, which may pick a character.
+// So a drag never makes anyone react, and a click never nudges the view.
+const DRAG_PX = 5;
+canvas.style.touchAction = 'none';
+let drag: { x: number; y: number; x0: number; y0: number; at: number; panning: boolean } | null = null;
 canvas.addEventListener('pointerdown', (e) => {
-  drag = { x: e.clientX, y: e.clientY };
+  if (e.button !== 0) return;
+  drag = { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, at: performance.now(), panning: false };
   canvas.setPointerCapture(e.pointerId);
 });
 canvas.addEventListener('pointermove', (e) => {
-  if (!drag || !view) return;
+  if (!drag) {
+    // Hovering: a hand cursor over anyone who can be clicked.
+    if (!document.body.classList.contains('idle')) canvas.style.cursor = interact.hover(e.clientX, e.clientY, canvas.getBoundingClientRect()) ? 'pointer' : '';
+    return;
+  }
+  if (!view) return;
+  if (!drag.panning) {
+    if (Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < DRAG_PX) return;
+    // From here on it's a pan, measured from where the press began (so the
+    // ground stays under the pointer).
+    drag.panning = true;
+    canvas.style.cursor = '';
+  }
   // Screen pixels to world units: x directly, z stretched by the camera tilt.
   const k = 1 / (scale * view.ppu);
   view.lookAt(view.target.x - (e.clientX - drag.x) * k, view.target.z - ((e.clientY - drag.y) * k) / view.sin);
-  drag = { x: e.clientX, y: e.clientY };
+  drag.x = e.clientX;
+  drag.y = e.clientY;
   idleFor = 0;
 });
-canvas.addEventListener('pointerup', () => (drag = null));
+canvas.addEventListener('pointerup', (e) => {
+  const d = drag;
+  drag = null;
+  if (!d || d.panning || performance.now() - d.at > 600) return;
+  if (interact.click(e.clientX, e.clientY, canvas.getBoundingClientRect())) pickedAt = performance.now();
+});
+canvas.addEventListener('pointercancel', () => (drag = null));
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
   // Mouse wheels send big steps, trackpads (and pinch, which arrives as ctrl+wheel) small ones.
@@ -390,7 +433,7 @@ function steer(dt: number) {
   if (held.has('arrowup') || held.has('w')) dz -= 1;
   if (held.has('arrowdown') || held.has('s')) dz += 1;
   if (dx || dz) view.lookAt(view.target.x + dx * speed, view.target.z + dz * speed);
-  else if (idleFor > 45 && !params.has('still')) {
+  else if (idleFor > 45 && drifting) {
     // Screensaver drift: after 45 s untouched, wander slowly in a lazy curve.
     drift += dt * 0.02;
     const a = Math.sin(drift) * 1.3 + Math.sin(drift * 0.37) * 2;
@@ -414,7 +457,9 @@ function frame(now: number) {
     opts.time = (opts.time + dt / opts.cycle) % 1;
     if (Math.floor(t * 4) !== Math.floor((t - dt) * 4)) timeIn.value = String(opts.time);
   }
+  interact.before(); // put back last frame's reaction poses, so the scene sees its own
   handle.update(dt, t);
+  interact.after(dt, t); // then play reactions on top of this frame's poses
   w.settle(dt);
   // Crossing into night or day is a musical moment too.
   const dark = w.night > 0.5;
@@ -429,4 +474,4 @@ function frame(now: number) {
 }
 requestAnimationFrame(frame);
 
-Object.assign(window, { __dbg: { renderer, handle, audio, get low() { return { lowW, lowH, scale }; } } });
+Object.assign(window, { __dbg: { renderer, handle, audio, interact, get low() { return { lowW, lowH, scale }; } } });

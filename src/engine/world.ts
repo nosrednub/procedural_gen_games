@@ -94,7 +94,12 @@ export class World {
     readonly shared = new Shared(),
     /** For chunks: spots are chosen inside this rectangle instead of the view. */
     readonly area: Rect | null = null,
-  ) {}
+  ) {
+    // A back-reference so engine helpers (interact.ts) can find the world a
+    // character lives in by walking up its parents. The first world wins.
+    // Non-enumerable, so Object3D.clone()/toJSON() never try to serialise it.
+    if (!scene.userData.world) Object.defineProperty(scene.userData, 'world', { value: this, enumerable: false, configurable: true });
+  }
 
   get t() { return this.shared.t; }
   set t(v) { this.shared.t = v; }
@@ -272,7 +277,10 @@ export function spawnAt(w: World, def: ActivityDef, x: number, z: number, rng: R
   const before = new Set(w.scene.children);
   const act = def.spawn(w, x, z, rng, home);
   const [a, b] = def.life ?? [70, 200];
-  return Object.assign(act, { x, z, w, home, def, born: w.t, life: rng.range(a, b), owned: w.scene.children.filter((o) => !before.has(o)) });
+  const out = Object.assign(act, { x, z, w, home, def, born: w.t, life: rng.range(a, b), owned: w.scene.children.filter((o) => !before.has(o)) });
+  // Let what it owns know its activity (interact.ts skips idles while it ends).
+  for (const o of out.owned) Object.defineProperty(o.userData, 'act', { value: out, enumerable: false, configurable: true, writable: true });
+  return out;
 }
 
 /** Weighted random pick of an activity a world can host (respecting `max` per `used` and `needs`). */

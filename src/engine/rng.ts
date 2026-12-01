@@ -8,6 +8,11 @@ export class RNG {
     this.s = seed >>> 0;
   }
 
+  /** The current internal state (reading it draws nothing, so the stream is unchanged). */
+  get state(): number {
+    return this.s >>> 0;
+  }
+
   /** mulberry32: tiny, fast, good enough for art. Returns [0, 1). */
   next(): number {
     let t = (this.s += 0x6d2b79f5);

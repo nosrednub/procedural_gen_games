@@ -28,7 +28,8 @@ const skill = join(out, 'skill', 'pixel-scenes');
 const tpl = join(skill, 'template');
 mkdirSync(tpl, { recursive: true });
 cpSync(join(root, 'skill', 'SKILL.md'), join(skill, 'SKILL.md'));
-for (const f of ['package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts', 'vite.still.mjs', 'index.html', 'ski.html', 'gallery.html', '.gitignore'])
+const pages = readdirSync(root).filter((f) => f.endsWith('.html')); // every page, as vite.config.ts builds them
+for (const f of ['package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts', 'vite.still.mjs', ...pages, '.gitignore'])
   if (existsSync(join(root, f))) cpSync(join(root, f), join(tpl, f));
 cpSync(join(root, 'src'), join(tpl, 'src'), { recursive: true });
 // Artifacts serve text, not archives: bundle the files as JSON (path -> text);

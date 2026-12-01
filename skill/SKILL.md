@@ -43,13 +43,16 @@ src/engine/
   audio.ts      Web Audio only: generative composer (moods, sections, key changes, cues), five
                 styles, ambient beds, soft sfx; one tab plays at a time
   zip.ts        tiny in-browser zip writer (the skill download)
+  personality.ts  per-character temperament (two traits + energy, sociability), kind-aware, seeded
+  interact.ts   click/tap picking, reactions as a pose overlay, pixel icons overhead, quiet idles
 src/scenes/<id>/  one folder per scene; index.ts default-exports a SceneDef
-src/scenes/index.ts  the registry (lazy imports)
+src/scenes/index.ts  the registry: every scene and page the menu offers
 ```
 
 ## Make a new scene
 
 1. Create `src/scenes/<id>/index.ts` exporting `default { title, mood, create }` and add one line to `src/scenes/index.ts`.
+   Everything plugs in through that registry, never by special-casing `app.ts`. A stand-alone page (a game, a gallery) is a root `.html` file plus a `{ id, title, page }` line there; the build and the packager pick up every root `.html` on their own.
 2. In `create(seed, opts)`:
    - `installTerrain(seed, amp, scale)` first if you want hills (skip for interiors).
    - `THREE.Scene`, `PixelCamera(elevation)` (58 outdoors, 62-66 for close interiors), `Shared`, a root `World`, `DayCycle(scene, KEYS, extent)`, `Lamps(scene, 6)`.
@@ -74,6 +77,33 @@ Scenes are interesting because of the characters doing things. An activity is `A
 - **Little moments** make it: a kid ducks a snowball, someone slips and is helped up, a scarf is handed over, a cat breathes by the fire.
 - **Seeded.** Every choice from the passed `rng`, never `Math.random`.
 - **Music cues.** `w.cue('finish'|'arrive'|'gather', x, z)` for moments worth a small musical gesture.
+
+## Interaction and personality
+
+Every tagged character (anything with `userData.leave`: `makeFigure`/`makeElf`/`makeSanta`/`makeMrsClaus`/`makeDog`, and creatures tagged with `canLeave`/`canFly`) can be clicked or tapped, and has a personality. Scenes get this for free; nothing to call.
+
+- **Personality** (`personality.ts`): a primary and a secondary trait from `cheerful, shy, grumpy, playful, sleepy, curious, hungry, proud, clumsy, polite`, plus `energy` and `sociability` (0..1). Odds depend on the kind (`person, child, elf, santa, mrs, dog, beast, bird, fish, crawler, thing`): Santa is never grumpy, dogs are mostly playful or hungry. Engine figures carry `userData.kind` and a seed `userData.pseed` read from the rng's state without drawing, so adding personalities changed no scene's random stream. Other creatures get a seed from the scene seed and where they were first seen. A scene may preset traits: `obj.userData.personality = { primary: 'grumpy' }` (the rest is filled in).
+- **Kinds** are inferred when not tagged: `canFly` is a bird (a fish if the mood's bed is `underwater`), a figure with `head` and `tail` is a `beast`, a walker underwater is a `crawler`, anything else is a `thing`. Set `userData.kind` to be exact, or to your own name.
+- **Clicks** (`interact.ts`): a press that moves under 5 px and lets go within 0.6 s is a click; anything more is a pan. The ray is tested against each character's box padded by 0.3 units, and the box whose middle is nearest the ray wins (riders before their vehicle). The cursor turns into a hand over a character.
+- **Reactions** last 1-3 s. They are picked by personality, never the same one twice in a row. A second click favours bigger reactions. A third click is a big one, or a shy, polite or grumpy character steps politely aside and comes back. From the fifth click on, the icon is a calm "...". Arm gestures happen only when the arms hang free and hold nothing. Turning and stepping happen only when the character stands still. Otherwise the character answers with a hop, a nod, a glance, or a head shake.
+- **Overlay, not interference.** After the scene's update each frame, the overlay saves the rig's transforms (group, torso, arms, legs, head, neck, tail, body, plus anything a reaction `track()`s) and applies the reaction on top. Before the next update it puts them back. The activity never sees the reaction, and the pose comes back exactly. The app calls `interact.before()` and `interact.after(dt, t)` around `handle.update`.
+- **Icons**: heart, note, !, ?, zZ, sparkle, sweat, anger, crumb, dots and bubble. Each is pixel art with an automatic dark outline and is drawn unlit and on top. One icon pixel is one screen pixel at any zoom.
+- **Idles**: a character that has stood still for 1.5 s, with an unchanged pose, may now and then do a small thing of its own: glance round, nod, yawn, tap a foot, take a nibble, or wave at someone walking past. A dog may wag or sit, a deer may lift its head. Idles are skipped while the character's activity is arriving, ending or retired (`spawnAt` stores `userData.act` on what it owns). At most two run at once, and each character waits at least 20 s between them.
+- **Sound**: soft sfx only ('chime' for a wave, 'puff' for a landing or sitting down, 'tap' for foot taps, 'bubble' underwater). Three different characters clicked within 10 s cue `'gather'`, at most every 30 s.
+
+**Adding reactions from a scene.** Use the registry for a kind:
+
+```ts
+import { registerReaction } from '../../engine/interact';
+octopus.userData.kind = 'octopus';
+registerReaction({
+  id: 'ink', kinds: ['octopus'], dur: [1.5, 2], traits: { shy: 4 }, icon: 'bang',
+  start(c) { c.track(arms[0]); c.sound('bubble'); },     // track() anything else you'll move
+  pose(c) { arms[0].rotation.x += Math.sin(c.t * 12) * 0.4 * c.k; },  // c.k: 0..1 envelope
+});
+```
+
+Or give one object its own: `obj.userData.reactions = [{ id, kinds: '*', dur, pose }]`. These are favoured over the defaults. A `ReactionDef` can set `arms` (needs free arms), `still` (needs standing), `big` (favoured on repeat clicks), and `idle: amp` (also usable as a quiet idle at that amplitude). In `pose(c)` write the rig's transforms freely, relative to their current values (`+=`, or blend toward a target with `c.k`). `c.at(sec)` is true on the frame the reaction passes `sec`. `c.icon(name)` and `c.sound(sfx)` are there too. Never allocate in `pose`. `interact.react(obj, id?)` plays a reaction from a script. `pickCharacter(scene, camera, rect, x, y)` picks without an Interact (the gallery).
 
 ## Look
 

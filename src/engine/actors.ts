@@ -3,7 +3,7 @@
 // A figure is a handful of boxes: at ~19 screen pixels tall that is all the
 // detail that survives, and real geometry casts real shadows.
 import * as THREE from 'three';
-import { RNG, lerp } from './rng';
+import { RNG, lerp, hash3 } from './rng';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { box, boxGeo, lam, mesh, vcol } from './kit';
 import type { World, Obstacle, Sfx } from './world';
@@ -233,7 +233,23 @@ function detailedFigure(rng: RNG, o: FigureOpts, coat: number, hat: number, skin
   B.build('armR', armR);
   B.build('torso', torso);
   group.scale.setScalar(o.scale ?? 1);
-  return canLeave({ group, legL, legR, armL, armR, torso, handY: 1.05 * (o.scale ?? 1) });
+  return tagKind(canLeave({ group, legL, legR, armL, armR, torso, handY: 1.05 * (o.scale ?? 1) }), rng, figureKind(o));
+}
+
+/** What sort of character a figure is (interact.ts picks reactions by kind). */
+function figureKind(o: FigureOpts): string {
+  return o.ears ? 'elf' : (o.scale ?? 1) < 0.85 ? 'child' : 'person';
+}
+
+/**
+ * Tag a character's kind and a stable personality seed. The seed is read from
+ * the rng's state without drawing from it, so every scene's random stream (and
+ * so every figure's look and every later choice) stays exactly as it was.
+ */
+export function tagKind<T extends { group: THREE.Object3D }>(f: T, rng: RNG, kind: string): T {
+  f.group.userData.kind = kind;
+  f.group.userData.pseed = hash3(rng.state, kind.length * 7919 + kind.charCodeAt(0), 0x51ed);
+  return f;
 }
 
 export interface Figure {
@@ -332,7 +348,7 @@ export function makeFigure(rng: RNG, o: FigureOpts = {}): Figure {
   }
   mergeParts(torso);
   group.scale.setScalar(o.scale ?? 1);
-  return canLeave({ group, legL, legR, armL, armR, torso, handY: 1.05 * (o.scale ?? 1) });
+  return tagKind(canLeave({ group, legL, legR, armL, armR, torso, handY: 1.05 * (o.scale ?? 1) }), rng, figureKind(o));
 }
 
 export const ELF_GREENS = [0x2f7a4a, 0x3f8f52, 0x2a6a5a, 0xb83a3a, 0x9a2f3f];
@@ -354,6 +370,10 @@ export function makeElf(rng: RNG, o: FigureOpts = {}): Figure {
 
 /** Santa: round, red, white beard and trim. */
 export function makeSanta(rng: RNG, o: FigureOpts = {}): Figure {
+  return tagKind(santaBody(rng, o), rng, 'santa');
+}
+
+function santaBody(rng: RNG, o: FigureOpts): Figure {
   if (o.detail) {
     // Close up: fur trim down the front and round the hem, a broad black belt
     // with a gold buckle, black boots with fur tops, white gloves, and (some
@@ -385,6 +405,10 @@ export function makeSanta(rng: RNG, o: FigureOpts = {}): Figure {
  * and little round glasses. Kind, unhurried, always busy with something.
  */
 export function makeMrsClaus(rng: RNG, o: FigureOpts = {}): Figure {
+  return tagKind(mrsBody(rng, o), rng, 'mrs');
+}
+
+function mrsBody(rng: RNG, o: FigureOpts): Figure {
   const dress = o.coat ?? rng.pick([0xb8303a, 0x2f6a4a, 0x8a2a4a]);
   if (o.detail) {
     // Close up: a lace-trimmed apron, a knitted shawl over her shoulders, a
@@ -456,9 +480,14 @@ export function makeDog(rng: RNG, fur = rng.pick([0x8a5a3a, 0x2e2a2e, 0xd8c8b0, 
   back.position.z = -0.32;
   box(0.36, 0.36, 0.95, fur, 0, 0.34, 0, torso);
   box(0.34, 0.34, 0.38, fur, 0, 0.6, 0.55, torso);
-  box(0.1, 0.1, 0.36, fur, 0, 0.6, -0.6, torso);
+  // The tail hangs on its own pivot (same place and size as before) so it can wag.
+  const tail = new THREE.Group();
+  tail.position.set(0, 0.65, -0.42);
+  box(0.1, 0.1, 0.36, fur, 0, -0.05, -0.18, tail);
+  torso.add(tail);
+  group.userData.tail = tail;
   mergeParts(torso);
-  return canLeave({ group, legL: front, legR: back, armL: front, armR: back, torso, handY: 0.6 }, 'paw');
+  return tagKind(canLeave({ group, legL: front, legR: back, armL: front, armR: back, torso, handY: 0.6 }, 'paw'), rng, 'dog');
 }
 
 /**
