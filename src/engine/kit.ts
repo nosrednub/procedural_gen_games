@@ -409,6 +409,8 @@ export class Drift {
   private base: Float32Array;
   private col: Float32Array;
   private bright = 1;
+  private lastBx = 0;
+  private lastBz = 0;
 
   constructor(scene: THREE.Scene, private rng: RNG, private o: DriftOpts) {
     const n = o.count;
@@ -447,6 +449,9 @@ export class Drift {
     const cz = cam.target.z;
     const bx = cam.hx + 10;
     const bz = cam.hz + 20;
+    const scatter = bx < this.lastBx - 1e-3 || bz < this.lastBz - 1e-3;
+    this.lastBx = bx;
+    this.lastBz = bz;
     const rise = o.fall[0] < 0;
     for (let i = 0; i < o.count; i++) {
       const j = i * 3;
@@ -460,11 +465,17 @@ export class Drift {
         pos[j + 1] = rise ? 0 : o.yMax;
         pos[j + 2] = cz + rng.range(-bz + 15, bz);
       } else {
-        // Wrap around the view so panning never runs out of particles.
-        if (pos[j] > cx + bx) pos[j] -= bx * 2;
-        else if (pos[j] < cx - bx) pos[j] += bx * 2;
-        if (pos[j + 2] > cz + bz) pos[j + 2] -= bz * 2;
-        else if (pos[j + 2] < cz - bz) pos[j + 2] += bz * 2;
+        // Wrap around the view so panning never runs out of particles. A small
+        // step past the edge (wind, panning) wraps to the far side. When the box
+        // has just shrunk (zooming in) or the view jumped, a particle left outside
+        // is scattered across the whole box instead: wrapping would pack every
+        // such particle into one thin strip along the far edge.
+        const ox = pos[j] - cx;
+        const oz = pos[j + 2] - cz;
+        if (ox > bx) pos[j] = !scatter && ox - bx < 3 ? pos[j] - bx * 2 : cx + rng.range(-bx, bx);
+        else if (ox < -bx) pos[j] = !scatter && -bx - ox < 3 ? pos[j] + bx * 2 : cx + rng.range(-bx, bx);
+        if (oz > bz) pos[j + 2] = !scatter && oz - bz < 3 ? pos[j + 2] - bz * 2 : cz + rng.range(-bz, bz);
+        else if (oz < -bz) pos[j + 2] = !scatter && -bz - oz < 3 ? pos[j + 2] + bz * 2 : cz + rng.range(-bz, bz);
       }
     }
     this.points.geometry.attributes.position.needsUpdate = true;
