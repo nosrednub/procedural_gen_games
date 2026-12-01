@@ -15,6 +15,7 @@ import { Env, buildChunk } from './layout';
 import { Leaves, Drizzle, GroundAt } from './weather';
 import { LIFE } from './life';
 import { PLAY } from './play';
+import { MORE } from './more';
 
 // Golden afternoon, a long red sunset, a cool blue night under the moon, a
 // pale hazy morning, a bright midday. Same timeline as the other scenes.
@@ -76,7 +77,7 @@ const scene: SceneDef = {
     const season = rng.next();
     const env: Env = { park, seed, noise, season, fall: lerp(0.8, 1.25, season) };
     const grassOf = new WeakMap<Chunk, (x: number, z: number) => [number, number, number]>();
-    const pool = [...LIFE, ...PLAY];
+    const pool = [...LIFE, ...PLAY, ...MORE];
     const chunks = new Chunks({ parent: three, cam, shared, seed, noise, lamps, pool, build: (c) => grassOf.set(c, buildChunk(env, c).grass) });
 
     // Leaves in the air land in whichever chunk's ground lies under them.

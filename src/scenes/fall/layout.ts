@@ -19,6 +19,7 @@ import { bareTreeGeometry } from '../../engine/flora';
 import { Park, Plot, setPlot, PATH_W } from './park';
 import { Batch, bench, lampPost, picnicTable, gazebo, swingSet, pumpkin, hayBale, reeds, jetty, trinket } from './props';
 import { swingSeats } from './play';
+import { makeLake, chunkLake, paintLake, lakeFeatures, bridgeRuns, paintBridges, bridgeRails } from './water';
 import { PALETTES, PaletteName, TreeShape, leafyTreeGeometry, bushGeometry, pineGeometry } from './trees';
 
 export interface Env {
@@ -67,6 +68,7 @@ export function treeAt(env: Env, ix: number, iz: number): TreeSpec | null {
   const z = (iz + 0.5 + r.range(-0.38, 0.38)) * CELL;
   if (r.next() > 0.06 + grove(env.noise, x, z) * 0.9) return null;
   if (env.park.laneDist(x, z) < PATH_W / 2 + 1.4) return null;
+  if (env.park.water?.near(x, z, 1.8)) return null;
   const roll = r.next();
   const kind = roll < 0.72 ? 'leafy' : roll < 0.72 + 0.1 + env.season * 0.08 ? 'bare' : roll < 0.92 ? 'pine' : 'bush';
   const shape: TreeShape = r.pick(['round', 'round', 'wide', 'tall']);
@@ -182,6 +184,16 @@ function blobOutline(rng: RNG, x: number, z: number, rx: number, rz: number, n =
 
 // ---- One chunk -------------------------------------------------------------------------
 
+/** A patch of open water in a chunk: a mid pond, a small lily pond or a puddle. */
+interface Water {
+  kind: 'pond' | 'lily' | 'puddle';
+  x: number;
+  z: number;
+  rx: number;
+  rz: number;
+  pts: { x: number; z: number }[];
+}
+
 export function buildChunk(env: Env, c: Chunk): { grass: (x: number, z: number) => [number, number, number] } {
   const { park, noise } = env;
   const { rng, world, ground, group } = c;
@@ -218,35 +230,65 @@ export function buildChunk(env: Env, c: Chunk): { grass: (x: number, z: number) 
     world.places.path = { x: l.x, z: park.laneZ(l.k, l.x), rx: PATH_W / 2, rz: PATH_W / 2 };
   }
 
-  // ---- Pond: about every other chunk, clear of the path --------------------------
-  let pond: { x: number; z: number; rx: number; rz: number; pts: { x: number; z: number }[] } | null = null;
-  if (rng.chance(0.45)) {
-    for (let i = 0; i < 12 && !pond; i++) {
-      const rx = rng.range(5.5, 9);
-      const rz = rng.range(3.6, 5.5);
-      const p = inChunk(rx + 2);
-      if (park.laneDist(p.x, p.z) < rz * 1.3 + PATH_W) continue;
-      pond = { ...p, rx, rz, pts: blobOutline(rng, p.x, p.z, rx, rz) };
-      const place = { x: p.x, z: p.z, rx, rz };
-      plot.ponds.push(place);
-      world.places.pond = place;
-      world.block(p.x, p.z, rx * 1.1, rz * 1.1);
-      clearings.push({ x: p.x, z: p.z, r: rz });
-      // Reeds in clumps on the far bank (up-screen, where they don't hide the water).
-      for (let k = rng.int(3, 7); k > 0; k--) {
-        const th = rng.range(Math.PI * 1.05, Math.PI * 1.95);
-        reeds(b, rng, p.x + Math.cos(th) * rx * 1.04, p.z + Math.sin(th) * rz * 1.04);
-      }
-      if (rng.chance(0.5)) {
-        // A jetty from the near bank, pointing into the water.
-        const th = rng.range(0.5, Math.PI - 0.5);
-        const jx = p.x + Math.cos(th) * rx * 1.08;
-        const jz = p.z + Math.sin(th) * rz * 1.08;
-        const rot = Math.atan2(Math.cos(th), Math.sin(th));
-        jetty(b, rng, jx, jz, rot, rng.range(2.5, 3.5));
-        world.places.jetty = { x: jx, z: jz, rx: rot, rz: 0 };
+  // ---- Water: a lake (water.ts: a field over the whole park), else a mid pond, lily pond, puddles ----
+  const waters: Water[] = [];
+  park.water ??= makeLake(noise, park);
+  const lake = chunkLake(c, park.water);
+  let lakeRes: ReturnType<typeof lakeFeatures> | null = null;
+  if (lake) lakeRes = lakeFeatures(c, lake, park.water, plot, b, rng, clearings, (x, z, r) => world.isFree(x, z, r));
+  else {
+    // Mid ponds: about every other chunk, clear of the path.
+    if (rng.chance(0.45)) {
+      for (let i = 0; i < 12 && !waters.length; i++) {
+        const rx = rng.range(5.5, 9);
+        const rz = rng.range(3.6, 5.5);
+        const p = inChunk(rx + 2);
+        if (park.laneDist(p.x, p.z) < rz * 1.3 + PATH_W) continue;
+        waters.push({ kind: 'pond', ...p, rx, rz, pts: blobOutline(rng, p.x, p.z, rx, rz) });
+        const place = { x: p.x, z: p.z, rx, rz };
+        plot.ponds.push(place);
+        world.places.pond = place;
+        world.block(p.x, p.z, rx * 1.1, rz * 1.1);
+        clearings.push({ x: p.x, z: p.z, r: rz });
+        // Reeds in clumps on the far bank (up-screen, where they don't hide the water).
+        for (let k = rng.int(3, 7); k > 0; k--) {
+          const th = rng.range(Math.PI * 1.05, Math.PI * 1.95);
+          reeds(b, rng, p.x + Math.cos(th) * rx * 1.04, p.z + Math.sin(th) * rz * 1.04);
+        }
+        if (rng.chance(0.5)) {
+          // A jetty from the near bank, pointing into the water.
+          const th = rng.range(0.5, Math.PI - 0.5);
+          const jx = p.x + Math.cos(th) * rx * 1.08;
+          const jz = p.z + Math.sin(th) * rz * 1.08;
+          const rot = Math.atan2(Math.cos(th), Math.sin(th));
+          jetty(b, rng, jx, jz, rot, rng.range(2.5, 3.5));
+          world.places.jetty = { x: jx, z: jz, rx: rot, rz: 0 };
+        }
       }
     }
+    // A small lily pond (2-5 units across), tucked in somewhere quiet.
+    if (rng.chance(0.4)) {
+      for (let i = 0; i < 10; i++) {
+        const rx = rng.range(1.1, 2.6);
+        const rz = rx * rng.range(0.6, 0.9);
+        const p = inChunk(rx + 3);
+        if (!clear(p.x, p.z, rx * 1.3 + 0.5) || waters.some((q) => Math.hypot(q.x - p.x, q.z - p.z) < q.rx + rx + 3)) continue;
+        waters.push({ kind: 'lily', ...p, rx, rz, pts: blobOutline(rng, p.x, p.z, rx, rz, 24) });
+        world.block(p.x, p.z, rx * 1.1, rz * 1.1);
+        world.places.lilypond = { x: p.x, z: p.z, rx, rz };
+        clearings.push({ x: p.x, z: p.z, r: rx });
+        break;
+      }
+    }
+    // After rain: puddles, 2-5 units across, on the lawn and on the path.
+    if (park.rain)
+      for (let n = rng.int(3, 7); n > 0; n--) {
+        const rx = rng.range(0.9, 2.5);
+        const p = inChunk(rx + 2);
+        if (!world.isFree(p.x, p.z, rx * 0.7) || waters.some((q) => Math.hypot(q.x - p.x, q.z - p.z) < q.rx + rx + 1)) continue;
+        waters.push({ kind: 'puddle', ...p, rx, rz: rx * rng.range(0.55, 0.85), pts: blobOutline(rng, p.x, p.z, rx, rx * 0.7, 20) });
+        world.places.puddle = { x: p.x, z: p.z, rx, rz: rx * 0.7 };
+      }
   }
 
   // ---- A gazebo or a swing set, with a spur of path leading to it -----------------
@@ -370,12 +412,38 @@ export function buildChunk(env: Env, c: Chunk): { grass: (x: number, z: number) 
       m.rotation.y = tr.range(0, 6.28);
       world.block(t.x, t.z, t.kind === 'bush' ? t.r : t.kind === 'pine' ? 1.2 : 0.6);
     }
+  if (lakeRes?.island) {
+    // One tree on the island.
+    const isl = lakeRes.island;
+    const tr = new RNG(hash3(env.seed ^ 0x15, Math.floor(isl.x), Math.floor(isl.z)));
+    const h = tr.range(6, 8.5);
+    const geo = leafyTreeGeometry(tr, noise, {
+      height: h,
+      shape: 'round',
+      palette: regionPalette(env, isl.x, isl.z, 0),
+      accent: PALETTES[tr.pick(RAMP)],
+      fullness: lerp(0.95, 0.6, env.season),
+      bark: 0x4a3428,
+      birch: false,
+    });
+    mesh(geo, vcol, isl.x, 0, isl.z, group);
+    plot.trees.push({ x: isl.x, z: isl.z, h, r: h * 0.34, colors: regionPalette(env, isl.x, isl.z, 0) });
+  }
   b.build(group);
 
   // ---- Paint: the grass function first, then path, spurs and pond on top -------------------
   const { color, grass } = groundColor(env, c);
   paintBase(c, color);
-  paintPaths(env, c, plot, lanes, pond);
+  if (lake) paintLake(c, lake, noise);
+  paintPaths(env, c, plot, lanes, waters);
+  if (lake && park.water) {
+    // Where the path crosses water it becomes a footbridge.
+    const runs = bridgeRuns(c, park, park.water, lanes);
+    paintBridges(c, park, runs);
+    const rb = new Batch();
+    bridgeRails(rb, c, park, runs);
+    rb.build(group);
+  }
   ground.freeze();
 
   // ---- Life ----------------------------------------------------------------------------------
@@ -387,7 +455,7 @@ export function buildChunk(env: Env, c: Chunk): { grass: (x: number, z: number) 
   return { grass };
 }
 
-function paintPaths(env: Env, c: Chunk, plot: Plot, lanes: number[], pond: { x: number; z: number; rx: number; rz: number; pts: { x: number; z: number }[] } | null) {
+function paintPaths(env: Env, c: Chunk, plot: Plot, lanes: number[], waters: Water[]) {
   const { park } = env;
   const { ground, rng } = c;
   const ctx = ground.ctx;
@@ -429,30 +497,53 @@ function paintPaths(env: Env, c: Chunk, plot: Plot, lanes: number[], pond: { x: 
     ctx.fillStyle = i % 9 === 0 ? rng.pick(['#c8582e', '#e0a040', '#b8442a', '#d88a30']) : rng.chance(0.5) ? '#d6c6a0' : '#8e7c5c';
     ctx.fillRect(Math.floor(ground.tx(x)), Math.floor(ground.ty(z)), 1, 1);
   }
-  if (!pond) return;
-  // The pond: a muddy bank (kind 3: its own tracks, no leaves lifted from it),
-  // then water darkening toward the middle, a few glints, a few floating leaves.
-  ground.outline(pond.pts);
-  ctx.strokeStyle = '#6a5636';
-  ctx.lineWidth = 6;
-  ctx.stroke();
-  ground.markSurface(3, pond.pts.map((p) => ({ x: pond.x + (p.x - pond.x) * 1.12, z: pond.z + (p.z - pond.z) * 1.15 })));
-  const px = ground.tx(pond.x);
-  const py = ground.ty(pond.z);
-  const grad = ctx.createRadialGradient(px, py, 4, px, py, pond.rx * T);
-  grad.addColorStop(0, '#2e566a');
-  grad.addColorStop(1, '#4c7e92');
+  for (const wt of waters) paintWater(c, wt);
+}
+
+/** One patch of water: muddy bank, water darkening toward the middle, glints, leaves; lily pads on lily ponds; puddles are pale and bankless. */
+function paintWater(c: Chunk, wt: Water) {
+  const { ground, rng } = c;
+  const ctx = ground.ctx;
+  const T = ground.tpu;
+  const puddle = wt.kind === 'puddle';
+  if (!puddle) {
+    ground.outline(wt.pts);
+    ctx.strokeStyle = '#6a5636';
+    ctx.lineWidth = wt.kind === 'lily' ? 4 : 6;
+    ctx.stroke();
+    ground.markSurface(3, wt.pts.map((p) => ({ x: wt.x + (p.x - wt.x) * 1.12, z: wt.z + (p.z - wt.z) * 1.15 })));
+  }
+  const px = ground.tx(wt.x);
+  const py = ground.ty(wt.z);
+  const grad = ctx.createRadialGradient(px, py, 2, px, py, wt.rx * T);
+  const [c0, c1] = puddle ? ['#8ea6b6', '#a8bfcc'] : wt.kind === 'lily' ? ['#35625a', '#4f8478'] : ['#2e566a', '#4c7e92'];
+  grad.addColorStop(0, c0);
+  grad.addColorStop(1, c1);
   ctx.save();
-  ground.outline(pond.pts);
+  ground.outline(wt.pts);
   ctx.fillStyle = grad;
   ctx.fill();
   ctx.clip();
-  ctx.fillStyle = 'rgba(200,225,235,0.3)';
-  for (let i = 0; i < 16; i++) ctx.fillRect(px + rng.range(-1, 1) * pond.rx * T, py + rng.range(-1, 1) * pond.rz * T, rng.range(4, 16), 1);
-  for (let i = 0; i < 40; i++) {
-    ctx.fillStyle = rng.pick(['#c8582e', '#e0a040', '#b8442a']);
-    ctx.fillRect(px + rng.range(-1, 1) * pond.rx * T, py + rng.range(-1, 1) * pond.rz * T, 1, 1);
-  }
+  ctx.fillStyle = puddle ? 'rgba(235,240,245,0.35)' : 'rgba(200,225,235,0.3)';
+  const area = (wt.rx * wt.rz) / 40;
+  for (let i = 0; i < Math.max(3, 16 * area); i++) ctx.fillRect(px + rng.range(-1, 1) * wt.rx * T, py + rng.range(-1, 1) * wt.rz * T, rng.range(3, 14), 1);
+  if (!puddle)
+    for (let i = 0; i < Math.max(4, 40 * area); i++) {
+      ctx.fillStyle = rng.pick(['#c8582e', '#e0a040', '#b8442a']);
+      ctx.fillRect(px + rng.range(-1, 1) * wt.rx * T, py + rng.range(-1, 1) * wt.rz * T, 1, 1);
+    }
+  if (wt.kind === 'lily')
+    for (let i = 0; i < 6 + Math.round(wt.rx * 3); i++) {
+      const lx = px + rng.range(-0.8, 0.8) * wt.rx * T;
+      const ly = py + rng.range(-0.8, 0.8) * wt.rz * T;
+      ctx.fillStyle = rng.pick(['#3e7a3a', '#4a8a40', '#356a34']);
+      ctx.fillRect(lx - 2, ly - 1, 5, 3);
+      ctx.fillRect(lx - 1, ly - 2, 3, 5);
+      if (rng.chance(0.3)) {
+        ctx.fillStyle = rng.pick(['#f0a0b8', '#f6eee0']);
+        ctx.fillRect(lx, ly, 1, 1);
+      }
+    }
   ctx.restore();
-  ground.markSurface(2, pond.pts);
+  ground.markSurface(2, wt.pts);
 }

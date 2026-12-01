@@ -13,6 +13,7 @@ import * as THREE from 'three';
 import { RNG, Noise2D, fbm } from '../../engine/rng';
 import type { World, Place, Activity, Obstacle } from '../../engine/world';
 import type { Walker, Figure } from '../../engine/actors';
+import type { Lake } from './water';
 
 /** Distance between parallel path lanes (z). */
 export const LANE = 64;
@@ -55,6 +56,8 @@ export type Act = Activity & { ending?: boolean; done?: boolean };
 export class Park {
   /** Is it drizzling today? */
   rain = false;
+  /** The lake field (water.ts), made by the first chunk built. */
+  water: Lake | null = null;
   /** The leaves in the air; set by the scene. */
   leaves: LeafFlow | null = null;
   /** Everyone on foot, as of last frame (double-buffered, rebuilt every frame). */
@@ -124,6 +127,7 @@ export class Plot {
     return this.pathDist(x, z) < PATH_W / 2;
   }
   inPond(x: number, z: number, grow = 1): boolean {
+    if (this.park.water?.near(x, z, 0.8 * grow)) return true;
     for (const p of this.ponds) {
       const dx = (x - p.x) / (p.rx * grow);
       const dz = (z - p.z) / (p.rz * grow);
