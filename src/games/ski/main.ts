@@ -18,6 +18,8 @@ import { Avalanche } from './avalanche';
 import { Yeti, YetiEvent } from './yeti';
 import { Secrets, SECRETS, TOTAL } from './secrets';
 import { Snowfall, Puffs } from './fx';
+import { wireBack } from '../../engine/home';
+wireBack(); // first, before anything that waits (the start screen)
 
 const MOOD: Mood = { scale: 'mixolydian', roots: [50, 52, 55], bpm: [88, 100], lead: 'marimba', bed: 'wind' };
 /** Metres for one full day: morning at the top, sunset ~2.3 km, a moonlit night from ~2.9 km. */

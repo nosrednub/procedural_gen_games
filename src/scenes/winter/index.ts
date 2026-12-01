@@ -312,7 +312,7 @@ const scene: SceneDef = {
 
     // The viewer touching the snow: draw mode presses lines in (they fill back in
     // as the ground heals, much faster while it snows); a tap kicks up powder.
-    const press = (x: number, z: number, amt: number, r: number) => chunks.at(x, z)?.ground.stamp(x, z, amt, r);
+    const press = (x: number, z: number, amt: number, r: number) => chunks.at(x, z)?.ground.stamp(x, z, amt, r, true);
     const kick = (x: number, z: number, n: number) => {
       for (let i = 0; i < n; i++) {
         const a = rng.range(0, 6.28);

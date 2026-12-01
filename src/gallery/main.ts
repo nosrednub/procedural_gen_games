@@ -10,6 +10,8 @@ import type { Sfx, Cue } from '../engine/world';
 import { RNG, clamp } from '../engine/rng';
 import { Diorama } from './diorama';
 import { specs } from './boxes';
+import { wireBack } from '../engine/home';
+wireBack(); // first, before anything that waits (the start screen)
 
 // ---- Where we start: the viewer's place survives reloads -------------------------------------
 // A republished artifact hands us a `hot` snapshot; our own reloads (new seed,

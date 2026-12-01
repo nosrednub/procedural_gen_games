@@ -154,8 +154,9 @@ export class Ground {
   }
 
   /** Press the ground at a world point. `amt` 0..1 is how deep it shows; above 1 it
-   *  shows fully and lasts longer (it heals down through 1 before it fades). `r`: radius in texels. */
-  stamp(x: number, z: number, amt: number, r = 0): void {
+   *  shows fully and lasts longer (it heals down through 1 before it fades). `r`: radius in texels.
+   *  `now`: show it this frame (for the viewer's drawing); footprints wait for the next healing round. */
+  stamp(x: number, z: number, amt: number, r = 0, now = false): void {
     const cx = Math.floor(this.tx(x));
     const cy = Math.floor(this.ty(z));
     for (let dy = -r; dy <= r; dy++) {
@@ -165,15 +166,41 @@ export class Ground {
         if (px < 0 || py < 0 || px >= this.tw || py >= this.th || dx * dx + dy * dy > r * r + r) continue;
         const i = py * this.tw + px;
         if (this.depth[i] === 0) this.active.push(i);
-        if (this.depth[i] < amt) this.depth[i] = amt;
+        if (this.depth[i] < amt) {
+          this.depth[i] = amt;
+          this.shade(i, amt);
+        }
       }
+    }
+    // A drawn line shown only five times a second appears in jumps; show it this frame.
+    if (now) this.pressed = true;
+  }
+
+  private pressed = false;
+
+  /** Paint texel `i` at track depth `d` over its clean colour. */
+  private shade(i: number, d: number): void {
+    if (!this.base) return;
+    const st = this.styles[this.surface[i]] ?? this.styles[0];
+    const out = this.img.data;
+    const j = i * 4;
+    const s = d < 1 ? d : 1;
+    for (let k = 0; k < 3; k++) {
+      const m = st.mul ? 1 - s * (1 - st.mul[k]) : 1;
+      out[j + k] = this.base[j + k] * m + (st.add ? st.add[k] * s : 0);
     }
   }
 
   /** Heal tracks. Runs five times a second; cheap when nothing is pressed. */
   update(dt: number): void {
     this.clock += dt;
+    if (this.pressed && this.clock < 0.2 && this.base) {
+      this.pressed = false;
+      this.ctx.putImageData(this.img, 0, 0);
+      this.tex.needsUpdate = true;
+    }
     if (this.clock < 0.2 || !this.base) return;
+    this.pressed = false;
     if (!this.active.length) {
       if (this.dirty) {
         this.dirty = false;
@@ -201,11 +228,7 @@ export class Ground {
       }
       depth[i] = d;
       this.active[n++] = i;
-      const s = d < 1 ? d : 1;
-      for (let k = 0; k < 3; k++) {
-        const m = st.mul ? 1 - s * (1 - st.mul[k]) : 1;
-        out[j + k] = base[j + k] * m + (st.add ? st.add[k] * s : 0);
-      }
+      this.shade(i, d);
     }
     this.active.length = n;
     this.dirty = false;

@@ -2,6 +2,7 @@
 // pixel pipeline, runs audio, and handles keys, HUD and volume.
 import * as THREE from 'three';
 import { ENTRIES, SCENES } from '../scenes';
+import { rememberHome } from './home';
 import { Ambience, Volumes, STYLES, StyleId } from './audio';
 import { PixelPass } from './pixel';
 import { zip } from './zip';
@@ -142,7 +143,10 @@ const sceneSel = $('c-scene') as HTMLSelectElement;
 for (const e of ENTRIES) sceneSel.add(new Option(e.title, e.id, false, e === entry));
 sceneSel.addEventListener('change', () => {
   const e = ENTRIES.find((x) => x.id === sceneSel.value)!;
-  if ('page' in e) location.href = `${e.page}?seed=${seed}`;
+  if ('page' in e) {
+    rememberHome();
+    location.href = `${e.page}?seed=${seed}`;
+  }
   else go({ scene: e.id });
 });
 const seedIn = $('c-seed') as HTMLInputElement;
