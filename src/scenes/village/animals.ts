@@ -1,0 +1,263 @@
+// Reindeer: grazing in the paddock, fed hay, brushed, a calf out on a lead,
+// and one pulling a cart of presents down a lane (the sleigh team is in play.ts). A reindeer is a Figure (props.ts) so the
+// same Walker that moves elves moves them, with longer strides and 'paw' steps.
+import * as THREE from 'three';
+import { RNG, lerp } from '../../engine/rng';
+import { box } from '../../engine/kit';
+import { Walker, canLeave, arms, bend } from '../../engine/actors';
+import type { Activity, ActivityDef, World, Obstacle } from '../../engine/world';
+import type { LanePlace } from './region';
+import { Script, walk, wait, once, elfWalker, hold, holdPose, makeReindeer, makePresent, makeLine, setLine, pal, scripted, Beast } from './props';
+
+function deer(w: World, rng: RNG, x: number, z: number, o: { calf?: boolean; home?: Obstacle } = {}): Walker & { fig: Beast } {
+  const fig = canLeave(makeReindeer(rng, { calf: o.calf, nose: rng.chance(0.15) ? pal(w).nose : undefined }), 'paw');
+  return new Walker(w, fig, x, z, { speed: o.calf ? 1.6 : rng.range(0.9, 1.3), stride: o.calf ? 0.45 : 0.7, sfx: rng.chance(0.5) ? 'paw' : undefined, prints: 0.45, home: o.home }) as Walker & { fig: Beast };
+}
+
+/** Head and tail: ease the neck toward `down` (0 up, ~1.1 grazing) and flick the tail now and then. */
+function idle(d: Walker & { fig: Beast }, down: number, dt: number, t: number, ph: number): void {
+  const h = d.fig.head;
+  h.rotation.x = lerp(h.rotation.x, down + Math.sin(t * 0.7 + ph) * 0.06, Math.min(1, dt * 2));
+  d.fig.tail.rotation.x = Math.sin(t * 9 + ph) > 0.93 ? -0.6 : 0;
+}
+
+const inPaddock = (p: Obstacle, rng: RNG) => ({ x: p.x + rng.range(-1, 1) * (p.rx - 1.6), z: p.z + rng.range(-1, 1) * (p.rz - 1.6) });
+
+/** Two or three reindeer wander the paddock, stopping to graze. */
+export const graze: ActivityDef = {
+  id: 'graze',
+  radius: 0.1,
+  weight: 5,
+  life: [300, 600], // the herd stays a long while
+  needs: ['paddock'],
+  at: (w) => w.places.paddock,
+  spawn(w, _x, _z, rng) {
+    const pad = w.places.paddock;
+    const herd = Array.from({ length: rng.int(2, 3) }, () => {
+      const p = inPaddock(pad, rng);
+      const d = deer(w, rng, p.x, p.z, { home: pad });
+      d.face(p.x + rng.range(-1, 1), p.z + rng.range(-1, 1));
+      return { d, eat: rng.range(0, 6), ph: rng.range(0, 6) };
+    });
+    return {
+      update(dt, t) {
+        for (const h of herd) {
+          if (h.eat > 0) {
+            h.eat -= dt;
+            idle(h.d, 1.15, dt, t, h.ph);
+            if (h.eat <= 0) {
+              const p = inPaddock(pad, rng);
+              h.d.goTo(p.x, p.z);
+            }
+          } else {
+            idle(h.d, 0, dt, t, h.ph);
+            if (!h.d.update(dt)) h.eat = rng.range(3, 10);
+          }
+        }
+      },
+    };
+  },
+};
+
+/** An elf brings hay from a stack by the gate to the trough; a reindeer comes over to eat. */
+export const feed: ActivityDef = {
+  id: 'feed',
+  radius: 0.1,
+  weight: 3,
+  needs: ['paddock', 'gate', 'trough'],
+  at: (w) => ({ x: w.places.gate.x + 2, z: w.places.gate.z + 0.4 }),
+  spawn(w, x, z, rng) {
+    const pad = w.places.paddock;
+    const gate = w.places.gate;
+    const trough = w.places.trough;
+    const hay = 0xd8b860;
+    for (let i = 0; i < 3; i++) box(0.9, 0.5, 0.55, i === 2 ? 0xc8a850 : hay, x + (i === 2 ? 0.2 : i * 0.95 - 0.45), i === 2 ? 0.5 : 0, z, w.scene);
+    const mound = box(1.5, 0.3, 0.36, hay, trough.x, 0.42, trough.z - 0.6, w.scene);
+    mound.scale.y = 0.01;
+    const wk = elfWalker(w, rng, x - 1.2, z + 0.8, { home: pad });
+    const d = deer(w, rng, pad.x + rng.range(-2, 2), pad.z + 0.5, { home: pad });
+    let bale: THREE.Mesh | null = null;
+    const pose = () => bale && holdPose(wk.fig);
+    const inside = { x: gate.x, z: gate.z - 2.2 };
+    const script = new Script([
+      walk(wk, () => ({ x: x - 0.3, z: z + 1.2 })),
+      once(() => wk.face(x, z)),
+      { dur: 1.2, tick: (_dt, _t, u) => bend(wk.fig, Math.sin(u * Math.PI) * 0.6, Math.sin(u * Math.PI) * 0.3) },
+      once(() => hold(wk.fig, (bale = box(0.8, 0.45, 0.5, hay, 0, 0, 0)), 0.1, 0.55)),
+      walk(wk, () => gate, pose),
+      walk(wk, () => inside, pose),
+      walk(wk, () => ({ x: trough.x, z: trough.z + 0.3 }), pose),
+      once(() => wk.face(trough.x, trough.z - 1)),
+      { dur: 0.8, tick: (_dt, _t, u) => (arms(wk.fig, -1.2 - u * 1.2), bend(wk.fig, u * 0.4)) },
+      once(() => {
+        bale?.removeFromParent();
+        bale = null;
+        mound.scale.y = 1;
+        w.sound('puff', trough.x);
+        bend(wk.fig, 0);
+        arms(wk.fig, 0);
+      }),
+      walk(wk, () => inside),
+      walk(wk, () => gate),
+      wait(rng, 10, 25),
+    ]);
+    let eatAt = rng.range(0, 6);
+    const self: Activity = {
+      update(dt, t) {
+        if (self.done) return;
+        if (self.ending && script.atStart) return void (self.done = true);
+        script.update(dt, t);
+        // The reindeer heads for the trough when there's hay, eats it down, then ambles off.
+        if (mound.scale.y > 0.05) {
+          if (Math.hypot(d.x - trough.x, d.z - (trough.z + 0.8)) > 0.6) {
+            d.goTo(trough.x, trough.z + 0.8);
+            d.update(dt);
+            idle(d, 0, dt, t, 1);
+          } else {
+            d.face(trough.x, trough.z - 1);
+            idle(d, 1.1, dt, t, 1);
+            mound.scale.y = Math.max(0.01, mound.scale.y - dt * 0.03);
+          }
+        } else {
+          eatAt -= dt;
+          if (eatAt < 0 && !d.update(dt)) {
+            const p = inPaddock(pad, rng);
+            d.goTo(p.x, p.z);
+            eatAt = rng.range(4, 9);
+          }
+          idle(d, eatAt > 0 ? 1.1 : 0, dt, t, 1);
+        }
+      },
+    };
+    return self;
+  },
+};
+
+/** An elf brushes a reindeer standing patiently outside, working down one side then the other. */
+export const brush: ActivityDef = {
+  id: 'brush',
+  radius: 2.2,
+  weight: 1,
+  spawn(w, x, z, rng, home) {
+    const d = deer(w, rng, x, z, { home });
+    const a = rng.range(-0.6, 0.6) + (rng.chance(0.5) ? Math.PI / 2 : -Math.PI / 2);
+    d.face(x + Math.sin(a), z + Math.cos(a));
+    const fx = Math.sin(a);
+    const fz = Math.cos(a);
+    const wk = elfWalker(w, rng, x + fz * 1.2, z - fx * 1.2, { home });
+    const tool = box(0.3, 0.12, 0.16, 0x8a4a2a, 0, 0, 0);
+    hold(wk.fig, tool, 0.6, 0.55);
+    arms(wk.fig, 0);
+    let side = 1;
+    let along = 0;
+    const script = new Script([
+      walk(wk, () => ((along = rng.range(-0.4, 0.5)), { x: x + fz * 0.95 * side + fx * along, z: z - fx * 0.95 * side + fz * along })),
+      once(() => wk.face(x + fx * along, z + fz * along)),
+      { dur: () => rng.range(3, 6), tick: (_dt, t) => arms(wk.fig, -0.3, -1.6 + Math.sin(t * 5) * 0.5) },
+      once(() => {
+        arms(wk.fig, 0);
+        if (rng.chance(0.4)) side = -side;
+        if (rng.chance(0.3)) w.sound('chime', x);
+      }),
+    ]);
+    return scripted([script], (dt, t) => {
+      // Head turns toward the brushing now and then.
+      d.fig.head.rotation.y = Math.sin(t * 0.4) > 0.6 ? side * 0.5 : 0;
+      idle(d, Math.sin(t * 0.21) > 0.8 ? 0.9 : 0, dt, t, 2);
+    });
+  },
+};
+
+/** An elf walks a reindeer calf on a lead; the calf dawdles and sniffs at the snow. */
+export const calfWalk: ActivityDef = {
+  id: 'calf-walk',
+  radius: 0.5,
+  weight: 1,
+  spawn(w, x, z, rng) {
+    const wk = elfWalker(w, rng, x, z, { speed: 1.4 });
+    const calf = deer(w, rng, x - 1.5, z, { calf: true });
+    const lead = makeLine(w, 0xc0302e);
+    let pause = 1;
+    let sniff = 0;
+    const self: Activity = {
+      update(dt, t) {
+        if (self.done) return;
+        if (self.ending && pause > 0) {
+          lead.visible = false; // the engine leaves lines where they are
+          return void (self.done = true);
+        }
+        const far = Math.hypot(calf.x - wk.x, calf.z - wk.z) > 2.6;
+        if (pause > 0) {
+          pause -= dt;
+          if (pause <= 0) wk.wander(rng, 1.5);
+        } else if (far) wk.face(calf.x, calf.z); // wait for the dawdler
+        else if (!wk.update(dt)) pause = rng.range(2, 5);
+        arms(wk.fig, 0, -0.6);
+        if (sniff > 0) {
+          sniff -= dt;
+          idle(calf, 1.1, dt, t, 3);
+        } else {
+          if (Math.hypot(calf.x - wk.x, calf.z - wk.z) > 1.6) {
+            calf.goTo(wk.x, wk.z);
+            calf.update(dt);
+          } else if (rng.chance(dt * 0.25)) sniff = rng.range(1, 3);
+          idle(calf, 0, dt, t, 3);
+        }
+        const a = wk.fig.group.position;
+        const b = calf.fig.group.position;
+        setLine(lead, a.x + wk.hz * 0.25, 0.55, a.z - wk.hx * 0.25, b.x + calf.hx * 0.5, 0.95, b.z + calf.hz * 0.5);
+      },
+    };
+    return self;
+  },
+};
+
+/** A reindeer pulls a cart of presents the length of a lane, an elf walking alongside. */
+export const laneCart: ActivityDef = {
+  id: 'lane-cart',
+  radius: 0.5,
+  weight: 3,
+  needs: ['lane'],
+  life: [200, 320],
+  at: (w) => (w.places.lane as LanePlace).pts[0],
+  spawn(w, x, z, rng) {
+    const pts = (w.places.lane as LanePlace).pts;
+    const d = deer(w, rng, x, z);
+    d.speed = 1.2;
+    // The cart hangs off the reindeer's own group, so it follows every turn (and leaves with it).
+    const cart = new THREE.Group();
+    const wood = rng.pick([0x7a5232, 0x6a4428, 0xb5523a]);
+    box(1.2, 0.5, 1.6, wood, 0, 0.35, 0, cart);
+    for (const sx of [-0.68, 0.68]) for (const sz of [-0.45, 0.45]) box(0.1, 0.5, 0.5, 0x2a2026, sx, 0, sz, cart);
+    for (const sx of [-0.35, 0.35]) box(0.06, 0.06, 1.6, wood, sx, 0.75, 1.4, cart);
+    for (let i = 0; i < rng.int(3, 6); i++) {
+      const p = makePresent(rng, rng.range(0.35, 0.5));
+      p.position.set(rng.range(-0.35, 0.35), 0.85 + (i > 3 ? 0.4 : 0), rng.range(-0.5, 0.5));
+      cart.add(p);
+    }
+    cart.position.z = -2.3;
+    d.fig.group.add(cart);
+    const wk = elfWalker(w, rng, x, z + 1.1, { speed: 1.4 });
+    let k = 0;
+    let bell = 0;
+    const self: Activity = {
+      update(dt, t) {
+        if (self.done) return;
+        if (!d.update(dt)) {
+          k += 3;
+          if (k >= pts.length || (self.ending && k > 6)) return void (self.done = true);
+          d.goTo(pts[k].x, pts[k].z);
+        }
+        idle(d, 0, dt, t, 4);
+        wk.goTo(d.x + d.hx * 0.6, d.z + 1.1);
+        wk.update(dt);
+        arms(wk.fig, 0, -0.5);
+        bell -= dt;
+        if (bell < 0) (bell = rng.range(2, 5)), w.sound('chime', d.x);
+      },
+    };
+    return self;
+  },
+};
+
+export const ANIMALS: ActivityDef[] = [graze, feed, brush, calfWalk, laneCart];
