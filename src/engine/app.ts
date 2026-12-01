@@ -192,6 +192,33 @@ addEventListener('keydown', (e) => {
   }
 });
 
+// ---- Download the skill -------------------------------------------------------------
+// Inside a claude.ai artifact, files are offered through the `downloads`
+// capability; anywhere else an ordinary download link works. The button only
+// shows when the zip is published next to the page (`npm run package`).
+const skillBtn = $('c-skill');
+const skillRow = skillBtn.parentElement!;
+const skillLabel = skillRow.previousElementSibling as HTMLElement;
+const showSkill = (on: boolean) => ((skillRow.hidden = !on), (skillLabel.hidden = !on));
+showSkill(false);
+fetch('pixel-scenes-skill.zip', { method: 'HEAD' })
+  .then((r) => showSkill(r.ok && !(r.headers.get('content-type') ?? '').includes('html')))
+  .catch(() => {});
+skillBtn.addEventListener('click', async () => {
+  const blob = await (await fetch('pixel-scenes-skill.zip')).blob();
+  const claude = (window as unknown as { claude?: { use(n: string): Promise<{ save(r: { filename: string; data: Blob }): Promise<unknown> } | null> } }).claude;
+  const downloads = claude ? await claude.use('downloads') : null;
+  if (downloads) {
+    await downloads.save({ filename: 'pixel-scenes-skill.zip', data: blob }).catch(() => {});
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'pixel-scenes-skill.zip';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+});
+
 // ---- Reset: the scene's opening view, moving time, default day and people -----------
 // Volumes are deliberately not touched: they are the viewer's own setting.
 const startView = handle.view;
