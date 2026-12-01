@@ -4,7 +4,7 @@
 // trees and bushes) is in sites.ts. Characters live in core.ts, play.ts,
 // life.ts, more.ts, and spots.ts (activities at the vignettes).
 import * as THREE from 'three';
-import { RNG, makeNoise2D, fbm, smoothstep } from '../../engine/rng';
+import { RNG, makeNoise2D, smoothstep, clamp, hash3 } from '../../engine/rng';
 import { PixelCamera, DayCycle, Drift, Lamps, LightKey, OFF, box, mesh, lam, vcol } from '../../engine/kit';
 import { Chunks, Chunk } from '../../engine/chunks';
 import { installTerrain } from '../../engine/terrain';
@@ -16,11 +16,16 @@ import { PLAY } from './play';
 import { LIFE } from './life';
 import { MORE } from './more';
 import { SPOTS } from './spots';
-import { Land } from './land';
+import { Land, ICE } from './land';
 import { layout } from './sites';
+import { Weather, Painter, Mounds, Puffs, Streaks, iceMap, IceMap, exposeWeather } from './weather';
+import type { Place } from '../../engine/world';
 
 const SNOW = 0xeef2ff;
 const POOL = [...CORE, ...PLAY, ...LIFE, ...MORE, ...SPOTS];
+// Kids' play gets likelier after a storm; these are the weights to scale from.
+const PLAY_WEIGHT = new Map(PLAY.map((d) => [d, d.weight ?? 1]));
+const LEANERS = new Set(['person', 'child', 'elf']);
 
 // Afternoon, sunset, a moonlit night, dawn, midday. The moon stays off to one
 // side: straight behind the camera its shadows would read as reflections.
@@ -43,21 +48,6 @@ const WALLS = [0x7d4c3b, 0x8a5a3a, 0x6a4a5a, 0x9a6a4a, 0x5a4a3a, 0xa04a3a, 0x7a6
 const ROOFS = [0x6a4033, 0x4a3a44, 0x3a4a4a, 0x7a3a30, 0x5a5048];
 const DOORS = [0x3c2a2c, 0x7a2a2a, 0x2a4a3a, 0x2a3a5a, 0x8a6a3a];
 
-/**
- * Snow colour at a world point (in texels). Only the broad drift pattern slides
- * downwind (`shift`); fine grain and sparkles stay put. Every chunk is painted
- * with this same function, so neighbours always match at their edges.
- */
-function snowAt(noise: (x: number, y: number) => number, gx: number, gy: number, shift: number): [number, number, number] {
-  const n = fbm(noise, (gx - shift) / 120, gy / 120, 2);
-  const m = noise(gx / 7, gy / 7);
-  // A cheap hash gives fixed sparkles and grain that don't move with the wind.
-  const h = ((Math.imul(gx | 0, 73856093) ^ Math.imul(gy | 0, 19349663)) >>> 0) / 4294967296;
-  if (h < 0.0012) return [255, 255, 255];
-  const s = 0.88 + 0.12 * n + (m - 0.5) * 0.035 + (h - 0.5) * 0.02;
-  return [236 * s, 240 * s, 252 * Math.min(1, s + 0.05)];
-}
-
 const scene: SceneDef = {
   title: 'Winter Clearing',
   mood: { scale: 'major', roots: [50, 52, 53, 55, 57], bpm: [66, 80], lead: 'bell', bed: 'wind' },
@@ -77,13 +67,41 @@ const scene: SceneDef = {
     const snowMat = lam(SNOW);
     const land = new Land(noise, rng.fork()); // forests, clearings, lakes, creeks, trails
     let windShift = 0; // how far (texels) the wind has blown so far
+    // The weather (weather.ts): a seeded chain of states, gust fronts, lying snow.
+    const wx = new Weather(seed, noise);
+    exposeWeather(wx);
     // The drift pattern every chunk is painted at. It catches up with the wind in
     // small steps, once per round of repainting, so neighbouring chunks painted
     // at different moments differ by a few texels at most (no visible seams).
+    // Everything else the paint reads (fresh snow, scoured patches, snow over
+    // ice) is latched per round in the same way.
     let paintShift = 0;
+    const painter = new Painter(noise, wx);
+    const ices = new WeakMap<Chunk, IceMap>();
+    const mounds = new WeakMap<Chunk, Mounds>();
     const paintSnow = (c: Chunk, y0: number, y1: number) => {
       const g = c.ground;
-      g.reshade(y0, y1, (x, z, kind) => (kind === 0 ? snowAt(noise, x * g.tpu, z * g.tpu, paintShift) : null));
+      const tpu = g.tpu;
+      const im = ices.get(c);
+      g.reshade(y0, y1, (x, z, kind) => {
+        if (kind === 0) return painter.snow(x, z, tpu);
+        if (kind !== ICE || !im) return null;
+        const px = Math.floor((x - c.x0) * tpu) - im.x0;
+        const py = Math.floor((z - c.z0) * tpu) - im.y0;
+        if (px < 0 || py < 0 || px >= im.w || py >= im.h) return null;
+        return painter.ice(im, py * im.w + px, x, z, tpu);
+      });
+    };
+    /** Ponds kept swept: the chunk's pond while someone is using it. */
+    const keepClear = (c: Chunk) => {
+      const clear: Place[] = (painter.clear = []);
+      const p = c.world.places.pond;
+      if (!p || c.world.places.rink === p) return;
+      for (const a of c.acts)
+        if (!a.retired && a.x !== undefined && a.z !== undefined && ((a.x - p.x) / (p.rx + 3)) ** 2 + ((a.z - p.z) / (p.rz + 3)) ** 2 < 1) {
+          clear.push(p);
+          return;
+        }
     };
 
     // ---- One chunk ---------------------------------------------------------------
@@ -91,7 +109,11 @@ const scene: SceneDef = {
     // own layout (ponds, cabin, one rare vignette, trees, bushes) is in sites.ts.
     function build(c: Chunk) {
       layout(c, land, { smoke, post, cabin, xmasTree });
+      const im = iceMap(c, land); // the ice's own paint, before snow drifts over it
+      if (im) ices.set(c, im);
+      painter.clear = [];
       paintSnow(c, 0, c.ground.th); // the same drift paint as every other chunk
+      mounds.set(c, new Mounds(c, land, wx, seed));
       // Life: busier in open ground, quieter deep in the woods.
       const open = 1 - land.density(c.x, c.z);
       c.populate(Math.round(chunks.director.perChunk(c.size, c.rng) * (0.25 + 0.8 * open)));
@@ -199,17 +221,93 @@ const scene: SceneDef = {
     const chunks = new Chunks({ parent: three, cam, shared, seed, noise, lamps, build, pool: POOL });
 
     // ---- Weather ---------------------------------------------------------------------
-    const heavy = rng.range(0.4, 1.4); // some seeds are a flurry, some a near-calm
+    void rng.range(0.4, 1.4); // keeps the scene's random stream as it was
+    // Flakes are allocated at blizzard strength; the weather shows a share of them.
     const flakes = [
-      new Drift(three, rng.fork(), { count: Math.round(1500 * heavy), size: 1, colors: [0xffffff], yMax: 26, fall: [1.8, 3.6], sway: 0.8 }),
-      new Drift(three, rng.fork(), { count: Math.round(260 * heavy), size: 2, colors: [0xffffff], yMax: 26, fall: [2.2, 4.5], sway: 0.8 }),
+      new Drift(three, rng.fork(), { count: 3200, size: 1, colors: [0xffffff], yMax: 26, fall: [1.8, 3.6], sway: 0.8 }),
+      new Drift(three, rng.fork(), { count: 700, size: 2, colors: [0xffffff], yMax: 26, fall: [1.5, 3.2], sway: 1.0 }),
     ];
     // Spindrift: snow skimming along the ground, only visible when it gusts.
     const spin = new Drift(three, rng.fork(), { count: 700, size: 1, colors: [0xf4f6ff, 0xe0e6ff], yMax: 0.6, fall: [0.05, 0.2], sway: 0.2 });
+    const puffs = new Puffs(three);
+    const streaks = new Streaks(three);
+    const fxr = new RNG(hash3(seed, 0x51, 0x77)); // particles only
+    const dens = 0.75 + wx.stormy * 0.5; // stormy seeds snow harder
+    // Haze: fog made once (so materials compile once), its strength animated.
+    const fog = (three.fog = new THREE.Fog(0xdde4f4, 1e5, 1e5 + 1));
     let windX = 1;
-    let reshadeAt = 0;
-    let reshadeRow = 0;
-    const order: Chunk[] = [];
+    let round: Chunk[] = [];
+    let roundNo = 0;
+    let row = 0;
+    const painted = new WeakMap<Chunk, number>();
+    let userPop = shared.population;
+    let lastPop = NaN;
+    let streakAcc = 0;
+
+    const startChunk = (c: Chunk) => {
+      keepClear(c);
+      // Tracks fill in faster while it snows.
+      const m = wx.mix;
+      const st = c.ground.styles;
+      st[0].decay = 0.016 * (1 + 3.5 * m.snow + m.wind);
+      if (st[2]) st[2].decay = 0.03 * (1 + 3 * m.snow);
+      if (st[ICE]) st[ICE].decay = 0.007 * (1 + 2 * m.snow);
+    };
+    /** Repaint a few rows at a time within a small time budget, visible chunks only. */
+    const repaint = () => {
+      const t0 = performance.now();
+      for (let n = 0; n < 16; n++) {
+        if (!round.length) {
+          paintShift += Math.min(windShift - paintShift, 5);
+          painter.latch(paintShift);
+          roundNo++;
+          chunks.forEach((c) => c.group.visible && round.push(c));
+          if (!round.length) return;
+          round.sort((a, b) => (painted.get(a) ?? 0) - (painted.get(b) ?? 0)); // stalest first
+          row = 0;
+          startChunk(round[0]);
+        }
+        const c = round[0];
+        if (chunks.at(c.x, c.z) === c) paintSnow(c, row, row + 4);
+        row += 4;
+        if (row >= c.ground.th) {
+          painted.set(c, roundNo);
+          round.shift();
+          row = 0;
+          if (round.length) startChunk(round[0]);
+        }
+        if (performance.now() - t0 > 1.2) break;
+      }
+    };
+    /** People lean into a blizzard (only when upright and not posed by their activity). */
+    const lean = (c: Chunk, want: number) => {
+      for (const o of c.world.scene.children) {
+        const ud = o.userData;
+        if (!ud.kind || !LEANERS.has(ud.kind)) continue;
+        const r = o.rotation;
+        const mine = ud.wl as number[] | undefined;
+        if (mine) {
+          if (Math.abs(r.x - mine[0]) > 1e-6 || Math.abs(r.z - mine[1]) > 1e-6) {
+            ud.wl = undefined; // the activity has posed them: hands off
+            continue;
+          }
+        } else if (r.x !== 0 || r.z !== 0 || want < 0.005) continue;
+        if (want < 0.005) {
+          r.set(0, r.y, 0);
+          r.order = 'XYZ';
+          ud.wl = undefined;
+          continue;
+        }
+        r.order = 'YXZ';
+        const lx = -want * Math.sin(r.y);
+        const lz = want * Math.cos(r.y);
+        r.x = lx;
+        r.z = lz;
+        const w = (ud.wl ??= [0, 0]) as number[];
+        w[0] = lx;
+        w[1] = lz;
+      }
+    };
 
     return {
       scene: three,
@@ -223,39 +321,66 @@ const scene: SceneDef = {
         sky.follow(cam.target, Math.max(cam.hx, cam.hz) + 18);
         shared.night = sky.night;
         lamps.update(sky.night, t, cam.target);
-        // Wind: slow noise gives calm spells and gusts.
-        shared.gust = smoothstep(0.25, 0.8, noise(t * 0.07, 3.3)) * 0.8 + noise(t * 0.5, 9.1) * 0.2;
-        windX = 0.8 + shared.gust * 6;
+        // Weather: the state eases along; gust fronts sweep across.
+        const dtW = wx.update(dt, cam.target.x, cam.target.z, cam.hx);
+        const m = wx.mix;
+        shared.gust = clamp(m.wind * 0.8 + wx.gustHere * 0.55 + (noise(t * 0.5, 9.1) - 0.5) * 0.1, 0, 1);
+        windX = 0.6 + m.wind * 7 + wx.gustHere * 5;
         windShift += windX * dt * 0.6;
-        chunks.update(dt, t);
+        // Overcast while it snows (flatter light), crisp and bright after a storm.
+        const cloud = clamp(m.snow * 0.6 + m.haze * 1.2, 0, 0.85);
+        sky.sun.color.multiplyScalar(1 - 0.5 * cloud + 0.12 * m.sparkle);
+        sky.ambient.color.multiplyScalar(1 + 0.15 * cloud);
+        if (m.haze < 0.005) fog.near = fog.far = 1e5;
+        else {
+          fog.near = 150 - m.haze * 400;
+          fog.far = fog.near + 400;
+          const k = 1 - sky.night * 0.85;
+          fog.color.setRGB(0.86 * k, 0.89 * k, 0.96 * k + 0.04);
+        }
+        // People: fewer out in a storm, kids out after it, everyone slower and leaning in a blizzard.
+        const storm = smoothstep(0.35, 0.85, m.snow * 0.45 + m.wind * 0.75);
+        const blizz = smoothstep(0.45, 0.85, m.wind);
+        if (shared.population !== lastPop) userPop = shared.population; // the viewer moved the slider
+        lastPop = userPop * (1 - 0.55 * storm) * (1 + 0.2 * m.sparkle);
+        if (Number.isInteger(lastPop)) lastPop += 1e-4;
+        shared.population = lastPop;
+        for (const [d, w] of PLAY_WEIGHT) d.weight = w * (1 + 1.6 * m.sparkle) * (1 - 0.3 * storm);
+        chunks.update(dt * (1 - 0.15 * blizz), t);
+        const bright = 1 - sky.night * 0.5;
+        const leanBy = 0.14 * blizz + 0.04 * wx.gustHere;
+        chunks.forEach((c) => {
+          mounds.get(c)?.update(dtW, wx, puffs, windX, c.group.visible);
+          if (c.group.visible) lean(c, leanBy);
+        });
+        // Falling snow: amount, flake mix and speed follow the weather.
+        const k = Math.max(0.2, m.fall);
+        flakes[0].points.geometry.setDrawRange(0, Math.round(3200 * Math.min(1, m.snow * dens) * (1 - m.big * 0.5)));
+        flakes[1].points.geometry.setDrawRange(0, Math.round(700 * Math.min(1, m.snow * dens) * m.big));
         for (const f of flakes) {
-          f.setBrightness(1 - sky.night * 0.5);
-          f.update(dt, t, windX, cam);
+          f.setBrightness(bright);
+          f.update(dt * k, t, windX / k, cam);
         }
-        spin.points.visible = shared.gust > 0.35;
-        spin.setBrightness(1 - sky.night * 0.5);
+        spin.points.visible = shared.gust > 0.3;
+        spin.points.geometry.setDrawRange(0, Math.round(700 * smoothstep(0.3, 0.8, shared.gust)));
+        spin.setBrightness(bright);
         spin.update(dt, t, windX * 3.5, cam, windX * 0.3);
-
-        // The wind slowly moves the drifts: every 0.25 s one band of one chunk's
-        // snow is repainted from the drift pattern at its new, blown position.
-        reshadeAt += dt;
-        if (reshadeAt > 0.25) {
-          reshadeAt = 0;
-          if (!order.length) {
-            // A new round: every chunk will be repainted at the same, slightly advanced drift.
-            paintShift += Math.min(windShift - paintShift, 4);
-            chunks.forEach((c) => order.push(c));
-          }
-          const c = order[0];
-          if (c) {
-            paintSnow(c, reshadeRow, reshadeRow + 48);
-            reshadeRow += 48;
-            if (reshadeRow >= c.ground.th) {
-              reshadeRow = 0;
-              order.shift();
-            }
+        // Gust fronts: streaks skim along just behind each front line in view.
+        for (let i = 0; i < wx.gusts.length; i++) {
+          const g = wx.gusts[i];
+          if (!g.on || g.s < 0.3) continue;
+          streakAcc += g.s * 70 * dt;
+          for (; streakAcc >= 1; streakAcc--) {
+            const z = cam.target.z + fxr.range(-cam.hz, cam.hz);
+            const fx = wx.frontX(i, z);
+            const x = fx - Math.pow(fxr.next(), 1.6) * 16;
+            if (!cam.sees(x, z, 2)) continue;
+            streaks.emit(x, fxr.range(0.05, 0.7), z, windX * fxr.range(1.4, 2.2) + 3, fxr.range(-0.3, 0.3), fxr.range(0.4, 1.0));
           }
         }
+        streaks.update(dt, bright);
+        puffs.update(dt, bright, windX);
+        repaint();
       },
     };
   },
