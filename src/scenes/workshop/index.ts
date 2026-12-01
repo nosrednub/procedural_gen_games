@@ -1,2 +1,93 @@
-// Placeholder until this scene is built: shows the winter scene.
-export { default } from '../winter';
+// Santa's Workshop: an endless timber hall seen from above, where elves make,
+// paint, test and wrap toys at calm stations. The hall is streamed in 48-unit
+// bays (engine/chunks.ts); bay.ts builds one bay, the stations live in make.ts,
+// test.ts, pack.ts and life.ts, shared helpers in shop.ts.
+//
+// Lighting an interior seen from above: the roof is invisible but casts shadows
+// (bay.ts), so daylight only reaches the floor through the windows and
+// skylights, drawing bright patches crossed by glazing-bar and rafter shadows.
+// The rest of the room lives on warm ambient light, lamps and the fire.
+import * as THREE from 'three';
+import { RNG, makeNoise2D } from '../../engine/rng';
+import { PixelCamera, DayCycle, Drift, Lamps, LightKey, OFF } from '../../engine/kit';
+import { Chunks } from '../../engine/chunks';
+import { World, Shared } from '../../engine/world';
+import type { SceneDef } from '../../engine/scene';
+import { buildBay, COURT, WALL_T } from './bay';
+import { Shop } from './shop';
+import { MAKE } from './make';
+import { TEST } from './test';
+import { PACK } from './pack';
+import { LIFE } from './life';
+
+const POOL = [...MAKE, ...TEST, ...PACK, ...LIFE];
+
+// The sun always comes from behind the far walls (azimuth 145-215, so -z):
+// morning light slants in from the right, evening from the left. `amb` is the
+// warm indoor fill; at night the lamps and fires carry the room.
+const KEYS: LightKey[] = [
+  { t: 0.0, el: 24, az: 148, sun: [0.85, 0.62, 0.38], amb: [0.38, 0.28, 0.23], night: 0.2 },
+  { t: 0.12, el: 32, az: 162, sun: [0.95, 0.82, 0.6], amb: [0.44, 0.36, 0.28], night: 0 },
+  { t: 0.3, el: 38, az: 182, sun: [1.0, 0.9, 0.72], amb: [0.47, 0.40, 0.32], night: 0 },
+  { t: 0.46, el: 30, az: 202, sun: [0.95, 0.7, 0.42], amb: [0.42, 0.32, 0.25], night: 0.05 },
+  { t: 0.55, el: 22, az: 214, sun: [0.7, 0.36, 0.2], amb: [0.32, 0.23, 0.21], night: 0.35 },
+  { t: 0.6, el: 20, az: 216, sun: OFF, amb: [0.13, 0.1, 0.09], night: 0.85 },
+  { t: 0.63, el: 40, az: 160, sun: OFF, amb: [0.1, 0.075, 0.07], night: 1 },
+  { t: 0.68, el: 42, az: 165, sun: [0.1, 0.13, 0.24], amb: [0.1, 0.075, 0.07], night: 1 },
+  { t: 0.86, el: 40, az: 195, sun: [0.1, 0.13, 0.24], amb: [0.1, 0.075, 0.07], night: 1 },
+  { t: 0.9, el: 38, az: 198, sun: OFF, amb: [0.11, 0.085, 0.08], night: 0.9 },
+  { t: 0.93, el: 20, az: 146, sun: OFF, amb: [0.18, 0.14, 0.12], night: 0.6 },
+  { t: 0.97, el: 22, az: 147, sun: [0.6, 0.4, 0.3], amb: [0.32, 0.25, 0.21], night: 0.35 },
+  { t: 1.0, el: 24, az: 148, sun: [0.85, 0.62, 0.38], amb: [0.38, 0.28, 0.23], night: 0.2 },
+];
+
+const scene: SceneDef = {
+  title: "Santa's Workshop",
+  mood: { scale: 'major', roots: [48, 50, 53, 55], bpm: [72, 86], lead: 'marimba', bed: 'hearth', density: 0.55, padCutoff: 1400 },
+  create(seed, opts) {
+    const rng = new RNG(seed);
+    const noise = makeNoise2D(rng.fork());
+    const three = new THREE.Scene();
+    three.background = new THREE.Color(0x1c1a26);
+    // A steeper camera than outdoors: we look down into the room, and the far
+    // wall's face is foreshortened to a band at the top of each bay.
+    const cam = new PixelCamera(64);
+    cam.resize(opts.lowW, opts.lowH);
+    const shared = new Shared();
+    const world = new World(three, cam, rng, noise, null, undefined, shared);
+    const sky = new DayCycle(three, KEYS, 110); // wide enough for the furthest zoom
+    const lamps = new Lamps(three, 6);
+    const shop = new Shop(shared);
+
+    // Start a little closer than outdoor scenes (12 px per unit) with a far wall
+    // near the top of the view. The viewer can zoom and pan from here.
+    cam.setZoom(12);
+    cam.lookAt(24, COURT + WALL_T + cam.hz - 5);
+    const chunks = new Chunks({ parent: three, cam, shared, seed, noise, lamps, pool: POOL, build: (c) => buildBay(c, shop, noise) });
+
+    // Dust motes drifting in the air: a few warm specks, brighter in daylight.
+    const motes = new Drift(three, rng.fork(), { count: 160, size: 1, colors: [0xfff0c8, 0xffe0a0], yMax: 9, fall: [0.05, 0.25], sway: 0.35 });
+
+    return {
+      scene: three,
+      camera: cam.camera,
+      view: cam,
+      world,
+      resize: (w, h) => cam.resize(w, h),
+      update(dt, t) {
+        const p = opts.time !== undefined ? opts.time : (t / (opts.cycle ?? 420)) % 1;
+        sky.apply(p);
+        sky.follow(cam.target);
+        shared.night = sky.night;
+        // The hearths are the scene's "weather": the hearth bed in the music swells with them.
+        shared.gust = 0.4 + 0.2 * noise(t * 0.1, 4.2);
+        lamps.update(sky.night, t, cam.target);
+        chunks.update(dt, t);
+        motes.setBrightness(0.6 - sky.night * 0.35);
+        motes.update(dt, t, 0.15, cam);
+      },
+    };
+  },
+};
+
+export default scene;
