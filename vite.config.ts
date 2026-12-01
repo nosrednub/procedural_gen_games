@@ -9,7 +9,7 @@ export default defineConfig({
   build: {
     target: 'esnext', // the app uses top-level await
     rollupOptions: {
-      input: { main: page('./index.html'), ski: page('./ski.html') },
+      input: { main: page('./index.html'), ski: page('./ski.html'), gallery: page('./gallery.html') },
     },
   },
 });

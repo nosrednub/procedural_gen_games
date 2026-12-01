@@ -73,14 +73,20 @@ export class PixelPass {
     r.clear();
     r.setScissorTest(true);
     for (const c of cells) {
-      // WebGL's origin is bottom-left; ours is top-left.
+      // WebGL's origin is bottom-left; ours is top-left. The box is set on the
+      // render target itself: the shadow pass re-binds the target, which would
+      // otherwise restore its full viewport and switch the scissor off.
       const y = t.height - c.y - c.h;
-      r.setViewport(c.x, y, c.w, c.h);
-      r.setScissor(c.x, y, c.w, c.h);
+      t.viewport.set(c.x, y, c.w, c.h);
+      t.scissor.set(c.x, y, c.w, c.h);
+      t.scissorTest = true;
+      r.setRenderTarget(t);
       r.render(c.scene, c.camera);
     }
+    t.scissorTest = false;
+    t.viewport.set(0, 0, t.width, t.height);
+    t.scissor.set(0, 0, t.width, t.height);
     r.setScissorTest(false);
-    r.setViewport(0, 0, t.width, t.height);
     r.setRenderTarget(null);
     r.render(this.quadScene, this.quadCam);
   }

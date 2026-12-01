@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Twelve Little Scenes</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #2a1018; }
+  body { font: 11px ui-monospace, Menlo, monospace; color: rgba(238, 242, 255, 0.8); }
+  body.idle { cursor: none; }
+  #view { position: absolute; left: 0; top: 0; image-rendering: pixelated; }
+  /* One transparent tile over each window: the day number, the title on hover, the click. */
+  #boxes { position: absolute; inset: 0; }
+  body.opened #boxes { display: none; }
+  .tile { position: absolute; cursor: pointer; }
+  .tile .num {
+    position: absolute; left: 5px; top: 3px; color: #f2d58a; font: bold 13px Georgia, serif;
+    text-shadow: 0 1px 0 rgba(40, 10, 16, 0.9), 0 0 3px rgba(40, 10, 16, 0.7); opacity: 0.85;
+  }
+  .tile .label {
+    position: absolute; left: 50%; bottom: 6px; transform: translateX(-50%); white-space: nowrap;
+    background: rgba(42, 16, 24, 0.82); color: #f6e6c0; padding: 2px 7px; border: 1px solid rgba(242, 213, 138, 0.5);
+    border-radius: 2px; letter-spacing: 0.06em; opacity: 0; transition: opacity 0.3s;
+  }
+  .tile:hover .label { opacity: 1; }
+  .tile:hover { box-shadow: inset 0 0 0 1px rgba(242, 213, 138, 0.35); }
+  body.idle .tile .label { opacity: 0; }
+  #back {
+    position: fixed; left: 12px; top: 12px; display: none; font: inherit; cursor: pointer;
+    color: #f6e6c0; background: rgba(42, 16, 24, 0.7); border: 1px solid rgba(242, 213, 138, 0.5);
+    border-radius: 3px; padding: 4px 10px; transition: opacity 0.6s;
+  }
+  body.opened #back { display: block; }
+  #back.idle { opacity: 0; pointer-events: none; }
+  #open-title { margin-left: 8px; opacity: 0.75; }
+  #start {
+    position: fixed; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; cursor: pointer;
+    background: rgba(42, 16, 24, 0.5); color: #f6e6c0;
+    opacity: 1; transition: opacity 0.8s;
+  }
+  #start.gone { opacity: 0; pointer-events: none; }
+  #start h1 { margin: 0 0 14px; font-size: 26px; font-weight: normal; letter-spacing: 0.3em; text-transform: uppercase; text-align: center; }
+  #start p { margin: 0; font-size: 13px; opacity: 0.8; }
+  .ui { position: fixed; bottom: 12px; text-shadow: 0 1px 0 rgba(0, 0, 0, 0.5); transition: opacity 0.6s; }
+  .ui.idle { opacity: 0; pointer-events: none; }
+  .panel { display: grid; grid-template-columns: auto auto; gap: 5px 8px; align-items: center;
+           background: rgba(30, 10, 18, 0.7); padding: 8px 10px; border-radius: 4px; }
+  #ctl { left: 12px; }
+  #vol { right: 12px; }
+  .panel input[type=range] { width: 90px; accent-color: #f2d58a; margin: 0; vertical-align: middle; }
+  .panel select, .panel button, .panel input[type=text] {
+    font: inherit; color: #eef2ff; background: rgba(238, 242, 255, 0.08);
+    border: 1px solid rgba(238, 242, 255, 0.25); border-radius: 3px; padding: 1px 6px; }
+  .panel select option { background: #2a1018; }
+  .panel input[type=text] { width: 70px; }
+  .panel button { cursor: pointer; }
+  .panel button:hover, .panel select:hover { background: rgba(238, 242, 255, 0.18); }
+  .panel label input[type=checkbox] { vertical-align: middle; margin: 0 2px 0 0; accent-color: #f2d58a; }
+  .panel a { color: #f2d58a; }
+  .hint { grid-column: 1 / -1; opacity: 0.6; }
+  #stats { position: fixed; right: 12px; top: 10px; color: #f6e6c0; background: rgba(30, 10, 18, 0.7); padding: 2px 6px; }
+  @media (max-width: 560px) {
+    .panel { font-size: 10px; } .hint { display: none; }
+    #vol { bottom: auto; top: 12px; } /* out of the controls' way on a phone */
+    body.opened #vol { top: 48px; }
+    #start h1 { font-size: 18px; letter-spacing: 0.2em; }
+  }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="boxes"></div>
+<button id="back" title="Esc">&larr; back to all twelve<span id="open-title"></span></button>
+<div id="start"><h1>Twelve Little Scenes</h1><p>click to begin · sound on</p></div>
+<div id="ctl" class="ui panel">
+  <label for="c-seed">seed</label><span><input id="c-seed" type="text" inputmode="numeric" autocomplete="off" /> <button id="c-new" title="re-roll all twelve (N)">new</button></span>
+  <label for="c-auto">time</label><span><label><input id="c-auto" type="checkbox" /> moving</label></span>
+  <label for="c-style">music</label><select id="c-style"></select>
+  <label>view</label><span><button id="c-full" title="F">fullscreen</button> <button id="c-mute" title="M">mute</button></span>
+  <label>more</label><span><a href="./">back to the scenes</a></span>
+  <span class="hint">click a window to open it · Esc returns · H hides this</span>
+</div>
+<div id="vol" class="ui panel">
+  <label for="v-master">volume</label><input id="v-master" type="range" min="0" max="1" step="0.01" />
+  <label for="v-music">music</label><input id="v-music" type="range" min="0" max="1" step="0.01" />
+  <label for="v-ambience">ambience</label><input id="v-ambience" type="range" min="0" max="1" step="0.01" />
+</div>
+<div id="stats" hidden></div>
+<script type="module" src="/src/gallery/main.ts"></script>
+</body>
+</html>
