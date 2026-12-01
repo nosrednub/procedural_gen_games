@@ -248,6 +248,36 @@ export interface Figure {
   handY: number;
 }
 
+/**
+ * Fewer draw calls: merge the plain boxes directly under each body-part pivot
+ * into one vertex-coloured mesh (a person goes from ~12 meshes to ~6). Boxes
+ * marked `userData.keep` stay separate, for parts activities change later
+ * (the scarf a kid gives to a snowman). Anything added after this is untouched.
+ */
+function mergeParts(...parts: THREE.Object3D[]): void {
+  for (const part of parts) {
+    const boxes = part.children.filter(
+      (c): c is THREE.Mesh => (c as THREE.Mesh).isMesh && !c.userData.keep && !Array.isArray((c as THREE.Mesh).material) && !!((c as THREE.Mesh).material as THREE.MeshLambertMaterial).color,
+    );
+    if (boxes.length < 2) continue;
+    const geos = boxes.map((b) => {
+      const g = b.geometry.clone();
+      g.deleteAttribute('uv');
+      b.updateMatrix();
+      g.applyMatrix4(b.matrix);
+      const c = (b.material as THREE.MeshLambertMaterial).color;
+      const n = g.attributes.position.count;
+      const col = new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) col.set([c.r, c.g, c.b], i * 3);
+      g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      return g;
+    });
+    for (const b of boxes) part.remove(b);
+    mesh(mergeGeometries(geos), vcol, 0, 0, 0, part);
+    geos.forEach((g) => g.dispose());
+  }
+}
+
 /** A limb that swings from its top end (rotation.x; negative = forward). */
 function limb(w: number, h: number, d: number, color: number, x: number, y: number, parent: THREE.Object3D): THREE.Group {
   const pivot = new THREE.Group();
@@ -280,7 +310,7 @@ export function makeFigure(rng: RNG, o: FigureOpts = {}): Figure {
   const armL = limb(0.2, 0.7, 0.24, coat, -0.37 * wide - 0.1, 0.9, torso);
   const armR = limb(0.2, 0.7, 0.24, coat, 0.37 * wide + 0.1, 0.9, torso);
   const scarf = o.scarf === undefined ? hat : o.scarf;
-  if (scarf !== null) box(0.78 * wide, 0.16, 0.52 * wide, scarf, 0, 0.86, 0, torso);
+  if (scarf !== null) box(0.78 * wide, 0.16, 0.52 * wide, scarf, 0, 0.86, 0, torso).userData.keep = true;
   box(0.46, 0.44, 0.46, skin, 0, 1.0, 0, torso);
   if (o.beard !== undefined) box(0.5, 0.3, 0.12, o.beard, 0, 0.92, 0.24, torso);
   if (o.ears) {
@@ -300,6 +330,7 @@ export function makeFigure(rng: RNG, o: FigureOpts = {}): Figure {
     box(0.14, 0.14, 0.14, s === 'santa' ? 0xf2f2f8 : 0xffd24a, 0, 1.88, -0.24, torso);
     if (s === 'santa') box(0.56, 0.12, 0.56, 0xf2f2f8, 0, 1.34, 0, torso);
   }
+  mergeParts(torso);
   group.scale.setScalar(o.scale ?? 1);
   return canLeave({ group, legL, legR, armL, armR, torso, handY: 1.05 * (o.scale ?? 1) });
 }
@@ -426,6 +457,7 @@ export function makeDog(rng: RNG, fur = rng.pick([0x8a5a3a, 0x2e2a2e, 0xd8c8b0, 
   box(0.36, 0.36, 0.95, fur, 0, 0.34, 0, torso);
   box(0.34, 0.34, 0.38, fur, 0, 0.6, 0.55, torso);
   box(0.1, 0.1, 0.36, fur, 0, 0.6, -0.6, torso);
+  mergeParts(torso);
   return canLeave({ group, legL: front, legR: back, armL: front, armR: back, torso, handY: 0.6 }, 'paw');
 }
 
