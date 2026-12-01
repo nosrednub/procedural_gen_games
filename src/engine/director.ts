@@ -89,7 +89,9 @@ export class Director {
     if (this.clock < 0.5 && this.started) return;
     this.clock = 0;
     const cam = this.cam;
-    const all = [...this.stage.acts()].filter((a) => a.x !== undefined && !a.retired);
+    const loaded = [...this.stage.acts()];
+    this.tidy(loaded, t);
+    const all = loaded.filter((a) => a.x !== undefined && !a.retired);
     // An activity is "in view" if its spot or any of its people are on screen.
     const seen = new Map<Activity, number>();
     const shown = (a: Activity) => (seen.has(a) ? seen.get(a)! : (seen.set(a, this.people(a)), seen.get(a)!));
@@ -143,6 +145,30 @@ export class Director {
     }
   }
 
+  /**
+   * Leftovers of finished activities (a snowman, a workbench) stay while you
+   * can see them, then quietly go once they have been off screen for a while,
+   * freeing the space for something new. The world keeps evolving.
+   */
+  private tidy(loaded: Activity[], t: number): void {
+    const p = new THREE.Vector3();
+    for (const a of loaded) {
+      if (!a.retired || a.cleared || this.movers.some((m) => m.act === a)) continue;
+      const visible = (a.owned ?? []).some((o) => o.visible && (o.getWorldPosition(p), this.cam.sees(p.x, p.z, 4)));
+      if (visible) {
+        a.retiredAt = t;
+        continue;
+      }
+      a.retiredAt ??= t;
+      if (t - a.retiredAt < 40) continue;
+      for (const o of a.owned ?? []) o.visible = false;
+      const obs = a.w?.obstacles;
+      const i = obs && a.home ? obs.indexOf(a.home) : -1;
+      if (i >= 0) obs!.splice(i, 1);
+      a.cleared = true;
+    }
+  }
+
   private dist(a: Activity): number {
     return (a.x! - this.cam.target.x) ** 2 + (a.z! - this.cam.target.z) ** 2;
   }
@@ -161,7 +187,10 @@ export class Director {
       const slot = this.stage.worldAt(sx, sz);
       if (!slot) continue;
       const w = slot.world;
-      const def = pickDef(w, this.pool!, rng);
+      // Respect each activity's `max` across everything already running nearby.
+      const used = new Map<string, number>();
+      for (const a of slot.acts) if (a.def && !a.retired) used.set(a.def.id, (used.get(a.def.id) ?? 0) + 1);
+      const def = pickDef(w, this.pool!, rng, used);
       if (!def) continue;
       // Keep the whole activity inside its chunk and the view: clamp the sample.
       const a = w.area;

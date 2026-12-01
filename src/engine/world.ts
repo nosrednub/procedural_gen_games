@@ -216,6 +216,9 @@ export interface Activity {
   done?: boolean;
   /** Set when its people were sent away; it stops updating. */
   retired?: boolean;
+  retiredAt?: number;
+  /** Its leftovers were removed after it had long been off screen. */
+  cleared?: boolean;
   /** People still walking in; it starts once they arrive. */
   arriving?: number;
 }
