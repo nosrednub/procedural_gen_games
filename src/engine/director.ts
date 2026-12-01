@@ -12,7 +12,7 @@ import { PixelCamera } from './kit';
 import { Walker, Figure, bend, arms } from './actors';
 import { Activity, ActivityDef, Shared, Sfx, World, pickDef, spawnAt } from './world';
 
-type Leave = { fig?: Figure; sfx?: Sfx; fly?: boolean };
+type Leave = { fig?: Figure; sfx?: Sfx; fly?: boolean; yaw?: number; speed?: number };
 const leaveOf = (o: THREE.Object3D) => o.userData.leave as Leave | undefined;
 
 /** Where loaded activities live; the chunk streamer provides this. */
@@ -28,7 +28,11 @@ interface Mover {
   obj: THREE.Object3D;
   walker?: Walker;
   /** Flying: from, to, progress. */
-  fly?: { a: THREE.Vector3; b: THREE.Vector3; u: number; dur: number };
+  /**
+   * Swimming/flying: keep moving the way it faces, at its own height, turning
+   * gently toward the goal, with a little body sway so it never looks paused.
+   */
+  fly?: { vel: THREE.Vector3; goal: THREE.Vector3; speed: number; yaw: number; ph: number; y: number };
   act?: Activity;
   away: boolean;
 }
@@ -138,7 +142,9 @@ export class Director {
       if (kept + n <= room + 1) kept += n;
       else this.retire(a, false);
     }
-    if (count > target + 1 && t - this.lastChange > 2.5 && (!settling || count > target + 4)) {
+    // Being a little over is fine; numbers drift back toward the setting
+    // calmly, one group at a time.
+    if (count > target + 2 && t - this.lastChange > 6 && !settling) {
       // Too many: an activity with people on screen finishes up and leaves.
       // Prefer the oldest whose group fits the surplus, so we don't undershoot.
       const over = count - target;
@@ -231,9 +237,9 @@ export class Director {
       const rot = o.rotation.y;
       const from = this.edgePoint(to);
       if (leave.fly) {
-        from.y = 8;
+        from.y = to.y;
         o.position.copy(from);
-        this.movers.push({ obj: o, act, away: false, fly: { a: from, b: to, u: 0, dur: Math.max(2, from.distanceTo(to) / 4) } });
+        this.movers.push({ obj: o, act, away: false, fly: this.swim(o, leave, to, to.clone().sub(from)) });
       } else if (leave.fig && act.w) {
         const wk = new Walker(act.w, leave.fig, from.x, from.z, { speed: 2.2, sfx: leave.sfx, home: act.home });
         wk.goTo(to.x, to.z);
@@ -253,6 +259,15 @@ export class Director {
     const out: THREE.Object3D[] = [];
     o.traverseVisible((q) => void ((q as THREE.Mesh).geometry && out.push(q)));
     return out;
+  }
+
+  private tmp = new THREE.Vector3();
+
+  /** Steering state for a swimmer/flyer heading to `goal`, starting along `dir`. */
+  private swim(o: THREE.Object3D, leave: Leave, goal: THREE.Vector3, dir: THREE.Vector3) {
+    const speed = leave.speed ?? 2.4;
+    const vel = dir.setY(0).normalize().multiplyScalar(speed);
+    return { vel, goal: goal.clone(), speed, yaw: leave.yaw ?? 0, ph: this.rng.range(0, 6), y: goal.y };
   }
 
   /** A point just outside the view, on the side nearest to `p`. */
@@ -324,8 +339,11 @@ export class Director {
       const to = this.edgePoint(o.position);
       o.userData.leaving = true;
       if (leave.fly) {
-        to.y = 8;
-        this.movers.push({ obj: o, away: true, fly: { a: o.position.clone(), b: to, u: 0, dur: Math.max(2, o.position.distanceTo(to) / 4) } });
+        // Carry on the way it was heading first, then curve off toward the edge.
+        const yaw = leave.yaw ?? 0;
+        const ry = o.rotation.y - yaw;
+        to.y = o.position.y;
+        this.movers.push({ obj: o, away: true, fly: this.swim(o, leave, to, new THREE.Vector3(Math.sin(ry), 0, Math.cos(ry))) });
       } else if (leave.fig && a.w) {
         const f = leave.fig;
         f.group.rotation.set(0, f.group.rotation.y, 0); // stand up (snow angels, sitters)
@@ -346,10 +364,25 @@ export class Director {
       if (m.walker) there = !m.walker.update(dt);
       else if (m.fly) {
         const f = m.fly;
-        f.u = Math.min(1, f.u + dt / f.dur);
-        m.obj.position.lerpVectors(f.a, f.b, f.u);
-        m.obj.position.y += Math.sin(f.u * Math.PI) * 1.5;
-        there = f.u >= 1;
+        const p = m.obj.position;
+        f.ph += dt;
+        const want = this.tmp.copy(f.goal).sub(p).setY(0);
+        const dist = want.length();
+        // Arrivals ease in over the last few units; leavers keep their pace.
+        const pace = m.away ? f.speed : Math.min(f.speed, 0.6 + dist * 0.6);
+        want.normalize().multiplyScalar(pace);
+        f.vel.lerp(want, Math.min(1, dt * 0.9)); // a gentle turn, never a snap
+        p.x += f.vel.x * dt;
+        p.z += f.vel.z * dt;
+        p.y = f.y + Math.sin(f.ph * 1.7) * 0.08;
+        if (f.vel.lengthSq() > 1e-4) {
+          const target = Math.atan2(f.vel.x, f.vel.z) + f.yaw;
+          let d = target - m.obj.rotation.y;
+          d = Math.atan2(Math.sin(d), Math.cos(d));
+          m.obj.rotation.y += d * Math.min(1, dt * 3);
+        }
+        m.obj.rotation.z = Math.sin(f.ph * 5) * 0.06; // body sway
+        there = dist < 0.3;
       }
       if (m.away && (there || !this.cam.sees(m.obj.position.x, m.obj.position.z, 3))) {
         m.obj.visible = false;
