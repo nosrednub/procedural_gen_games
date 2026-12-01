@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
+<title>Powder Run</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #1a1c2c; touch-action: none; user-select: none; -webkit-user-select: none; }
+  body { font: 12px ui-monospace, Menlo, monospace; color: #eef2ff; }
+  /* The canvas drawing buffer is tiny; CSS scales it up with hard pixel edges. */
+  #view { position: absolute; left: 0; top: 0; image-rendering: pixelated; }
+  .shadowed { text-shadow: 0 1px 0 rgba(20, 24, 48, 0.55); }
+  #hud { position: fixed; left: 12px; top: 10px; font-size: 16px; letter-spacing: 0.06em; color: #eef2ff; padding: 5px 10px;
+         background: rgba(18, 20, 38, 0.42); border-radius: 4px; text-shadow: 0 1px 0 rgba(0, 0, 0, 0.4); }
+  #hud:empty { display: none; }
+  /* A white haze that creeps down from the top as the avalanche closes in. */
+  #haze { position: fixed; left: 0; right: 0; top: 0; height: 38%; pointer-events: none; opacity: 0;
+          background: linear-gradient(to bottom, rgba(250, 252, 255, 0.95), rgba(250, 252, 255, 0)); }
+  #white { position: fixed; inset: 0; background: #f6f8ff; pointer-events: none; opacity: 0; }
+  #card { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+          background: rgba(18, 20, 38, 0.38); transition: opacity 0.5s; cursor: pointer; text-align: center; }
+  #card.gone { opacity: 0; pointer-events: none; }
+  #msg h1 { margin: 0 0 12px; font-size: 30px; font-weight: normal; letter-spacing: 0.32em; text-transform: uppercase; }
+  #msg p { margin: 6px 0; opacity: 0.9; }
+  #msg .sub { font-size: 13px; opacity: 0.8; }
+  #msg .keys { margin-top: 18px; line-height: 1.9; opacity: 0.75; }
+  #msg .big { font-size: 40px; margin: 14px 0 4px; letter-spacing: 0.05em; }
+  #msg .go { margin-top: 20px; font-size: 13px; animation: pulse 2.4s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: 0.45; } }
+  #vol { margin-top: 26px; display: grid; grid-template-columns: auto 100px; gap: 5px 10px; align-items: center; font-size: 11px;
+         background: rgba(18, 20, 38, 0.35); padding: 8px 12px; border-radius: 4px; cursor: default; }
+  #vol input { width: 100px; accent-color: #eef2ff; margin: 0; }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="haze"></div>
+<div id="white"></div>
+<div id="hud"></div>
+<div id="card" class="shadowed">
+  <div id="msg"></div>
+  <div id="vol">
+    <label for="v-master">volume</label><input id="v-master" type="range" min="0" max="1" step="0.01" />
+    <label for="v-music">music</label><input id="v-music" type="range" min="0" max="1" step="0.01" />
+    <label for="v-ambience">ambience</label><input id="v-ambience" type="range" min="0" max="1" step="0.01" />
+  </div>
+</div>
+<script type="module" src="/src/games/ski/main.ts"></script>
+</body>
+</html>

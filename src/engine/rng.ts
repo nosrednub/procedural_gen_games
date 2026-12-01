@@ -91,3 +91,11 @@ export const smoothstep = (a: number, b: number, v: number) => {
   const t = clamp((v - a) / (b - a), 0, 1);
   return t * t * (3 - 2 * t);
 };
+
+/** Mix a seed and two integers into a new 32-bit seed (for per-chunk randomness). */
+export function hash3(seed: number, a: number, b: number): number {
+  let h = (seed ^ 0x9e3779b9) >>> 0;
+  h = Math.imul(h ^ (a + 0x7f4a7c15), 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13) ^ (b + 0x165667b1), 0xc2b2ae35);
+  return (h ^ (h >>> 16)) >>> 0;
+}

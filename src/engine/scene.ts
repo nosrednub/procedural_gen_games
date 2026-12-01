@@ -2,6 +2,7 @@
 // src/scenes/ whose index.ts default-exports a SceneDef.
 import type * as THREE from 'three';
 import type { World } from './world';
+import type { PixelCamera } from './kit';
 
 /** The musical character of a scene; the audio engine composes from it. */
 export interface Mood {
@@ -33,6 +34,8 @@ export interface SceneHandle {
   camera: THREE.Camera;
   /** World holds night, gust and the sound hook the app wires to audio. */
   world: World;
+  /** If given, the app can pan (arrows, drag) and zoom (wheel, + and -) this camera. */
+  view?: PixelCamera;
   resize(lowW: number, lowH: number): void;
   update(dt: number, t: number): void;
 }

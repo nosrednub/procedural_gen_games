@@ -41,9 +41,15 @@ measure();
 const def = (await entry.load()).default;
 document.title = def.title;
 $('title').textContent = def.title;
-const handle = def.create(seed, { time: num('time'), cycle: num('cycle'), lowW, lowH });
+// The app owns the clock of the day: it always hands the scene an explicit
+// time (0..1), advancing it itself unless the viewer froze it. Scenes read
+// opts.time every frame, so changing it here takes effect live.
+const opts = { time: num('time') ?? 0, cycle: num('cycle') ?? 360, lowW, lowH };
+let timeMoving = num('time') === undefined;
+const handle = def.create(seed, opts);
 const audio = new Ambience(seed, def.mood);
 handle.world.onSfx = (kind, pan) => audio.sfx(kind, pan);
+handle.world.onCue = (name, pan) => audio.cue(name, pan);
 
 function resize() {
   measure();
@@ -72,13 +78,69 @@ for (const k of ['master', 'music', 'ambience'] as const) {
   });
 }
 
+// ---- People: how many characters the viewer wants on screen ------------------------
+// The director moves toward this gradually: people walk in or finish up and leave.
+const PEOPLE_KEY = 'pixel-scenes-people';
+const people = $('v-people') as HTMLInputElement;
+let wanted = 10;
+try {
+  wanted = +(localStorage.getItem(PEOPLE_KEY) ?? 10);
+} catch {}
+people.value = String(wanted);
+handle.world.shared.population = wanted;
+people.addEventListener('input', () => {
+  handle.world.shared.population = +people.value;
+  try {
+    localStorage.setItem(PEOPLE_KEY, people.value);
+  } catch {}
+});
+
 // ---- HUD and idle hiding ----------------------------------------------------------
-const hud = $('hud');
-const uis = [hud, $('vol')];
+// ---- Controls panel (bottom left) ---------------------------------------------------
+const uis = [$('ctl'), $('vol')];
 let hudHidden = false;
-const drawHud = () =>
-  (hud.textContent = `${def.title} · seed ${seed} · [ ] scene · N new · F fullscreen · M mute${audio.muted ? ' (muted)' : ''} · H hide`);
-drawHud();
+const go = (changes: Record<string, string>) => {
+  for (const [k, v] of Object.entries(changes)) params.set(k, v);
+  location.search = params.toString();
+};
+const sceneSel = $('c-scene') as HTMLSelectElement;
+for (const sc of SCENES) sceneSel.add(new Option(sc.title, sc.id, false, sc === entry));
+sceneSel.addEventListener('change', () => go({ scene: sceneSel.value }));
+const seedIn = $('c-seed') as HTMLInputElement;
+seedIn.value = String(seed);
+seedIn.addEventListener('change', () => go({ seed: String(Math.max(0, Math.floor(+seedIn.value || 0))) }));
+const newSeed = () => go({ seed: String(Math.floor(Math.random() * 1e6)) });
+$('c-new').addEventListener('click', newSeed);
+const timeIn = $('c-time') as HTMLInputElement;
+const autoIn = $('c-auto') as HTMLInputElement;
+autoIn.checked = timeMoving;
+timeIn.value = String(opts.time);
+const saveTime = () => {
+  if (timeMoving) params.delete('time');
+  else params.set('time', opts.time.toFixed(3));
+  params.set('cycle', String(opts.cycle));
+  history.replaceState(null, '', `?${params}`);
+};
+timeIn.addEventListener('input', () => {
+  opts.time = +timeIn.value;
+  timeMoving = autoIn.checked = false;
+  saveTime();
+});
+autoIn.addEventListener('change', () => {
+  timeMoving = autoIn.checked;
+  saveTime();
+});
+const cycleSel = $('c-cycle') as HTMLSelectElement;
+if (![...cycleSel.options].some((o) => +o.value === opts.cycle)) cycleSel.add(new Option(`${opts.cycle} s`, String(opts.cycle)));
+cycleSel.value = String(opts.cycle);
+cycleSel.addEventListener('change', () => {
+  opts.cycle = +cycleSel.value;
+  saveTime();
+});
+const muteBtn = $('c-mute');
+const toggleMute = () => (muteBtn.textContent = audio.toggleMute() ? 'unmute' : 'mute');
+muteBtn.addEventListener('click', toggleMute);
+
 let idleTimer = 0;
 const setIdle = (on: boolean) => {
   document.body.classList.toggle('idle', on);
@@ -102,35 +164,113 @@ $('start').addEventListener('pointerdown', () => {
   audio.start().catch((e: unknown) => console.warn('audio start failed', e));
   $('start').classList.add('gone');
 });
-const go = (changes: Record<string, string>) => {
-  for (const [k, v] of Object.entries(changes)) params.set(k, v);
-  location.search = params.toString();
-};
 addEventListener('keydown', (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   const i = SCENES.indexOf(entry);
   switch (e.key.toLowerCase()) {
     case 'f': toggleFullscreen(); break;
-    case 'm': audio.toggleMute(); drawHud(); break;
+    case 'm': toggleMute(); break;
     case 'h': hudHidden = !hudHidden; setIdle(document.body.classList.contains('idle')); break;
-    case 'n': go({ seed: String(Math.floor(Math.random() * 1e6)) }); break;
+    case 'n': newSeed(); break;
     case ']': go({ scene: SCENES[(i + 1) % SCENES.length].id }); break;
     case '[': go({ scene: SCENES[(i + SCENES.length - 1) % SCENES.length].id }); break;
   }
 });
 
+// ---- Moving around: arrows/WASD or drag to pan, wheel or +/- to zoom -----------------
+// Zoom steps are whole pixels per world unit, so pixels stay square at every zoom.
+const ZOOMS = [3, 4, 6, 8, 12, 16];
+const view = handle.view;
+const held = new Set<string>();
+let idleFor = 0;
+let drift = 0;
+addEventListener('keydown', (e) => {
+  held.add(e.key.toLowerCase());
+  idleFor = 0;
+  if (e.key === '+' || e.key === '=') zoomBy(1);
+  if (e.key === '-' || e.key === '_') zoomBy(-1);
+});
+function zoomBy(d: number) {
+  if (!view) return;
+  const z = ZOOMS.indexOf(view.ppu);
+  view.setZoom(ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, (z < 0 ? 3 : z) + d))]);
+}
+$('c-in').addEventListener('click', () => zoomBy(1));
+$('c-out').addEventListener('click', () => zoomBy(-1));
+$('c-full').addEventListener('click', toggleFullscreen);
+addEventListener('keyup', (e) => held.delete(e.key.toLowerCase()));
+addEventListener('blur', () => held.clear());
+let drag: { x: number; y: number } | null = null;
+canvas.addEventListener('pointerdown', (e) => {
+  drag = { x: e.clientX, y: e.clientY };
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointermove', (e) => {
+  if (!drag || !view) return;
+  // Screen pixels to world units: x directly, z stretched by the camera tilt.
+  const k = 1 / (scale * view.ppu);
+  view.lookAt(view.target.x - (e.clientX - drag.x) * k, view.target.z - ((e.clientY - drag.y) * k) / view.sin);
+  drag = { x: e.clientX, y: e.clientY };
+  idleFor = 0;
+});
+canvas.addEventListener('pointerup', () => (drag = null));
+let wheelAcc = 0;
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  if (!view) return;
+  wheelAcc += e.deltaY;
+  if (Math.abs(wheelAcc) < 60) return; // trackpads send many tiny steps
+  zoomBy(wheelAcc < 0 ? 1 : -1);
+  wheelAcc = 0;
+  idleFor = 0;
+}, { passive: false });
+
+function steer(dt: number) {
+  if (!view) return;
+  idleFor += dt;
+  const speed = 28 / (view.ppu / 8) * dt;
+  let dx = 0;
+  let dz = 0;
+  if (held.has('arrowleft') || held.has('a')) dx -= 1;
+  if (held.has('arrowright') || held.has('d')) dx += 1;
+  if (held.has('arrowup') || held.has('w')) dz -= 1;
+  if (held.has('arrowdown') || held.has('s')) dz += 1;
+  if (dx || dz) view.lookAt(view.target.x + dx * speed, view.target.z + dz * speed);
+  else if (idleFor > 45 && !params.has('still')) {
+    // Screensaver drift: after 45 s untouched, wander slowly in a lazy curve.
+    drift += dt * 0.02;
+    const a = Math.sin(drift) * 1.3 + Math.sin(drift * 0.37) * 2;
+    view.lookAt(view.target.x + Math.cos(a) * 0.8 * dt, view.target.z + Math.sin(a) * 0.5 * dt);
+  }
+}
+
 // ---- Main loop ----------------------------------------------------------------------
 let last = performance.now();
 let t = 0;
+let wasDark = false;
 function frame(now: number) {
   requestAnimationFrame(frame);
   const dt = Math.min(0.05, (now - last) / 1000); // clamp so tab switches don't jump
   last = now;
   t += dt;
-  handle.world.t = t;
+  const w = handle.world;
+  w.t = t;
+  steer(dt);
+  if (timeMoving) {
+    opts.time = (opts.time + dt / opts.cycle) % 1;
+    if (Math.floor(t * 4) !== Math.floor((t - dt) * 4)) timeIn.value = String(opts.time);
+  }
   handle.update(dt, t);
-  audio.setIntensity(handle.world.gust);
-  audio.setNight(handle.world.night);
+  w.settle(dt);
+  // Crossing into night or day is a musical moment too.
+  const dark = w.night > 0.5;
+  if (dark !== wasDark) {
+    wasDark = dark;
+    w.cue(dark ? 'dusk' : 'dawn');
+  }
+  audio.setIntensity(w.gust);
+  audio.setNight(w.night);
+  audio.setEnergy(w.energy);
   pass.render(handle.scene, handle.camera);
 }
 requestAnimationFrame(frame);

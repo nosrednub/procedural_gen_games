@@ -1,0 +1,309 @@
+// The director keeps a scene alive and calm. It decides how many people are
+// on screen (the viewer's "people" slider), gives every activity a life cycle,
+// and makes every change gradual and visible:
+//   arrive: new people walk in from the edge of the view, then start;
+//   live:   the activity runs for its lifetime;
+//   wrap:   it is asked to finish (`ending`) and stops at a natural moment;
+//   leave:  its people walk off screen; anything they made stays behind.
+// So the scene keeps evolving: what happens next is always something new.
+import * as THREE from 'three';
+import { RNG } from './rng';
+import { PixelCamera } from './kit';
+import { Walker, Figure, bend, arms } from './actors';
+import { Activity, ActivityDef, Shared, Sfx, World, pickDef, spawnAt } from './world';
+
+type Leave = { fig?: Figure; sfx?: Sfx; fly?: boolean };
+const leaveOf = (o: THREE.Object3D) => o.userData.leave as Leave | undefined;
+
+/** Where loaded activities live; the chunk streamer provides this. */
+export interface Stage {
+  acts(): Iterable<Activity>;
+  /** The groups moving things live in (to count who is on screen). */
+  groups(): THREE.Object3D[];
+  /** The world (chunk) at a point, with a list to register new activities in. */
+  worldAt(x: number, z: number): { world: World; acts: Activity[] } | undefined;
+}
+
+interface Mover {
+  obj: THREE.Object3D;
+  walker?: Walker;
+  /** Flying: from, to, progress. */
+  fly?: { a: THREE.Vector3; b: THREE.Vector3; u: number; dur: number };
+  act?: Activity;
+  away: boolean;
+}
+
+export class Director {
+  private movers: Mover[] = [];
+  private grows: { obj: THREE.Object3D; s: THREE.Vector3; u: number }[] = [];
+  private clock = 0;
+  private lastChange = -99;
+  private started = false;
+
+  constructor(
+    private cam: PixelCamera,
+    private shared: Shared,
+    private rng: RNG,
+    private stage: Stage,
+    private pool: ActivityDef[] | null,
+  ) {}
+
+  /** How many activities a fresh chunk of edge `size` should get. */
+  perChunk(size: number, rng: RNG): number {
+    // People per activity is about 2; scale to the share of the screen a chunk covers.
+    const view = 4 * Math.max(this.cam.hx, 20) * Math.max(this.cam.hz, 14);
+    const expected = (this.shared.population / 2) * ((size * size) / view);
+    return Math.max(0, Math.round(expected * rng.range(0.6, 1.4)));
+  }
+
+  /** People of an activity that are visible on screen (riders included). */
+  private people(a: Activity): number {
+    let n = 0;
+    const p = new THREE.Vector3();
+    for (const o of a.owned ?? [])
+      if (o.visible)
+        o.traverseVisible((q) => {
+          if (!leaveOf(q) || q.userData.leaving) return;
+          q.getWorldPosition(p);
+          if (this.cam.sees(p.x, p.z, 0)) n++;
+        });
+    return n;
+  }
+
+  /** Everyone visible on screen right now, except those already walking out. */
+  private onScreen(): number {
+    let n = 0;
+    const p = new THREE.Vector3();
+    for (const g of this.stage.groups())
+      g.traverseVisible((o) => {
+        if (!leaveOf(o) || o.userData.leaving) return;
+        o.getWorldPosition(p);
+        if (this.cam.sees(p.x, p.z, 0)) n++;
+      });
+    return n;
+  }
+
+  update(dt: number, t: number): void {
+    this.step(dt);
+    this.clock += dt;
+    if (this.clock < 0.5 && this.started) return;
+    this.clock = 0;
+    const cam = this.cam;
+    const all = [...this.stage.acts()].filter((a) => a.x !== undefined && !a.retired);
+    // An activity is "in view" if its spot or any of its people are on screen.
+    const seen = new Map<Activity, number>();
+    const shown = (a: Activity) => (seen.has(a) ? seen.get(a)! : (seen.set(a, this.people(a)), seen.get(a)!));
+    const inView = (a: Activity) => cam.sees(a.x!, a.z!, 2) || shown(a) > 0;
+
+    // Life cycles: lifetimes run out, activities wrap up, finished ones leave.
+    for (const a of all) {
+      if (a.arriving) continue;
+      if (!a.ending && t - (a.born ?? t) > (a.life ?? 1e9)) this.end(a, t);
+      const grace = a.ending ? t - (a.endAt ?? t) : 0;
+      if (a.done || grace > 12 || (a.ending && !inView(a))) this.retire(a, shown(a) > 0 && this.started);
+    }
+
+    // Population: compare people on screen with what the viewer asked for.
+    const busy = all.filter((a) => !a.retired && !a.ending && inView(a));
+    const count = this.onScreen();
+    const target = this.shared.population;
+    // Departures go one at a time (wait while someone is still wrapping up or
+    // walking out); arrivals may overlap, since walkers-in already count.
+    const settling = this.movers.some((m) => m.away) || all.some((a) => a.ending && !a.retired && inView(a));
+    if (!this.started) {
+      // First look: trim silently so the opening shot is already right.
+      busy.sort((a, b) => this.dist(b) - this.dist(a));
+      let c = count;
+      for (const a of busy) if (c > target + 1) (c -= this.people(a)), this.retire(a, false);
+      this.started = true;
+      return;
+    }
+    // Areas about to scroll into view are trimmed quietly beforehand, so
+    // panning into a busy place doesn't overshoot what the viewer asked for.
+    const room = Math.max(0, target - count);
+    const coming = all
+      .filter((a) => !a.retired && !a.ending && !a.arriving && shown(a) === 0 && !cam.sees(a.x!, a.z!, 2) && cam.sees(a.x!, a.z!, 16))
+      .sort((a, b) => this.dist(a) - this.dist(b));
+    let kept = 0;
+    for (const a of coming) {
+      const n = Math.max(1, (a.owned ?? []).filter((o) => leaveOf(o)).length);
+      if (kept + n <= room + 1) kept += n;
+      else this.retire(a, false);
+    }
+    if (count > target + 1 && t - this.lastChange > 2.5 && (!settling || count > target + 4)) {
+      // Too many: an activity with people on screen finishes up and leaves.
+      // Prefer the oldest whose group fits the surplus, so we don't undershoot.
+      const over = count - target;
+      const withPeople = busy.filter((a) => shown(a) > 0).sort((a, b) => (a.born ?? 0) - (b.born ?? 0));
+      const pick = withPeople.find((a) => shown(a) <= over) ?? withPeople.sort((a, b) => shown(a) - shown(b))[0];
+      if (pick) this.end(pick, t);
+      this.lastChange = t;
+    } else if (count < target - 1 && t - this.lastChange > 2.5 && this.pool) {
+      if (this.arrive(t)) this.lastChange = t;
+    }
+  }
+
+  private dist(a: Activity): number {
+    return (a.x! - this.cam.target.x) ** 2 + (a.z! - this.cam.target.z) ** 2;
+  }
+
+  private end(a: Activity, t: number): void {
+    a.ending = true;
+    a.endAt = t;
+  }
+
+  /** Bring a new activity into view: its people walk in from the nearest edge. */
+  private arrive(t: number): boolean {
+    const { cam, rng } = this;
+    for (let i = 0; i < 80; i++) {
+      const sx = cam.target.x + rng.range(-1, 1) * (cam.hx - 4);
+      const sz = cam.target.z + rng.range(-1, 1) * (cam.hz - 4);
+      const slot = this.stage.worldAt(sx, sz);
+      if (!slot) continue;
+      const w = slot.world;
+      const def = pickDef(w, this.pool!, rng);
+      if (!def) continue;
+      // Keep the whole activity inside its chunk and the view: clamp the sample.
+      const a = w.area;
+      const r = def.radius;
+      const clampTo = (v: number, lo: number, hi: number) => (lo > hi ? NaN : Math.min(hi, Math.max(lo, v)));
+      const x = clampTo(sx, Math.max(a ? a.x0 + r : -1e9, cam.target.x - cam.hx + 3), Math.min(a ? a.x1 - r : 1e9, cam.target.x + cam.hx - 3));
+      const z = clampTo(sz, Math.max(a ? a.z0 + r : -1e9, cam.target.z - cam.hz + 3), Math.min(a ? a.z1 - r : 1e9, cam.target.z + cam.hz - 3));
+      const p = def.at ? def.at(w, rng) : { x, z };
+      if (!p || Number.isNaN(p.x) || Number.isNaN(p.z) || !cam.sees(p.x, p.z, -2) || !w.isFree(p.x, p.z, r)) continue;
+      const act = spawnAt(w, def, p.x, p.z, rng.fork());
+      slot.acts.push(act);
+      act.update(0.001, t); // let it place everyone where they start
+      this.walkIn(act);
+      return true;
+    }
+    return false;
+  }
+
+  /** Move people to the edge of the view and walk them to where the activity placed them. */
+  private walkIn(act: Activity): void {
+    const cam = this.cam;
+    let n = 0;
+    for (const o of act.owned ?? []) {
+      const leave = leaveOf(o);
+      if (!leave) {
+        // Props appear once the people get there ("setting up").
+        if (o.visible) (o.visible = false), this.grows.push({ obj: o, s: o.scale.clone(), u: -1 });
+        continue;
+      }
+      if (!o.visible) continue;
+      const to = o.position.clone();
+      const rot = o.rotation.y;
+      const from = this.edgePoint(to);
+      if (leave.fly) {
+        from.y = 8;
+        o.position.copy(from);
+        this.movers.push({ obj: o, act, away: false, fly: { a: from, b: to, u: 0, dur: Math.max(2, from.distanceTo(to) / 4) } });
+      } else if (leave.fig && act.w) {
+        const wk = new Walker(act.w, leave.fig, from.x, from.z, { speed: 2.2, sfx: leave.sfx, home: act.home });
+        wk.goTo(to.x, to.z);
+        o.userData.arriveRot = rot;
+        this.movers.push({ obj: o, act, away: false, walker: wk });
+      } else continue;
+      n++;
+    }
+    act.arriving = n;
+    if (!n) this.release(act);
+  }
+
+  /** A point just outside the view, on the side nearest to `p`. */
+  private edgePoint(p: THREE.Vector3): THREE.Vector3 {
+    const c = this.cam;
+    let dx = p.x - c.target.x;
+    let dz = p.z - c.target.z;
+    if (Math.abs(dx) < 0.1 && Math.abs(dz) < 0.1) dx = this.rng.range(-1, 1);
+    const l = Math.hypot(dx, dz);
+    dx /= l;
+    dz /= l;
+    const k = Math.min(Math.abs((c.hx + 4) / (dx || 1e-6)), Math.abs((c.hz + 4) / (dz || 1e-6)));
+    return new THREE.Vector3(c.target.x + dx * k, 0, c.target.z + dz * k);
+  }
+
+  /** People arrived: show the props (growing in) and start the activity. */
+  private release(act: Activity): void {
+    act.arriving = 0;
+    for (const g of this.grows) if (act.owned?.includes(g.obj) && g.u < 0) g.u = 0;
+  }
+
+  /** Send an activity's people away. On screen they walk off; off screen they just go. */
+  private retire(a: Activity, walkAway: boolean): void {
+    a.retired = true;
+    // Riders climb out: tagged figures nested in a vehicle or prop are moved to
+    // the top level so they can walk off, leaving the (now parked) vehicle.
+    if (walkAway && a.w) {
+      for (const o of [...(a.owned ?? [])]) {
+        if (leaveOf(o) || !o.visible) continue;
+        const riders: THREE.Object3D[] = [];
+        o.traverseVisible((q) => void (q !== o && leaveOf(q) && riders.push(q)));
+        for (const r of riders) {
+          a.w.scene.attach(r);
+          r.position.y = 0;
+          a.owned!.push(r);
+        }
+      }
+    }
+    for (const o of a.owned ?? []) {
+      const leave = leaveOf(o);
+      if (!leave) {
+        if (o.position.y > 0.4) o.visible = false; // things in mid-air (a thrown snowball)
+        continue;
+      }
+      if (!walkAway || !o.visible) {
+        o.visible = false;
+        continue;
+      }
+      const to = this.edgePoint(o.position);
+      o.userData.leaving = true;
+      if (leave.fly) {
+        to.y = 8;
+        this.movers.push({ obj: o, away: true, fly: { a: o.position.clone(), b: to, u: 0, dur: Math.max(2, o.position.distanceTo(to) / 4) } });
+      } else if (leave.fig && a.w) {
+        const f = leave.fig;
+        f.group.rotation.set(0, f.group.rotation.y, 0); // stand up (snow angels, sitters)
+        bend(f, 0);
+        arms(f, 0);
+        const wk = new Walker(a.w, f, o.position.x, o.position.z, { speed: 2, sfx: leave.sfx });
+        wk.goTo(to.x, to.z);
+        this.movers.push({ obj: o, away: true, walker: wk });
+      } else o.visible = false;
+    }
+  }
+
+  /** Every frame: people walking in or out, props growing in. */
+  private step(dt: number): void {
+    for (let i = this.movers.length - 1; i >= 0; i--) {
+      const m = this.movers[i];
+      let there = false;
+      if (m.walker) there = !m.walker.update(dt);
+      else if (m.fly) {
+        const f = m.fly;
+        f.u = Math.min(1, f.u + dt / f.dur);
+        m.obj.position.lerpVectors(f.a, f.b, f.u);
+        m.obj.position.y += Math.sin(f.u * Math.PI) * 1.5;
+        there = f.u >= 1;
+      }
+      if (m.away && (there || !this.cam.sees(m.obj.position.x, m.obj.position.z, 3))) {
+        m.obj.visible = false;
+        this.movers.splice(i, 1);
+      } else if (!m.away && there) {
+        if (m.obj.userData.arriveRot !== undefined) m.obj.rotation.y = m.obj.userData.arriveRot;
+        this.movers.splice(i, 1);
+        if (m.act && --m.act.arriving! <= 0) this.release(m.act);
+      }
+    }
+    for (let i = this.grows.length - 1; i >= 0; i--) {
+      const g = this.grows[i];
+      if (g.u < 0) continue;
+      g.u = Math.min(1, g.u + dt / 0.6);
+      g.obj.visible = true;
+      const e = 1 - (1 - g.u) ** 3; // ease out
+      g.obj.scale.copy(g.s).multiplyScalar(Math.max(0.01, e));
+      if (g.u >= 1) this.grows.splice(i, 1);
+    }
+  }
+}

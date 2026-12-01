@@ -92,7 +92,7 @@ export function makeFigure(rng: RNG, o: FigureOpts = {}): Figure {
     if (s === 'santa') box(0.56, 0.12, 0.56, 0xf2f2f8, 0, 1.34, 0, torso);
   }
   group.scale.setScalar(o.scale ?? 1);
-  return { group, legL, legR, armL, armR, torso, handY: 1.05 * (o.scale ?? 1) };
+  return canLeave({ group, legL, legR, armL, armR, torso, handY: 1.05 * (o.scale ?? 1) });
 }
 
 export const ELF_GREENS = [0x2f7a4a, 0x3f8f52, 0x2a6a5a, 0xb83a3a, 0x9a2f3f];
@@ -149,7 +149,21 @@ export function makeDog(rng: RNG, fur = rng.pick([0x8a5a3a, 0x2e2a2e, 0xd8c8b0, 
   box(0.36, 0.36, 0.95, fur, 0, 0.34, 0, torso);
   box(0.34, 0.34, 0.38, fur, 0, 0.6, 0.55, torso);
   box(0.1, 0.1, 0.36, fur, 0, 0.6, -0.6, torso);
-  return { group, legL: front, legR: back, armL: front, armR: back, torso, handY: 0.6 };
+  return canLeave({ group, legL: front, legR: back, armL: front, armR: back, torso, handY: 0.6 }, 'paw');
+}
+
+/**
+ * Mark a figure so the crowd manager can walk it off screen when there are too
+ * many people in view. Custom creatures can call this too ('fly' for birds).
+ */
+export function canLeave<T extends Figure>(f: T, sfx: Sfx = 'snow'): T {
+  f.group.userData.leave = { fig: f, sfx };
+  return f;
+}
+
+/** Mark any object (a bird, a fish) to fly or swim away upward instead of walking. */
+export function canFly(o: THREE.Object3D): void {
+  o.userData.leave = { fly: true };
 }
 
 // ---- Walking -------------------------------------------------------------------------
@@ -251,6 +265,7 @@ export class Walker {
     const step = Math.min(dist, this.speed * dt);
     this.x += this.hx * step;
     this.z += this.hz * step;
+    this.w.moved(step);
     this.phase += (step / this.stride) * Math.PI;
     stride(this.fig, Math.sin(this.phase) * 0.7);
     // One footprint per half-cycle, alternating left and right of the path.
@@ -259,7 +274,7 @@ export class Walker {
       this.steps = n;
       const side = n % 2 ? 0.19 : -0.19;
       if (this.o.prints !== 0) this.w.stamp(this.x + this.hz * side, this.z - this.hx * side, this.o.prints ?? 0.95);
-      if (this.o.sfx) this.w.sound(this.o.sfx, this.x);
+      if (this.o.sfx) this.w.sound(this.o.sfx, this.x, this.z);
     }
     this.place();
     return true;

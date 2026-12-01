@@ -28,9 +28,10 @@ export class Ground {
   // Only texels with a track are visited each update (an "active set").
   private active: number[] = [];
   private clock = 0;
+  private dirty = false;
 
-  /** W x D world units, `tpu` texels per unit. */
-  constructor(scene: THREE.Scene, readonly W: number, readonly D: number, readonly tpu = 8) {
+  /** W x D world units centred on (cx, cz), `tpu` texels per unit. */
+  constructor(scene: THREE.Object3D, readonly W: number, readonly D: number, readonly tpu = 8, readonly cx = 0, readonly cz = 0) {
     this.tw = W * tpu;
     this.th = D * tpu;
     this.cv.width = this.tw;
@@ -42,14 +43,22 @@ export class Ground {
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.magFilter = tex.minFilter = THREE.NearestFilter;
     tex.generateMipmaps = false;
-    this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(W, D).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ map: tex }));
+    // Subdivided (2-unit facets) so terrain hills can bend it; flat shading makes the slopes catch light.
+    this.mesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(W, D, Math.ceil(W / 2), Math.ceil(D / 2)).rotateX(-Math.PI / 2),
+      new THREE.MeshLambertMaterial({ map: tex, flatShading: true }),
+    );
     this.mesh.receiveShadow = true;
+    this.mesh.position.set(cx, 0, cz);
     scene.add(this.mesh);
   }
 
   /** World to texel coordinates. */
-  tx = (x: number) => (x + this.W / 2) * this.tpu;
-  ty = (z: number) => (z + this.D / 2) * this.tpu;
+  tx = (x: number) => (x - this.cx + this.W / 2) * this.tpu;
+  ty = (z: number) => (z - this.cz + this.D / 2) * this.tpu;
+  /** Texel to world coordinates (texel centre). */
+  wx = (px: number) => this.cx - this.W / 2 + (px + 0.5) / this.tpu;
+  wz = (py: number) => this.cz - this.D / 2 + (py + 0.5) / this.tpu;
 
   /**
    * Fill every texel from noise: `base` RGB scaled by soft drifts and fine grain.
@@ -59,12 +68,17 @@ export class Ground {
     const { scale = 120, amp = 0.12, grain = 0.02, speck = 0, speckColor = [255, 255, 255] } = opts;
     const id = this.ctx.createImageData(this.tw, this.th);
     const d = id.data;
+    // Noise is sampled in world-wide texel coordinates, so chunks join seamlessly.
+    const ox = (this.cx - this.W / 2) * this.tpu;
+    const oy = (this.cz - this.D / 2) * this.tpu;
     for (let y = 0, j = 0; y < this.th; y++) {
       for (let x = 0; x < this.tw; x++, j += 4) {
         if (speck && rng.next() < speck) {
           d.set(speckColor, j);
         } else {
-          const s = 1 - amp + amp * fbm(noise, x / scale, y / scale, 4) + (noise(x / 7, y / 7) - 0.5) * amp * 0.3 + (rng.next() - 0.5) * grain;
+          const gx = x + ox;
+          const gy = y + oy;
+          const s = 1 - amp + amp * fbm(noise, gx / scale, gy / scale, 4) + (noise(gx / 7, gy / 7) - 0.5) * amp * 0.3 + (rng.next() - 0.5) * grain;
           d[j] = base[0] * s;
           d[j + 1] = base[1] * s;
           d[j + 2] = base[2] * s;
@@ -103,6 +117,42 @@ export class Ground {
     this.tex.needsUpdate = true;
   }
 
+  /**
+   * Repaint the clean paint of rows y0..y1 (texels) through `fn`, which gets a
+   * texel's world position and surface kind and returns RGB, or null to keep it.
+   * Weather uses this a few rows at a time: drifts that slowly move with the wind.
+   */
+  reshade(y0: number, y1: number, fn: (x: number, z: number, kind: number) => [number, number, number] | null): void {
+    if (!this.base) return;
+    const out = this.img.data;
+    for (let y = Math.max(0, y0); y < Math.min(this.th, y1); y++) {
+      const z = this.wz(y);
+      for (let x = 0; x < this.tw; x++) {
+        const i = y * this.tw + x;
+        const c = fn(this.wx(x), z, this.surface[i]);
+        if (!c) continue;
+        const j = i * 4;
+        this.base[j] = c[0];
+        this.base[j + 1] = c[1];
+        this.base[j + 2] = c[2];
+        if (this.depth[i] === 0) {
+          out[j] = c[0];
+          out[j + 1] = c[1];
+          out[j + 2] = c[2];
+        }
+      }
+    }
+    this.dirty = true;
+  }
+
+  /** Free the canvas texture and mesh (chunks call this when unloading). */
+  dispose(): void {
+    this.tex.dispose();
+    this.mesh.geometry.dispose();
+    (this.mesh.material as THREE.Material).dispose();
+    this.mesh.removeFromParent();
+  }
+
   /** Press the ground at a world point. `amt` 0..1; `r` radius in texels. */
   stamp(x: number, z: number, amt: number, r = 0): void {
     const cx = Math.floor(this.tx(x));
@@ -122,7 +172,16 @@ export class Ground {
   /** Heal tracks. Runs five times a second; cheap when nothing is pressed. */
   update(dt: number): void {
     this.clock += dt;
-    if (this.clock < 0.2 || !this.active.length || !this.base) return;
+    if (this.clock < 0.2 || !this.base) return;
+    if (!this.active.length) {
+      if (this.dirty) {
+        this.dirty = false;
+        this.ctx.putImageData(this.img, 0, 0);
+        this.tex.needsUpdate = true;
+      }
+      this.clock = 0;
+      return;
+    }
     const step = this.clock;
     this.clock = 0;
     const out = this.img.data;
@@ -147,6 +206,7 @@ export class Ground {
       }
     }
     this.active.length = n;
+    this.dirty = false;
     this.ctx.putImageData(this.img, 0, 0);
     this.tex.needsUpdate = true;
   }

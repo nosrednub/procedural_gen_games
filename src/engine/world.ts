@@ -21,6 +21,18 @@ export type Sfx =
   | 'bubble' // underwater bubble
   | 'swish'; // sled run, skate glide, broom
 
+/**
+ * Musical cues a scene can send. The music answers with a small gesture
+ * (a little rising arpeggio, a swell, a chord change), never anything loud.
+ * 'dawn' and 'dusk' are sent by the app automatically.
+ */
+export type Cue =
+  | 'finish' // something got completed: snowman built, toy wrapped
+  | 'arrive' // a visitor or vehicle arrives: sleigh, mail, a fish school
+  | 'gather' // several characters come together
+  | 'dawn'
+  | 'dusk';
+
 export interface Obstacle {
   x: number;
   z: number;
@@ -34,25 +46,92 @@ export interface Place extends Obstacle {
   inside?(x: number, z: number): boolean;
 }
 
-export class World {
-  readonly obstacles: Obstacle[] = [];
-  readonly places: Record<string, Place> = {};
+/**
+ * State every chunk of a scene shares: the clock, the weather and the sound
+ * hooks. Each chunk has its own World (its own obstacles and places), but they
+ * all point at one Shared, so `w.night` means the same thing everywhere.
+ */
+export class Shared {
   t = 0;
   night = 0;
   /** 0..1 strength of the scene's weather: wind gust, water current, fire... */
   gust = 0;
+  /**
+   * 0..1 how lively the scene is right now. Measured automatically from how far
+   * characters walked recently (Walkers report it); the music follows it.
+   */
+  energy = 0.3;
+  motion = 0;
+  /** How many people the viewer wants on screen (the "people" slider). */
+  population = 10;
   /** Set by the app: plays a sound with stereo pan -1..1. */
   onSfx: ((kind: Sfx, pan: number) => void) | null = null;
+  /** Set by the app: tells the music something happened. */
+  onCue: ((name: Cue, pan: number) => void) | null = null;
+}
+
+/** A rectangle in world units: x0 < x1, z0 < z1. */
+export interface Rect {
+  x0: number;
+  z0: number;
+  x1: number;
+  z1: number;
+}
+
+export class World {
+  readonly obstacles: Obstacle[] = [];
+  readonly places: Record<string, Place> = {};
 
   constructor(
-    readonly scene: THREE.Scene,
+    /** Where this world's objects live: the scene, or one chunk's group. */
+    readonly scene: THREE.Object3D,
     readonly cam: PixelCamera,
     readonly rng: RNG,
     readonly noise: Noise2D,
     readonly ground: Ground | null = null,
     /** Activities and wanderers stay inside |x| < bounds.x, |z| < bounds.z (and the view). */
     readonly bounds = { x: 34, z: 20 },
+    readonly shared = new Shared(),
+    /** For chunks: spots are chosen inside this rectangle instead of the view. */
+    readonly area: Rect | null = null,
   ) {}
+
+  get t() { return this.shared.t; }
+  set t(v) { this.shared.t = v; }
+  get night() { return this.shared.night; }
+  set night(v) { this.shared.night = v; }
+  get gust() { return this.shared.gust; }
+  set gust(v) { this.shared.gust = v; }
+  get energy() { return this.shared.energy; }
+  get onSfx() { return this.shared.onSfx; }
+  set onSfx(f) { this.shared.onSfx = f; }
+  get onCue() { return this.shared.onCue; }
+  set onCue(f) { this.shared.onCue = f; }
+
+  /** Walkers call this with the distance they moved. */
+  moved(d: number): void {
+    this.shared.motion += d;
+  }
+
+  /** Once per frame (the app does this): turn recent motion into energy. */
+  settle(dt: number): void {
+    const s = this.shared;
+    const rate = s.motion / Math.max(dt, 1e-3);
+    s.motion = 0;
+    // About 12 units/second of combined walking counts as fully lively.
+    const target = clamp(rate / 12, 0, 1);
+    s.energy += (target - s.energy) * Math.min(1, dt * 0.25); // slow: music shouldn't twitch
+  }
+
+  /** Stereo position of a world x relative to the view. */
+  private pan(x: number): number {
+    return clamp((x - this.cam.target.x) / this.cam.hx, -1, 1);
+  }
+
+  /** A musical moment: something got finished, someone arrived... (ignored off screen). */
+  cue(name: Cue, x = this.cam.target.x, z = this.cam.target.z): void {
+    if (this.cam.sees(x, z, 4)) this.shared.onCue?.(name, this.pan(x));
+  }
 
   block(x: number, z: number, rx: number, rz = rx): Obstacle {
     const o = { x, z, rx, rz };
@@ -79,14 +158,19 @@ export class World {
     return true;
   }
 
-  /** A random free spot with clearance `r`, inside the bounds and the view. */
+  /** A random free spot with clearance `r`: inside the chunk's area, or the bounds and the view. */
   spot(r: number, rng: RNG, inset = 2): { x: number; z: number } | null {
-    const bx = Math.min(this.cam.hx, this.bounds.x) - inset - r;
-    const bz = Math.min(this.cam.hz, this.bounds.z) - inset - r;
-    if (bx <= 0 || bz <= 0) return null;
+    const a = this.area;
+    const bx = Math.min(this.cam.hx, this.bounds.x);
+    const bz = Math.min(this.cam.hz, this.bounds.z);
+    const x0 = (a ? a.x0 : -bx) + inset + r;
+    const x1 = (a ? a.x1 : bx) - inset - r;
+    const z0 = (a ? a.z0 : -bz) + inset + r;
+    const z1 = (a ? a.z1 : bz) - inset - r;
+    if (x1 <= x0 || z1 <= z0) return null;
     for (let i = 0; i < 40; i++) {
-      const x = rng.range(-bx, bx);
-      const z = rng.range(-bz, bz);
+      const x = rng.range(x0, x1);
+      const z = rng.range(z0, z1);
       if (this.isFree(x, z, r)) return { x, z };
     }
     return null;
@@ -96,8 +180,10 @@ export class World {
     this.ground?.stamp(x, z, amt, r);
   }
 
-  sound(kind: Sfx, x: number): void {
-    this.onSfx?.(kind, clamp(x / this.cam.hx, -1, 1));
+  /** Play a sound at world x (and z, if given: sounds far off screen are skipped). */
+  sound(kind: Sfx, x: number, z?: number): void {
+    if (z !== undefined && !this.cam.sees(x, z, 6)) return;
+    this.shared.onSfx?.(kind, this.pan(x));
   }
 }
 
@@ -105,6 +191,33 @@ export class World {
 
 export interface Activity {
   update(dt: number, t: number): void;
+  // Filled in by populate() so the engine can manage crowds; activities ignore these.
+  /** Where it was placed. */
+  x?: number;
+  z?: number;
+  /** The world it lives in and the top-level objects it added there. */
+  w?: World;
+  owned?: THREE.Object3D[];
+  home?: Obstacle;
+  def?: ActivityDef;
+  /** When it started and how long it may run (seconds of scene time). */
+  born?: number;
+  life?: number;
+  /**
+   * Life cycle. The engine sets `ending` when it wants the activity to wrap up
+   * (its lifetime is over, or fewer people are wanted). The activity sets
+   * `done` once it reaches a natural stopping point (people standing, nothing
+   * mid-air), or when its story is simply finished. The engine then walks its
+   * people away and later brings new ones in for something different.
+   * Activities that never set `done` are wrapped up after a grace period.
+   */
+  ending?: boolean;
+  endAt?: number;
+  done?: boolean;
+  /** Set when its people were sent away; it stops updating. */
+  retired?: boolean;
+  /** People still walking in; it starts once they arrive. */
+  arriving?: number;
 }
 
 export interface ActivityDef {
@@ -117,6 +230,8 @@ export interface ActivityDef {
   max?: number;
   /** Landmarks it needs (keys of world.places); skipped if any is missing. */
   needs?: string[];
+  /** How long one run lasts, in seconds [min, max] (default 70–200). */
+  life?: [number, number];
   /** Choose its own centre (e.g. on the pond) instead of a random free spot. */
   at?(w: World, rng: RNG): { x: number; z: number } | null;
   /**
@@ -131,15 +246,29 @@ export function populate(w: World, pool: ActivityDef[], count: number, rng: RNG)
   const used = new Map<string, number>();
   const out: Activity[] = [];
   for (let tries = 0; out.length < count && tries < count * 6; tries++) {
-    const open = pool.filter((d) => (used.get(d.id) ?? 0) < (d.max ?? 1) && (d.needs ?? []).every((k) => w.places[k]));
-    if (!open.length) break;
-    let r = rng.next() * open.reduce((s, d) => s + (d.weight ?? 1), 0);
-    const def = open.find((d) => (r -= d.weight ?? 1) < 0) ?? open[0];
+    const def = pickDef(w, pool, rng, used);
+    if (!def) break;
     used.set(def.id, (used.get(def.id) ?? 0) + 1);
     const p = def.at ? def.at(w, rng) : w.spot(def.radius, rng);
     if (!p) continue;
-    const home = w.block(p.x, p.z, def.radius);
-    out.push(def.spawn(w, p.x, p.z, rng.fork(), home));
+    out.push(spawnAt(w, def, p.x, p.z, rng.fork()));
   }
   return out;
+}
+
+/** Build one activity at (x, z) and record what the engine needs to manage it. */
+export function spawnAt(w: World, def: ActivityDef, x: number, z: number, rng: RNG): Activity {
+  const home = w.block(x, z, def.radius);
+  const before = new Set(w.scene.children);
+  const act = def.spawn(w, x, z, rng, home);
+  const [a, b] = def.life ?? [70, 200];
+  return Object.assign(act, { x, z, w, home, def, born: w.t, life: rng.range(a, b), owned: w.scene.children.filter((o) => !before.has(o)) });
+}
+
+/** Weighted random pick of an activity a world can host (respecting `max` per `used` and `needs`). */
+export function pickDef(w: World, pool: ActivityDef[], rng: RNG, used?: Map<string, number>): ActivityDef | null {
+  const open = pool.filter((d) => (!used || (used.get(d.id) ?? 0) < (d.max ?? 1)) && (d.needs ?? []).every((k) => w.places[k]));
+  if (!open.length) return null;
+  let r = rng.next() * open.reduce((s, d) => s + (d.weight ?? 1), 0);
+  return open.find((d) => (r -= d.weight ?? 1) < 0) ?? open[0];
 }

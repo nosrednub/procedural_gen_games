@@ -1,13 +1,13 @@
-// Every scene, in the order the [ and ] keys cycle through them. Scenes load
-// lazily, so each becomes its own small bundle and a new one costs nothing
-// until it is opened. To add a scene: make src/scenes/<id>/index.ts that
-// default-exports a SceneDef, then add a line here.
+// Every scene, in the order the [ and ] keys and the scene menu list them.
+// Scenes load lazily, so each becomes its own small bundle and a new one costs
+// nothing until it is opened. To add a scene: make src/scenes/<id>/index.ts
+// that default-exports a SceneDef, then add a line here.
 import type { SceneDef } from '../engine/scene';
 
-export const SCENES: { id: string; load: () => Promise<{ default: SceneDef }> }[] = [
-  { id: 'winter', load: () => import('./winter') },
-  { id: 'fall', load: () => import('./fall') },
-  { id: 'village', load: () => import('./village') },
-  { id: 'workshop', load: () => import('./workshop') },
-  { id: 'seafloor', load: () => import('./seafloor') },
+export const SCENES: { id: string; title: string; load: () => Promise<{ default: SceneDef }> }[] = [
+  { id: 'winter', title: 'Winter Clearing', load: () => import('./winter') },
+  { id: 'fall', title: 'Autumn Park', load: () => import('./fall') },
+  { id: 'village', title: 'North Pole Village', load: () => import('./village') },
+  { id: 'workshop', title: "Santa's Workshop", load: () => import('./workshop') },
+  { id: 'seafloor', title: 'Shallow Reef', load: () => import('./seafloor') },
 ];

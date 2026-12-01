@@ -1,4 +1,2236 @@
-import type { ActivityDef } from '../../engine/world';
+// Grown-ups, chores, animals and quiet moments for the winter scene.
+//
+// Each ActivityDef is a small vignette. Common tricks used below:
+//  * `rigAt` makes a Group at the activity centre so props and figures can be
+//    laid out in local coordinates and the whole vignette turned by one yaw.
+//  * `Pacer` is a steering-free Walker for people who stay inside their own
+//    reserved circle (door-goers, joggers, shovelers).
+//  * `makeQuad` builds four-legged animals (deer, fox, horse) as a Figure whose
+//    diagonal leg pairs share the `stride` swing, so Walker can drive them.
+//  * `Bird` hops, pecks and flies on one tiny state machine; feeders and flocks
+//    just tell it where to go.
+//  * Lanterns and bulbs are unlit materials scaled by w.night (see `Glow`).
+import * as THREE from 'three';
+import { RNG, lerp, clamp } from '../../engine/rng';
+import { box, lam, mesh, vcol } from '../../engine/kit';
+import { coniferGeometry } from '../../engine/flora';
+import { makeFigure, Walker, stride, arms, bend, arc, ball, Figure, HatStyle, COATS, canLeave, canFly } from '../../engine/actors';
+import type { ActivityDef, World, Sfx } from '../../engine/world';
 
-/** Grown-ups, chores, animals and quiet moments. */
-export const LIFE: ActivityDef[] = [];
+const TAU = Math.PI * 2;
+const SNOW = 0xf4f6ff;
+const WOOD = 0x7a5230;
+const DARK = 0x2a2a32;
+const ease = (u: number) => u * u * (3 - 2 * u);
+
+/** A group at the activity centre, rotated by `yaw`; lay props out in its local frame. */
+function rigAt(w: World, x: number, z: number, yaw = 0): THREE.Group {
+  const g = new THREE.Group();
+  w.cam.place(g, x, z);
+  g.rotation.y = yaw;
+  w.scene.add(g);
+  return g;
+}
+
+/** An unlit colour that brightens at night. `day` is its brightness by day (0..1). */
+class Glow {
+  readonly mat: THREE.MeshBasicMaterial;
+  private base = new THREE.Color();
+  constructor(hex: number, private day = 0.35) {
+    this.mat = new THREE.MeshBasicMaterial({ color: hex });
+    this.base.set(hex);
+  }
+  set(night: number): void {
+    this.mat.color.copy(this.base).multiplyScalar(lerp(this.day, 1, clamp(night, 0, 1)));
+  }
+}
+
+/** A small hand lantern: dark frame around a glowing box. */
+function lantern(parent: THREE.Object3D, mat: THREE.Material, x = 0, y = 0, z = 0): THREE.Group {
+  const g = new THREE.Group();
+  g.position.set(x, y, z);
+  parent.add(g);
+  box(0.22, 0.04, 0.22, DARK, 0, 0, 0, g);
+  box(0.16, 0.2, 0.16, mat, 0, 0.04, 0, g).castShadow = false;
+  box(0.24, 0.04, 0.24, DARK, 0, 0.24, 0, g);
+  return g;
+}
+
+// ---- Pacer: a Walker without steering, for people staying inside their own circle -----
+
+interface PacerOpts {
+  speed?: number;
+  stride?: number;
+  amp?: number;
+  sfx?: Sfx | null;
+  prints?: number;
+}
+
+class Pacer {
+  hx = 0;
+  hz = 1;
+  tx: number;
+  tz: number;
+  speed: number;
+  stride: number;
+  amp: number;
+  private phase = 0;
+  private steps = 0;
+
+  constructor(readonly w: World, readonly fig: Figure, public x: number, public z: number, private o: PacerOpts = {}) {
+    this.tx = x;
+    this.tz = z;
+    this.speed = o.speed ?? 1.8;
+    this.stride = o.stride ?? 0.6;
+    this.amp = o.amp ?? 0.7;
+    w.scene.add(fig.group);
+    this.place();
+  }
+
+  goTo(x: number, z: number): void {
+    this.tx = x;
+    this.tz = z;
+  }
+
+  get arrived(): boolean {
+    return Math.hypot(this.tx - this.x, this.tz - this.z) < 0.15;
+  }
+
+  face(x: number, z: number): void {
+    const l = Math.hypot(x - this.x, z - this.z) || 1;
+    this.hx = (x - this.x) / l;
+    this.hz = (z - this.z) / l;
+    this.place();
+  }
+
+  update(dt: number): boolean {
+    const dx = this.tx - this.x;
+    const dz = this.tz - this.z;
+    const d = Math.hypot(dx, dz);
+    if (d < 0.15) {
+      stride(this.fig, 0);
+      this.place();
+      return false;
+    }
+    const k = Math.min(1, dt * 6);
+    this.hx = lerp(this.hx, dx / d, k);
+    this.hz = lerp(this.hz, dz / d, k);
+    const hl = Math.hypot(this.hx, this.hz) || 1;
+    this.hx /= hl;
+    this.hz /= hl;
+    const step = Math.min(d, this.speed * dt);
+    this.x += this.hx * step;
+    this.z += this.hz * step;
+    this.phase += (step / this.stride) * Math.PI;
+    stride(this.fig, Math.sin(this.phase) * this.amp);
+    const n = Math.floor(this.phase / Math.PI);
+    if (n !== this.steps) {
+      this.steps = n;
+      const side = n % 2 ? 0.19 : -0.19;
+      if (this.o.prints !== 0) this.w.stamp(this.x + this.hz * side, this.z - this.hx * side, this.o.prints ?? 0.95);
+      if (this.o.sfx !== null) this.w.sound(this.o.sfx ?? 'snow', this.x);
+    }
+    this.place();
+    return true;
+  }
+
+  place(y = 0): void {
+    this.w.cam.place(this.fig.group, this.x, this.z, y);
+    this.fig.group.rotation.y = Math.atan2(this.hx, this.hz);
+  }
+}
+
+// ---- Four-legged animals ----------------------------------------------------------------
+
+interface Quad extends Figure {
+  /** Pivot at the shoulders: rotate x to lower (2.5) or raise (0.4) the head. */
+  neck: THREE.Group;
+  head: THREE.Group;
+  /** Hangs from the rump; add a white tip to it. Extends toward -z. */
+  tail: THREE.Group;
+  legH: number;
+}
+
+interface QuadOpts {
+  fur: number;
+  leg?: number;
+  len: number;
+  wid: number;
+  bodyH: number;
+  legH: number;
+  legT: number;
+  neckLen: number;
+  headW: number;
+  headLen: number;
+  tailLen: number;
+  tailW?: number;
+  tailColor?: number;
+  ears?: number;
+}
+
+/**
+ * Body, four legs on pivots, neck, head, tail. The legs are wired to the Figure
+ * slots so `stride` gives a diagonal trot: front-left + back-right swing together.
+ */
+function makeQuad(o: QuadOpts): Quad {
+  const group = new THREE.Group();
+  const torso = new THREE.Group();
+  torso.position.y = o.legH;
+  group.add(torso);
+  const leg = (x: number, z: number) => {
+    const p = new THREE.Group();
+    p.position.set(x, o.legH, z);
+    box(o.legT, o.legH, o.legT, o.leg ?? o.fur, 0, -o.legH, 0, p);
+    group.add(p);
+    return p;
+  };
+  const fx = o.wid * 0.3;
+  const fz = o.len * 0.36;
+  const legL = leg(-fx, fz);
+  const armR = leg(fx, -fz);
+  const legR = leg(fx, fz);
+  const armL = leg(-fx, -fz);
+  box(o.wid, o.bodyH, o.len, o.fur, 0, 0, 0, torso);
+  const neck = new THREE.Group();
+  neck.position.set(0, o.bodyH * 0.8, o.len / 2 - 0.08);
+  torso.add(neck);
+  box(o.headW * 0.8, o.neckLen, o.headW * 0.8, o.fur, 0, 0, 0, neck);
+  const head = new THREE.Group();
+  head.position.y = o.neckLen;
+  neck.add(head);
+  box(o.headW, o.headW, o.headLen, o.fur, 0, -o.headW * 0.2, o.headLen * 0.3, head);
+  box(o.headW * 0.5, o.headW * 0.4, 0.08, 0x2a2024, 0, -o.headW * 0.1, o.headLen * 0.3 + o.headLen / 2, head);
+  if (o.ears) {
+    box(o.ears * 0.5, o.ears, o.ears * 0.3, o.fur, -o.headW * 0.32, o.headW * 0.6, 0, head);
+    box(o.ears * 0.5, o.ears, o.ears * 0.3, o.fur, o.headW * 0.32, o.headW * 0.6, 0, head);
+  }
+  const tail = new THREE.Group();
+  tail.position.set(0, o.bodyH * 0.75, -o.len / 2);
+  tail.rotation.x = -0.35;
+  torso.add(tail);
+  const tw = o.tailW ?? 0.12;
+  box(tw, tw, o.tailLen, o.tailColor ?? o.fur, 0, -tw / 2, -o.tailLen / 2, tail);
+  return canLeave({ group, legL, legR, armL, armR, torso, handY: o.legH, neck, head, tail, legH: o.legH }, 'paw');
+}
+
+// ---- Small birds ------------------------------------------------------------------------
+
+const BIRD_COLORS = [0xc2302e, 0x8a6a4a, 0x7a5c40, 0x6a7a8a, 0xd8b84a, 0x8a6a4a];
+
+/** A tiny bird: hops, pecks, or flies in a low arc. Wings flap by rotating thin boxes. */
+class Bird {
+  readonly g = new THREE.Group();
+  x: number;
+  z: number;
+  y = 0;
+  rest = 0;
+  peck = 0;
+  out = false;
+  private wl = new THREE.Group();
+  private wr = new THREE.Group();
+  private hd = new THREE.Group();
+  private sx = 0;
+  private sz = 0;
+  private tx = 0;
+  private tz = 0;
+  private u = 1;
+  private dur = 1;
+  private h = 0;
+  private fly = false;
+  private ph: number;
+
+  constructor(readonly w: World, rng: RNG, color: number, x: number, z: number) {
+    this.x = x;
+    this.z = z;
+    this.ph = rng.range(0, TAU);
+    const g = this.g;
+    box(0.24, 0.2, 0.34, color, 0, 0.1, 0, g);
+    box(0.1, 0.04, 0.2, color, 0, 0.18, -0.26, g);
+    this.hd.position.set(0, 0.3, 0.15);
+    g.add(this.hd);
+    box(0.18, 0.17, 0.18, color, 0, -0.08, 0, this.hd);
+    box(0.06, 0.05, 0.09, 0xe8a43a, 0, -0.04, 0.12, this.hd);
+    const wing = rng.pick([0x5a3a2a, 0x3a3a44, color]);
+    this.wl.position.set(-0.12, 0.22, 0);
+    this.wr.position.set(0.12, 0.22, 0);
+    box(0.14, 0.04, 0.26, wing, -0.07, 0, 0, this.wl);
+    box(0.14, 0.04, 0.26, wing, 0.07, 0, 0, this.wr);
+    g.add(this.wl, this.wr);
+    g.scale.setScalar(rng.range(0.9, 1.15));
+    canFly(g);
+    this.fold();
+    w.scene.add(g);
+    this.put();
+  }
+
+  get busy(): boolean {
+    return this.u < 1;
+  }
+
+  hop(tx: number, tz: number): void {
+    this.start(tx, tz, 0.26, 0.18, false);
+  }
+
+  flyTo(tx: number, tz: number, h = 2.5): void {
+    this.start(tx, tz, clamp(Math.hypot(tx - this.x, tz - this.z) / 8, 0.6, 3.5), h, true);
+  }
+
+  /** Flutter off to (ax, az), wait `rest` seconds there, then come back via think(). */
+  leave(rng: RNG, ax: number, az: number, r0: number, r1: number): void {
+    this.out = true;
+    this.peck = 0;
+    this.flyTo(ax + rng.range(-3, 3), az + rng.range(-3, 3), 3.5);
+    this.rest = rng.range(r0, r1);
+  }
+
+  /** Idle behaviour inside the ellipse (cx, cz, rx, rz): hop, peck, now and then fly off. */
+  think(rng: RNG, cx: number, cz: number, rx: number, rz: number, ax?: number, az?: number): void {
+    if (this.busy || this.rest > 0 || this.peck > 0) return;
+    if (this.out) {
+      this.out = false;
+      this.flyTo(cx + rng.range(-rx, rx), cz + rng.range(-rz, rz), 2.2);
+      return;
+    }
+    const r = rng.next();
+    if (ax !== undefined && az !== undefined && r < 0.04) this.leave(rng, ax, az, 4, 9);
+    else if (r < 0.5) {
+      this.hop(clamp(this.x + rng.range(-1.3, 1.3), cx - rx, cx + rx), clamp(this.z + rng.range(-1, 1), cz - rz, cz + rz));
+      this.rest = rng.range(0.05, 0.5);
+    } else this.peck = rng.range(0.8, 2.2);
+  }
+
+  private start(tx: number, tz: number, dur: number, h: number, fly: boolean): void {
+    this.sx = this.x;
+    this.sz = this.z;
+    this.tx = tx;
+    this.tz = tz;
+    this.u = 0;
+    this.dur = dur;
+    this.h = h;
+    this.fly = fly;
+    if (tx !== this.x || tz !== this.z) this.g.rotation.y = Math.atan2(tx - this.x, tz - this.z);
+  }
+
+  private fold(): void {
+    this.wl.rotation.z = 0.55;
+    this.wr.rotation.z = -0.55;
+  }
+
+  private put(): void {
+    this.w.cam.place(this.g, this.x, this.z, this.y);
+  }
+
+  update(dt: number, t: number): void {
+    if (this.u < 1) {
+      this.u = Math.min(1, this.u + dt / this.dur);
+      const e = this.fly ? ease(this.u) : this.u;
+      this.x = lerp(this.sx, this.tx, e);
+      this.z = lerp(this.sz, this.tz, e);
+      this.y = Math.sin(Math.PI * this.u) * this.h;
+      const a = Math.sin(t * (this.fly ? 38 : 30) + this.ph) * 0.8 + 0.25;
+      this.wl.rotation.z = -a;
+      this.wr.rotation.z = a;
+      if (this.u >= 1) {
+        this.y = 0;
+        this.fold();
+        this.w.stamp(this.x, this.z, 0.35);
+      }
+    } else if (this.rest > 0) this.rest -= dt;
+    if (this.peck > 0) {
+      this.peck -= dt;
+      this.hd.rotation.x = Math.max(0, Math.sin(t * 13 + this.ph)) * 0.9;
+    } else this.hd.rotation.x = 0;
+    this.put();
+  }
+}
+
+// ---- A puff of snow flakes ----------------------------------------------------------------
+
+/** A few tiny white cubes thrown up and falling (fox pounce). Pooled; nothing allocated later. */
+class Spray {
+  private m: THREE.Mesh[] = [];
+  private px: Float32Array;
+  private pz: Float32Array;
+  private py: Float32Array;
+  private vx: Float32Array;
+  private vz: Float32Array;
+  private vy: Float32Array;
+  private life: Float32Array;
+
+  constructor(readonly w: World, n = 9, size = 0.13) {
+    for (let i = 0; i < n; i++) {
+      const m = box(size, size, size, SNOW, 0, 0, 0, w.scene);
+      m.castShadow = false;
+      m.visible = false;
+      this.m.push(m);
+    }
+    this.px = new Float32Array(n);
+    this.pz = new Float32Array(n);
+    this.py = new Float32Array(n);
+    this.vx = new Float32Array(n);
+    this.vz = new Float32Array(n);
+    this.vy = new Float32Array(n);
+    this.life = new Float32Array(n);
+  }
+
+  burst(x: number, z: number, y: number, rng: RNG): void {
+    for (let i = 0; i < this.m.length; i++) {
+      this.px[i] = x;
+      this.pz[i] = z;
+      this.py[i] = y;
+      this.vx[i] = rng.range(-1.6, 1.6);
+      this.vz[i] = rng.range(-1.2, 1.2);
+      this.vy[i] = rng.range(1.6, 3.2);
+      this.life[i] = rng.range(0.5, 0.9);
+      this.m[i].visible = true;
+    }
+  }
+
+  update(dt: number): void {
+    for (let i = 0; i < this.m.length; i++) {
+      if (!this.m[i].visible) continue;
+      this.life[i] -= dt;
+      this.vy[i] -= 9 * dt;
+      this.px[i] += this.vx[i] * dt;
+      this.pz[i] += this.vz[i] * dt;
+      this.py[i] += this.vy[i] * dt;
+      if (this.life[i] <= 0 || this.py[i] < 0) this.m[i].visible = false;
+      else this.w.cam.place(this.m[i], this.px[i], this.pz[i], this.py[i]);
+    }
+  }
+}
+
+// ---- A woodpile: rows of logs seen end-on, shown bottom-up -------------------------------
+
+function woodPile(parent: THREE.Object3D, x: number, z: number): THREE.Mesh[] {
+  const logs: THREE.Mesh[] = [];
+  const tones = [WOOD, 0x8a6038, 0x6a4426];
+  [5, 4, 3, 2].forEach((c, row) => {
+    for (let i = 0; i < c; i++) logs.push(box(0.22, 0.2, 0.85, tones[(i + row) % 3], x + (i - (c - 1) / 2) * 0.24, row * 0.2, z, parent));
+  });
+  return logs;
+}
+
+function showLogs(logs: THREE.Mesh[], n: number): void {
+  logs.forEach((l, i) => (l.visible = i < n));
+}
+
+/** A seated pose: knees forward, hips low. Caller lifts the group by ~0.2 onto the seat. */
+function sit(f: Figure, lean = 0.05): void {
+  bend(f, lean, 1);
+}
+
+// =====================================================================================
+// 1. Couple strolling side by side
+// =====================================================================================
+
+/** Two walkers with matched pace; the trailing one slows or quickens so they stay abreast. */
+export const couple: ActivityDef = {
+  id: 'couple-stroll',
+  radius: 1,
+  max: 2,
+  weight: 1.5,
+  spawn(w, x, z, rng, home) {
+    const speed = rng.range(1.4, 1.9);
+    const a = new Walker(w, makeFigure(rng), x, z, { speed, sfx: 'snow', home });
+    const b = new Walker(w, makeFigure(rng), x + 1.2, z, { speed, sfx: 'snow', home });
+    let pause = rng.range(0, 3);
+    let look: { x: number; z: number } | null = null;
+    const pick = () => {
+      bend(a.fig, 0);
+      bend(b.fig, 0);
+      const tr = w.places.tree;
+      let dx: number;
+      let dz: number;
+      look = null;
+      // Half the time, stop in front of the decorated tree to look up at it.
+      const ang = rng.range(0.3, 0.7) * Math.PI;
+      const tx = tr ? tr.x + Math.cos(ang) * 5.3 : 0;
+      const tz = tr ? tr.z + Math.sin(ang) * 5.3 : 0;
+      if (tr && rng.chance(0.5) && w.isFree(tx, tz, 1)) {
+        dx = tx;
+        dz = tz;
+        look = tr;
+      } else {
+        const p = w.spot(2, rng);
+        if (!p) return;
+        dx = p.x;
+        dz = p.z;
+      }
+      const l = Math.hypot(dx - a.x, dz - a.z) || 1;
+      const px = ((dz - a.z) / l) * 1.2;
+      const pz = (-(dx - a.x) / l) * 1.2;
+      a.goTo(dx, dz);
+      b.goTo(dx + px, dz + pz);
+    };
+    return {
+      update(dt) {
+        if (pause > 0) {
+          pause -= dt;
+          if (pause <= 0) pick();
+          return;
+        }
+        const da = Math.hypot(a.tx - a.x, a.tz - a.z);
+        const db = Math.hypot(b.tx - b.x, b.tz - b.z);
+        b.speed = speed * clamp(db / Math.max(da, 0.5), 0.8, 1.25);
+        const wa = a.update(dt);
+        const wb = b.update(dt);
+        if (!wa && !wb) {
+          if (look) {
+            a.face(look.x, look.z);
+            b.face(look.x, look.z);
+            bend(a.fig, -0.12);
+            bend(b.fig, -0.12);
+          }
+          pause = rng.range(3, 8);
+        }
+      },
+    };
+  },
+};
+
+// =====================================================================================
+// 2. Shoveling a path from the cabin door
+// =====================================================================================
+
+/**
+ * Scoop (lean + arms), toss (a white ball arcs to the pile), a soft 'puff'. After
+ * each spot a strip of ground is stamped as cleared; the pile grows.
+ */
+export const shovelPath: ActivityDef = {
+  id: 'shovel-path',
+  radius: 4,
+  needs: ['door'],
+  weight: 1.2,
+  at: (w) => ({ x: w.places.door.x, z: w.places.door.z + 5.4 }),
+  spawn(w, x, z, rng) {
+    const door = w.places.door;
+    const z0 = door.z + 1.5;
+    const steps = 6;
+    const side = rng.chance(0.5) ? 1 : -1;
+    const px = door.x + side * 2.5;
+    const pz = z0 + 3;
+    const fig = makeFigure(rng, { hatStyle: rng.pick<HatStyle>(['beanie', 'bobble', 'hood']) });
+    const p = new Pacer(w, fig, door.x, z0, { speed: 1.3, stride: 0.5, prints: 0 });
+    // Shovel: a handle and blade hung from both hands (child of the right arm).
+    box(0.05, 1.2, 0.05, WOOD, 0, -1.5, 0, fig.armR);
+    box(0.32, 0.34, 0.06, 0x9aa0b0, 0, -1.9, 0, fig.armR);
+    // Pile: scaled from its base to grow.
+    const pile = new THREE.Group();
+    w.cam.place(pile, px, pz);
+    box(1.6, 1, 1.2, SNOW, 0, 0, 0, pile);
+    pile.scale.set(0.6, 0.2, 0.6);
+    w.scene.add(pile);
+    const snowball = ball(SNOW, 0.3);
+    snowball.visible = false;
+    w.scene.add(snowball);
+    const a = new THREE.Vector3();
+    const b = new THREE.Vector3(px, 0.5, pz);
+    const out = new THREE.Vector3();
+    let k = 0.1;
+    let st = 0; // 0 walk, 1 scoop, 2 rest
+    let step = 0;
+    let scoops = 0;
+    let s = 0;
+    let rest = 0;
+    let swished = false;
+    const T = 2.1;
+    p.goTo(door.x, z0);
+    return {
+      update(dt) {
+        if (st === 0) {
+          if (!p.update(dt)) {
+            st = 1;
+            s = 0;
+            scoops = rng.int(2, 3);
+            p.hx = 0;
+            p.hz = 1;
+            p.place();
+          }
+        } else if (st === 1) {
+          s += dt;
+          if (s < 0.8) {
+            const u = ease(s / 0.8);
+            bend(fig, lerp(0.15, 0.75, u));
+            arms(fig, lerp(-1.4, -1.25, u));
+            swished = false;
+          } else if (s < 1.3) {
+            const u = ease((s - 0.8) / 0.5);
+            bend(fig, lerp(0.75, 0.15, u));
+            arms(fig, lerp(-1.25, -1.55, u));
+            if (!swished) {
+              swished = true;
+              w.sound('swish', p.x);
+            }
+          } else if (s < 1.55) {
+            bend(fig, 0.15);
+            arms(fig, -1.55);
+          } else if (s < T) {
+            // The toss: arms fling up and the ball flies to the pile.
+            const u = (s - 1.55) / (T - 1.55);
+            bend(fig, lerp(0.15, -0.1, u));
+            arms(fig, lerp(-1.55, -2.3, ease(u)));
+            if (!snowball.visible) {
+              snowball.visible = true;
+              a.set(p.x, 1.4, p.z + 1.4);
+            }
+            arc(a, b, 1.4, u, out);
+            w.cam.place(snowball, out.x, out.z, out.y);
+          } else {
+            snowball.visible = false;
+            w.sound('puff', px);
+            w.stamp(px, pz, 0.6, 1);
+            k = Math.min(1, k + 0.035);
+            pile.scale.set(0.6 + k * 0.9, 0.2 + k * 0.9, 0.6 + k * 0.7);
+            s = 0;
+            if (--scoops <= 0) {
+              // This spot is clear: stamp a strip and move on.
+              for (let i = -2; i <= 2; i++) w.stamp(door.x + i * 0.5, p.z + 0.3, 0.5, 1);
+              bend(fig, 0);
+              step++;
+              if (step >= steps) {
+                st = 2;
+                rest = rng.range(15, 30);
+                arms(fig, -0.2, -0.5);
+              } else {
+                p.goTo(door.x, z0 + step * 1.1);
+                st = 0;
+              }
+            }
+          }
+        } else {
+          rest -= dt;
+          if (rest <= 0) {
+            step = 0;
+            p.goTo(door.x, z0);
+            arms(fig, 0);
+            st = 0;
+          }
+        }
+      },
+    };
+  },
+};
+
+// =====================================================================================
+// 3. Woodcutter
+// =====================================================================================
+
+/**
+ * Stump, standing log, an axe that rises slowly and falls fast ('wood'). The log
+ * splits in two, and the halves join a woodpile that grows until someone hauls it off.
+ */
+export const woodcutter: ActivityDef = {
+  id: 'woodcutter',
+  radius: 3.2,
+  weight: 1,
+  spawn(w, x, z, rng) {
+    const rig = rigAt(w, x, z, rng.range(-0.7, 0.7));
+    const fig = makeFigure(rng, { hatStyle: rng.pick<HatStyle>(['beanie', 'cap', 'hood']), coat: rng.pick([0xc2453f, 0x3f7a4a, 0x35477d, 0x8a5a3a]) });
+    fig.group.position.set(0, 0, -0.6);
+    rig.add(fig.group);
+    // Axe on the right arm, continuing the line of the arm.
+    box(0.06, 0.7, 0.06, WOOD, 0, -1.45, 0, fig.armR);
+    box(0.07, 0.2, 0.32, 0x9aa0b0, 0, -1.55, 0.13, fig.armR);
+    box(0.7, 0.55, 0.7, 0x8a5a3a, 0, 0, 0.9, rig);
+    const log = box(0.34, 0.6, 0.34, 0xa07040, 0, 0.55, 0.9, rig);
+    const hl = box(0.17, 0.6, 0.34, 0xa07040, 0, 0.55, 0.9, rig);
+    const hr = box(0.17, 0.6, 0.34, 0xa07040, 0, 0.55, 0.9, rig);
+    hl.visible = hr.visible = false;
+    const pile = woodPile(rig, 2.4, -0.2);
+    let count = rng.int(0, 4);
+    showLogs(pile, count);
+    let s = 0; // seconds into the swing cycle
+    let wait = 0;
+    return {
+      update(dt) {
+        if (wait > 0) {
+          wait -= dt;
+          if (wait <= 0) {
+            count = 0;
+            showLogs(pile, 0);
+          }
+          return;
+        }
+        const was = s;
+        s += dt;
+        // 0..1.8 raise, 1.8..2.1 hold, 2.1..2.32 fall, then the halves drop away.
+        if (s < 1.8) {
+          const u = ease(s / 1.8);
+          bend(fig, lerp(0.15, -0.1, u));
+          arms(fig, lerp(-0.9, -3.0, u));
+        } else if (s < 2.1) {
+          arms(fig, -3.0);
+        } else if (s < 2.32) {
+          const u = (s - 2.1) / 0.22;
+          bend(fig, lerp(-0.1, 0.35, u));
+          arms(fig, lerp(-3.0, -1.35, u * u));
+        } else {
+          if (was < 2.32) {
+            w.sound('wood', x);
+            log.visible = false;
+            hl.visible = hr.visible = true;
+          }
+          const u = clamp((s - 2.32) / 0.9, 0, 1);
+          hl.position.x = -0.1 - u * 0.25;
+          hr.position.x = 0.1 + u * 0.25;
+          hl.rotation.z = u * 0.5;
+          hr.rotation.z = -u * 0.5;
+          bend(fig, lerp(0.35, 0.1, u));
+          arms(fig, lerp(-1.35, -0.7, u));
+          if (s > 3.6) {
+            hl.visible = hr.visible = false;
+            hl.rotation.z = hr.rotation.z = 0;
+            hl.position.x = hr.position.x = 0;
+            log.visible = true;
+            count += 2;
+            showLogs(pile, count);
+            s = -rng.range(0.4, 1.6);
+            if (count >= pile.length - 1) wait = rng.range(8, 14);
+          }
+        }
+        if (s < 0) {
+          bend(fig, 0.05);
+          arms(fig, -0.9);
+        }
+      },
+    };
+  },
+};
+
+// =====================================================================================
+// 4. Carrying firewood into the cabin
+// =====================================================================================
+
+/** Woodpile to door with logs in both arms; steps inside (group hidden), returns later. */
+export const firewoodCarry: ActivityDef = {
+  id: 'firewood-carry',
+  radius: 4.2,
+  needs: ['door'],
+  weight: 1,
+  at: (w, rng) => ({ x: w.places.door.x + (rng.chance(0.5) ? 1 : -1) * 3.6, z: w.places.door.z + 3.6 }),
+  spawn(w, x, z, rng) {
+    const door = w.places.door;
+    const rig = rigAt(w, x, z);
+    const pile = woodPile(rig, 0, 0);
+    let left = pile.length;
+    const fig = makeFigure(rng, { hatStyle: rng.pick<HatStyle>(['beanie', 'cap', 'bobble']) });
+    const p = new Pacer(w, fig, x, z + 1.4, { speed: rng.range(1.4, 1.8), stride: 0.55 });
+    // The armful: three logs held in front of the chest.
+    const load = new THREE.Group();
+    load.position.set(0, 0.05, 0.5);
+    for (let i = 0; i < 3; i++) box(0.62, 0.17, 0.17, WOOD, 0, i * 0.15, (i - 1) * 0.1, load);
+    load.visible = false;
+    fig.torso.add(load);
+    let st = 0; // 0 load up, 1 to door, 2 inside, 3 back
+    let timer = rng.range(1, 6);
+    p.face(x, z);
+    return {
+      update(dt) {
+        if (st === 0) {
+          if (timer > 0) {
+            timer -= dt;
+            if (timer <= 0) {
+              left -= 2;
+              showLogs(pile, Math.max(0, left));
+              load.visible = true;
+              arms(fig, -1.2);
+              bend(fig, 0.05);
+              p.goTo(door.x, door.z + 1.2);
+              st = 1;
+              w.sound('wood', x);
+            }
+          }
+        } else if (st === 1) {
+          arms(fig, -1.2);
+          if (!p.update(dt)) {
+            st = 2;
+            timer = rng.range(8, 25);
+            fig.group.visible = false;
+            w.sound('wood', door.x);
+          }
+          arms(fig, -1.2);
+        } else if (st === 2) {
+          timer -= dt;
+          if (timer <= 0) {
+            fig.group.visible = true;
+            load.visible = false;
+            bend(fig, 0);
+            w.sound('wood', door.x);
+            p.goTo(x, z + 1.4);
+            st = 3;
+          }
+        } else if (!p.update(dt)) {
+          // Back at the pile; if it ran out, someone restocks it while he is away.
+          st = 0;
+          timer = rng.range(2, 6);
+          if (left <= 0) {
+            left = pile.length;
+            showLogs(pile, left);
+          }
+          p.face(x, z);
+        }
+      },
+    };
+  },
+};
+
+// =====================================================================================
+// 5. Grandparent on the bench feeding birds
+// =====================================================================================
+
+/** Sits (bend + crouch), tosses crumbs; sparrows and cardinals hop in, peck, flutter off, return. */
+export const birdFeeder: ActivityDef = {
+  id: 'bird-feeder',
+  radius: 3.5,
+  needs: ['bench'],
+  weight: 1,
+  at: (w) => ({ x: w.places.bench.x, z: w.places.bench.z + 3 }),
+  spawn(w, x, z, rng) {
+    const b = w.places.bench;
+    const fig = makeFigure(rng, { round: true, beard: rng.chance(0.6) ? 0xe8e8f0 : undefined, hatStyle: rng.pick<HatStyle>(['beanie', 'bobble', 'hood']) });
+    w.scene.add(fig.group);
+    sit(fig);
+    w.cam.place(fig.group, b.x, b.z - 0.7, 0.22);
+    const n = rng.int(3, 8);
+    const birds: Bird[] = [];
+    const away = w.cam.hx + 5;
+    const side = rng.chance(0.5) ? 1 : -1;
+    const zoneX = b.x;
+    const zoneZ = b.z + 2.6;
+    for (let i = 0; i < n; i++) {
+      const bd = new Bird(w, rng, rng.pick(BIRD_COLORS), zoneX + rng.range(-2, 2), zoneZ + rng.range(-1, 1));
+      bd.rest = rng.range(0, 2);
+      birds.push(bd);
+    }
+    const crumb = ball(0xe8c88a, 0.14);
+    crumb.visible = false;
+    w.scene.add(crumb);
+    const a = new THREE.Vector3();
+    const c = new THREE.Vector3();
+    const out = new THREE.Vector3();
+    let toss = rng.range(3, 7); // countdown to the next throw
+    let tossing = 0; // 0 idle, else elapsed seconds of the throw
+    let flush = rng.range(25, 60);
+    return {
+      update(dt, t) {
+        // The grandparent rests, then flicks an arm and a crumb arcs onto the snow.
+        if (tossing === 0) {
+          toss -= dt;
+          arms(fig, -0.25 + Math.sin(t * 0.8) * 0.05, -0.2);
+          if (toss <= 0) {
+            tossing = 0.001;
+            c.set(zoneX + rng.range(-1.6, 1.6), 0.1, zoneZ + rng.range(-0.6, 0.8));
+            a.set(b.x, 1.0, b.z - 0.3);
+          }
+        } else {
+          tossing += dt;
+          const u = Math.min(1, tossing / 0.7);
+          arms(fig, lerp(-0.25, -1.5, Math.min(1, tossing / 0.3)), -0.2);
+          crumb.visible = true;
+          arc(a, c, 1.0, u, out);
+          w.cam.place(crumb, out.x, out.z, out.y);
+          if (u >= 1) {
+            crumb.visible = false;
+            tossing = 0;
+            toss = rng.range(5, 11);
+            // Whoever is idle hops over to the crumb and pecks.
+            for (const bd of birds) {
+              if (!bd.busy && !bd.out && rng.chance(0.6)) {
+                bd.hop(c.x + rng.range(-0.4, 0.4), c.z + rng.range(-0.3, 0.3));
+                bd.peck = rng.range(1.5, 3);
+                bd.rest = 0.3;
+              }
+            }
+          }
+        }
+        // Now and then something startles the lot: everyone flutters off and drifts back.
+        flush -= dt;
+        if (flush <= 0) {
+          flush = rng.range(30, 70);
+          for (const bd of birds) if (!bd.out) bd.leave(rng, side * away, zoneZ - 4, 3, 8);
+        }
+        for (const bd of birds) {
+          bd.think(rng, zoneX, zoneZ, 2.4, 1.2);
+          bd.update(dt, t);
+        }
+      },
+    };
+  },
+};
+
+// =====================================================================================
+// 6. Deer
+// =====================================================================================
+
+interface Deer {
+  wk: Walker;
+  q: Quad;
+  mode: number;
+  timer: number;
+  k: number;
+  up: boolean;
+  t2: number;
+}
+
+/** 2-4 deer near the edge of the view: heads down grazing, heads up looking, slow wandering steps. */
+export const deer: ActivityDef = {
+  id: 'deer',
+  radius: 5.5,
+  max: 1,
+  weight: 1,
+  at(w, rng) {
+    const bx = Math.min(w.cam.hx, w.bounds.x) - 8;
+    const bz = Math.min(w.cam.hz, w.bounds.z) - 6;
+    const side = rng.chance(0.5) ? 1 : -1;
+    for (let i = 0; i < 24; i++) {
+      const x = side * rng.range(bx * 0.55, bx);
+      const z = rng.range(-bz, bz);
+      if (w.isFree(x, z, 5.5)) return { x, z };
+    }
+    return null;
+  },
+  spawn(w, x, z, rng, home) {
+    const n = rng.int(2, 4);
+    const stag = rng.int(0, n - 1);
+    const herd: Deer[] = [];
+    const fur = rng.pick([0x9a6a3e, 0x8a5e38, 0xa87848]);
+    for (let i = 0; i < n; i++) {
+      const q = makeQuad({ fur, leg: 0x6a4a30, len: 1.5, wid: 0.5, bodyH: 0.62, legH: 0.9, legT: 0.11, neckLen: 0.75, headW: 0.26, headLen: 0.5, tailLen: 0.2, tailColor: 0xf0e8dc, ears: 0.2 });
+      box(0.4, 0.3, 0.5, 0xe8dcc8, 0, -0.1, 0, q.torso).scale.set(0.85, 0.5, 0.85); // pale belly patch
+      if (i === stag) {
+        // Antlers: two thin uprights with a prong each.
+        for (const sx of [-1, 1]) {
+          box(0.05, 0.5, 0.05, 0xd8c8a8, sx * 0.1, 0.15, -0.02, q.head);
+          box(0.05, 0.05, 0.22, 0xd8c8a8, sx * 0.1, 0.45, 0.06, q.head);
+          box(0.05, 0.05, 0.2, 0xd8c8a8, sx * 0.1, 0.3, -0.1, q.head);
+        }
+      }
+      q.group.scale.setScalar(rng.range(0.85, 1.0) * (i === stag ? 1.08 : 1));
+      const ang = rng.range(0, TAU);
+      const r = rng.range(0.5, 3.2);
+      const wk = new Walker(w, q, x + Math.cos(ang) * r, z + Math.sin(ang) * r, { speed: rng.range(1.1, 1.5), stride: 0.8, sfx: 'paw', prints: 0.6, home });
+      wk.face(wk.x + rng.range(-1, 1), wk.z + rng.range(-1, 1));
+      herd.push({ wk, q, mode: 0, timer: rng.range(2, 10), k: rng.range(0, 1), up: false, t2: rng.range(1, 5) });
+    }
+    return {
+      update(dt) {
+        for (const d of herd) {
+          // Head: graze (down) most of the time, with a look up every few seconds.
+          d.t2 -= dt;
+          if (d.t2 <= 0) {
+            d.up = !d.up;
+            d.t2 = d.up ? rng.range(1.5, 3.5) : rng.range(3, 8);
+          }
+          const want = d.mode === 0 && !d.up ? 1 : 0;
+          d.k = lerp(d.k, want, Math.min(1, dt * 2.2));
+          d.q.neck.rotation.x = lerp(0.45, 2.5, d.k);
+          d.q.head.rotation.x = -0.6 * d.k;
+          d.q.tail.rotation.x = -0.35 + Math.sin(d.timer * 3) * 0.04;
+          if (d.mode === 0) {
+            d.timer -= dt;
+            if (d.timer <= 0) {
+              const a = rng.range(0, TAU);
+              const r = rng.range(1, (home.rx - 1.2));
+              d.wk.goTo(x + Math.cos(a) * r, z + Math.sin(a) * r);
+              d.mode = 1;
+              d.up = true;
+              d.t2 = 2;
+            }
+          } else if (!d.wk.update(dt)) {
+            d.mode = 0;
+            d.timer = rng.range(6, 18);
+            stride(d.q, 0);
+          }
+        }
+      },
+    };
+  },
+};
+
+// =====================================================================================
+// 7. Rabbits
+// =====================================================================================
+
+class Rabbit {
+  readonly g = new THREE.Group();
+  private body = new THREE.Group();
+  private earL = new THREE.Group();
+  private earR = new THREE.Group();
+  x: number;
+  z: number;
+  y = 0;
+  private sx = 0;
+  private sz = 0;
+  private tx = 0;
+  private tz = 0;
+  private u = 1;
+  private left = 0;
+  private wait: number;
+  private hx = 0;
+  private hz = 1;
+
+  constructor(readonly w: World, rng: RNG, fur: number, x: number, z: number) {
+    this.x = x;
+    this.z = z;
+    this.wait = rng.range(0.5, 4);
+    const b = this.body;
+    this.g.add(b);
+    box(0.3, 0.26, 0.44, fur, 0, 0.04, 0, b);
+    box(0.2, 0.2, 0.2, fur, 0, 0.2, 0.26, b);
+    box(0.12, 0.12, 0.1, 0xf4f4f8, 0, 0.1, -0.26, b);
+    this.earL.position.set(-0.06, 0.38, 0.24);
+    this.earR.position.set(0.06, 0.38, 0.24);
+    box(0.05, 0.28, 0.06, fur, 0, 0, 0, this.earL);
+    box(0.05, 0.28, 0.06, fur, 0, 0, 0, this.earR);
+    b.add(this.earL, this.earR);
+    this.g.scale.setScalar(rng.range(0.85, 1.1));
+    w.scene.add(this.g);
+    this.put();
+  }
+
+  private put(): void {
+    this.w.cam.place(this.g, this.x, this.z, this.y);
+  }
+
+  update(dt: number, t: number, rng: RNG, cx: number, cz: number, r: number): void {
+    if (this.u < 1) {
+      this.u = Math.min(1, this.u + dt / 0.36);
+      this.x = lerp(this.sx, this.tx, this.u);
+      this.z = lerp(this.sz, this.tz, this.u);
+      this.y = Math.sin(Math.PI * this.u) * 0.5;
+      this.body.rotation.x = lerp(-0.35, 0.3, this.u);
+      if (this.u >= 1) {
+        this.y = 0;
+        this.body.rotation.x = 0;
+        // Paired prints: two front paws side by side, two back paws behind.
+        const px = this.hz;
+        const pz = -this.hx;
+        this.w.stamp(this.x + px * 0.1 + this.hx * 0.2, this.z + pz * 0.1 + this.hz * 0.2, 0.45);
+        this.w.stamp(this.x - px * 0.1 + this.hx * 0.2, this.z - pz * 0.1 + this.hz * 0.2, 0.45);
+        this.w.stamp(this.x + px * 0.07 - this.hx * 0.1, this.z + pz * 0.07 - this.hz * 0.1, 0.45);
+        this.w.stamp(this.x - px * 0.07 - this.hx * 0.1, this.z - pz * 0.07 - this.hz * 0.1, 0.45);
+        if (rng.chance(0.5)) this.w.sound('paw', this.x);
+        if (--this.left > 0) this.go(rng, cx, cz, r);
+        else this.wait = rng.range(1.5, 4.5);
+      }
+    } else {
+      this.wait -= dt;
+      // Sitting up, ears twitching.
+      this.body.rotation.x = -0.2;
+      this.earL.rotation.z = 0.12 + Math.max(0, Math.sin(t * 9 + this.sx)) * 0.15;
+      this.earR.rotation.z = -0.12;
+      if (this.wait <= 0) {
+        this.left = rng.int(2, 4);
+        this.body.rotation.x = 0;
+        this.go(rng, cx, cz, r);
+      }
+    }
+    this.put();
+  }
+
+  private go(rng: RNG, cx: number, cz: number, r: number): void {
+    let ang = rng.range(0, TAU);
+    if (Math.hypot(this.x - cx, this.z - cz) > r * 0.6) ang = Math.atan2(cz - this.z, cx - this.x) + rng.range(-0.7, 0.7);
+    const d = rng.range(0.7, 1.2);
+    this.hx = Math.cos(ang);
+    this.hz = Math.sin(ang);
+    this.sx = this.x;
+    this.sz = this.z;
+    this.tx = this.x + this.hx * d;
+    this.tz = this.z + this.hz * d;
+    this.u = 0;
+    this.g.rotation.y = Math.atan2(this.hx, this.hz);
+    this.earL.rotation.z = 0.5;
+    this.earR.rotation.z = -0.5;
+  }
+}
+
+/** 1-3 rabbits hopping in short arcs with long pauses, leaving paired prints. */
+export const rabbits: ActivityDef = {
+  id: 'rabbits',
+  radius: 4.5,
+  weight: 1.2,
+  spawn(w, x, z, rng) {
+    const n = rng.int(1, 3);
+    const fur = rng.pick([0x9a8470, 0xc8b8a0, 0x8a7a6a, 0xe8e8f0]);
+    const list = Array.from({ length: n }, () => new Rabbit(w, rng, fur, x + rng.range(-2, 2), z + rng.range(-2, 2)));
+    return {
+      update(dt, t) {
+        for (const r of list) r.update(dt, t, rng, x, z, 4);
+      },
+    };
+  },
+};
+
+// =====================================================================================
+// 8. Fox
+// =====================================================================================
+
+/** A trotting fox that pauses, sometimes stalks and pounces into the snow (spray of flakes + 'puff'). */
+export const fox: ActivityDef = {
+  id: 'fox',
+  radius: 1.2,
+  weight: 1,
+  spawn(w, x, z, rng, home) {
+    const fur = rng.pick([0xc8642a, 0xb8561f, 0xd9803a]);
+    const q = makeQuad({ fur, leg: 0x2a2020, len: 0.95, wid: 0.34, bodyH: 0.36, legH: 0.42, legT: 0.09, neckLen: 0.2, headW: 0.26, headLen: 0.36, tailLen: 0.7, tailW: 0.22, ears: 0.18 });
+    box(0.24, 0.24, 0.2, 0xf4f4f8, 0, -0.12, -0.7 - 0.1, q.tail); // white tail tip
+    q.neck.rotation.x = 0.35;
+    const wk = new Walker(w, q, x, z, { speed: rng.range(2.4, 3.1), stride: 0.7, sfx: 'paw', prints: 0.55, home });
+    const spray = new Spray(w);
+    let st = 0; // 0 trot, 1 pause, 2 stalk, 3 leap, 4 recover
+    let timer = rng.range(0, 2);
+    let u = 0;
+    let sx = 0;
+    let sz = 0;
+    let ex = 0;
+    let ez = 0;
+    const next = () => {
+      const p = w.spot(2, rng);
+      if (p) wk.goTo(p.x, p.z);
+      st = 0;
+      q.torso.rotation.x = 0;
+      q.torso.position.y = q.legH;
+    };
+    return {
+      update(dt) {
+        spray.update(dt);
+        q.tail.rotation.x = -0.35 + Math.sin(wk.x * 2 + wk.z) * 0.06;
+        if (st === 0) {
+          if (!wk.update(dt)) {
+            st = 1;
+            timer = rng.range(1.2, 4.5);
+          }
+        } else if (st === 1) {
+          timer -= dt;
+          if (timer <= 0) {
+            if (rng.chance(0.4)) {
+              st = 2;
+              timer = rng.range(1, 1.8);
+              // Face a spot a little way ahead of a random heading; crouch and watch it.
+              const a = rng.range(0, TAU);
+              wk.face(wk.x + Math.cos(a), wk.z + Math.sin(a));
+              ex = wk.x + wk.hx * 1.9;
+              ez = wk.z + wk.hz * 1.9;
+              if (!w.isFree(ex, ez, 0.5)) next();
+            } else next();
+          }
+        } else if (st === 2) {
+          timer -= dt;
+          q.torso.position.y = q.legH - 0.1;
+          q.torso.rotation.x = -0.15;
+          q.neck.rotation.x = 0.1;
+          if (timer <= 0) {
+            st = 3;
+            u = 0;
+            sx = wk.x;
+            sz = wk.z;
+          }
+        } else if (st === 3) {
+          u = Math.min(1, u + dt / 0.6);
+          wk.x = lerp(sx, ex, u);
+          wk.z = lerp(sz, ez, u);
+          wk.place(Math.sin(Math.PI * u) * 0.9);
+          q.torso.rotation.x = lerp(-0.4, 0.8, u);
+          stride(q, -0.5);
+          if (u >= 1) {
+            w.sound('puff', wk.x);
+            w.stamp(wk.x, wk.z, 0.8, 1);
+            spray.burst(wk.x, wk.z, 0.2, rng);
+            wk.place();
+            st = 4;
+            timer = rng.range(1, 2);
+            q.torso.position.y = q.legH - 0.1;
+          }
+        } else {
+          timer -= dt;
+          if (timer <= 0) next();
+        }
+      },
+    };
+  },
+};
+
+// =====================================================================================
+// 9. Flock of small birds
+// =====================================================================================
+
+/** Birds fly in from the edge together, land and peck for a while, then all take off. */
+export const birdFlock: ActivityDef = {
+  id: 'bird-flock',
+  radius: 4.5,
+  weight: 1,
+  spawn(w, x, z, rng) {
+    const n = rng.int(5, 9);
+    const birds: Bird[] = [];
+    const delay = new Float32Array(n);
+    const flown = new Uint8Array(n);
+    const away = w.cam.hx + 6;
+    let side = rng.chance(0.5) ? 1 : -1;
+    const col = rng.pick([0x8a6a4a, 0x6a7a8a, 0x3a3a44, 0xd8b84a]);
+    for (let i = 0; i < n; i++) {
+      const b = new Bird(w, rng, rng.chance(0.2) ? 0xc2302e : col, side * (away + rng.range(0, 4)), z + rng.range(-6, 2));
+      birds.push(b);
+    }
+    let st = 0; // 0 away, 1 landing, 2 feeding, 3 leaving
+    let timer = rng.range(2, 14);
+    return {
+      update(dt, t) {
+        if (st === 0) {
+          timer -= dt;
+          if (timer <= 0) {
+            st = 1;
+            for (let i = 0; i < n; i++) {
+              delay[i] = rng.range(0, 1.5);
+              flown[i] = 0;
+              birds[i].x = side * (away + rng.range(0, 4));
+              birds[i].z = z + rng.range(-8, 2);
+              birds[i].rest = 0;
+            }
+          }
+        } else if (st === 1) {
+          let done = true;
+          for (let i = 0; i < n; i++) {
+            if (!flown[i]) {
+              done = false;
+              delay[i] -= dt;
+              if (delay[i] <= 0) {
+                flown[i] = 1;
+                birds[i].flyTo(x + rng.range(-3.5, 3.5), z + rng.range(-1.8, 1.8), 3);
+              }
+            } else if (birds[i].busy) done = false;
+          }
+          if (done) {
+            st = 2;
+            timer = rng.range(12, 30);
+          }
+        } else if (st === 2) {
+          timer -= dt;
+          for (const b of birds) b.think(rng, x, z, 3.6, 1.9);
+          if (timer <= 0) {
+            st = 3;
+            side = rng.chance(0.5) ? 1 : -1;
+            for (let i = 0; i < n; i++) {
+              delay[i] = rng.range(0, 0.8);
+              flown[i] = 0;
+            }
+          }
+        } else {
+          let done = true;
+          for (let i = 0; i < n; i++) {
+            if (!flown[i]) {
+              done = false;
+              delay[i] -= dt;
+              if (delay[i] <= 0) {
+                flown[i] = 1;
+                birds[i].peck = 0;
+                birds[i].out = false;
+                birds[i].flyTo(side * (away + rng.range(0, 4)), z - rng.range(2, 8), 5);
+              }
+            } else if (birds[i].busy) done = false;
+          }
+          if (done) {
+            st = 0;
+            timer = rng.range(20, 60);
+          }
+        }
+        for (const b of birds) b.update(dt, t);
+      },
+    };
+  },
+};
+
+// =====================================================================================
+// 10. Carolers
+// =====================================================================================
+
+/**
+ * At night a soft arc of 3-5 singers with glowing lanterns sways together; by day they
+ * stroll as a loose group. No sound at all.
+ */
+export const carolers: ActivityDef = {
+  id: 'carolers',
+  radius: 3.4,
+  weight: 1,
+  spawn(w, x, z, rng, home) {
+    const n = rng.int(3, 5);
+    const glow = new Glow(0xffc060, 0.3);
+    const singers = Array.from({ length: n }, () => {
+      const fig = makeFigure(rng, { scale: rng.chance(0.2) ? 0.78 : 1, hatStyle: rng.pick<HatStyle>(['beanie', 'bobble', 'santa']), coat: rng.pick(COATS) });
+      lantern(fig.armR, glow.mat, 0, -0.78, 0.05);
+      return new Walker(w, fig, x + rng.range(-1.5, 1.5), z + rng.range(-0.5, 0.5), { speed: rng.range(1.5, 1.9), sfx: 'snow', home });
+    });
+    let cx = x;
+    let cz = z;
+    let night = false;
+    let walkPause = rng.range(0, 6);
+    const slots = (gx: number, gz: number) => {
+      singers.forEach((s, i) => {
+        const a = (i - (n - 1) / 2) * 0.55;
+        s.goTo(gx + Math.sin(a) * 2.3, gz + (1 - Math.cos(a)) * 2);
+      });
+    };
+    slots(cx, cz);
+    return {
+      update(dt, t) {
+        const nowNight = w.night > (night ? 0.4 : 0.55);
+        if (nowNight !== night) {
+          night = nowNight;
+          if (night) {
+            cx = x;
+            cz = z;
+            slots(cx, cz);
+          } else walkPause = rng.range(1, 5);
+        }
+        glow.set(w.night);
+        let moving = false;
+        for (const s of singers) if (s.update(dt)) moving = true;
+        if (!moving) {
+          if (night) {
+            // Face the audience (toward the viewer) and sway in unison, lanterns lifted.
+            singers.forEach((s, i) => {
+              s.face(s.x, s.z + 6);
+              s.fig.torso.rotation.z = Math.sin(t * 1.6) * 0.07;
+              s.fig.armR.rotation.x = -0.9 + Math.sin(t * 1.6) * 0.1;
+              s.fig.armL.rotation.x = i % 2 ? -0.4 : 0;
+            });
+          } else {
+            walkPause -= dt;
+            if (walkPause <= 0) {
+              const p = w.spot(3, rng);
+              if (p) slots(p.x, p.z);
+              walkPause = rng.range(4, 10);
+            }
+            for (const s of singers) s.fig.torso.rotation.z = 0;
+          }
+        } else for (const s of singers) s.fig.torso.rotation.z = 0;
+      },
+    };
+  },
+};
+
+// =====================================================================================
+// 11. Lantern walker
+// =====================================================================================
+
+/** One person on a slow loop, a lantern swinging from one hand (brighter after dusk). */
+export const lanternWalker: ActivityDef = {
+  id: 'lantern-walker',
+  radius: 6,
+  weight: 1,
+  spawn(w, x, z, rng) {
+    const rx = rng.range(4, 5.4);
+    const rz = rng.range(2.6, 3.4);
+    const dirn = rng.chance(0.5) ? 1 : -1;
+    const glow = new Glow(0xffc060, 0.3);
+    const fig = makeFigure(rng, { hatStyle: rng.pick<HatStyle>(['beanie', 'bobble', 'hood']) });
+    const lan = lantern(fig.armR, glow.mat, 0, -0.78, 0.05);
+    const N = 18;
+    let i = rng.int(0, N - 1);
+    const pt = (k: number) => ({ x: x + Math.cos((k / N) * TAU) * rx, z: z + Math.sin((k / N) * TAU) * rz });
+    const start = pt(i);
+    const p = new Pacer(w, fig, start.x, start.z, { speed: rng.range(1.2, 1.5), stride: 0.55 });
+    const nx = pt(i + dirn);
+    p.goTo(nx.x, nx.z);
+    return {
+      update(dt, t) {
+        glow.set(w.night);
+        if (p.arrived) {
+          i = (i + dirn + N) % N;
+          const q = pt(i + dirn);
+          p.goTo(q.x, q.z);
+        }
+        p.update(dt);
+        fig.armR.rotation.x = -0.45 + Math.sin(t * 2.2) * 0.1; // held out a little, swinging
+        lan.rotation.z = Math.sin(t * 2.5) * 0.15;
+      },
+    };
+  },
+};
+
+// =====================================================================================
+// 12. Horse-drawn sleigh
+// =====================================================================================
+
+const sleighLane = (lane: number) => {
+  const ph = lane * 1.3;
+  return { z: (x: number) => lane + Math.sin(x * 0.1 + ph) * 2, slope: (x: number) => Math.cos(x * 0.1 + ph) * 0.2 };
+};
+
+/**
+ * Crosses the view along a gentle curve. Horse, shafts, sleigh and passengers are one
+ * rigid group turned to follow the curve; bells chime every couple of seconds.
+ * `at` picks a lane with the fewest obstacles so it doesn't drive through trees.
+ */
+export const sleigh: ActivityDef = {
+  id: 'sleigh',
+  radius: 3,
+  weight: 0.7,
+  at(w, rng) {
+    const bz = Math.min(w.cam.hz, w.bounds.z) - 7;
+    if (bz <= 0) return null;
+    let best = 1e9;
+    let lane = 0;
+    for (let c = 0; c < 14; c++) {
+      const l = rng.range(-bz, bz);
+      const f = sleighLane(l);
+      let bad = 0;
+      for (let x = -w.cam.hx; x <= w.cam.hx; x += 2) if (!w.isFree(x, f.z(x), 1.8)) bad++;
+      if (bad < best) {
+        best = bad;
+        lane = l;
+      }
+    }
+    return { x: 0, z: lane };
+  },
+  spawn(w, _x, lane, rng) {
+    const path = sleighLane(lane);
+    const dir = rng.chance(0.5) ? 1 : -1;
+    const L = w.cam.hx + 9;
+    const speed = rng.range(2.6, 3.4);
+    const rig = new THREE.Group();
+    rig.visible = false;
+    w.scene.add(rig);
+    // Sleigh: runners with upturned tips, red body, gold rim, seat back.
+    for (const sx of [-0.55, 0.55]) {
+      box(0.1, 0.14, 2.3, 0x3a2c2c, sx, 0, 0, rig);
+      box(0.1, 0.26, 0.2, 0x3a2c2c, sx, 0.08, 1.2, rig);
+      box(0.1, 0.2, 0.12, 0x3a2c2c, sx, 0.14, 0.3, rig);
+    }
+    box(1.3, 0.45, 1.7, 0xb5323a, 0, 0.14, -0.1, rig);
+    box(1.34, 0.06, 1.74, 0xd9a23a, 0, 0.57, -0.1, rig);
+    box(1.3, 0.7, 0.12, 0x8a2a30, 0, 0.6, -0.9, rig);
+    box(1.3, 0.5, 0.1, 0xb5323a, 0, 0.6, 0.8, rig);
+    // Passengers sit knees forward; a blanket over their laps.
+    const folk: Figure[] = [];
+    const seats: [number, number][] = [[0, 0.3], [-0.36, -0.45], [0.36, -0.45]];
+    const people = rng.int(2, 3);
+    for (let i = 0; i < people; i++) {
+      const f = makeFigure(rng, { scale: i === 0 ? 0.95 : rng.range(0.7, 0.95), hatStyle: rng.pick<HatStyle>(['beanie', 'bobble', 'hood', 'santa']) });
+      sit(f, 0);
+      f.group.position.set(seats[i][0], 0.32, seats[i][1]);
+      if (i === 0) arms(f, -1.1);
+      rig.add(f.group);
+      folk.push(f);
+    }
+    box(0.9, 0.12, 0.6, rng.pick([0x2f7f86, 0x7c4a86, 0xd9a23a]), 0, 0.58, -0.05, rig);
+    // Horse out front, with a blanket, shafts and reins.
+    const horse = makeQuad({ fur: rng.pick([0x6a4a30, 0x3a2a24, 0xa88860]), leg: 0x2a2020, len: 1.9, wid: 0.6, bodyH: 0.8, legH: 1.1, legT: 0.14, neckLen: 0.9, headW: 0.3, headLen: 0.6, tailLen: 0.8, tailW: 0.16, tailColor: 0x2a2020, ears: 0.2 });
+    box(0.64, 0.07, 0.8, 0xc2453f, 0, 0.8, 0, horse.torso);
+    for (const sx of [-1, 1]) box(0.1, 0.1, 0.1, 0xffd24a, sx * 0.32, 0.8, 0.4, horse.torso);
+    box(0.2, 0.5, 0.06, 0x2a2020, 0, 0.1, 0, horse.neck); // mane
+    horse.neck.rotation.x = 0.55;
+    horse.head.rotation.x = 0.1;
+    horse.group.position.set(0, 0, 3.0);
+    rig.add(horse.group);
+    for (const sx of [-0.45, 0.45]) box(0.05, 0.06, 2.2, WOOD, sx, 0.75, 1.5, rig);
+    box(0.03, 0.03, 2.3, 0x3a2c2c, 0, 1.0, 1.9, rig);
+    let s = -L;
+    let wait = rng.range(1, 15);
+    let chime = 0;
+    let phase = 0;
+    return {
+      update(dt) {
+        if (wait > 0) {
+          wait -= dt;
+          if (wait <= 0) {
+            s = -L;
+            rig.visible = true;
+          }
+          return;
+        }
+        s += speed * dt;
+        const wx = dir * s;
+        const wz = path.z(wx);
+        const sl = path.slope(wx);
+        const hx = dir;
+        const hz = dir * sl;
+        w.cam.place(rig, wx, wz);
+        rig.rotation.y = Math.atan2(hx, hz);
+        const hl = Math.hypot(hx, hz);
+        // Runner lines: two stamps just behind the sleigh centre.
+        w.stamp(wx + (hz / hl) * 0.55 - (hx / hl) * 0.2, wz - (hx / hl) * 0.55 - (hz / hl) * 0.2, 0.7);
+        w.stamp(wx - (hz / hl) * 0.55 - (hx / hl) * 0.2, wz + (hx / hl) * 0.55 - (hz / hl) * 0.2, 0.7);
+        phase += (speed * dt * Math.PI) / 0.9;
+        stride(horse, Math.sin(phase) * 0.5);
+        horse.neck.rotation.x = 0.55 + Math.sin(phase * 2) * 0.05;
+        chime -= dt;
+        if (chime <= 0) {
+          chime = rng.range(1.8, 2.6);
+          if (Math.abs(wx) < w.cam.hx) w.sound('chime', wx);
+        }
+        if (s > L) {
+          rig.visible = false;
+          wait = rng.range(30, 80);
+        }
+      },
+    };
+  },
+};
+
+// =====================================================================================
+// 13. Photographer with tripod
+// =====================================================================================
+
+/** Walks to a spot, sets up a tripod, takes pictures (small white flash), packs up, moves on. */
+export const photographer: ActivityDef = {
+  id: 'photographer',
+  radius: 1.5,
+  weight: 1,
+  spawn(w, x, z, rng, home) {
+    const fig = makeFigure(rng, { hatStyle: rng.pick<HatStyle>(['beanie', 'cap', 'hood']) });
+    const wk = new Walker(w, fig, x, z, { speed: rng.range(1.5, 2), sfx: 'snow', home });
+    const tri = new THREE.Group();
+    for (let i = 0; i < 3; i++) {
+      const pv = new THREE.Group();
+      pv.position.y = 1.15;
+      pv.rotation.y = (i / 3) * TAU;
+      const inner = new THREE.Group();
+      inner.rotation.x = 0.28;
+      pv.add(inner);
+      box(0.05, 1.15, 0.05, 0x3a3a44, 0, -1.15, 0, inner);
+      tri.add(pv);
+    }
+    box(0.4, 0.28, 0.3, DARK, 0, 1.15, 0, tri);
+    box(0.14, 0.14, 0.18, 0x111118, 0, 1.2, 0.22, tri);
+    const flashMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const flash = box(0.22, 0.22, 0.22, flashMat, 0, 1.45, 0.05, tri);
+    flash.castShadow = false;
+    flash.visible = false;
+    tri.visible = false;
+    w.scene.add(tri);
+    let st = 0; // 0 walk, 1 shooting
+    let timer = rng.range(0, 3);
+    let nextShot = 2;
+    let flashT = 0;
+    const go = () => {
+      let p = w.spot(2, rng);
+      for (let i = 0; i < 6 && p && Math.hypot(p.x - wk.x, p.z - wk.z) > 14; i++) p = w.spot(2, rng);
+      if (p) wk.goTo(p.x, p.z);
+      st = 0;
+      tri.visible = false;
+      bend(fig, 0);
+    };
+    return {
+      update(dt) {
+        if (flashT > 0) {
+          flashT -= dt;
+          if (flashT <= 0) flash.visible = false;
+        }
+        if (st === 0) {
+          if (timer > 0) {
+            timer -= dt;
+            if (timer <= 0) go();
+            return;
+          }
+          if (!wk.update(dt)) {
+            // Frame the decorated tree if there is one, else a random view.
+            const tr = w.places.tree;
+            if (tr && rng.chance(0.5) && Math.hypot(tr.x - wk.x, tr.z - wk.z) > 3) wk.face(tr.x, tr.z);
+            else {
+              const a = rng.range(0, TAU);
+              wk.face(wk.x + Math.cos(a), wk.z + Math.sin(a));
+            }
+            st = 1;
+            timer = rng.range(10, 22);
+            nextShot = rng.range(1.5, 3.5);
+            w.cam.place(tri, wk.x + wk.hx * 1.0, wk.z + wk.hz * 1.0);
+            tri.rotation.y = Math.atan2(wk.hx, wk.hz);
+            tri.visible = true;
+            bend(fig, 0.2);
+            arms(fig, -1.1);
+          }
+        } else {
+          timer -= dt;
+          nextShot -= dt;
+          if (nextShot <= 0) {
+            nextShot = rng.range(3, 6);
+            flash.visible = true;
+            flashT = 0.12;
+            w.sound('tap', wk.x);
+          }
+          if (timer <= 0) {
+            timer = 0.5;
+            go();
+          }
+        }
+      },
+    };
+  },
+};
+
+// =====================================================================================
+// 14. Painter at an easel
+// =====================================================================================
+
+const COLS = 8;
+const ROWS = 10;
+
+/** A canvas that gains one coloured pixel at a time: sky, hills, a fir, snow, a lit window. */
+export const painter: ActivityDef = {
+  id: 'painter',
+  radius: 2.4,
+  weight: 1,
+  spawn(w, x, z, rng) {
+    const rig = rigAt(w, x, z, rng.range(-0.5, 0.5));
+    const skies = [[0xf4a87a, 0xf9d29a, 0x9ac8e8], [0x8ab4e8, 0xb0d0f0, 0xd8e8f8], [0x6a5a9a, 0xc87a8a, 0xf0b080]];
+    const fig = makeFigure(rng, { hatStyle: rng.pick<HatStyle>(['beanie', 'cap', 'bobble']), coat: rng.pick(COATS) });
+    fig.group.position.set(0, 0, 0.85);
+    fig.group.rotation.y = Math.PI; // faces the easel, so the viewer sees the canvas
+    rig.add(fig.group);
+    box(0.34, 0.04, 0.26, 0xc89a50, 0, -0.8, 0.1, fig.armL);
+    // Easel: two front legs, a back leg, a shelf, the canvas.
+    box(0.07, 2.2, 0.07, WOOD, -0.45, 0, 0.05, rig);
+    box(0.07, 2.2, 0.07, WOOD, 0.45, 0, 0.05, rig);
+    const back = box(0.07, 2.1, 0.07, WOOD, 0, 0, -0.5, rig);
+    back.rotation.x = -0.25;
+    box(1.0, 0.05, 0.2, WOOD, 0, 0.95, 0.12, rig);
+    box(1.0, 1.2, 0.06, 0xf4efe4, 0, 1.0, 0, rig);
+    const cells: THREE.Mesh[] = [];
+    const cs = 0.11;
+    let scheme = skies[0];
+    let treeCol = 3;
+    const colour = (i: number, j: number): number => {
+      const v = j / (ROWS - 1);
+      if (v < 0.35) return scheme[Math.min(2, Math.floor((v / 0.35) * 3))];
+      if (j >= 3 && j <= 7 && Math.abs(i - treeCol) <= (j - 3) * 0.55) return rng.pick([0x2f5a3a, 0x3f6a4a]);
+      if (v < 0.55) return rng.pick([0x4a6a8a, 0x5a7a9a]);
+      if (rng.chance(0.07)) return rng.pick([0xffd24a, 0xc2453f]);
+      return rng.pick([0xeef2ff, 0xcfe0f4, 0xf8faff]);
+    };
+    for (let j = 0; j < ROWS; j++) {
+      for (let i = 0; i < COLS; i++) {
+        const m = box(cs, cs, 0.03, 0xffffff, -0.44 + (i + 0.5) * cs, 2.1 - (j + 1) * cs + 0.02, 0.04, rig);
+        m.castShadow = false;
+        m.visible = false;
+        cells.push(m);
+      }
+    }
+    const order: number[] = [];
+    const recolor = () => {
+      scheme = rng.pick(skies);
+      treeCol = rng.int(2, 5);
+      order.length = 0;
+      for (let j = 0; j < ROWS; j++) {
+        const row = Array.from({ length: COLS }, (_, i) => j * COLS + i);
+        for (let i = row.length - 1; i > 0; i--) {
+          const k = rng.int(0, i);
+          [row[i], row[k]] = [row[k], row[i]];
+        }
+        order.push(...row);
+      }
+      cells.forEach((c, idx) => {
+        c.material = lam(colour(idx % COLS, Math.floor(idx / COLS)));
+        c.visible = false;
+      });
+    };
+    recolor();
+    let done = 0;
+    let dab = rng.range(1, 3);
+    let hold = 0;
+    return {
+      update(dt, t) {
+        if (hold > 0) {
+          hold -= dt;
+          if (hold <= 0) {
+            recolor();
+            done = 0;
+          }
+        } else {
+          dab -= dt;
+          if (dab <= 0) {
+            dab = rng.range(1.1, 2.4);
+            cells[order[done]].visible = true;
+            if (++done >= cells.length) hold = rng.range(25, 50);
+          }
+        }
+        // Brush hand: small circling strokes toward the canvas; the other arm holds the palette.
+        bend(fig, 0.08);
+        arms(fig, -0.9, -1.55 + Math.sin(t * 2.3) * 0.12);
+        fig.armR.rotation.z = Math.sin(t * 1.7) * 0.12;
+      },
+    };
+  },
+};
+
+// =====================================================================================
+// 15. Cocoa stand
+// =====================================================================================
+
+interface Customer {
+  wk: Walker;
+  cup: THREE.Mesh;
+  st: number; // 0 wander, 1 to stand, 2 served/drinking
+  timer: number;
+}
+
+/** A striped-awning stall with a vendor and steaming pot; customers walk up, take a cup, wander off. */
+export const cocoaStand: ActivityDef = {
+  id: 'cocoa-stand',
+  radius: 4,
+  weight: 1,
+  spawn(w, x, z, rng, home) {
+    const rig = rigAt(w, x, z);
+    const stripe = rng.pick([0xc2453f, 0x2f7f86, 0x3f7a4a]);
+    box(2.6, 0.95, 1.0, 0x8a5a3a, 0, 0, 0, rig);
+    box(2.8, 0.1, 1.2, 0xa8754a, 0, 0.95, 0, rig);
+    for (const sx of [-1.3, 1.3]) {
+      box(0.1, 2.5, 0.1, WOOD, sx, 0, 0.55, rig);
+      box(0.1, 2.9, 0.1, WOOD, sx, 0, -0.6, rig);
+    }
+    const awn = new THREE.Group();
+    awn.position.set(0, 2.75, 0);
+    awn.rotation.x = 0.25;
+    rig.add(awn);
+    for (let i = 0; i < 8; i++) box(0.36, 0.08, 1.9, i % 2 ? 0xf2f2f8 : stripe, (i - 3.5) * 0.36, 0, 0, awn);
+    box(2.9, 0.12, 0.08, stripe, 0, 2.72, 0.95, rig); // valance
+    box(0.5, 0.35, 0.5, 0x3a3a44, 0.7, 1.05, -0.05, rig); // the pot
+    for (let i = 0; i < 3; i++) box(0.14, 0.18, 0.14, 0xf2f2f8, -0.5 + i * 0.22, 1.05, 0.1, rig);
+    const steam = [0, 1, 2].map(() => box(0.2, 0.2, 0.2, 0xffffff, 0.7, 0, -0.05, rig));
+    steam.forEach((s) => (s.castShadow = false));
+    const vendor = makeFigure(rng, { round: rng.chance(0.4), hatStyle: rng.pick<HatStyle>(['bobble', 'beanie', 'santa']), apron: 0xf2f2f8 });
+    vendor.group.position.set(0, 0, -1.05);
+    rig.add(vendor.group);
+    const cn = rng.int(1, 2);
+    const cust: Customer[] = [];
+    for (let i = 0; i < cn; i++) {
+      const fig = makeFigure(rng, { scale: rng.chance(0.25) ? 0.75 : 1 });
+      const cup = box(0.14, 0.18, 0.14, 0xf2f2f8, 0, -0.8, 0.02, fig.armR);
+      cup.visible = false;
+      const wk = new Walker(w, fig, x + rng.range(-3, 3), z + rng.range(2.5, 4), { speed: rng.range(1.4, 1.9), sfx: 'snow', home });
+      cust.push({ wk, cup, st: 0, timer: rng.range(3, 20) });
+    }
+    let serving = -1;
+    let serve = 0;
+    return {
+      update(dt, t) {
+        // Steam: three cubes rise, shrink and restart out of phase.
+        steam.forEach((s, i) => {
+          const u = (t * 0.35 + i / 3) % 1;
+          s.position.set(0.7 + Math.sin(u * 7 + i) * 0.08, 1.25 + u * 1.0, -0.05);
+          s.scale.setScalar(1 - u * 0.7);
+        });
+        // The vendor stirs between customers and hands over a cup when one arrives.
+        if (serve > 0) {
+          serve -= dt;
+          arms(vendor, -1.3, -0.3);
+          if (serve <= 0) {
+            const c = cust[serving];
+            c.cup.visible = true;
+            c.st = 2;
+            c.timer = rng.range(5, 9);
+            serving = -1;
+          }
+        } else arms(vendor, -0.5 + Math.sin(t * 1.5) * 0.15, -0.3);
+        for (let i = 0; i < cust.length; i++) {
+          const c = cust[i];
+          if (c.st === 0) {
+            c.timer -= dt;
+            if (c.wk.update(dt) === false && c.timer > 0 && rng.chance(dt * 0.3)) c.wk.wander(rng);
+            if (c.timer <= 0 && serving < 0) {
+              serving = i;
+              c.st = 1;
+              c.wk.goTo(x + rng.range(-0.5, 0.5), z + 2.2);
+            } else if (c.timer <= 0) c.timer = rng.range(2, 6);
+          } else if (c.st === 1) {
+            if (!c.wk.update(dt)) {
+              c.wk.face(x, z);
+              serve = 1.6;
+              c.st = 3;
+              c.wk.fig.armR.rotation.x = -0.9;
+            }
+          } else if (c.st === 3) {
+            c.wk.fig.armR.rotation.x = -0.9;
+          } else {
+            // Sipping: the cup hand lifts to the face now and then.
+            c.timer -= dt;
+            const sip = Math.max(0, Math.sin(t * 0.9 + i * 2));
+            c.wk.fig.armR.rotation.x = -1.0 - sip * 1.1;
+            if (c.timer <= 0) {
+              c.wk.wander(rng);
+              c.st = 0;
+              c.timer = rng.range(20, 50);
+              c.wk.fig.armR.rotation.x = 0;
+              // The cup goes with them for a while, then is finished.
+              if (rng.chance(0.5)) c.cup.visible = false;
+            }
+          }
+        }
+      },
+    };
+  },
+};
+
+// =====================================================================================
+// 16. Ice fishing
+// =====================================================================================
+
+/** Stool, hole, rod, bucket. The tip dips now and then; sometimes a tiny fish lands in the bucket. */
+export const iceFishing: ActivityDef = {
+  id: 'ice-fishing',
+  radius: 1.8,
+  needs: ['pond'],
+  weight: 1,
+  at(w, rng) {
+    const p = w.places.pond;
+    for (let i = 0; i < 40; i++) {
+      const a = rng.range(0, TAU);
+      const r = rng.range(0.15, 0.55);
+      const x = p.x + Math.cos(a) * p.rx * r;
+      const z = p.z + Math.sin(a) * p.rz * r;
+      if (w.within('pond', x, z, 0.65)) return { x, z };
+    }
+    return null;
+  },
+  spawn(w, x, z, rng) {
+    const rig = rigAt(w, x, z, rng.range(-0.6, 0.6));
+    box(0.5, 0.5, 0.5, 0x8a5a3a, 0, 0, 0, rig);
+    const fig = makeFigure(rng, { hatStyle: rng.pick<HatStyle>(['beanie', 'bobble', 'hood']), coat: rng.pick(COATS) });
+    sit(fig, 0.1);
+    fig.group.position.set(0, 0.08, 0);
+    rig.add(fig.group);
+    const holeZ = 1.45;
+    const hole = box(0.6, 0.02, 0.6, 0x1e3a5a, 0.25, 0.01, holeZ, rig);
+    hole.castShadow = false;
+    // Rod: a pivot at the hand; a thin box from the hand outward and up; a line hanging to the hole.
+    const rod = new THREE.Group();
+    rod.position.set(0.25, 1.0, 0.5);
+    rig.add(rod);
+    const rl = Math.hypot(0.9, 0.35);
+    const rb = box(0.04, rl, 0.04, 0x5a3a2c, 0, 0, 0, rod);
+    rb.position.set(0, rl / 2 * Math.cos(1.2), rl / 2 * Math.sin(1.2));
+    rb.rotation.x = 1.2;
+    const tip = new THREE.Group();
+    tip.position.set(0, rl * Math.cos(1.2), rl * Math.sin(1.2));
+    rod.add(tip);
+    const lineLen = 1.0 + rl * Math.cos(1.2) - 0.02;
+    box(0.02, lineLen, 0.02, 0xd8d8e0, 0, -lineLen, 0, tip);
+    // Bucket and its catch.
+    box(0.4, 0.4, 0.4, 0xc2723a, -0.9, 0, 0.7, rig);
+    const catchM: THREE.Mesh[] = [];
+    for (let i = 0; i < 4; i++) {
+      const f = box(0.1, 0.08, 0.24, 0xb8c4d0, -0.98 + (i % 2) * 0.16, 0.42 + Math.floor(i / 2) * 0.06, 0.66 + (i % 2) * 0.08, rig);
+      f.visible = false;
+      catchM.push(f);
+    }
+    const fish = box(0.1, 0.08, 0.24, 0xb8c4d0, 0, 0, 0, w.scene);
+    fish.visible = false;
+    let caught = 0;
+    let bite = rng.range(8, 30);
+    let s = -1; // <0 waiting; else seconds into the bite
+    const a = new THREE.Vector3();
+    const b = new THREE.Vector3();
+    const out = new THREE.Vector3();
+    const yaw = rig.rotation.y;
+    const cy = Math.cos(yaw);
+    const sy = Math.sin(yaw);
+    // Rig-local -> world, so the flying fish can use world coordinates.
+    const wx = (lx: number, lz: number) => x + lx * cy + lz * sy;
+    const wz = (lx: number, lz: number) => z - lx * sy + lz * cy;
+    return {
+      update(dt, t) {
+        arms(fig, -1.0 + Math.sin(t * 0.5) * 0.03, -1.0);
+        if (s < 0) {
+          // Waiting: the line twitches a very little.
+          rod.rotation.x = Math.sin(t * 0.9) * 0.02;
+          tip.rotation.x = -rod.rotation.x;
+          bite -= dt;
+          if (bite <= 0) {
+            s = 0;
+            fish.visible = false;
+          }
+          return;
+        }
+        s += dt;
+        if (s < 1.6) {
+          // Nibble, then a firm tug: the rod bends down and the angler leans back.
+          const u = s / 1.6;
+          rod.rotation.x = Math.sin(s * 14) * 0.04 * (1 - u) + u * 0.25;
+          bend(fig, lerp(0.1, -0.1, u), 1);
+          arms(fig, -1.0 - u * 0.5, -1.0 - u * 0.5);
+        } else if (s < 2.5) {
+          const u = (s - 1.6) / 0.9;
+          rod.rotation.x = lerp(0.25, -0.1, u);
+          bend(fig, 0.1, 1);
+          if (!fish.visible) {
+            fish.visible = true;
+            a.set(wx(0.25, holeZ), 0.1, wz(0.25, holeZ));
+            b.set(wx(-0.95, 0.7), 0.5, wz(-0.95, 0.7));
+            w.sound('puff', x);
+          }
+          arc(a, b, 1.4, u, out);
+          w.cam.place(fish, out.x, out.z, out.y);
+        } else {
+          fish.visible = false;
+          if (caught < 4) catchM[caught++].visible = true;
+          if (caught >= 4 && rng.chance(0.3)) {
+            caught = 0;
+            catchM.forEach((m) => (m.visible = false));
+          }
+          rod.rotation.x = 0;
+          tip.rotation.x = 0;
+          bend(fig, 0.1, 1);
+          s = -1;
+          bite = rng.range(20, 50);
+        }
+        tip.rotation.x = -rod.rotation.x;
+      },
+    };
+  },
+};
+
+// =====================================================================================
+// 17. Mail carrier
+// =====================================================================================
+
+/**
+ * Walks in from the edge (steering around trees), crosses the yard in a straight line,
+ * knocks at the door, leaves the view, and comes back much later.
+ */
+export const mailCarrier: ActivityDef = {
+  id: 'mail-carrier',
+  radius: 3,
+  needs: ['door'],
+  weight: 0.8,
+  at: (w) => ({ x: w.places.door.x, z: w.places.door.z + 3.8 }),
+  spawn(w, x, z, rng, home) {
+    const door = w.places.door;
+    const fig = makeFigure(rng, { coat: 0x35477d, hat: 0x35477d, hatStyle: 'cap', scarf: 0xc2453f, legs: 0x253046 });
+    box(0.2, 0.55, 0.6, 0x7a5a3a, -0.52, 0.1, 0, fig.torso); // satchel on one hip
+    const letter = box(0.16, 0.02, 0.22, 0xffffff, 0, -0.78, 0.05, fig.armR);
+    letter.castShadow = false;
+    const wk = new Walker(w, fig, 0, 0, { speed: rng.range(1.7, 2.2), sfx: 'snow', home });
+    const pc = new Pacer(w, fig, 0, 0, { speed: wk.speed, stride: 0.6 });
+    const gate = door.z + 5.2;
+    const away = w.cam.hx + 4;
+    let side = rng.chance(0.5) ? 1 : -1;
+    let st = 0; // 0 away, 1 walk in, 2 to door, 3 knock, 4 back, 5 walk out
+    let timer = rng.range(4, 25);
+    fig.group.visible = false;
+    return {
+      update(dt) {
+        if (st === 0) {
+          timer -= dt;
+          if (timer <= 0) {
+            side = rng.chance(0.5) ? 1 : -1;
+            wk.x = side * away;
+            wk.z = gate + rng.range(0, 3);
+            wk.goTo(door.x, gate);
+            fig.group.visible = true;
+            letter.visible = true;
+            wk.place();
+            st = 1;
+          }
+        } else if (st === 1) {
+          if (!wk.update(dt)) {
+            pc.x = wk.x;
+            pc.z = wk.z;
+            pc.hx = wk.hx;
+            pc.hz = wk.hz;
+            pc.goTo(door.x, door.z + 1.2);
+            st = 2;
+          }
+        } else if (st === 2) {
+          if (!pc.update(dt)) {
+            st = 3;
+            timer = 3.4;
+            pc.hx = 0;
+            pc.hz = -1;
+            pc.place();
+            arms(fig, 0, -1.4);
+          }
+        } else if (st === 3) {
+          const was = timer;
+          timer -= dt;
+          // Two soft knocks, then the letter is left.
+          if ((was > 2.6 && timer <= 2.6) || (was > 2 && timer <= 2)) w.sound('wood', door.x);
+          fig.armR.rotation.x = -1.4 + Math.sin(timer * 18) * 0.15 * (timer > 1.8 ? 1 : 0);
+          if (timer < 1.2) letter.visible = false;
+          if (timer <= 0) {
+            arms(fig, 0);
+            pc.goTo(door.x, gate);
+            st = 4;
+          }
+        } else if (st === 4) {
+          if (!pc.update(dt)) {
+            wk.x = pc.x;
+            wk.z = pc.z;
+            wk.hx = pc.hx;
+            wk.hz = pc.hz;
+            wk.goTo(side * away, gate + rng.range(0, 3));
+            st = 5;
+          }
+        } else if (!wk.update(dt)) {
+          fig.group.visible = false;
+          st = 0;
+          timer = rng.range(60, 150);
+        }
+      },
+    };
+  },
+};
+
+// =====================================================================================
+// 18. Jogger
+// =====================================================================================
+
+/** A steady lap around an oval, arms pumping, faster than anyone else out here. */
+export const jogger: ActivityDef = {
+  id: 'jogger',
+  radius: 6.2,
+  weight: 1,
+  spawn(w, x, z, rng) {
+    const rx = rng.range(5, 5.8);
+    const rz = rng.range(3.2, 4);
+    const dirn = rng.chance(0.5) ? 1 : -1;
+    const fig = makeFigure(rng, { hatStyle: rng.pick<HatStyle>(['beanie', 'cap', 'hair']), coat: rng.pick([0xd96a8a, 0x2f7f86, 0xd9a23a, 0xc2453f]), scarf: null });
+    let u = rng.range(0, TAU);
+    const at = (k: number) => ({ x: x + Math.cos(k) * rx, z: z + Math.sin(k) * rz });
+    const s = at(u);
+    const p = new Pacer(w, fig, s.x, s.z, { speed: rng.range(2.6, 3.2), stride: 0.95, amp: 0.9 });
+    const n = at(u + 0.1 * dirn);
+    p.goTo(n.x, n.z);
+    let bob = 0;
+    return {
+      update(dt) {
+        if (p.arrived || Math.hypot(p.tx - p.x, p.tz - p.z) < 0.6) {
+          u += 0.18 * dirn;
+          const q = at(u + 0.18 * dirn);
+          p.goTo(q.x, q.z);
+        }
+        p.update(dt);
+        bob += dt * p.speed * 3.3;
+        // Elbows bent: arms pump forward a bit more than a walk, with a little body bounce.
+        fig.armL.rotation.x = -0.4 + Math.sin(bob) * -0.7;
+        fig.armR.rotation.x = -0.4 + Math.sin(bob) * 0.7;
+        p.place(Math.abs(Math.sin(bob)) * 0.08);
+        fig.torso.rotation.x = 0.1;
+      },
+    };
+  },
+};
+
+// =====================================================================================
+// 19. Decorating a small fir
+// =====================================================================================
+
+/** A figure walks an arc around a little fir, reaching up to hang glowing bulbs one at a time. */
+export const decorateFir: ActivityDef = {
+  id: 'decorate-fir',
+  radius: 4.6,
+  weight: 0.8,
+  spawn(w, x, z, rng) {
+    const h = rng.range(4.2, 5);
+    const { geometry, baseRadius } = coniferGeometry(rng.fork(), h);
+    mesh(geometry, vcol, x, 0, z, w.scene);
+    const hues = [0xff4a3a, 0xffd23a, 0x4ad07a, 0x4aa8ff, 0xff7ad0];
+    const glows = hues.map((c) => new Glow(c, 0.75));
+    const nb = rng.int(14, 20);
+    interface B { a: number; r: number; m: THREE.Mesh }
+    const bulbs: B[] = [];
+    for (let i = 0; i < nb; i++) {
+      const f = rng.range(0.12, 0.85);
+      const r = baseRadius * (1 - f) * 0.86 + 0.18;
+      const a = rng.range(-0.4, Math.PI + 0.4);
+      const m = box(0.19, 0.19, 0.19, rng.pick(glows).mat, x + Math.cos(a) * r, 0.5 + f * (h - 1.2), z + Math.sin(a) * r, w.scene);
+      m.castShadow = false;
+      m.visible = false;
+      bulbs.push({ a, r, m });
+    }
+    bulbs.sort((p, q) => p.a - q.a); // work along the front arc in one direction
+    const fig = makeFigure(rng, { hatStyle: rng.pick<HatStyle>(['beanie', 'bobble', 'cap']) });
+    const ring = baseRadius * 0.86 + 1.0;
+    const p = new Pacer(w, fig, x + Math.cos(bulbs[0].a) * ring, z + Math.sin(bulbs[0].a) * ring + 1, { speed: 1.5, stride: 0.55 });
+    let i = 0;
+    let st = 0; // 0 walk to bulb, 1 reach and hang, 2 admire
+    let timer = 0;
+    const stand = (k: number) => p.goTo(x + Math.cos(bulbs[k].a) * (bulbs[k].r + 0.95), z + Math.sin(bulbs[k].a) * (bulbs[k].r + 0.95));
+    stand(0);
+    return {
+      update(dt, t) {
+        for (const g of glows) g.set(w.night);
+        if (st === 0) {
+          if (!p.update(dt)) {
+            st = 1;
+            timer = 0;
+            p.face(x, z);
+          }
+        } else if (st === 1) {
+          timer += dt;
+          // Reach up (0..0.8), the bulb appears with a soft tap, lower the arms (to 1.4).
+          const u = timer < 0.8 ? ease(timer / 0.8) : 1 - ease((timer - 0.8) / 0.6);
+          arms(fig, lerp(0, -2.6, u), lerp(0, -0.4, u));
+          bend(fig, -0.05 * u);
+          if (timer >= 0.8 && !bulbs[i].m.visible) {
+            bulbs[i].m.visible = true;
+            w.sound('tap', x);
+          }
+          if (timer >= 1.4) {
+            arms(fig, 0);
+            bend(fig, 0);
+            if (++i >= nb) {
+              st = 2;
+              p.goTo(x + rng.range(-1, 1), z + baseRadius + 3.4);
+              timer = 0;
+            } else {
+              stand(i);
+              st = 0;
+            }
+          }
+        } else if (st === 2) {
+          // Step back, look up, then stand and enjoy it, swaying a little.
+          if (!p.update(dt)) {
+            p.face(x, z);
+            bend(fig, -0.12);
+            arms(fig, 0, -0.15 + Math.sin(t) * 0.02);
+          }
+        }
+      },
+    };
+  },
+};
+
+// =====================================================================================
+// 20. Owl on a bare branch
+// =====================================================================================
+
+/**
+ * A small owl on a bare branch. Eyes glow at night and shut by day. The head turns
+ * slowly (sometimes right round), and on some nights it glides to the second tree.
+ */
+export const owl: ActivityDef = {
+  id: 'owl',
+  radius: 5,
+  weight: 0.8,
+  spawn(w, x, z, rng) {
+    const trunk = 0x4b3640;
+    const trees = [
+      { x: x - 3.2, z: z + rng.range(-0.8, 0.8), dir: 1, hgt: 5.2 },
+      { x: x + 3.2, z: z + rng.range(-0.8, 0.8), dir: -1, hgt: 4.6 },
+    ];
+    for (const tr of trees) {
+      box(0.34, tr.hgt, 0.34, trunk, tr.x, 0, tr.z, w.scene);
+      const by = tr.hgt - 0.8;
+      box(2.4, 0.2, 0.2, trunk, tr.x + tr.dir * 1.1, by, tr.z, w.scene);
+      box(2.2, 0.08, 0.22, SNOW, tr.x + tr.dir * 1.1, by + 0.2, tr.z, w.scene);
+      box(0.1, 0.7, 0.1, trunk, tr.x + tr.dir * 1.9, by + 0.2, tr.z, w.scene).rotation.z = -tr.dir * 0.4;
+      box(0.2, 0.2, 0.2, trunk, tr.x, tr.hgt, tr.z, w.scene);
+    }
+    const perch = trees.map((tr) => ({ x: tr.x + tr.dir * 0.9, z: tr.z, y: tr.hgt - 0.8 + 0.28 }));
+    const fur = rng.pick([0x8a7a6a, 0x9a8a7a, 0x7a6a5e]);
+    const face = 0xd8cdb8;
+    const g = new THREE.Group();
+    w.scene.add(g);
+    box(0.42, 0.6, 0.36, fur, 0, 0, 0, g);
+    box(0.28, 0.4, 0.05, face, 0, 0.08, 0.19, g);
+    box(0.12, 0.08, 0.3, fur, 0, 0, -0.3, g);
+    const head = new THREE.Group();
+    head.position.y = 0.6;
+    g.add(head);
+    box(0.5, 0.36, 0.4, fur, 0, 0, 0, head);
+    box(0.36, 0.26, 0.05, face, 0, 0.04, 0.21, head);
+    box(0.08, 0.14, 0.08, fur, -0.2, 0.3, 0, head);
+    box(0.08, 0.14, 0.08, fur, 0.2, 0.3, 0, head);
+    box(0.06, 0.07, 0.07, 0xe8a43a, 0, 0.04, 0.26, head);
+    const eyes = new Glow(0xffd84a, 0.1);
+    box(0.1, 0.1, 0.04, eyes.mat, -0.1, 0.12, 0.23, head).castShadow = false;
+    box(0.1, 0.1, 0.04, eyes.mat, 0.1, 0.12, 0.23, head).castShadow = false;
+    const wl = new THREE.Group();
+    const wr = new THREE.Group();
+    wl.position.set(-0.22, 0.5, 0);
+    wr.position.set(0.22, 0.5, 0);
+    box(0.08, 0.5, 0.3, fur, 0, -0.5, 0, wl);
+    box(0.08, 0.5, 0.3, fur, 0, -0.5, 0, wr);
+    g.add(wl, wr);
+    g.scale.setScalar(1.15);
+    let at = rng.int(0, 1);
+    let px = perch[at].x;
+    let pz = perch[at].z;
+    let py = perch[at].y;
+    let yaw = rng.range(-0.2, 0.2);
+    let hAng = 0;
+    let hTarget = 0;
+    let hTimer = rng.range(2, 5);
+    let fly = -1; // <0 perched, else progress 0..1
+    let perched = rng.range(6, 20);
+    let sx = 0;
+    let sz = 0;
+    let sy = 0;
+    const FLIGHT = 2.2;
+    return {
+      update(dt, t) {
+        eyes.set(w.night);
+        if (fly < 0) {
+          hTimer -= dt;
+          if (hTimer <= 0) {
+            const r = rng.next();
+            hTarget = r < 0.12 ? (rng.chance(0.5) ? 2.7 : -2.7) : rng.pick([-1.1, -0.5, 0, 0.5, 1.1]);
+            hTimer = rng.range(3, 8);
+          }
+          hAng = lerp(hAng, hTarget, Math.min(1, dt * 1.8));
+          head.rotation.y = hAng;
+          head.rotation.z = w.night > 0.4 ? 0 : 0.18; // drowsy tilt by day
+          yaw = lerp(yaw, 0, Math.min(1, dt));
+          wl.rotation.z = 0.05;
+          wr.rotation.z = -0.05;
+          perched -= dt;
+          // Only on a quiet night, and not too often.
+          if (perched <= 0) {
+            perched = rng.range(10, 25);
+            if (w.night > 0.6 && rng.chance(0.5)) {
+              fly = 0;
+              sx = px;
+              sz = pz;
+              sy = py;
+              at = 1 - at;
+              yaw = Math.atan2(perch[at].x - px, perch[at].z - pz);
+              head.rotation.y = 0;
+            }
+          }
+        } else {
+          fly = Math.min(1, fly + dt / FLIGHT);
+          const e = ease(fly);
+          px = lerp(sx, perch[at].x, e);
+          pz = lerp(sz, perch[at].z, e);
+          py = lerp(sy, perch[at].y, e) + Math.sin(Math.PI * fly) * 1.1;
+          const a = 0.3 + Math.sin(t * 9) * 0.9;
+          wl.rotation.z = -a - 0.2;
+          wr.rotation.z = a + 0.2;
+          if (fly >= 1) {
+            fly = -1;
+            py = perch[at].y;
+            hAng = 0;
+            hTarget = 0;
+            hTimer = rng.range(2, 4);
+          }
+        }
+        w.cam.place(g, px, pz, py);
+        g.rotation.y = yaw;
+      },
+    };
+  },
+};
+
+export const LIFE: ActivityDef[] = [
+  couple,
+  shovelPath,
+  woodcutter,
+  firewoodCarry,
+  birdFeeder,
+  deer,
+  rabbits,
+  fox,
+  birdFlock,
+  carolers,
+  lanternWalker,
+  sleigh,
+  photographer,
+  painter,
+  cocoaStand,
+  iceFishing,
+  mailCarrier,
+  jogger,
+  decorateFir,
+  owl,
+];

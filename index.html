@@ -21,20 +21,40 @@
   #start p { margin: 0; font-size: 13px; opacity: 0.8; }
   .ui { position: fixed; bottom: 12px; text-shadow: 0 1px 0 rgba(0, 0, 0, 0.5); transition: opacity 0.6s; }
   .ui.idle { opacity: 0; pointer-events: none; }
-  #hud { left: 12px; }
-  #vol { right: 12px; display: grid; grid-template-columns: auto 90px; gap: 4px 8px; align-items: center;
-         background: rgba(18, 20, 38, 0.35); padding: 8px 10px; border-radius: 4px; }
-  #vol input { width: 90px; accent-color: #eef2ff; margin: 0; }
+  .panel { display: grid; grid-template-columns: auto auto; gap: 5px 8px; align-items: center;
+           background: rgba(18, 20, 38, 0.45); padding: 8px 10px; border-radius: 4px; }
+  #ctl { left: 12px; }
+  #vol { right: 12px; }
+  .panel input[type=range] { width: 90px; accent-color: #eef2ff; margin: 0; vertical-align: middle; }
+  .panel select, .panel button, .panel input[type=number] {
+    font: inherit; color: #eef2ff; background: rgba(238, 242, 255, 0.08);
+    border: 1px solid rgba(238, 242, 255, 0.25); border-radius: 3px; padding: 1px 6px; }
+  .panel select option { background: #1a1c2c; }
+  .panel input[type=number] { width: 70px; }
+  .panel button { cursor: pointer; }
+  .panel button:hover, .panel select:hover { background: rgba(238, 242, 255, 0.18); }
+  .panel label input[type=checkbox] { vertical-align: middle; margin: 0 2px 0 6px; accent-color: #eef2ff; }
+  .hint { grid-column: 1 / -1; opacity: 0.6; }
 </style>
 </head>
 <body>
 <canvas id="view"></canvas>
 <div id="start"><h1 id="title"></h1><p>click to begin · sound on</p></div>
-<div id="hud" class="ui"></div>
-<div id="vol" class="ui">
+<div id="ctl" class="ui panel">
+  <label for="c-scene">scene</label><select id="c-scene"></select>
+  <label for="c-seed">seed</label><span><input id="c-seed" type="number" min="0" /> <button id="c-new" title="new seed (N)">new</button></span>
+  <label for="c-time">time</label><span><input id="c-time" type="range" min="0" max="1" step="0.005" /> <label><input id="c-auto" type="checkbox" /> moving</label></span>
+  <label for="c-cycle">day</label><select id="c-cycle">
+    <option value="90">1.5 min</option><option value="180">3 min</option><option value="360">6 min</option>
+    <option value="720">12 min</option><option value="1800">30 min</option></select>
+  <label>view</label><span><button id="c-out" title="zoom out (-)">&minus;</button><button id="c-in" title="zoom in (+)">+</button> <button id="c-full" title="F">fullscreen</button> <button id="c-mute" title="M">mute</button></span>
+  <span class="hint">arrows / drag to move · wheel to zoom · H hides this</span>
+</div>
+<div id="vol" class="ui panel">
   <label for="v-master">volume</label><input id="v-master" type="range" min="0" max="1" step="0.01" />
   <label for="v-music">music</label><input id="v-music" type="range" min="0" max="1" step="0.01" />
   <label for="v-ambience">ambience</label><input id="v-ambience" type="range" min="0" max="1" step="0.01" />
+  <label for="v-people">people</label><input id="v-people" type="range" min="0" max="30" step="1" />
 </div>
 <script type="module" src="/src/engine/app.ts"></script>
 </body>
