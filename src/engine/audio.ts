@@ -779,7 +779,11 @@ export class Ambience {
   /** Must run inside a user gesture, or the browser keeps the context suspended. */
   start(): Promise<void> {
     // `?silent` in the URL keeps a page quiet (for testing several tabs at once).
-    if (new URLSearchParams(location.search).has('silent')) return Promise.resolve();
+    // On the development server pages stay quiet unless `?sound` is in the URL,
+    // so test tabs never play over each other. Built copies (npm run play, the
+    // artifact) play normally; `?silent` quiets any page.
+    const q = new URLSearchParams(location.search);
+    if (q.has('silent') || (import.meta.env.DEV && !q.has('sound'))) return Promise.resolve();
     // Only one tab plays at a time: starting here quiets every other open tab.
     Ambience.channel?.postMessage('take');
     if (Ambience.channel) Ambience.channel.onmessage = () => void this.ctx?.suspend();

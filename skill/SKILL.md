@@ -96,7 +96,7 @@ Rules that make it feel right:
 
 ## Working on it (and with helpers)
 
-- Test with `&silent`. When several pages are open, they'd otherwise all play.
+- The dev server is silent unless the URL has `?sound`, so test tabs never play over each other (built copies play normally; `?silent` quiets any page).
 - The dev server reloads pages on engine edits; scene edits hot-update quietly. For a page that never reloads, use `npm run play`.
 - Close the browser tabs you open when you finish testing.
 - If you split work across several agents, give each its own folder (one scene, or one new activities file) and keep the engine edited by one at a time. Write briefs with exact interfaces, numbers and done criteria; review screenshots yourself before calling it done.
