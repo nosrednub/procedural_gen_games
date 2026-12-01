@@ -117,6 +117,20 @@ export function makeSanta(rng: RNG, o: FigureOpts = {}): Figure {
   return makeFigure(rng, { coat: 0xc0302e, hat: 0xc0302e, hatStyle: 'santa', legs: 0xa82a2a, round: true, beard: 0xf2f2f8, scarf: 0xf2f2f8, skin: 0xf0c8a0, scale: 1.05, ...o });
 }
 
+/**
+ * Mrs. Claus: a long dress (the legs become a skirt), white apron, silver bun
+ * and little round glasses. Kind, unhurried, always busy with something.
+ */
+export function makeMrsClaus(rng: RNG, o: FigureOpts = {}): Figure {
+  const dress = o.coat ?? rng.pick([0xb8303a, 0x2f6a4a, 0x8a2a4a]);
+  const f = makeFigure(rng, { coat: dress, legs: dress, hatStyle: 'hair', apron: 0xf4f0e8, scarf: 0xf2f2f8, skin: 0xf2cfae, round: true, scale: 0.98, ...o });
+  // Skirt: a wide box over the legs, hanging from the waist so it sways with the stride.
+  box(0.86, 0.72, 0.62, dress, 0, -0.66, 0, f.torso);
+  box(0.4, 0.26, 0.4, 0xdedad6, 0, 1.4, -0.12, f.torso); // silver bun
+  box(0.5, 0.08, 0.06, 0x8a7a5a, 0, 1.18, 0.25, f.torso); // glasses
+  return f;
+}
+
 /** Walking cycle: legs and arms swing in opposition. `a` ~ sin(phase) * 0.7. */
 export function stride(f: Figure, a: number): void {
   f.legL.rotation.x = a;

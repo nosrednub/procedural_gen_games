@@ -187,6 +187,27 @@ addEventListener('keydown', (e) => {
   }
 });
 
+// ---- Reset: the scene's opening view, moving time, default day and people -----------
+// Volumes are deliberately not touched: they are the viewer's own setting.
+const startView = handle.view;
+const home = startView ? { ppu: startView.ppu, x: startView.target.x, z: startView.target.z } : null;
+$('c-reset').addEventListener('click', () => {
+  if (startView && home) {
+    startView.setZoom(home.ppu);
+    startView.lookAt(home.x, home.z);
+  }
+  timeMoving = autoIn.checked = true;
+  opts.cycle = 360;
+  cycleSel.value = '360';
+  people.value = '10';
+  handle.world.shared.population = 10;
+  try {
+    localStorage.setItem(PEOPLE_KEY, '10');
+  } catch {}
+  for (const k of ['time', 'cycle', 'px']) params.delete(k);
+  history.replaceState(null, '', `?${params}`);
+});
+
 // ---- Moving around: arrows/WASD or drag to pan, wheel or +/- to zoom -----------------
 // Zoom steps are whole pixels per world unit, so pixels stay square at every zoom.
 const ZOOMS = [3, 4, 6, 8, 12, 16];

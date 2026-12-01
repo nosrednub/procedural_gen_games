@@ -35,7 +35,13 @@ interface Mover {
 
 export class Director {
   private movers: Mover[] = [];
-  private grows: { obj: THREE.Object3D; s: THREE.Vector3; u: number }[] = [];
+  /**
+   * Things are never conjured: an arriving activity's props start hidden and
+   * are put together piece by piece once its people get there (`build`), and
+   * a `packUp` activity takes its props apart piece by piece before leaving.
+   */
+  private jobs: { act: Activity; pieces: THREE.Object3D[]; i: number; clock: number; show: boolean; then?: () => void }[] = [];
+  private pops: { obj: THREE.Object3D; s: THREE.Vector3; u: number }[] = [];
   private clock = 0;
   private lastChange = -99;
   private started = false;
@@ -111,7 +117,7 @@ export class Director {
     const target = this.shared.population;
     // Departures go one at a time (wait while someone is still wrapping up or
     // walking out); arrivals may overlap, since walkers-in already count.
-    const settling = this.movers.some((m) => m.away) || all.some((a) => a.ending && !a.retired && inView(a));
+    const settling = this.movers.some((m) => m.away) || this.jobs.some((j) => !j.show) || all.some((a) => a.ending && !a.retired && inView(a));
     if (!this.started) {
       // First look: trim silently so the opening shot is already right.
       busy.sort((a, b) => this.dist(b) - this.dist(a));
@@ -211,13 +217,13 @@ export class Director {
 
   /** Move people to the edge of the view and walk them to where the activity placed them. */
   private walkIn(act: Activity): void {
-    const cam = this.cam;
     let n = 0;
+    // Props wait, hidden, until the people arrive to put them together.
+    const pieces: THREE.Object3D[] = [];
     for (const o of act.owned ?? []) {
       const leave = leaveOf(o);
       if (!leave) {
-        // Props appear once the people get there ("setting up").
-        if (o.visible) (o.visible = false), this.grows.push({ obj: o, s: o.scale.clone(), u: -1 });
+        if (o.visible) pieces.push(...this.piecesOf(o));
         continue;
       }
       if (!o.visible) continue;
@@ -236,8 +242,17 @@ export class Director {
       } else continue;
       n++;
     }
+    for (const q of pieces) q.visible = false;
+    act.buildPieces = pieces;
     act.arriving = n;
     if (!n) this.release(act);
+  }
+
+  /** The visible meshes, lines and points of a prop, parents before children. */
+  private piecesOf(o: THREE.Object3D): THREE.Object3D[] {
+    const out: THREE.Object3D[] = [];
+    o.traverseVisible((q) => void ((q as THREE.Mesh).geometry && out.push(q)));
+    return out;
   }
 
   /** A point just outside the view, on the side nearest to `p`. */
@@ -253,15 +268,35 @@ export class Director {
     return new THREE.Vector3(c.target.x + dx * k, 0, c.target.z + dz * k);
   }
 
-  /** People arrived: show the props (growing in) and start the activity. */
+  /** People arrived: build the props piece by piece, then start the activity. */
   private release(act: Activity): void {
-    act.arriving = 0;
-    for (const g of this.grows) if (act.owned?.includes(g.obj) && g.u < 0) g.u = 0;
+    const pieces = act.buildPieces ?? [];
+    act.buildPieces = undefined;
+    if (!pieces.length) return void (act.arriving = 0);
+    act.arriving = 1; // still setting up
+    this.jobs.push({ act, pieces, i: 0, clock: 0, show: true, then: () => void (act.arriving = 0) });
   }
 
   /** Send an activity's people away. On screen they walk off; off screen they just go. */
   private retire(a: Activity, walkAway: boolean): void {
     a.retired = true;
+    // Activities that pack up take their props apart before they go.
+    if (walkAway && a.def?.packUp) {
+      const pieces: THREE.Object3D[] = [];
+      for (const o of a.owned ?? []) if (!leaveOf(o) && o.visible) pieces.push(...this.piecesOf(o));
+      if (pieces.length) {
+        for (const o of a.owned ?? []) {
+          const f = leaveOf(o)?.fig;
+          if (f) (f.group.rotation.x = f.group.rotation.z = 0), bend(f, 0.35), arms(f, -0.9);
+        }
+        this.jobs.push({ act: a, pieces: pieces.reverse(), i: 0, clock: 0, show: false, then: () => this.sendOff(a, true) });
+        return;
+      }
+    }
+    this.sendOff(a, walkAway);
+  }
+
+  private sendOff(a: Activity, walkAway: boolean): void {
     // Riders climb out: tagged figures nested in a vehicle or prop are moved to
     // the top level so they can walk off, leaving the (now parked) vehicle.
     if (walkAway && a.w) {
@@ -325,14 +360,33 @@ export class Director {
         if (m.act && --m.act.arriving! <= 0) this.release(m.act);
       }
     }
-    for (let i = this.grows.length - 1; i >= 0; i--) {
-      const g = this.grows[i];
-      if (g.u < 0) continue;
-      g.u = Math.min(1, g.u + dt / 0.6);
-      g.obj.visible = true;
-      const e = 1 - (1 - g.u) ** 3; // ease out
-      g.obj.scale.copy(g.s).multiplyScalar(Math.max(0.01, e));
-      if (g.u >= 1) this.grows.splice(i, 1);
+    // Building and packing: one piece at a time, a soft tap every few pieces.
+    // Bigger props take longer (about 0.25 s a piece, 2-8 s in all).
+    for (let i = this.jobs.length - 1; i >= 0; i--) {
+      const j = this.jobs[i];
+      const every = Math.min(0.25, Math.max(2, Math.min(8, j.pieces.length * 0.25)) / j.pieces.length);
+      j.clock += dt;
+      while (j.clock >= every && j.i < j.pieces.length) {
+        j.clock -= every;
+        const q = j.pieces[j.i++];
+        if (j.show) {
+          q.visible = true;
+          this.pops.push({ obj: q, s: q.scale.clone(), u: 0 });
+        } else q.visible = false;
+        if (j.i % 3 === 0 && j.act.x !== undefined) j.act.w?.sound('tap', j.act.x, j.act.z);
+      }
+      if (j.i >= j.pieces.length) {
+        this.jobs.splice(i, 1);
+        j.then?.();
+      }
+    }
+    // Each new piece settles into place with a quick ease-out from 40% size.
+    for (let i = this.pops.length - 1; i >= 0; i--) {
+      const g = this.pops[i];
+      g.u = Math.min(1, g.u + dt / 0.2);
+      const e = 0.4 + 0.6 * (1 - (1 - g.u) ** 3);
+      g.obj.scale.copy(g.s).multiplyScalar(g.u >= 1 ? 1 : e);
+      if (g.u >= 1) this.pops.splice(i, 1);
     }
   }
 }

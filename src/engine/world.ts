@@ -219,8 +219,9 @@ export interface Activity {
   retiredAt?: number;
   /** Its leftovers were removed after it had long been off screen. */
   cleared?: boolean;
-  /** People still walking in; it starts once they arrive. */
+  /** People still walking in (or props still being built); it starts after. */
   arriving?: number;
+  buildPieces?: THREE.Object3D[];
 }
 
 export interface ActivityDef {
@@ -233,6 +234,12 @@ export interface ActivityDef {
   max?: number;
   /** Landmarks it needs (keys of world.places); skipped if any is missing. */
   needs?: string[];
+  /**
+   * Take the props apart piece by piece before the people leave (a train set,
+   * an easel, a picnic). Without it, what they made stays (a snowman, a fort)
+   * until it has been off screen for a while.
+   */
+  packUp?: boolean;
   /** How long one run lasts, in seconds [min, max] (default 70–200). */
   life?: [number, number];
   /** Choose its own centre (e.g. on the pond) instead of a random free spot. */
