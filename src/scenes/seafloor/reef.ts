@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { RNG, smoothstep } from '../../engine/rng';
 import { canFly } from '../../engine/actors';
 import type { Activity, ActivityDef } from '../../engine/world';
-import { box, pivot, eyes, fish, near, prop, propParts, Swim } from './bits';
+import { box, pivot, eyes, fish, near, prop, propParts, afterBuild, Swim } from './bits';
 import { sea } from './fx';
 import { anemone, reefRock } from './seabed';
 
@@ -20,10 +20,8 @@ export const clownfish: ActivityDef = {
     const big = rng.range(1.4, 2);
     const hue = rng.pick([0xc070d0, 0x70d0a0, 0xe0a070, 0xd8d070, 0xe07070]);
     // The anemone goes in the swaying scenery: tentacles bend with the current.
-    propParts(w, (p) => {
-      anemone(p, rng, x, 0, z, hue, big);
-      anemone(p, rng, x + 0.5, 0, z - 0.4, hue, big * 0.8);
-    }, 1);
+    const ax = [[x, z, big], [x + 0.5, z - 0.4, big * 0.8]];
+    propParts(w, (p, i) => anemone(p, rng, ax[i][0], 0, ax[i][1], hue, ax[i][2]), 1, 2);
     w.block(x, z, 1.2);
     const kind = rng.pick(['clown', 'clown', 'maroon', 'damsel']);
     const look =
@@ -35,24 +33,26 @@ export const clownfish: ActivityDef = {
       g.scale.setScalar(2.3);
       w.scene.add(g);
       canFly(g, { speed: 2.5 });
-      return { g, tail, ph: rng.range(0, 6), r: rng.range(0.6, 1.3), sp: rng.range(0.5, 0.8) * (rng.chance(0.5) ? 1 : -1) };
+      return { g, tail, u: rng.range(0, 6), r: rng.range(0.6, 1.3), sp: rng.range(0.5, 0.8) * (rng.chance(0.5) ? 1 : -1) };
     });
-    const prev = new THREE.Vector3();
+    let clock = 0;
     const self: Activity = {
       update(dt, t) {
         if (self.ending) self.done = true;
+        clock += dt;
         for (const f of fishes) {
           // A figure-of-eight that dips into the tentacles: two sines at 1:2.
-          const u = t * f.sp + f.ph;
+          // The phase is integrated, so after the fish have swum in they carry on from where they are.
+          f.u += dt * f.sp;
+          const u = f.u;
           const px = x + Math.sin(u) * f.r * 1.4;
           const pz = z + Math.sin(u * 2) * f.r * 0.6;
-          const py = 0.55 + Math.sin(u * 2 + 1) * 0.3 + (Math.sin(t * 0.13 + f.ph) > 0.7 ? -0.3 : 0);
-          prev.copy(f.g.position);
+          const py = 0.55 + Math.sin(u * 2 + 1) * 0.3 + (Math.sin(clock * 0.13 + f.u * 0.1) > 0.7 ? -0.3 : 0);
           w.cam.place(f.g, px, pz, py);
           const dx = Math.cos(u) * f.sp;
           const dz = Math.cos(u * 2) * 2 * f.sp * 0.43;
           f.g.rotation.y = Math.atan2(dx, dz);
-          f.tail.rotation.y = Math.sin(t * 10 + f.ph) * 0.5;
+          f.tail.rotation.y = Math.sin(t * 10 + f.r * 9) * 0.5;
         }
       },
     };
@@ -88,7 +88,7 @@ export const seahorses: ActivityDef = {
     // Their own little patch of tall seagrass to hold on to.
     const blades: { x: number; z: number }[] = [];
     propParts(w, (p) => {
-      for (let i = 0; i < 60; i++) {
+      for (let i = 0; i < 10; i++) {
         const a = rng.range(0, 6.28);
         const d = Math.sqrt(rng.next()) * 2.2;
         const bx = x + Math.cos(a) * d;
@@ -96,7 +96,7 @@ export const seahorses: ActivityDef = {
         blades.push({ x: bx, z: bz });
         p.add(BLADE, new THREE.Color().setHSL(rng.range(0.22, 0.3), 0.45, rng.range(0.28, 0.38)), bx, -0.05, bz, rng.range(-0.2, 0.2), rng.range(0, 3), rng.range(-0.2, 0.2), 0.13, rng.range(1.2, 2.2), 0.05);
       }
-    }, 0.6);
+    }, 0.6, 6); // six clumps, grown one after another
     const horses = Array.from({ length: rng.int(1, 3) }, () => {
       const g = makeSeahorse(rng);
       g.scale.setScalar(rng.range(1.8, 2.2));
@@ -144,9 +144,17 @@ export const cleaning: ActivityDef = {
     for (let i = 0; i < 6; i++) box(0.08, 0.02, 0.08, new THREE.Color(col).multiplyScalar(1.4).getHex(), rng.range(-0.26, 0.26), 0.34, rng.range(-0.7, 0.6), g).castShadow = false;
     const yaw = rng.range(0, 6.28);
     const station = { x: x + Math.sin(yaw) * 2, z: z + Math.cos(yaw) * 2 };
+    // "Away" is truly away: far enough along its heading to be off screen.
     const away = { x: x + Math.sin(yaw) * 12, z: z + Math.cos(yaw) * 12 };
+    for (let d = 8; d < 90; d += 4) {
+      away.x = x + Math.sin(yaw) * d;
+      away.z = z + Math.cos(yaw) * d;
+      if (!w.cam.sees(away.x, away.z, 6)) break;
+    }
+    let visits = 0;
     const sw = new Swim(w, g, away.x, 1.2, away.z, 0.8, 0.6);
     canFly(g, { speed: 1.5 });
+    sea(w).watch(g, 'big');
     // Cleaner shrimp: red and white, long white feelers.
     const shrimp = Array.from({ length: rng.int(2, 3) }, () => {
       const s = new THREE.Group();
@@ -178,6 +186,8 @@ export const cleaning: ActivityDef = {
             } else {
               state = 'away';
               timer = rng.range(20, 50);
+              // It has swum off for good once it's been enough times (or the station is closing).
+              if (self.ending || ++visits >= 3) self.done = true;
             }
           }
         } else if (state === 'clean') {
@@ -229,26 +239,27 @@ export const vent: ActivityDef = {
     prop(w, reefRock(rng.fork(), w.noise, 0.9), x, -0.35, z, rng.range(0, 6));
     // Tube worms: white tubes with red feathery tops that sway.
     propParts(w, (p) => {
-      for (let i = rng.int(4, 9); i > 0; i--) {
-        const a = rng.range(0, 6.28);
-        const d = rng.range(0.9, 1.5);
-        const h = rng.range(0.4, 0.9);
-        p.add(TUBE, 0xe8e0d0, x + Math.cos(a) * d, 0, z + Math.sin(a) * d, 0, 0, 0, 0.08, h, 0.08);
-        p.add(TUBE, rng.pick([0xd83a3a, 0xe86a3a]), x + Math.cos(a) * d, h, z + Math.sin(a) * d, 0, 0, 0, 0.14, 0.12, 0.14);
-      }
-    }, 1);
-    const c = w.ground!.ctx;
-    c.fillStyle = 'rgba(240,236,220,0.5)'; // a pale crust of minerals
-    c.beginPath();
-    c.ellipse(w.ground!.tx(x), w.ground!.ty(z), 14, 10, 0, 0, Math.PI * 2);
-    c.fill();
-    w.ground!.freeze(); // keep the paint (this may run after the chunk was built)
+      const a = rng.range(0, 6.28);
+      const d = rng.range(0.9, 1.5);
+      const h = rng.range(0.4, 0.9);
+      p.add(TUBE, 0xe8e0d0, x + Math.cos(a) * d, 0, z + Math.sin(a) * d, 0, 0, 0, 0.08, h, 0.08);
+      p.add(TUBE, rng.pick([0xd83a3a, 0xe86a3a]), x + Math.cos(a) * d, h, z + Math.sin(a) * d, 0, 0, 0, 0.14, 0.12, 0.14);
+    }, 1, rng.int(4, 9)); // one worm at a time
+    // A pale crust of minerals, laid once the vent is up.
+    const crust = afterBuild(w, () => {
+      const c = w.ground!.ctx;
+      c.fillStyle = 'rgba(240,236,220,0.5)';
+      c.beginPath();
+      c.ellipse(w.ground!.tx(x), w.ground!.ty(z), 14, 10, 0, 0, Math.PI * 2);
+      c.fill();
+    });
     w.block(x, z, 1);
     const s = sea(w);
     let burst = rng.range(1, 5);
     let gap = 0;
     const self: Activity = {
       update(dt) {
+        crust();
         if (self.ending && burst > 0) self.done = true; // between bursts
         burst -= dt;
         if (burst <= 0) {
@@ -294,8 +305,10 @@ export const chest: ActivityDef = {
     const s = sea(w);
     let open = 0;
     let goal = 0;
-    let wait = rng.range(8, 25);
+    let wait = rng.range(30, 60);
     let sighed = false;
+    let look = 0;
+    let opened = false;
     const self: Activity = {
       update(dt) {
         if (self.ending) {
@@ -303,12 +316,26 @@ export const chest: ActivityDef = {
           wait = 99;
           if (open <= 0) self.done = true;
         }
-        wait -= dt;
-        if (wait <= 0) {
-          goal = goal ? 0 : 1;
-          wait = goal ? rng.range(12, 20) : rng.range(40, 90);
-          sighed = false;
+        // It opens once: when a diver (or something big) comes close, otherwise after a long while;
+        // it stays open a little, then the lid closes for good and the scene is over.
+        look -= dt;
+        if (!goal && !opened && look <= 0) {
+          look = 0.5;
+          if (s.nearest(x, z, 5, 'diver big moray')) wait = Math.min(wait, 2);
         }
+        wait -= dt;
+        if (wait <= 0 && !self.ending) {
+          if (!goal && !opened) {
+            goal = 1;
+            opened = true;
+            wait = rng.range(12, 20);
+            sighed = false;
+          } else if (goal) {
+            goal = 0;
+            wait = 99;
+          }
+        }
+        if (opened && !goal && open <= 0) self.done = true;
         // Slow: about eight seconds to open.
         open += Math.sign(goal - open) * Math.min(Math.abs(goal - open), dt / 8);
         lid.rotation.x = -smoothstep(0, 1, open) * 1.6;

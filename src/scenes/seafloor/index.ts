@@ -136,7 +136,7 @@ const scene: SceneDef = {
       resize: (w, h) => cam.resize(w, h),
       // The viewer can trace lines in the ground (draw mode); they heal like footprints.
       touch: (() => {
-        const draw = trace((x, z, amt, r) => chunks.at(x, z)?.ground.stamp(x, z, amt, r), { depth: 3, onStep: (x, z) => world.sound('bubble', x, z) });
+        const draw = trace((x, z, amt, r) => chunks.at(x, z)?.ground.stamp(x, z, amt, r, true), { depth: 3, onStep: (x, z) => world.sound('bubble', x, z) });
         return (t: Touch) => (t.phase === 'tap' ? world.sound('bubble', t.x, t.z) : draw(t));
       })(),
       update(dt, t) {
@@ -197,7 +197,12 @@ const scene: SceneDef = {
         } else {
           over.x += over.dx * over.speed * dt;
           over.z += over.dz * over.speed * dt;
-          over.g.position.set(over.x, 30 + Math.sin(t * 0.3) * 0.5, over.z);
+          // The thing is high above; its shadow lands (x, z) when it sits up the light's ray, so the
+          // shadow crosses the view along the path and enters/leaves off screen at any sun height.
+          const sp = sky.sun.position;
+          const st = sky.sun.target.position;
+          const ray = 30 / Math.max((sp.y - st.y) / 160, 0.3) / 160; // 30 up the ray, per unit of its horizontal run
+          over.g.position.set(over.x + (sp.x - st.x) * ray, 30, over.z + (sp.z - st.z) * ray);
           // A gentle swimming wiggle (the boat just rocks).
           over.g.rotation.z = Math.sin(t * (over.kind === 'boat' ? 0.8 : 0.5)) * 0.08;
           over.life -= dt;

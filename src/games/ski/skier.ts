@@ -440,13 +440,14 @@ export class Player {
           case 'picnic':
             if (!it.hit && inBox && !this.air) {
               it.hit = true;
+              this.slope.startle(it, x);
               this.stumble();
             }
             break;
           case 'snowman':
             if (!it.hit && d2 < 1.2 && !(this.air && this.y > 2.5)) {
               it.hit = true;
-              if (it.obj) it.obj.visible = false;
+              this.slope.smash(it, x, z, this.speed);
               this.puffs.burst(it.x, 1.5, it.z, 26, 2.5, 4, 0, this.speed * 0.5);
               this.sound('puff', x);
               this.speed *= 0.92;
@@ -457,7 +458,7 @@ export class Player {
           case 'fort':
             if (!it.hit && d2 < 6 && !this.air) {
               it.hit = true;
-              if (it.obj) it.obj.visible = false;
+              this.slope.smash(it, x, z, this.speed);
               this.puffs.burst(it.x, 0.8, it.z, 40, 3.5, 4, 0, this.speed * 0.5);
               this.sound('puff', x);
               this.speed *= 0.85;
@@ -468,7 +469,7 @@ export class Player {
           case 'cone':
             if (!it.hit && d2 < 1.3 && this.y < 2.5) {
               it.hit = true;
-              if (it.obj) it.obj.visible = false;
+              it.wob = 0.4; // flies to the pack (see Slope.update)
               this.cones++;
               this.sound('chime', x);
               this.on({ e: 'cone', gold: it.sub === 1 });
@@ -477,7 +478,7 @@ export class Player {
             }
             break;
           case 'balloon':
-            if (!it.hit && Math.abs(dx) < 1 && Math.abs(dz) < 1.2) {
+            if (!it.hit && it.st === 2 && Math.abs(dx) < 1 && Math.abs(dz) < 1.2) {
               it.hit = true;
               this.state = 'carried';
               this.carrier = it;
@@ -587,6 +588,7 @@ export class Player {
       this.carrier = null;
       this.state = 'ski';
       b.vz = 4;
+      b.st = 3; // it has done its job: it comes down
       this.launch(1, -1);
       this.on({ e: 'trick', pts: 300, label: 'Balloon glide' });
     }
@@ -676,6 +678,38 @@ export class Player {
       b.rotation.copy(a.rotation);
       b.visible = a.visible;
     }
+  }
+
+  /**
+   * Held overhead by the beast (main calls this each frame while caught: update()
+   * does not run then). Limp, lying across its hands.
+   */
+  heldAt(x: number, y: number, z: number, t: number): void {
+    const { fig, root } = this.r;
+    this.x = x;
+    this.z = z;
+    this.y = y;
+    root.visible = true;
+    this.ghost.visible = false;
+    root.rotation.set(0, 0.5, 1.45);
+    bend(fig, 0.1, 0.1);
+    arms(fig, -2.4 + Math.sin(t * 3) * 0.2, -2.1 + Math.cos(t * 3) * 0.2);
+    fig.armL.rotation.z = -0.4;
+    fig.armR.rotation.z = 0.4;
+    fig.legL.rotation.x = 0.3 + Math.sin(t * 3.4) * 0.15;
+    fig.legR.rotation.x = -0.2 + Math.sin(t * 3.1) * 0.15;
+    this.cam.place(root, x, z, y);
+  }
+
+  /** Rolled along by the avalanche front: tumbling head over heels just ahead of it. */
+  rolledBy(frontZ: number, t: number, k: number): void {
+    const { fig, root } = this.r;
+    this.z = Math.max(this.z, frontZ + 0.9 * (1 - k) + 0.2);
+    root.visible = true;
+    this.ghost.visible = false;
+    root.rotation.set(t * 7, 0.3, Math.sin(t * 3) * 0.4);
+    arms(fig, -2.6);
+    this.cam.place(root, this.x, this.z, 1.2 + Math.abs(Math.sin(t * 7)) * 0.4);
   }
 
   /** Hide or show the skier (and the x-ray copy). */

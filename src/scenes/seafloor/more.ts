@@ -23,7 +23,8 @@ import * as THREE from 'three';
 import { clamp, lerp, smoothstep } from '../../engine/rng';
 import { Walker, makeFigure, canFly, bend } from '../../engine/actors';
 import type { Activity, ActivityDef } from '../../engine/world';
-import { box, critter, pivot, eyes, fish, Swim, Arrival, near, around, prop, quietLeave } from './bits';
+import { box, critter, pivot, eyes, fish, Swim, Arrival, near, around, under, prop, afterBuild, quietLeave } from './bits';
+import { lam } from '../../engine/kit';
 import { sea, Parts } from './fx';
 import { reefRock } from './seabed';
 import { keep, wet, wetOwn } from './water';
@@ -173,8 +174,9 @@ export const hermitswap: ActivityDef = {
           }
         } else if (ph === 'inspect') {
           // A careful look: rock side to side, feel the opening.
-          c.legs.rotation.x = Math.sin(t * 5) * 0.18;
-          c.f.body.rotation.y = Math.sin(t * 2.2) * 0.35;
+          const k = Math.max(0, Math.min(1, timer / 0.6)); // the rocking eases off, it doesn't snap
+          c.legs.rotation.x = Math.sin(t * 5) * 0.18 * k;
+          c.f.body.rotation.y = Math.sin(t * 2.2) * 0.35 * k;
           if (timer <= 0) {
             c.f.body.rotation.y = 0;
             drop(c);
@@ -260,6 +262,7 @@ export const parrotfish: ActivityDef = {
   spawn(w, x, z, rng) {
     // The coral head it grazes: a knobbly cluster, built by the director.
     const head = new THREE.Group();
+    const branches: { m: THREE.Mesh; h: number; k: number }[] = [];
     w.scene.add(head);
     w.cam.place(head, x, z, 0);
     const cc = rng.pick(CORAL);
@@ -268,7 +271,9 @@ export const parrotfish: ActivityDef = {
       const a = rng.range(0, TAU);
       const r = rng.range(0, 0.8);
       const h = rng.range(0.5, 1.3) * (1 - r * 0.5);
-      box(rng.range(0.35, 0.7), h, rng.range(0.35, 0.7), i % 3 ? cc : dim(cc, 1.25), Math.cos(a) * r, 0.2, Math.sin(a) * r, head).rotation.y = rng.range(0, 3);
+      const m = box(rng.range(0.35, 0.7), h, rng.range(0.35, 0.7), i % 3 ? cc : dim(cc, 1.25), Math.cos(a) * r, 0.2, Math.sin(a) * r, head);
+      m.rotation.y = rng.range(0, 3);
+      branches.push({ m, h, k: 1 });
     }
 
     const look = rng.pick(PARROT);
@@ -321,6 +326,16 @@ export const parrotfish: ActivityDef = {
           const hz = sw.z + Math.cos(sw.yaw) * 0.95;
           s.puffs.emit(hx, hz, 3, 0.5, 0.5);
           if (rng.chance(0.5)) w.sound('puff', hx, hz);
+          // The bite takes a little off the branch nearest its mouth.
+          let bm = branches[0];
+          let bd = 1e9;
+          for (const b of branches) {
+            const d = (head.position.x + b.m.position.x - hx) ** 2 + (head.position.z + b.m.position.z - hz) ** 2;
+            if (d < bd) (bd = d), (bm = b);
+          }
+          bm.k = Math.max(0.5, bm.k - 0.08);
+          bm.m.scale.y = bm.k;
+          bm.m.position.y = 0.2 + (bm.h * bm.k) / 2;
           if (--nibbles <= 0) {
             state = 'go';
             spot();
@@ -339,7 +354,12 @@ const BANDS: number[][] = [
   [0x3a2a24, 0xe8d8c0, 0x3a2a24, 0xe8d8c0], // zebra
   [0xb04a7a, 0xe08a6a, 0xb04a7a, 0xe8a070], // blush
   [0x3a6a8a, 0x8ac0c8, 0x3a6a8a, 0x8ac0c8], // reef blue
+  [0x4a7a3a, 0x7a9a4a, 0x5a8a3a, 0x8aa458], // weedy green
 ];
+
+// Patterns by what is underneath: it matches its surroundings, with the odd show-off pattern over reef.
+const BY_GROUND: Record<string, number[]> = { sand: [0, 0, 0, 1], weed: [4, 4, 1], reef: [2, 3, 1, 2] };
+const FLASH = [0xf4f0e4, 0x2a2420, 0xf4f0e4, 0x2a2420]; // a startled flash
 
 export const cuttlefish: ActivityDef = {
   id: 'cuttlefish',
@@ -377,6 +397,10 @@ export const cuttlefish: ActivityDef = {
     const arrive = new Arrival();
     let hover = rng.range(2, 5);
     let recolor = rng.range(4, 9);
+    let alarm = 0;
+    let flashed = false;
+    let look = 0;
+    const s = sea(w);
     const next = () => {
       const p = around(w, rng, x, z, 8);
       sw.goTo(p.x, rng.range(0.9, 1.7), p.z);
@@ -385,16 +409,37 @@ export const cuttlefish: ActivityDef = {
     const self: Activity = {
       update(dt, t) {
         if (self.ending) self.done = true;
+        // Something big close by: a sudden flash, and it slips away from it.
+        look -= dt;
+        alarm -= dt;
+        if (look <= 0) {
+          look = 0.3;
+          const big = alarm <= -6 ? s.nearest(sw.x, sw.z, 4.5, 'big diver moray') : null;
+          if (big) {
+            alarm = 1.6;
+            flashed = true;
+            FLASH.forEach((c, i) => tgt[i].set(c));
+            const dx = sw.x - big.position.x;
+            const dz = sw.z - big.position.z;
+            const d = Math.max(0.1, Math.hypot(dx, dz));
+            sw.goTo(sw.x + (dx / d) * 5, sw.y, sw.z + (dz / d) * 5);
+            hover = 0;
+            w.sound('puff', sw.x, sw.z);
+          }
+        }
         recolor -= dt;
-        if (recolor <= 0) {
-          recolor = rng.range(9, 16);
-          const m = (mode + rng.int(1, BANDS.length - 1)) % BANDS.length;
-          mode = m;
-          BANDS[m].forEach((c, i) => tgt[i].set(c));
+        if (alarm <= 0 && flashed) (flashed = false), (recolor = 0); // calm again: back to matching the ground
+        if (alarm > 0) recolor = Math.max(recolor, 0.1);
+        else if (recolor <= 0) {
+          // Settle into whatever suits the ground it is over now.
+          recolor = rng.range(8, 14);
+          const pool = BY_GROUND[under(w, sw.x, sw.z)];
+          mode = pool[rng.int(0, pool.length - 1)];
+          BANDS[mode].forEach((c, i) => tgt[i].set(c));
         }
         // Colour flows to the new pattern, with a slow ripple running down the bands.
         for (let i = 0; i < 4; i++) {
-          cur[i].lerp(tgt[i], Math.min(1, dt * 0.7));
+          cur[i].lerp(tgt[i], Math.min(1, dt * (alarm > 0 ? 6 : 0.7)));
           mats[i].color.copy(cur[i]).multiplyScalar(0.92 + 0.12 * Math.sin(t * 2.2 - i * 1.1));
         }
         const moving = hover <= 0;
@@ -432,12 +477,13 @@ export const lobster: ActivityDef = {
     const dz = Math.cos(yaw);
     prop(w, reefRock(rng.fork(), w.noise, 1.8), x, -0.3, z, rng.range(0, 6));
     const door = { x: x + dx * 2.0, z: z + dz * 2.0 };
-    const c = w.ground!.ctx;
-    c.fillStyle = 'rgba(30,26,30,0.7)';
-    c.beginPath();
-    c.ellipse(w.ground!.tx(door.x - dx * 0.5), w.ground!.ty(door.z - dz * 0.5), 6, 4, -yaw, 0, TAU);
-    c.fill();
-    w.ground!.freeze();
+    const doorway = afterBuild(w, () => {
+      const c = w.ground!.ctx;
+      c.fillStyle = 'rgba(30,26,30,0.7)';
+      c.beginPath();
+      c.ellipse(w.ground!.tx(door.x - dx * 0.5), w.ground!.ty(door.z - dz * 0.5), 6, 4, -yaw, 0, TAU);
+      c.fill();
+    });
 
     const col = rng.pick([0xb8503a, 0x8a5a3a, 0x4a6a8a, 0xa8603a]);
     const dark = dim(col, 0.65);
@@ -467,6 +513,7 @@ export const lobster: ActivityDef = {
     let trips = rng.int(1, 2);
     const self: Activity = {
       update(dt, t) {
+        doorway();
         if (self.ending && (state === 'wave' || state === 'walk')) {
           state = 'home';
           walker.goTo(x, z);
@@ -549,7 +596,17 @@ export const nudibranch: ActivityDef = {
     const stone = rng.pick([0x6a6a62, 0x7a6a5a, 0x5a6a6a]);
     box(2.8, 0.45, 2.3, dim(stone, 0.8), 0, 0, 0, slab);
     box(2.2, 0.2, 1.8, stone, 0, 0.45, 0, slab);
-    for (let i = 0; i < 5; i++) box(rng.range(0.3, 0.6), 0.03, rng.range(0.3, 0.6), rng.pick([0x5a8a4a, 0x8a9a5a, 0xa05a6a]), rng.range(-0.8, 0.8), 0.65, rng.range(-0.6, 0.6), slab).castShadow = false;
+    // Algae patches on the rock: the slugs graze them, and a grazed patch shrinks and pales.
+    const FRESH = [0x5a8a4a, 0x8a9a5a, 0xa05a6a];
+    const PALE = [0x9ab088, 0xb0b890, 0xb89098];
+    const patches = Array.from({ length: 5 }, () => {
+      const k = rng.int(0, 2);
+      const px = rng.range(-0.8, 0.8);
+      const pz = rng.range(-0.6, 0.6);
+      const m = box(rng.range(0.3, 0.6), 0.03, rng.range(0.3, 0.6), FRESH[k], px, 0.65, pz, slab);
+      m.castShadow = false;
+      return { m, k, x: px, z: pz, food: 1, pale: false };
+    });
 
     const slugs = Array.from({ length: rng.int(3, 5) }, (_, i) => {
       const [a, b] = SLUG[(i + rng.int(0, SLUG.length - 1)) % SLUG.length];
@@ -562,23 +619,57 @@ export const nudibranch: ActivityDef = {
       for (const s of [-1, 1]) box(0.03, 0.13, 0.03, b, s * 0.05, 0, 0, rh);
       g.scale.setScalar(rng.range(1.3, 1.9));
       slab.add(g);
-      return { g, gills, rh, th: rng.range(0, TAU), sp: rng.range(0.16, 0.3) * (rng.chance(0.5) ? 1 : -1), ax: rng.range(0.5, 0.95), az: rng.range(0.4, 0.7), k: rng.range(0, 6) };
+      const px = rng.range(-0.8, 0.8);
+      const pz = rng.range(-0.6, 0.6);
+      g.position.set(px, 0.7, pz);
+      return { g, gills, rh, x: px, z: pz, yaw: rng.range(0, TAU), target: null as (typeof patches)[number] | null, graze: 0, sp: rng.range(0.12, 0.2), k: rng.range(0, 6), meals: 0 };
     });
-    const at = (s: (typeof slugs)[number], th: number, out: THREE.Vector3) => out.set(Math.cos(th) * s.ax + 0.18 * Math.sin(2 * th + s.k), 0.7, Math.sin(th) * s.az + 0.15 * Math.sin(3 * th + s.k));
-    const a = new THREE.Vector3();
-    const b = new THREE.Vector3();
+    const pick = (s: (typeof slugs)[number]) => {
+      // The richest patch nobody else is heading for.
+      let best: (typeof patches)[number] | null = null;
+      for (const p of patches) {
+        if (p.food < 0.3 || slugs.some((o) => o !== s && o.target === p)) continue;
+        if (!best || p.food > best.food) best = p;
+      }
+      return best;
+    };
     const self: Activity = {
       update(dt, t) {
-        if (self.ending) self.done = true; // nothing to wrap up: they just carry on
+        let hungry = false;
         for (const s of slugs) {
-          s.th += dt * s.sp;
-          at(s, s.th, a);
-          at(s, s.th + Math.sign(s.sp) * 0.05, b);
-          s.g.position.copy(a);
-          s.g.rotation.y = Math.atan2(b.x - a.x, b.z - a.z);
+          if (s.graze > 0) {
+            // Grazing: the head sweeps and the patch shrinks and pales.
+            s.graze -= dt;
+            const p = s.target!;
+            p.food = Math.max(0, p.food - dt * 0.07);
+            p.m.scale.set(0.35 + 0.65 * p.food, 1, 0.35 + 0.65 * p.food);
+            if (p.food < 0.55 && !p.pale) (p.pale = true), (p.m.material = lam(PALE[p.k]));
+            s.rh.rotation.x = 0.35 + Math.sin(t * 3 + s.k) * 0.25;
+            if (s.graze <= 0) (s.target = null), s.meals++;
+          } else {
+            if (!s.target && s.meals < 3 && !self.ending) s.target = pick(s);
+            if (s.target) {
+              hungry = true;
+              const dx = s.target.x - s.x;
+              const dz = s.target.z - s.z;
+              const d = Math.hypot(dx, dz);
+              if (d < 0.12) s.graze = rng.range(8, 16);
+              else {
+                let want = Math.atan2(dx, dz) - s.yaw;
+                want = Math.atan2(Math.sin(want), Math.cos(want));
+                s.yaw += want * Math.min(1, dt * 1.5);
+                s.x += Math.sin(s.yaw) * s.sp * dt;
+                s.z += Math.cos(s.yaw) * s.sp * dt;
+                s.rh.rotation.x = Math.sin(t * 0.9 + s.k * 2) * 0.2;
+              }
+            }
+          }
+          s.g.position.set(s.x, 0.7, s.z);
+          s.g.rotation.y = s.yaw;
           s.gills.rotation.z = Math.sin(t * 1.3 + s.k) * 0.25;
-          s.rh.rotation.x = Math.sin(t * 0.9 + s.k * 2) * 0.2;
         }
+        // When there's nothing left worth eating (or it's time to wrap up), the story is over.
+        if (!hungry && slugs.every((s) => s.graze <= 0) && (self.ending || slugs.every((s) => s.meals >= 3 || !pick(s)))) self.done = true;
       },
     };
     return self;
@@ -687,18 +778,21 @@ export const manta: ActivityDef = {
     }
     const sw = new Swim(w, g, x, 1.4, z, 1.3, 0.35);
     canFly(g, { speed: 1.8 });
+    sea(w).watch(g, 'big');
     const arrive = new Arrival();
-    const R = rng.range(7, 10);
-    const dir = rng.chance(0.5) ? 1 : -1;
-    let th = rng.range(0, TAU);
+    // A cruise through: it glides across the view on a wandering heading, then carries on out of sight.
+    const heading = rng.range(0, TAU);
+    const weave = rng.range(0.15, 0.3) * (rng.chance(0.5) ? 1 : -1);
+    let travelled = 0;
     let lastYaw = 0;
     const self: Activity = {
       update(dt, t) {
         if (self.ending) self.done = true; // it glides away as it is
-        // Chase a point that circles ahead: a continuous, gently breathing loop.
-        th += dir * dt * 0.16;
-        const r = R * (1 + 0.2 * Math.sin(t * 0.05));
-        sw.goTo(x + Math.cos(th + dir * 0.7) * r, 1.2 + 0.6 * Math.sin(t * 0.12), z + Math.sin(th + dir * 0.7) * r);
+        const ahead = heading + Math.sin(t * 0.08) * weave * 2;
+        sw.goTo(sw.x + Math.sin(ahead) * 20, 1.2 + 0.6 * Math.sin(t * 0.12), sw.z + Math.cos(ahead) * 20);
+        travelled += sw.speed * dt;
+        // Once it has crossed the view (or drifted off it), it is done: the director sends it on.
+        if (travelled > 30 && !w.cam.sees(sw.x, sw.z, 2)) self.done = true;
         const slow = 0.55 + 0.3 * Math.sin(t * 0.7);
         for (let k = 0; k < 2; k++) for (let i = 0; i < 3; i++) wings[k][i].rotation.z = (k ? -1 : 1) * Math.sin(t * 1.3 - i * 0.8) * 0.35 * slow;
         const yaw0 = sw.yaw;
@@ -877,7 +971,9 @@ export const anchor: ActivityDef = {
         const y = ay + 1.7 + i * SP;
         D.position.set(0, y, ZB);
         D.rotation.set(0, (i % 2) * (Math.PI / 2), 0);
-        D.scale.setScalar(y < -0.3 ? 1 : 0.0001);
+        // the chain thins as it climbs into the haze toward the hull
+        const k = y < -0.3 ? 0.3 + 0.7 * smoothstep(0.3, 7, -y) : 0.0001;
+        D.scale.set(k, 1, k);
         D.updateMatrix();
         links.setMatrixAt(i, D.matrix);
       }
@@ -977,12 +1073,14 @@ export const cucumber: ActivityDef = {
   spawn(w, x, z, rng, home) {
     // A paler patch of sand for them.
     const gr = w.ground!;
-    const c = gr.ctx;
-    c.fillStyle = 'rgba(236,224,190,0.22)';
-    c.beginPath();
-    c.ellipse(gr.tx(x), gr.ty(z), 22, 17, rng.range(0, 3), 0, TAU);
-    c.fill();
-    gr.freeze();
+    const patchTilt = rng.range(0, 3);
+    const patch = afterBuild(w, () => {
+      const c = gr.ctx;
+      c.fillStyle = 'rgba(236,224,190,0.22)';
+      c.beginPath();
+      c.ellipse(gr.tx(x), gr.ty(z), 22, 17, patchTilt, 0, TAU);
+      c.fill();
+    });
 
     type Crawler = { walker: Walker; rest: number; spread: number; update(dt: number, t: number): void };
     const crawlers: Crawler[] = [];
@@ -1005,6 +1103,7 @@ export const cucumber: ActivityDef = {
         segs.push(sg);
       }
       f.group.scale.setScalar(rng.range(1.1, 1.5));
+      canFly(f.group, { speed: 0.9 }); // when the patch is done with, they inch off the way they came
       const p = around(w, rng, x, z, 2);
       const walker = new Walker(w, f, p.x, p.z, { speed: 0.07, stride: 1, prints: 0, home });
       const ph = rng.range(0, 6);
@@ -1043,6 +1142,7 @@ export const cucumber: ActivityDef = {
         tips.push(sg);
       }
       f.group.scale.setScalar(rng.range(1.2, 1.7));
+      canFly(f.group, { speed: 0.9 });
       const p = around(w, rng, x, z, 2.4);
       const walker = new Walker(w, f, p.x, p.z, { speed: rng.range(0.1, 0.18), stride: 1, prints: 0, home });
       const ph = rng.range(0, 6);
@@ -1070,7 +1170,8 @@ export const cucumber: ActivityDef = {
     }
     const self: Activity = {
       update(dt, t) {
-        if (self.ending) self.done = true; // calm all the way: they simply stay
+        patch();
+        if (self.ending) self.done = true; // the director sends them off, slowly
         for (const cr of crawlers) cr.update(dt, t);
       },
     };
@@ -1254,9 +1355,11 @@ export const treasure: ActivityDef = {
     let u = 0;
     const s = sea(w);
     const hx = { x: 0, y: 1, z: 0 };
+    let bagS = 1; // the bag swells when something goes in, over a moment
     const self: Activity = {
       update(dt, t) {
         timer -= dt;
+        bag.scale.setScalar((bagS += (bag.userData.fill ? 1.18 - bagS : 0) * Math.min(1, dt * 1.5)));
         if (self.ending && (st === 'sweep' || st === 'rest')) self.done = true; // they simply stand and breathe
         const moving = wa.update(dt);
         // B trails A, always facing the same way, a few steps behind.
@@ -1292,11 +1395,13 @@ export const treasure: ActivityDef = {
             wa.face(T.x, T.z);
             st = 'dig';
             timer = 4;
+            w.stamp(T.x, T.z, 0.6, 5); // the sand is pushed aside
           }
         } else if (st === 'dig') {
           // Kneeling, scooping the sand away with one hand.
           bend(A, 0.8, 0.6);
           if (rng.chance(dt * 2.5)) s.puffs.emit(T.x, T.z, 3, 0.5, 0.2);
+          w.cam.place(item, T.x, T.z, lerp(-0.1, 0.03, smoothstep(0.2, 1, 1 - timer / 4))); // uncovered as the sand goes
           A.armR.rotation.x = -0.9 + Math.sin(t * 4) * 0.4;
           if (timer <= 0) {
             bend(A, 0, 0);
@@ -1304,6 +1409,7 @@ export const treasure: ActivityDef = {
             u = 0;
             w.sound('puff', T.x, T.z);
             s.puffs.emit(T.x, T.z, 8, 0.8, 0.2);
+            w.stamp(T.x, T.z, 0.8, 6); // the hole it leaves
             hx.x = wa.x + wa.hx * 0.55;
             hx.z = wa.z + wa.hz * 0.55;
           }
@@ -1335,9 +1441,12 @@ export const treasure: ActivityDef = {
           bag.getWorldPosition(_v);
           w.cam.place(item, lerp(hx.x, _v.x, e), lerp(hx.z, _v.z, e), lerp(1.45, _v.y - 0.3, e));
           item.rotation.y += dt;
+          item.scale.setScalar(1 - 0.4 * e);
           if (u >= 1) {
-            item.visible = false; // inside the bag now
-            bag.scale.setScalar(1.18);
+            // Inside the bag now: it rides along with B, a small shape in the net.
+            bag.attach(item);
+            item.position.set(0, -0.3, 0);
+            bag.userData.fill = true;
             w.sound('chime', wb.x, wb.z);
             st = 'rest';
             timer = 4;

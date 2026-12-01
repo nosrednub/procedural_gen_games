@@ -134,7 +134,12 @@ export function fish(o: { len: number; h: number; w: number; color: number; fin?
   return { g, tail };
 }
 
-/** Put a merged static prop into the chunk's scenery (it gets batched with the rest). */
+/**
+ * A prop an activity brings (its rock, anemones, grass patch). It lives in the
+ * world's live group, so the director owns it: hidden until the creatures have
+ * arrived, then built piece by piece like any other prop. Never added to the
+ * chunk's static (merged) group, which would make it pop in on screen.
+ */
 export function prop(w: World, geo: THREE.BufferGeometry, x: number, y: number, z: number, ry = 0, sway = 0): THREE.Mesh {
   const m = new THREE.Mesh(geo, wetVcol(sway));
   m.position.set(x, y, z);
@@ -142,16 +147,37 @@ export function prop(w: World, geo: THREE.BufferGeometry, x: number, y: number, 
   m.castShadow = !sway;
   m.receiveShadow = true;
   if (sway) m.frustumCulled = false;
-  sea(w).chunk(w).group.add(m);
+  w.scene.add(m);
   return m;
 }
 
-/** Build a few parts and drop them in as a prop. */
-export function propParts(w: World, fill: (p: Parts) => void, sway = 0): THREE.Mesh | null {
-  const p = new Parts();
-  fill(p);
-  const g = p.build();
-  return g ? prop(w, g, 0, 0, 0, 0, sway) : null;
+/**
+ * Build parts and drop them in as props. With `n` > 1, `fill(p, i)` is called
+ * once per piece and each becomes its own mesh, so the director raises them one
+ * after another (a patch of grass grows in, an anemone at a time).
+ */
+export function propParts(w: World, fill: (p: Parts, i: number) => void, sway = 0, n = 1): void {
+  for (let i = 0; i < n; i++) {
+    const p = new Parts();
+    fill(p, i);
+    const g = p.build();
+    if (g) prop(w, g, 0, 0, 0, 0, sway);
+  }
+}
+
+/**
+ * Run `paint` (ground decals: a crevice, sand dollars, a crust) once, on the
+ * activity's first update: that is after its creatures have arrived and its
+ * props are built, so the marks don't appear on their own beforehand.
+ */
+export function afterBuild(w: World, paint: () => void): () => void {
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    paint();
+    w.ground?.freeze();
+  };
 }
 
 /** A spot near a named place (just outside its edge), free of obstacles. */
@@ -180,4 +206,13 @@ export function around(w: World, rng: RNG, x: number, z: number, r: number): { x
     pz = Math.min(A.z1 - 2, Math.max(A.z0 + 2, pz));
   }
   return { x: px, z: pz };
+}
+
+/** What lies under a spot: coral reef, a seagrass meadow, kelp or plain sand (the chunk's own landmarks). */
+export function under(w: World, x: number, z: number): 'reef' | 'weed' | 'sand' {
+  const p = w.places;
+  const inside = (q: { x: number; z: number; rx: number; rz: number } | undefined) => !!q && ((x - q.x) / (q.rx * 1.1)) ** 2 + ((z - q.z) / (q.rz * 1.1)) ** 2 < 1;
+  if (inside(p.reef)) return 'reef';
+  if (inside(p.meadow) || inside(p.kelp)) return 'weed';
+  return 'sand';
 }

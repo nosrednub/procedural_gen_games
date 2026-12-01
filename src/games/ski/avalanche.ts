@@ -20,9 +20,16 @@ interface Lump {
   spin: number;
 }
 
+/** Seconds the cornice cracks and groans before it lets go. */
+const CRACK = 0.9;
+
 export class Avalanche {
   z = -40;
   speed = 0;
+  /** Seconds since the run started: the cornice cracks, then lets go. */
+  trig = 0;
+  /** Distance still to be gained from a lurch (drained over about half a second). */
+  private surge = 0;
   private front: Lump[] = [];
   private back: Lump[] = [];
   private body: THREE.Mesh;
@@ -62,6 +69,8 @@ export class Avalanche {
   reset(z: number): void {
     this.z = z;
     this.speed = 0;
+    this.trig = 0;
+    this.surge = 0;
     this.life.fill(0);
   }
 
@@ -75,7 +84,12 @@ export class Avalanche {
 
   /** A tumble shakes snow loose: the avalanche lurches closer (further, the further down you are). */
   lurch(d: number): void {
-    this.z += 3 + Math.min(6, d / 1000);
+    this.surge += 3 + Math.min(6, d / 1000);
+  }
+
+  /** The cornice at the top of the slope is shaking, about to let go. */
+  get cracking(): boolean {
+    return this.trig > 0 && this.trig < CRACK;
   }
 
   /** 0 when far, 1 when it's on top of you. */
@@ -86,9 +100,17 @@ export class Avalanche {
   /** `chase`: move (false on the title screen). Returns the gap to the player. */
   update(dt: number, t: number, playerZ: number, d: number, chase: boolean, cam: PixelCamera, viewX: number, shade: number): number {
     if (chase) {
-      this.speed = this.pace(d);
+      this.trig += dt;
+      // Held by the cornice until it lets go, then a surge up to its pace (not a jump).
+      this.speed = this.pace(d) * smoothstep(CRACK, CRACK + 0.5, this.trig);
       this.z += this.speed * dt;
-      if (playerZ - this.z > maxGap(d)) this.z = playerZ - maxGap(d);
+      // A tumble shakes snow loose: the front surges forward over half a second.
+      const take = this.surge * (1 - Math.exp(-dt * 6));
+      this.surge -= take;
+      this.z += take;
+      // Far behind, it catches up smoothly rather than snapping.
+      const over = playerZ - this.z - maxGap(d);
+      if (over > 0 && this.trig > CRACK) this.z += over * Math.min(1, dt * 1.5);
     }
     const gap = playerZ - this.z;
     // Only animate when it could be on screen (things uphill of the top edge are hidden).
@@ -103,7 +125,8 @@ export class Avalanche {
       // The front edge bulges and recedes along its length (noise over x and time).
       const bulge = (this.noise(L.x * 0.08, t * 0.35) - 0.5) * 4;
       const bob = Math.abs(Math.sin(t * 3.2 + L.ph)) * 0.6;
-      cam.place(L.m, L.x, z - 0.6 + bulge + Math.sin(t * 1.7 + L.ph) * 0.8, L.r * 0.5 + bob);
+      const shake = this.cracking ? Math.sin(t * 40 + L.ph * 3) * 0.12 : 0;
+      cam.place(L.m, L.x + shake, z - 0.6 + bulge + Math.sin(t * 1.7 + L.ph) * 0.8, L.r * 0.5 + bob);
       L.m.rotation.x += dt * L.spin; // rolling forward, downhill
       L.m.rotation.z = Math.sin(t + L.ph) * 0.4;
     }

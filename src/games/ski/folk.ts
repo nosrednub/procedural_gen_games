@@ -9,6 +9,22 @@ import { stride, arms, bend, Figure, COATS } from '../../engine/actors';
 import { makeFigure, makeDog, makeSled, makeDeer, gallop, Deer, makeSnowman, SNOW_HEX } from './props';
 import type { Item } from './slope';
 
+/** What the world knows each frame (one preallocated object, filled by main). */
+export interface Ctx {
+  px: number;
+  py: number;
+  pz: number;
+  speed: number;
+  air: boolean;
+  /** Time (game seconds) of the player's latest jump. */
+  launchT: number;
+  avZ: number;
+  avSpeed: number;
+  /** The avalanche is running (not the title screen). */
+  avOn: boolean;
+  cam: PixelCamera;
+}
+
 export interface FolkType {
   name: string;
   /** Collision half-sizes. */
@@ -17,7 +33,7 @@ export interface FolkType {
   make(rng: RNG): THREE.Group;
   /** Starting motion, chosen per placement. */
   start(it: Item, rng: RNG): void;
-  update(it: Item, dt: number, t: number): void;
+  update(it: Item, dt: number, t: number, ctx: Ctx): void;
 }
 
 const figs = (g: THREE.Object3D) => g.userData.figs as Figure[];
@@ -27,6 +43,21 @@ const walkAll = (g: THREE.Object3D, phase: number, amp = 0.6) => figs(g).forEach
 /** Face the direction of motion. */
 const face = (it: Item) => {
   if (it.obj && (it.vx || it.vz)) it.obj.rotation.y = Math.atan2(it.vx, it.vz);
+};
+/**
+ * Crossers come out of the tree line on one side and go back into it on the
+ * other: once they are past the trees and off screen they are done (never hidden in view).
+ */
+const leavesIntoTrees = (it: Item, ctx: Ctx): boolean => {
+  if (it.st === 2) return true;
+  if (Math.abs(it.x) > 40 && it.vx * it.x > 0 && !ctx.cam.sees(it.x, it.z, 8)) {
+    it.st = 2;
+    it.vx = it.vz = 0;
+    it.rx = 0;
+    if (it.obj) it.obj.visible = false;
+    return true;
+  }
+  return false;
 };
 const move = (it: Item, dt: number) => {
   it.x += it.vx * dt;
@@ -169,16 +200,40 @@ export const FOLK: FolkType[] = [
       const f = person(rng, g, {}, 0, -0.5);
       for (const a of [0, 2.1, 4.2]) box(0.05, 1.2, 0.05, 0x2a2a2e, Math.cos(a) * 0.25, 0, 0.5 + Math.sin(a) * 0.25, g).rotation.z = Math.cos(a) * 0.2;
       box(0.3, 0.22, 0.4, 0x2a2a2e, 0, 1.15, 0.5, g);
+      // The flash: a white box that blinks on for a moment.
+      const flash = box(0.34, 0.34, 0.1, 0xffffff, 0, 1.2, 0.78, g);
+      flash.castShadow = false;
+      flash.visible = false;
+      g.userData.flash = flash;
       g.userData.figs = [f];
       return g;
     },
     start(it) {
       it.vx = it.vz = 0;
+      it.a = 0;
+      it.b = 0;
     },
-    update(it, _dt, t) {
-      // Turns to follow the action, sometimes waves.
-      const f = figs(it.obj!)[0];
-      arms(f, -1.4, Math.sin(t * 0.7 + it.bx) > 0.8 ? -2.8 : -1.4);
+    update(it, dt, t, ctx) {
+      const o = it.obj!;
+      const f = figs(o)[0];
+      const flash = o.userData.flash as THREE.Object3D;
+      const dx = ctx.px - it.x;
+      const dz = ctx.pz - it.z;
+      const near = dx * dx + dz * dz < 45 * 45 && ctx.pz < it.z + 30;
+      if (near && it.st === 0) {
+        // Turns the whole rig (and tripod) to follow the skier.
+        let d = Math.atan2(dx, dz) - o.rotation.y;
+        d = Math.atan2(Math.sin(d), Math.cos(d));
+        o.rotation.y += d * Math.min(1, dt * 3);
+      }
+      // A jump nearby: a flash.
+      if (near && ctx.launchT > it.a) {
+        it.a = ctx.launchT;
+        it.b = 0.14;
+      }
+      it.b = Math.max(0, it.b - dt);
+      flash.visible = it.b > 0;
+      if (it.st === 0) arms(f, -1.4, near ? -1.4 : -0.3 + Math.sin(t * 0.6 + it.bx) * 0.1);
     },
   },
   {
@@ -192,15 +247,44 @@ export const FOLK: FolkType[] = [
       const s = makeSnowman(rng);
       s.scale.setScalar(0.65);
       g.add(s);
+      g.userData.snow = s;
       g.userData.figs = [f];
       return g;
     },
     start(it) {
       it.vx = it.vz = 0;
+      it.wob = 0;
     },
-    update(it, _dt, t) {
+    update(it, dt, t) {
+      // Rolls and pats a ball on, three times (each pops into place), then steps back to admire it.
+      if (it.st !== 0) return;
+      it.wob += dt;
+      const lt = it.wob;
+      const STAGE = 2.6;
+      const s = it.obj!.userData.snow as THREE.Object3D;
+      const parts = s.userData.parts as THREE.Object3D[];
       const f = figs(it.obj!)[0];
-      arms(f, -1.2 + Math.sin(t * 5 + it.bx) * 0.4, -1.0 - Math.sin(t * 5 + it.bx) * 0.4);
+      const k = Math.floor(lt / STAGE);
+      for (let i = 0; i < 3; i++) {
+        const p = parts[i];
+        const u = Math.min(1, Math.max(0, (lt - (i + 1) * STAGE + 0.5) / 0.5));
+        // Not touched by a smash: a smash gives the parts their own motion.
+        if (!(s.userData.tumble > 0)) {
+          p.visible = u > 0;
+          p.scale.setScalar(0.4 + 0.6 * u);
+        }
+      }
+      if (k < 3) {
+        const patting = lt % STAGE < STAGE - 0.5;
+        arms(f, -1.2 + (patting ? Math.sin(t * 7) * 0.4 : 0), -1.0 - (patting ? Math.sin(t * 7) * 0.4 : 0));
+        f.group.position.x = -1.1;
+      } else {
+        // Done: steps back a pace, arms down, now and then a nod.
+        const back = Math.min(1, (lt - 3 * STAGE) / 1.5);
+        f.group.position.x = -1.1 - 0.7 * back;
+        arms(f, -0.1 * back);
+        bend(f, 0.12 * Math.max(0, Math.sin(t * 0.9 + it.bx)), 0);
+      }
     },
   },
   {
@@ -220,7 +304,8 @@ export const FOLK: FolkType[] = [
       it.vx = rng.chance(0.5) ? 7 : -7;
       it.vz = 1;
     },
-    update(it, dt, t) {
+    update(it, dt, t, ctx) {
+      if (leavesIntoTrees(it, ctx)) return;
       move(it, dt);
       it.obj!.rotation.y = it.vx > 0 ? 0 : Math.PI;
       for (const d of deers(it.obj!)) {
@@ -259,7 +344,8 @@ export const FOLK: FolkType[] = [
       it.vx = rng.chance(0.5) ? 6 : -6;
       it.vz = 0.8;
     },
-    update(it, dt, t) {
+    update(it, dt, t, ctx) {
+      if (leavesIntoTrees(it, ctx)) return;
       move(it, dt);
       it.obj!.rotation.y = it.vx > 0 ? 0 : Math.PI;
       (it.obj!.userData.dogs as Figure[]).forEach((d, i) => stride(d, Math.sin(t * 14 + i) * 0.8));
@@ -303,15 +389,48 @@ export const FOLK: FolkType[] = [
       const g = new THREE.Group();
       const a = person(rng, g, {}, -0.6, 0);
       const b = person(rng, g, {}, 0.6, 0);
-      for (const f of [a, b]) box(0.16, 0.2, 0.16, 0xf2f2f8, 0, -0.85, 0.12, f.armR);
+      const cups: THREE.Object3D[] = [];
+      for (const f of [a, b]) cups.push(box(0.16, 0.2, 0.16, 0xf2f2f8, 0, -0.85, 0.12, f.armR));
+      g.userData.cups = cups;
       g.userData.figs = [a, b];
       return g;
     },
     start(it) {
       it.vx = it.vz = 0;
+      it.wob = it.bx * 3; // where in the cycle: out, drinking, back in
     },
-    update(it, _dt, t) {
-      figs(it.obj!).forEach((f, i) => arms(f, -0.2, Math.sin(t * 0.8 + i * 2 + it.bx) > 0.6 ? -2.2 : -1.2));
+    update(it, dt, t) {
+      // They come out of the hut door with a mug, drink for a while, and go back in; then again.
+      if (it.st !== 0) return;
+      it.wob += dt;
+      const T = 26;
+      const ph = it.wob % T;
+      const fl = figs(it.obj!);
+      const cups = it.obj!.userData.cups as THREE.Object3D[];
+      const OUT = 2.8;
+      const BACK = 17;
+      fl.forEach((f, i) => {
+        const hx = i ? 0.3 : -0.3; // the two stand at the door, side by side
+        const sx = i ? 0.6 : -0.6;
+        let k = 1; // 1 = at the drinking spot, 0 = in the doorway
+        if (ph < OUT) k = ph / OUT;
+        else if (ph >= BACK && ph < BACK + OUT) k = 1 - (ph - BACK) / OUT;
+        else if (ph >= BACK + OUT) k = -1;
+        const inside = k < 0;
+        f.group.visible = !inside;
+        f.group.position.x = hx + (sx - hx) * Math.max(0, k);
+        f.group.position.z = -1.55 + 1.55 * Math.max(0, k);
+        const walking = k > 0 && k < 1;
+        f.group.rotation.y = walking && ph >= BACK ? Math.PI : 0;
+        cups[i].visible = !inside;
+        if (walking) {
+          stride(f, Math.sin(t * 6 + i) * 0.5);
+          arms(f, -0.2, -1.2);
+        } else {
+          stride(f, 0);
+          arms(f, -0.2, Math.sin(t * 0.8 + i * 2 + it.bx) > 0.6 ? -2.2 : -1.2);
+        }
+      });
     },
   },
   {
@@ -334,14 +453,52 @@ export const FOLK: FolkType[] = [
     },
     start(it) {
       it.vx = 0;
-      it.vz = 0; // they wait until you come close (see Slope.update)
+      it.vz = 0; // grazing until you come close
+      it.wob = 0;
     },
-    update(it, dt, t) {
+    update(it, dt, t, ctx) {
+      if (it.st === 2) return;
+      const o = it.obj!;
+      const dl = deers(o);
+      if (it.wob === 0) {
+        // Grazing: heads down, a flick of the tail. Something coming down the slope startles them.
+        dl.forEach((d, i) => {
+          d.group.rotation.z = 0;
+          d.group.position.y = 0;
+          for (const l of d.legs) l.rotation.x = 0;
+          d.group.rotation.y = Math.sin(i * 2.3 + it.bx) * 0.8;
+        });
+        if (ctx.pz > it.z - 26 && ctx.pz < it.z + 20) it.wob = 0.001;
+        return;
+      }
+      it.wob += dt;
+      const r = it.wob;
+      // Startle: they freeze and throw up their heads, hop, then bolt: a speed ramp, not a jolt.
+      const k = Math.min(1, Math.max(0, (r - 0.7) / 1.1));
+      const side = it.x >= 0 ? 1 : -1;
+      const run = k * k * (3 - 2 * k);
+      it.vz = run * Math.max(11, Math.min(22, ctx.speed * 0.9));
+      it.vx = run * side * 7;
       move(it, dt);
-      deers(it.obj!).forEach((d, i) => {
-        if (it.vz) gallop(d, t * 11 + i);
-        d.group.position.y = it.vz ? Math.abs(Math.sin(t * 5.5 + i)) * 0.35 : 0;
+      o.rotation.y = run > 0.05 ? Math.atan2(it.vx, it.vz) : 0;
+      dl.forEach((d, i) => {
+        d.group.rotation.y = 0;
+        if (r < 0.7) {
+          d.group.position.y = r > 0.15 && r < 0.45 ? Math.sin(((r - 0.15) / 0.3) * Math.PI) * (0.25 + 0.05 * (i % 3)) : 0;
+          d.group.rotation.z = 0;
+          for (const l of d.legs) l.rotation.x = 0;
+        } else {
+          gallop(d, t * 11 + i);
+          d.group.position.y = run * Math.abs(Math.sin(t * 5.5 + i)) * 0.35;
+        }
       });
+      // Into the tree line, and gone once they are off screen among the trees.
+      if (Math.abs(it.x) > 40 && !ctx.cam.sees(it.x, it.z, 8)) {
+        it.st = 2;
+        it.vx = it.vz = 0;
+        it.rx = 0;
+        o.visible = false;
+      }
     },
   },
 ];

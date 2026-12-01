@@ -21,11 +21,13 @@ import { lam } from '../../engine/kit';
 import { SnowField, SnowTile, Patch, CHUNK, FIELD_W, ICE, POWDER, RAINBOW, CREVASSE, WATER } from './snowfield';
 import {
   Shapes, Variant, variantMesh, makeFlag, makeRamp, makeRail, makePylon, makeLodge, makeSnowman, makeFort, makePicnic,
-  makeCave, makeBalloon, makeCollectible, makeWaver, makeGlowTree, PYLON_GAP, RAMPS, RAILS, SNOW_HEX,
+  makeCave, makeBalloon, makeCollectible, makeWaver, makeGlowTree, PYLON_GAP, RAMPS, RAILS, SNOW_HEX, restoreProp, stepParts, breakUp, snapshot,
+  LIFT_BOTTOM, LIFT_TOP, LIFT_BELOW_TOP,
 } from './props';
-import { FOLK, HERD, SKATERS, COCOA } from './folk';
+import { FOLK, HERD, SKATERS, COCOA, Ctx } from './folk';
+import { configurePylon, updatePylon } from './lift';
 import { box } from '../../engine/kit';
-import { arms } from '../../engine/actors';
+import { arms, stride } from '../../engine/actors';
 import type { Figure } from '../../engine/actors';
 
 export type Kind =
@@ -63,6 +65,10 @@ export interface Item {
   bz: number;
   /** Section number (slalom gates count per section). */
   sec: number;
+  /** Life state (0 normal, 1 fleeing, 2 gone, 3 buried) and two scratch numbers. */
+  st: number;
+  a: number;
+  b: number;
 }
 
 export type Biome = 'start' | 'powder' | 'forest' | 'moguls' | 'rocks' | 'slalom' | 'jumps' | 'pond' | 'park' | 'village';
@@ -207,7 +213,13 @@ export class Slope {
       box(7.6, 0.06, 4.0, SNOW_HEX, 0, 0.18, 0, g);
       return g;
     }, 6, 1);
-    FOLK.forEach((f, i) => pool(`folk${i}`, () => f.make(rng.fork()), i === HERD ? 2 : 8, 1));
+    FOLK.forEach((f, i) =>
+      pool(`folk${i}`, () => {
+        const g = f.make(rng.fork());
+        snapshot(g);
+        return g;
+      }, i === HERD ? 2 : 8, 1),
+    );
     pool('snowman', () => makeSnowman(rng.fork()), 10, 2);
     pool('picnic', () => makePicnic(rng.fork()), 4, 1);
     pool('fort', makeFort, 3, 1);
@@ -323,8 +335,27 @@ export class Slope {
     this.spareTiles.push(c.tile);
   }
 
-  /** Per-frame life: people and animals move, flags wobble, chairs ride, collectibles spin. */
-  update(dt: number, t: number, px: number, pz: number, pspeed: number): void {
+  /** The picnicker jumps up and runs from `fromX` (the food stays where it was until someone takes it). */
+  startle(it: Item, fromX: number): void {
+    if (it.kind !== 'picnic' || it.sub !== 0) return;
+    it.sub = 1;
+    it.vx = it.x >= fromX ? 1 : -1;
+    it.wob = 0;
+  }
+
+  /** A snowman or fort breaks into its pieces and leaves a mound. */
+  smash(it: Item, fromX: number, fromZ: number, power: number): void {
+    const o = it.obj;
+    if (!o || !o.userData.parts) return;
+    it.sub = 1;
+    (o.userData.head as THREE.Object3D | undefined) && ((o.userData.head as THREE.Object3D).visible = true);
+    // Fly away from the point of impact (positions are local to the prop).
+    breakUp(o, fromX - it.x, fromZ - it.z, power);
+  }
+
+  /** Per-frame life: people and animals move, flags wobble, chairs ride, pieces roll. */
+  update(dt: number, t: number, ctx: Ctx): void {
+    const { cam } = this;
     for (const c of this.live) {
       for (const it of c.items) {
         const o = it.obj;
@@ -336,47 +367,177 @@ export class Slope {
               o.rotation.z = Math.sin(it.wob * 14) * it.wob * 0.5;
             }
             break;
-          case 'pylon': {
-            const chairs = o.userData.chairs as THREE.Object3D[];
-            for (let i = 0; i < 4; i++) {
-              const up = i < 2;
-              const u = ((((t * 1.4 * (up ? 1 : -1)) / PYLON_GAP + (i % 2) * 0.5 + it.wob) % 1) + 1) % 1;
-              chairs[i].position.z = -u * PYLON_GAP;
-            }
+          case 'pylon':
+            updatePylon(o, t);
+            break;
+          case 'cone': {
+            const s = o.userData.spin as THREE.Object3D;
+            if (it.hit) {
+              // Flies to the skier's pack, then is gone.
+              if (it.wob > 0) {
+                it.wob -= dt;
+                const u = 1 - Math.max(0, it.wob) / 0.4;
+                const e = u * u;
+                cam.place(o, it.x + (ctx.px - it.x) * e, it.z + (ctx.pz - it.z) * e, Math.sin(u * Math.PI) * 1.2 + e * (1.3 + ctx.py));
+                o.scale.setScalar(1 - 0.6 * e);
+                if (it.wob <= 0) o.visible = false;
+              }
+            } else if (it.sub === 1) s.rotation.y = t * 1.5 + it.bx; // the snowflake glints
+            else s.scale.setScalar(1 + Math.sin(t * 3 + it.bx) * 0.06);
             break;
           }
-          case 'cone':
-            (o.userData.spin as THREE.Object3D).rotation.y = t * 3 + it.bx;
-            (o.userData.spin as THREE.Object3D).position.y = 1 + Math.sin(t * 3 + it.bx) * 0.15;
-            break;
-          case 'balloon':
-            it.z += it.vz * dt;
-            it.x += Math.sin(t * 0.3 + it.bx) * dt;
-            this.cam.place(o, it.x, it.z);
+          case 'snowman':
+          case 'fort':
+            stepParts(o, dt);
             break;
           case 'waver': {
+            // Waves only as you pass.
             const f = o.userData.fig as Figure;
-            arms(f, 0, -2.6 + Math.sin(t * 6) * 0.4);
+            const near = Math.abs(ctx.pz - it.z) < 22 && ctx.pz > it.z - 18;
+            arms(f, 0, near ? -2.6 + Math.sin(t * 6) * 0.4 : -0.1);
+            f.group.rotation.y = Math.atan2(ctx.px - it.x, ctx.pz - it.z);
             break;
           }
           case 'picnic': {
             const f = o.userData.fig as Figure;
-            arms(f, -1.2 + Math.sin(t * 2 + it.bx) * 0.3);
+            if (it.sub === 0) {
+              arms(f, -1.2 + Math.sin(t * 2 + it.bx) * 0.3);
+              break;
+            }
+            // Scrambles away from whatever frightened them, until off screen.
+            if (f.group.visible) {
+              f.group.position.x += it.vx * 4.6 * dt;
+              f.group.position.z += 0.8 * dt;
+              f.group.rotation.y = it.vx > 0 ? Math.PI / 2 : -Math.PI / 2;
+              stride(f, Math.sin(t * 11) * 0.8);
+              if (!cam.sees(it.x + f.group.position.x, it.z + f.group.position.z, 3)) f.group.visible = false;
+            }
             break;
           }
+          case 'balloon':
+            this.balloon(it, dt, t, ctx);
+            break;
           case 'folk':
-            if (it.sub === HERD) {
-              // The herd waits until you come near, then runs alongside you.
-              if (!it.vz && pz > it.z - 24) it.vz = 1;
-              if (it.vz) it.vz = Math.max(12, Math.min(30, pspeed * 1.02));
-            }
-            FOLK[it.sub].update(it, dt, t);
-            this.cam.place(o, it.x, it.z);
+            if (!this.flee(it, dt, t, ctx)) FOLK[it.sub].update(it, dt, t, ctx);
+            cam.place(o, it.x, it.z);
             break;
         }
       }
     }
-    void px;
+    this.rehome();
+  }
+
+  /** Standing folk run from an avalanche front, tumble as it reaches them and are buried. Returns true if handled. */
+  private flee(it: Item, dt: number, t: number, ctx: Ctx): boolean {
+    if (it.st === 3) return true;
+    const o = it.obj!;
+    const fl = o.userData.figs as Figure[];
+    if (!fl.length) return false;
+    if (it.st === 0) {
+      if (!ctx.avOn || !(it.sub === 5 || it.sub === 6 || it.sub === COCOA)) return false;
+      const d = it.z - ctx.avZ;
+      if (d > 22 || d < 0) return false;
+      it.st = 1;
+      it.a = it.x >= ctx.px ? 1 : -1;
+      o.rotation.y = 0;
+    }
+    if (it.st !== 1) return false;
+    let d = 0;
+    fl.forEach((f, i) => {
+      const g = f.group;
+      g.position.x += it.a * 4.6 * dt;
+      g.position.z += 6.2 * dt;
+      d = it.z + g.position.z - ctx.avZ;
+      const fall = Math.min(1, Math.max(0, (0.8 - d) / 1.2));
+      g.rotation.y = Math.atan2(it.a * 4.6, 6.2);
+      g.rotation.z = fall * 1.45;
+      if (fall > 0) arms(f, -2.6, -2.2);
+      else stride(f, Math.sin(t * 14 + i * 1.7) * 0.9);
+    });
+    if (d < -2.4) {
+      it.st = 3;
+      for (const f of fl) f.group.visible = false;
+    }
+    return true;
+  }
+
+  /** Moving things belong to the chunk they are in, so they live and are released with it. */
+  private rehome(): void {
+    for (const c of this.live) {
+      for (let i = c.items.length - 1; i >= 0; i--) {
+        const it = c.items[i];
+        if (it.kind !== 'folk' && it.kind !== 'balloon') continue;
+        if (it.z >= c.z0 && it.z < c.z0 + CHUNK) continue;
+        c.items.splice(i, 1);
+        const d = this.live.find((q) => it.z >= q.z0 && it.z < q.z0 + CHUNK);
+        if (d) d.items.push(it);
+        else {
+          // Left the loaded mountain altogether (off screen): hand it back.
+          if (it.obj) this.pools.get(it.key)?.put(it.obj);
+          it.obj = null;
+          this.spareItems.push(it);
+        }
+      }
+    }
+  }
+
+  /** Pad, inflate, lift off, drift, come down (st 0 pad, 1 inflating, 2 flying, 3 landing, 4 landed). */
+  private balloon(it: Item, dt: number, t: number, ctx: Ctx): void {
+    const o = it.obj!;
+    const body = o.userData.body as THREE.Object3D;
+    const env = o.userData.env as THREE.Object3D;
+    const GROUND = -7.1;
+    let lift = 0;
+    let fill = 1;
+    switch (it.st) {
+      case 0:
+        lift = GROUND;
+        fill = 0.25;
+        if (ctx.pz > it.z - 42 && ctx.pz < it.z + 12) {
+          it.st = 1;
+          it.a = 0;
+        }
+        break;
+      case 1: {
+        it.a += dt;
+        // Inflates for three seconds, then rises off the pad.
+        fill = 0.25 + 0.75 * Math.min(1, it.a / 3);
+        lift = GROUND + 7.1 * smoothstep(3, 6, it.a);
+        if (it.a > 3) it.vz = 5 * smoothstep(3.5, 6, it.a);
+        if (it.a >= 6) {
+          it.st = 2;
+          it.b = 0;
+        }
+        break;
+      }
+      case 2:
+        it.b += dt;
+        if (it.b > 22 && !it.hit) it.st = 3;
+        break;
+      case 3:
+        // Coming down: slows, sinks to the snow, settles.
+        it.vz = Math.max(0, it.vz - 1.3 * dt);
+        lift = Math.max(GROUND, (body.position.y || 0) - 1.7 * dt);
+        if (lift <= GROUND) {
+          it.st = 4;
+          it.a = 0;
+          it.vz = 0;
+        }
+        break;
+      default:
+        it.a += dt;
+        lift = GROUND;
+        fill = 1 - 0.75 * Math.min(1, it.a / 3);
+    }
+    if (it.st === 2) lift = 0;
+    it.z += it.vz * dt;
+    if (it.st !== 0 && it.st !== 4) it.x += Math.sin(t * 0.3 + it.bx) * dt;
+    this.cam.place(o, it.x, it.z);
+    body.position.y = lift;
+    // The envelope grows from the basket upward.
+    env.scale.set(fill, fill, fill);
+    env.position.y = 8.55 + 3.45 * fill;
+    void ctx;
   }
 
   // ---- Generation ----------------------------------------------------------------
@@ -421,9 +582,10 @@ export class Slope {
       const obj = key ? this.pools.get(key)?.get() ?? null : null;
       if (key && !obj) return null; // pool exhausted: skip, never leave an invisible obstacle
       const it = this.spareItems.pop() ?? ({} as Item);
-      Object.assign(it, { kind, sub: 0, x, z, rx: r, rz: r, h, obj, key, hit: false, wob: 0, vx: 0, vz: 0, bx: x, bz: z, sec });
+      Object.assign(it, { kind, sub: 0, x, z, rx: r, rz: r, h, obj, key, hit: false, wob: 0, vx: 0, vz: 0, bx: x, bz: z, sec, st: 0, a: 0, b: 0 });
       c.items.push(it);
       if (obj) {
+        restoreProp(obj);
         obj.visible = true;
         obj.rotation.set(0, 0, 0);
         obj.scale.setScalar(1);
@@ -501,12 +663,21 @@ export class Slope {
       this.liftX = (lr.chance(0.5) ? 1 : -1) * lr.range(31, 34);
       const zs = zone * LIFT_ZONE * CHUNK + 6;
       const ze = (zone + 1) * LIFT_ZONE * CHUNK - 6;
-      for (let z = zs; z < ze; z += PYLON_GAP) {
+      const M = Math.ceil((ze - zs) / PYLON_GAP) - 1;
+      const out = Math.sign(this.liftX);
+      for (let i = 0, z = zs; z < ze; z += PYLON_GAP, i++) {
         if (z < z0 || z >= z1) continue;
         const it = put('pylon', 'pylon', this.liftX, z, 0.45, 99, 0, true, true);
         if (it?.obj) {
-          (it.obj.userData.cables as THREE.Object3D).visible = z > zs; // the top pylon has nothing above it
-          it.wob = lr.next();
+          const flags = (i === 0 ? LIFT_TOP : 0) | (i === M ? LIFT_BOTTOM : 0) | (i === 1 ? LIFT_BELOW_TOP : 0);
+          (it.obj.userData.cables as THREE.Object3D).visible = i > 0; // the top station has no span above it
+          configurePylon(it.obj, flags, M - i, M, zone, out);
+          if (flags & (LIFT_TOP | LIFT_BOTTOM)) {
+            // The station spans the wheel and its house on the outward side.
+            it.x = this.liftX + out * 2.8;
+            it.rx = 4.6;
+            it.rz = 2.8;
+          }
         }
       }
     }
@@ -622,7 +793,7 @@ export class Slope {
         case 'balloon': {
           const it = put('balloon', 'balloon', x + rng.range(-3, 3), zs, 0.9, 99, 0, true, true);
           if (it) {
-            it.vz = 5;
+            it.vz = 0; // it waits on its pad until you come near
             it.bx = rng.range(0, 6);
           }
           break;
@@ -781,11 +952,17 @@ export class Slope {
       for (let i = 0; i < n; i++) {
         const sub = rng.int(0, 8);
         const z = ry();
-        // Crossers start off to one side of the lane; others wait near it.
-        const crossing = FOLK[sub].name === 'Deer' || FOLK[sub].name === 'Dog sled' || sub <= 1;
-        const x = crossing ? lane(z) + (rng.chance(0.5) ? 1 : -1) * rng.range(10, 18) : lane(z) + rng.range(-half - 5, half + 5);
-        const it = folk(sub, x, z);
-        if (it && crossing) it.vx = Math.abs(it.vx) * Math.sign(lane(z) - x); // head toward the lane
+        // Deer and dog sleds come out of the tree line on one side and cross to the other; skiers and
+        // snowshoers start off to one side of the lane; others wait near it.
+        const name = FOLK[sub].name;
+        const fromTrees = name === 'Deer' || name === 'Dog sled';
+        const crossing = fromTrees || sub <= 1;
+        const side = rng.chance(0.5) ? 1 : -1;
+        const off = crossing ? rng.range(10, 18) : 0;
+        const x = fromTrees ? side * Math.max(hx + 4, 40) : crossing ? lane(z) + side * off : lane(z) + rng.range(-half - 5, half + 5);
+        const it = folk(sub, x, z, fromTrees);
+        if (it && fromTrees) it.vx = -Math.abs(it.vx) * side; // across the slope, into the trees on the far side
+        else if (it && crossing) it.vx = Math.abs(it.vx) * Math.sign(lane(z) - x); // head toward the lane
       }
       scatter(2 * dens, (x, z) => nature('rock', shapes.rocks, x, z, 1));
       scatter(1.5, (x, z) => nature('mound', shapes.mounds, x, z, 1, true));

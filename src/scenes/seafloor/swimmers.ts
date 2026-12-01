@@ -192,6 +192,7 @@ export const turtle: ActivityDef = {
     g.scale.setScalar(rng.range(1.3, 1.6));
     const sw = new Swim(w, g, x, 3, z, rng.range(0.9, 1.3), 0.5);
     canFly(g, { speed: 1.2 });
+    sea(w).watch(g, 'big');
     const arrive = new Arrival();
     let rest = 0;
     let lastRest = 0;
@@ -276,6 +277,7 @@ export const ray: ActivityDef = {
     box(0.08, 0.06, 2.4, top, 0, -0.03, -2.0, g); // the long tail
     const sw = new Swim(w, g, x, 1.4, z, rng.range(1.4, 2), 0.6);
     canFly(g, { speed: 1.6 });
+    sea(w).watch(g, 'big');
     const arrive = new Arrival();
     const s = sea(w);
     let state: 'glide' | 'down' | 'rest' = 'glide';
@@ -373,7 +375,8 @@ export const puffer: ActivityDef = {
     canFly(g, { speed: 1.2 });
     let puff = 0; // 0 normal .. 1 fully puffed
     let phase: 'swim' | 'up' | 'hold' | 'down' = 'swim';
-    let timer = rng.range(20, 45);
+    let timer = rng.range(8, 20); // calm-down time before it can be startled again
+    let look = 0;
     const s = sea(w);
     const next = () => {
       const p = around(w, rng, x, z, 4);
@@ -387,16 +390,21 @@ export const puffer: ActivityDef = {
           else if (phase === 'hold') timer = Math.min(timer, 0.5);
         }
         timer -= dt;
+        look -= dt;
         fins.forEach((f, i) => (f.rotation.y = Math.sin(t * 9 + i * 3) * 0.6));
         if (phase === 'swim') {
           tail.rotation.y = Math.sin(t * 4) * 0.4;
           if (!sw.update(dt)) next();
-          if (timer <= 0) {
-            phase = 'up';
-            w.sound('puff', sw.x, sw.z);
+          // It puffs when something big (a ray, a turtle, a diver, a moray) comes close.
+          if (look <= 0) {
+            look = 0.3;
+            if (timer <= 0 && s.nearest(sw.x, sw.z, 3.6, 'big diver moray', g)) {
+              phase = 'up';
+              w.sound('puff', sw.x, sw.z);
+            }
           }
         } else if (phase === 'up') {
-          puff = Math.min(1, puff + dt / 3);
+          puff = Math.min(1, puff + dt / 1.5);
           sw.y += dt * 0.1;
           if (puff >= 1) {
             phase = 'hold';
@@ -410,7 +418,7 @@ export const puffer: ActivityDef = {
           if (rng.chance(dt * 3)) s.bubbles.emit(sw.x, sw.y + 0.3, sw.z, 1.5);
           if (puff <= 0) {
             phase = 'swim';
-            timer = rng.range(30, 60);
+            timer = rng.range(12, 30);
           }
         }
         // Puffing up: a near-sphere twice the size, spines standing out.
@@ -439,7 +447,7 @@ export const jellies: ActivityDef = {
     const bellMat = c.glows.add(hue, 0.5);
     const coreMat = c.glows.add(0xffffff, 0.35);
     const armMat = c.glows.add(new THREE.Color(hue).multiplyScalar(0.7).getHex(), 0.35);
-    const js: { g: THREE.Group; bell: THREE.Group; arms: THREE.Group[]; x: number; y: number; z: number; ph: number; sz: number }[] = [];
+    const js: { g: THREE.Group; bell: THREE.Group; arms: THREE.Group[]; x: number; y: number; z: number; ph: number; sz: number; ty: number }[] = [];
     for (let i = 0; i < n; i++) {
       const g = new THREE.Group();
       const bell = pivot(g);
@@ -465,7 +473,7 @@ export const jellies: ActivityDef = {
       g.traverse((o) => ((o as THREE.Mesh).castShadow = true));
       w.scene.add(g);
       canFly(g, { speed: 0.8 });
-      js.push({ g, bell, arms, x: x + rng.range(-3, 3), y: rng.range(3, 7), z: z + rng.range(-3, 3), ph: rng.range(0, 6), sz });
+      js.push({ g, bell, arms, x: x + rng.range(-3, 3), y: rng.range(3, 7), z: z + rng.range(-3, 3), ph: rng.range(0, 6), sz, ty: 4 });
     }
     // One soft light rides with the first jelly (lit from the shared pool at night).
     const lamp = c.lamp(x, 3, z, 7, 10, hue);
@@ -478,7 +486,9 @@ export const jellies: ActivityDef = {
           const u = ((t * 0.45 + j.ph) % 1 + 1) % 1;
           const sq = u < 0.25 ? Math.sin((u / 0.25) * Math.PI * 0.5) : 1 - smoothstep(0.25, 1, u);
           j.bell.scale.set(1 - sq * 0.22, 1 + sq * 0.1, 1 - sq * 0.22);
-          j.y += (u < 0.25 ? 0.9 : -0.18) * dt;
+          // Each squeeze lifts it, between squeezes it sinks; they hold a slowly wandering depth instead of rising to the surface.
+          j.ty = 4.2 + Math.sin(t * 0.03 + j.ph) * 1.6;
+          j.y += ((u < 0.25 ? 0.9 : -0.3) + (j.ty - j.y) * 0.12 - 0.04) * dt;
           j.y = clamp(j.y, 2, 8);
           j.arms.forEach((a, k) => (a.rotation.x = Math.sin(t * 1.3 + k + j.ph) * 0.2 + sq * 0.3 * (k % 2 ? 1 : -1)));
           // Drift with the current, but a gentle tether keeps them near home.
@@ -524,12 +534,23 @@ export const diver: ActivityDef = {
     canFly(g, { speed: 1.8 });
     const arrive = new Arrival();
     const s = sea(w);
+    s.watch(g, 'diver');
     let hover = 0;
     let shots = 0;
+    let subject: THREE.Object3D | null = null;
     let breath = rng.range(0, 3);
     const next = () => {
-      const p = around(w, rng, x, z, 14);
-      sw.goTo(p.x, rng.range(2.6, 3.6), p.z);
+      // Head for the nearest creature worth a picture; with none about, just swim on.
+      subject = s.nearest(sw.x, sw.z, 20, 'big moray', g);
+      if (subject) {
+        const sx = subject.position.x - sw.x;
+        const sz = subject.position.z - sw.z;
+        const d = Math.max(0.1, Math.hypot(sx, sz));
+        sw.goTo(subject.position.x - (sx / d) * 3.5, Math.max(1.8, Math.min(3.4, subject.position.y + 1.2)), subject.position.z - (sz / d) * 3.5);
+      } else {
+        const p = around(w, rng, x, z, 14);
+        sw.goTo(p.x, rng.range(2.6, 3.6), p.z);
+      }
     };
     next();
     const self: Activity = {
@@ -557,6 +578,13 @@ export const diver: ActivityDef = {
             if (rng.chance(0.4)) w.sound('chime', sw.x, sw.z);
           }
           g.position.y = sw.y + Math.sin(t * 0.8) * 0.1;
+          if (subject && subject.visible) {
+            // Keep the lens on the subject.
+            let a = Math.atan2(subject.position.x - sw.x, subject.position.z - sw.z) - sw.yaw;
+            a = Math.atan2(Math.sin(a), Math.cos(a));
+            sw.yaw += a * Math.min(1, dt * 1.5);
+            g.rotation.y = sw.yaw;
+          }
           if (hover <= 0) next();
           return;
         }
@@ -568,7 +596,7 @@ export const diver: ActivityDef = {
         fig.armL.rotation.x = fig.armR.rotation.x = -0.1;
         if (arrive.check(w, sw.x, sw.z)) w.cue('arrive', sw.x, sw.z);
         if (!sw.update(dt)) {
-          if (rng.chance(0.6)) {
+          if (subject && subject.visible && Math.hypot(subject.position.x - sw.x, subject.position.z - sw.z) < 7) {
             hover = rng.range(6, 12);
             shots = rng.int(1, 3);
           } else next();

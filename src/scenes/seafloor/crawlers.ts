@@ -5,9 +5,9 @@
 // we hand it.
 import * as THREE from 'three';
 import { RNG, lerp, smoothstep } from '../../engine/rng';
-import { Walker } from '../../engine/actors';
+import { Walker, canFly } from '../../engine/actors';
 import type { Activity, ActivityDef, World } from '../../engine/world';
-import { box, critter, pivot, eyes, near, around, prop, propParts, quietLeave } from './bits';
+import { box, critter, pivot, eyes, near, around, prop, propParts, afterBuild, quietLeave } from './bits';
 import { sea } from './fx';
 import { reefRock } from './seabed';
 import { wetOwn } from './water';
@@ -191,24 +191,22 @@ export const flatfish: ActivityDef = {
   radius: 3,
   spawn(w, x, z, rng) {
     const ground = w.ground!;
-    const c = ground.ctx;
-    // Sand dollars: a few half-buried discs, and faint painted ones.
+    // Sand dollars: a few half-buried discs, one at a time, and faint painted ones.
     propParts(w, (p) => {
-      for (let i = rng.int(4, 9); i > 0; i--) {
-        const sx = x + rng.range(-2.5, 2.5);
-        const sz = z + rng.range(-2.5, 2.5);
-        p.add(DISC, 0xe8dcc0, sx, -0.02, sz, rng.range(-0.2, 0.2), rng.range(0, 3), rng.range(-0.2, 0.2), 0.32, 0.07, 0.32);
-        for (let k = 0; k < 5; k++) {
-          const a = (k / 5) * Math.PI * 2;
-          p.add(DISC, 0xb8a890, sx + Math.cos(a) * 0.12, 0.04, sz + Math.sin(a) * 0.12, 0, 0, 0, 0.04, 0.03, 0.04);
-        }
+      const sx = x + rng.range(-2.5, 2.5);
+      const sz = z + rng.range(-2.5, 2.5);
+      p.add(DISC, 0xe8dcc0, sx, -0.02, sz, rng.range(-0.2, 0.2), rng.range(0, 3), rng.range(-0.2, 0.2), 0.32, 0.07, 0.32);
+      for (let k = 0; k < 5; k++) {
+        const a = (k / 5) * Math.PI * 2;
+        p.add(DISC, 0xb8a890, sx + Math.cos(a) * 0.12, 0.04, sz + Math.sin(a) * 0.12, 0, 0, 0, 0.04, 0.03, 0.04);
       }
-    });
-    for (let i = 0; i < 6; i++) {
+    }, 0, rng.int(4, 9));
+    const specks = Array.from({ length: 6 }, () => ({ x: x + rng.range(-3, 3), z: z + rng.range(-3, 3) }));
+    const paint = afterBuild(w, () => {
+      const c = ground.ctx;
       c.fillStyle = 'rgba(240,232,210,0.5)';
-      c.fillRect(Math.round(ground.tx(x + rng.range(-3, 3))), Math.round(ground.ty(z + rng.range(-3, 3))), 2, 2);
-    }
-    ground.freeze(); // keep the paint (spawns can happen after the chunk was built)
+      for (const k of specks) c.fillRect(Math.round(ground.tx(k.x)), Math.round(ground.ty(k.z)), 2, 2);
+    });
     // The flounder: a flat mottled oval with both eyes on top.
     const g = new THREE.Group();
     const sand = rng.pick([0xb8a07a, 0xa89070, 0x9a8a6a]);
@@ -221,6 +219,8 @@ export const flatfish: ActivityDef = {
     eyes(body, 0.1, 0.12, 0.45, 0.08);
     g.scale.setScalar(rng.range(1.2, 1.6));
     w.scene.add(g);
+    canFly(g, { speed: 1.4 }); // it glides off over the sand when the spot is done with
+    let moves = 0;
     let fx = x;
     let fz = z;
     let from = { x, z };
@@ -230,7 +230,8 @@ export const flatfish: ActivityDef = {
     const s = sea(w);
     const self: Activity = {
       update(dt, t) {
-        if (self.ending && wait > 0) self.done = true; // buried again
+        paint();
+        if (self.ending && wait > 0) self.done = true; // it swims off
         if (wait > 0) {
           wait -= dt;
           w.cam.place(g, fx, fz, 0.0);
@@ -258,6 +259,7 @@ export const flatfish: ActivityDef = {
           w.stamp(fx, fz, 0.6, 5);
           wait = rng.range(15, 40);
           body.rotation.z = 0;
+          if (++moves >= 4) self.done = true; // enough shuffling: it glides off
         }
       },
     };
@@ -279,12 +281,13 @@ export const octopus: ActivityDef = {
     const rockC = new THREE.Color().setHSL(rng.range(0.05, 0.1), 0.15, 0.32);
     prop(w, reefRock(rng.fork(), w.noise, 1.8), x, -0.3, z, rng.range(0, 6));
     const den = { x: x + 1.2, z: z + 1.3 };
-    const c = w.ground!.ctx;
-    c.fillStyle = 'rgba(30,26,30,0.7)';
-    c.beginPath();
-    c.ellipse(w.ground!.tx(den.x), w.ground!.ty(den.z), 6, 4, 0.6, 0, Math.PI * 2);
-    c.fill();
-    w.ground!.freeze();
+    const crevice = afterBuild(w, () => {
+      const c = w.ground!.ctx;
+      c.fillStyle = 'rgba(30,26,30,0.7)';
+      c.beginPath();
+      c.ellipse(w.ground!.tx(den.x), w.ground!.ty(den.z), 6, 4, 0.6, 0, Math.PI * 2);
+      c.fill();
+    });
     w.block(x, z, 1.8);
 
     // One material of its own, so its colour can change without touching others.
@@ -323,6 +326,7 @@ export const octopus: ActivityDef = {
     let reach = 0; // 0 = squeezed into the crevice, 1 = fully out
     const self: Activity = {
       update(dt, t) {
+        crevice();
         if (self.ending) {
           // Wrap up: head home and squeeze back into the crevice.
           if (state === 'out' || state === 'pause') {
@@ -433,6 +437,7 @@ function moray(w: World, x: number, z: number, rng: RNG) {
   box(0.2, 0.06, 0.24, col, 0, -0.06, 0.1, jaw);
   eyes(segs[5], 0.13, 0.08, 0.28, 0.07);
   w.scene.add(root);
+  sea(w).watch(root, 'moray');
   w.cam.place(root, hole.x, hole.z, 0.5);
   root.rotation.y = yaw;
   let out = 0;
@@ -469,13 +474,17 @@ function garden(w: World, x: number, z: number, rng: RNG) {
   const n = rng.int(7, 14);
   const col = rng.pick([0xe8e0d0, 0xd8b850, 0xa8a090]);
   const spot = rng.pick([0x2a2a2a, 0xe08040, 0x6a6a6a]);
-  const c = w.ground!.ctx;
+  const holes: { x: number; z: number }[] = [];
+  const burrows = afterBuild(w, () => {
+    const c = w.ground!.ctx;
+    c.fillStyle = 'rgba(40,36,30,0.8)';
+    for (const h of holes) c.fillRect(Math.round(w.ground!.tx(h.x)) - 1, Math.round(w.ground!.ty(h.z)) - 1, 3, 2);
+  });
   const eel: { g: THREE.Group; s: THREE.Group[]; ph: number; out: number; lag: number }[] = [];
   for (let i = 0; i < n; i++) {
     const ex = x + rng.range(-2.2, 2.2);
     const ez = z + rng.range(-2.2, 2.2);
-    c.fillStyle = 'rgba(40,36,30,0.8)';
-    c.fillRect(Math.round(w.ground!.tx(ex)) - 1, Math.round(w.ground!.ty(ez)) - 1, 3, 2);
+    holes.push({ x: ex, z: ez });
     const g = new THREE.Group();
     const s: THREE.Group[] = [];
     let parent: THREE.Object3D = g;
@@ -491,11 +500,17 @@ function garden(w: World, x: number, z: number, rng: RNG) {
     g.rotation.y = rng.range(0, 6);
     eel.push({ g, s, ph: rng.range(0, 6), out: 1, lag: rng.range(0, 3) });
   }
-  w.ground!.freeze();
-  let fright = rng.range(10, 30);
+  let fright = rng.range(60, 120); // a long calm, unless something big swims close
   let calm = 0;
+  let look = 0;
   const self: Activity = {
     update(dt: number, t: number) {
+      burrows();
+      look -= dt;
+      if (look <= 0) {
+        look = 0.4;
+        if (calm > 6 && sea(w).nearest(x, z, 4, 'big diver moray')) fright = 0;
+      }
       if (self.ending) {
         calm = 0; // everyone ducks into their burrows
         fright = 99;
@@ -506,6 +521,7 @@ function garden(w: World, x: number, z: number, rng: RNG) {
         // Something startles them: everyone ducks, then they come back one by one.
         fright = rng.range(25, 60);
         calm = 0;
+        w.sound('puff', x, z);
       }
       calm += dt;
       for (const e of eel) {

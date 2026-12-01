@@ -169,31 +169,134 @@ export function makeRail(sub: number): THREE.Group {
 
 /**
  * A chairlift pylon: a steel mast, a crossbar with a lamp, and two cables that
- * run uphill to the previous pylon with a few chairs hanging from them.
+ * run uphill to the previous pylon with chairs hanging from them. The first and
+ * last pylon of a lift are stations instead (see lift.ts): a bullwheel under a
+ * roof, a back wall with a door that riders walk in and out of. Everything the
+ * lift animates lives in `userData.lift`.
  */
+export interface LiftParts {
+  tower: THREE.Group;
+  wire: THREE.Group;
+  chairs: THREE.Group[];
+  riders: THREE.Group[];
+  loop: THREE.Group;
+  loopRider: THREE.Group;
+  walker: Walker;
+  station: THREE.Group;
+  house: THREE.Group;
+  /** Set when the lift is laid out (numbers only; reused with the pool). */
+  m: number;
+  flags: number;
+  M: number;
+  seed: number;
+  out: number;
+}
+export interface Walker {
+  g: THREE.Group;
+  legL: THREE.Group;
+  legR: THREE.Group;
+}
+export const LIFT_BOTTOM = 1;
+export const LIFT_TOP = 2;
+export const LIFT_BELOW_TOP = 4;
+/** Cable height at mid-span, and at the station end of the sloping spans. */
+export const CABLE_Y = 8.3;
+export const STATION_Y = 2.3;
+
+const RIDER_COATS = [0xd8453c, 0x3a6aa8, 0xffd24a, 0x3f8a52, 0xff8a3a, 0xb06ad8, 0x2f2f3a];
+/** A little walking person built from a few boxes (cheap enough for every pylon). */
+export function makeWalker(coat: number): Walker {
+  const g = new THREE.Group();
+  const mk = (x: number) => {
+    const l = new THREE.Group();
+    l.position.set(x, 0.55, 0);
+    box(0.22, 0.55, 0.26, 0x253046, 0, -0.55, 0, l);
+    g.add(l);
+    return l;
+  };
+  const legL = mk(-0.14);
+  const legR = mk(0.14);
+  g.userData.coat = box(0.6, 0.7, 0.36, coat, 0, 0.55, 0, g);
+  box(0.36, 0.34, 0.36, 0xe8b894, 0, 1.25, 0, g);
+  box(0.4, 0.16, 0.4, 0x1f8a8a, 0, 1.52, 0, g);
+  return { g, legL, legR };
+}
+/** A seated rider hanging from a chair (positions are in the chair's frame). */
+function makeSeated(coat: number): THREE.Group {
+  const g = new THREE.Group();
+  g.userData.coat = box(0.5, 0.62, 0.3, coat, 0, -1.5, -0.08, g);
+  box(0.32, 0.3, 0.32, 0xe8b894, 0, -0.88, -0.08, g);
+  box(0.36, 0.14, 0.36, 0x1f8a8a, 0, -0.6, -0.08, g);
+  box(0.42, 0.18, 0.62, 0x253046, 0, -1.52, 0.3, g);
+  box(0.42, 0.55, 0.2, 0x253046, 0, -2.07, 0.55, g);
+  g.visible = false;
+  return g;
+}
+function makeChair(): THREE.Group {
+  const c = new THREE.Group();
+  box(0.06, 1.5, 0.06, 0x2a2a36, 0, -1.5, 0, c);
+  box(1.0, 0.12, 0.55, 0x3a6aa8, 0, -1.62, 0.05, c);
+  box(1.0, 0.55, 0.08, 0x3a6aa8, 0, -1.55, -0.22, c);
+  return c;
+}
+
 export function makePylon(lamp: THREE.Material): THREE.Group {
   const g = new THREE.Group();
-  box(1.0, 0.5, 1.0, 0x8a8e9a, 0, 0, 0, g);
-  box(0.42, 8, 0.42, 0x4f5868, 0, 0.5, 0, g);
-  box(3.4, 0.26, 0.34, 0x4f5868, 0, 8.3, 0, g);
-  box(3.4, 0.12, 0.42, SNOW_HEX, 0, 8.56, 0, g);
-  box(0.36, 0.3, 0.3, lamp, 0, 7.9, 0.3, g).castShadow = false;
+  const tower = new THREE.Group();
+  g.add(tower);
+  box(1.0, 0.5, 1.0, 0x8a8e9a, 0, 0, 0, tower);
+  box(0.42, 8, 0.42, 0x4f5868, 0, 0.5, 0, tower);
+  box(3.4, 0.26, 0.34, 0x4f5868, 0, 8.3, 0, tower);
+  box(3.4, 0.12, 0.42, SNOW_HEX, 0, 8.56, 0, tower);
+  box(0.36, 0.3, 0.3, lamp, 0, 7.9, 0.3, tower).castShadow = false;
   const cables = new THREE.Group();
-  for (const side of [-1.5, 1.5]) box(0.13, 0.13, PYLON_GAP, 0x2a2a36, side, 8.3, -PYLON_GAP / 2, cables);
-  // Chairs: up on the left cable, down on the right. Positions animate in Slope.update.
+  const wire = new THREE.Group();
+  for (const side of [-1.5, 1.5]) box(0.13, 0.13, PYLON_GAP, 0x2a2a36, side, 0, -PYLON_GAP / 2, wire);
+  cables.add(wire);
+  // Chairs: up on the left cable (two), down on the right (two). Positions animate in lift.ts.
   const chairs: THREE.Group[] = [];
+  const riders: THREE.Group[] = [];
   for (let i = 0; i < 4; i++) {
-    const c = new THREE.Group();
-    box(0.06, 1.5, 0.06, 0x2a2a36, 0, -1.5, 0, c);
-    box(1.0, 0.12, 0.55, 0x3a6aa8, 0, -1.62, 0.05, c);
-    box(1.0, 0.55, 0.08, 0x3a6aa8, 0, -1.55, -0.22, c);
-    c.position.set(i < 2 ? -1.5 : 1.5, 8.3, 0);
+    const c = makeChair();
+    if (i < 2) {
+      const r = makeSeated(RIDER_COATS[0]);
+      c.add(r);
+      riders.push(r);
+    }
+    c.position.set(i < 2 ? -1.5 : 1.5, CABLE_Y, 0);
     cables.add(c);
     chairs.push(c);
   }
   g.add(cables);
+  // The station: a bullwheel the chairs wrap around, a roof, a back wall with a door.
+  const station = new THREE.Group();
+  station.visible = false;
+  g.add(station);
+  box(0.7, STATION_Y, 0.7, 0x4f5868, 0, 0, 0, station);
+  const wheel = mesh(new THREE.CylinderGeometry(1.5, 1.5, 0.22, 14), 0x6a7284, 0, STATION_Y, 0, station);
+  wheel.castShadow = true;
+  box(0.5, 0.3, 0.5, 0x2a2a36, 0, STATION_Y + 0.1, 0, station);
+  // The station house stands off to the outward side (away from the run); riders use its door.
+  const house = new THREE.Group();
+  station.add(house);
+  box(4.4, 3.0, 4.6, 0x7d4c3b, 0, 0, 0, house);
+  box(5.2, 0.3, 5.4, 0x6a4033, 0, 3.0, 0, house);
+  box(5.4, 0.25, 5.6, SNOW_HEX, 0, 3.3, 0, house);
+  box(0.12, 2.0, 1.1, 0x2a1f20, -2.26, 0, 0, house);
+  box(0.1, 0.5, 1.4, 0xd8453c, -2.25, 2.4, 0, house);
+  box(1.4, 0.12, 0.7, 0x5a3a2c, -2.5, 0, 0, house);
+  g.userData.house = house;
+  const loop = makeChair();
+  const loopRider = makeSeated(RIDER_COATS[1]);
+  loop.add(loopRider);
+  loop.visible = false;
+  cables.add(loop);
+  const walker = makeWalker(RIDER_COATS[2]);
+  walker.g.visible = false;
+  g.add(walker.g);
+  const lift: LiftParts = { tower, wire, chairs, riders, loop, loopRider, walker, station, house, m: 0, flags: 0, M: 0, seed: 0, out: 1 };
   g.userData.cables = cables;
-  g.userData.chairs = chairs;
+  g.userData.lift = lift;
   return g;
 }
 
@@ -234,15 +337,30 @@ export function makeLodge(windowMat: THREE.Material, small = false): THREE.Group
 /** A snowman: three snowballs, a carrot nose, coal buttons and a hat. Knock it over for points. */
 export function makeSnowman(rng: RNG): THREE.Group {
   const g = new THREE.Group();
-  const ball = (r: number, y: number) => mesh(new THREE.IcosahedronGeometry(r, 1), SNOW_HEX, 0, y, 0, g);
-  ball(0.75, 0.65);
-  ball(0.55, 1.75);
-  ball(0.4, 2.55);
-  box(0.1, 0.1, 0.4, 0xff8a3a, 0, 2.55, 0.5, g);
-  for (const y of [1.6, 1.85, 2.1]) box(0.1, 0.1, 0.06, 0x2a2a2e, 0, y, 0.55, g);
-  box(0.55, 0.08, 0.55, 0x2a2a2e, 0, 2.88, 0, g);
-  box(0.36, 0.38, 0.36, 0x2a2a2e, 0, 2.94, 0, g);
-  box(0.9, 0.14, 0.18, rng.pick(COATS), 0, 2.15, 0, g);
+  const part = (r: number, y: number) => {
+    const p = new THREE.Group();
+    p.position.y = y;
+    mesh(new THREE.IcosahedronGeometry(r, 1), SNOW_HEX, 0, 0, 0, p);
+    g.add(p);
+    return p;
+  };
+  const base = part(0.75, 0.65);
+  const mid = part(0.55, 1.75);
+  for (const y of [-0.15, 0.1, 0.35]) box(0.1, 0.1, 0.06, 0x2a2a2e, 0, y, 0.55, mid);
+  box(0.9, 0.14, 0.18, rng.pick(COATS), 0, 0.4, 0, mid);
+  const head = part(0.4, 2.55);
+  box(0.1, 0.1, 0.4, 0xff8a3a, 0, -0.05, 0.5, head);
+  box(0.55, 0.08, 0.55, 0x2a2a2e, 0, 0.33, 0, head);
+  box(0.36, 0.38, 0.36, 0x2a2a2e, 0, 0.39, 0, head);
+  // What is left when it is smashed: a low heap the pieces roll away from.
+  const mound = mesh(new THREE.IcosahedronGeometry(1, 1), SNOW_HEX, 0, 0.05, 0, g);
+  mound.scale.set(0.95, 0.24, 0.95);
+  mound.visible = false;
+  g.userData.mound = mound;
+  g.userData.head = head;
+  g.userData.parts = [base, mid, head];
+  g.userData.rest = [0.65, 0.55, 0.4];
+  snapshot(g);
   return g;
 }
 
@@ -261,8 +379,100 @@ export function makeFort(): THREE.Group {
   }
   box(0.08, 1.6, 0.08, 0x5a3a2c, 0, 1.1, -1.8, g);
   box(0.6, 0.4, 0.05, 0x3a6aa8, 0.32, 2.2, -1.8, g);
+  const mound = mesh(new THREE.IcosahedronGeometry(1, 1), SNOW_HEX, 0, 0.05, 0, g);
+  mound.scale.set(2.5, 0.2, 2.1);
+  mound.visible = false;
+  g.userData.mound = mound;
   g.userData.blocks = blocks;
+  g.userData.parts = blocks;
+  g.userData.rest = blocks.map(() => 0.28);
+  snapshot(g);
   return g;
+}
+
+// ---- Pooled props that change: remember how they were made ---------------------------
+
+interface Rest {
+  o: THREE.Object3D;
+  p: THREE.Vector3;
+  r: THREE.Euler;
+  s: THREE.Vector3;
+  v: boolean;
+}
+/** Remember every direct child's pose so a recycled prop comes back whole. */
+export function snapshot(g: THREE.Object3D): void {
+  g.userData.snap = g.children.map((o): Rest => ({ o, p: o.position.clone(), r: o.rotation.clone(), s: o.scale.clone(), v: o.visible }));
+}
+export function restoreProp(g: THREE.Object3D): void {
+  const snap = g.userData.snap as Rest[] | undefined;
+  if (!snap) return;
+  for (const q of snap) {
+    q.o.position.copy(q.p);
+    q.o.rotation.copy(q.r);
+    q.o.scale.copy(q.s);
+    q.o.visible = q.v;
+  }
+  g.userData.tumble = 0;
+}
+
+/**
+ * Break a prop into its parts: each flies out from (fx, fz) with a little
+ * spin, bounces and rolls to rest where it lands. Whatever stood on the spot is
+ * left as a low mound.
+ */
+export function breakUp(g: THREE.Object3D, fx: number, fz: number, power: number, from = 0): void {
+  const parts = g.userData.parts as THREE.Object3D[];
+  let vel = g.userData.vel as Float32Array | undefined;
+  if (!vel) g.userData.vel = vel = new Float32Array(parts.length * 6);
+  for (let i = from; i < parts.length; i++) {
+    const m = parts[i];
+    // Deterministic scatter from the part's own place (no random draws, no allocations).
+    const h = Math.sin(i * 12.9898 + m.position.x * 78.233 + m.position.z * 37.719) * 43758.5453;
+    const f = h - Math.floor(h);
+    const k = i * 6;
+    const dx = m.position.x - fx;
+    const dz = m.position.z - fz;
+    const dl = Math.hypot(dx, dz) || 1;
+    vel[k] = (dx / dl) * (1 + f * 2) * power * 0.4 + (f - 0.5) * 2;
+    vel[k + 1] = 2.5 + f * 4 * power * 0.3;
+    vel[k + 2] = (dz / dl) * (1 + f * 2) * power * 0.4 + (0.5 - f) * 2 + power * 0.5;
+    vel[k + 3] = (f - 0.5) * 9;
+    vel[k + 4] = (0.5 - f) * 7;
+    vel[k + 5] = (f - 0.3) * 8;
+  }
+  g.userData.tumble = 3;
+  const mound = g.userData.mound as THREE.Object3D | undefined;
+  if (mound) mound.visible = true;
+}
+/** One step of the parts rolling to rest. Returns true while anything still moves. */
+export function stepParts(g: THREE.Object3D, dt: number): boolean {
+  let left = g.userData.tumble as number;
+  if (!(left > 0)) return false;
+  left -= dt;
+  g.userData.tumble = left;
+  const parts = g.userData.parts as THREE.Object3D[];
+  const rest = g.userData.rest as number[];
+  const vel = g.userData.vel as Float32Array;
+  const fric = Math.exp(-3 * dt);
+  for (let i = 0; i < parts.length; i++) {
+    const m = parts[i];
+    const k = i * 6;
+    vel[k + 1] -= 20 * dt;
+    m.position.x += vel[k] * dt;
+    m.position.y += vel[k + 1] * dt;
+    m.position.z += vel[k + 2] * dt;
+    if (m.position.y < rest[i]) {
+      m.position.y = rest[i];
+      vel[k + 1] = vel[k + 1] < -2 ? -vel[k + 1] * 0.3 : 0;
+      vel[k] *= fric;
+      vel[k + 2] *= fric;
+      for (let j = 3; j < 6; j++) vel[k + j] *= fric * 0.9;
+    }
+    m.rotation.x += vel[k + 3] * dt;
+    m.rotation.y += vel[k + 4] * dt;
+    m.rotation.z += vel[k + 5] * dt;
+  }
+  return left > 0;
 }
 
 /** A picnic on a red blanket. Yetis can't resist one. */
@@ -270,14 +480,14 @@ export function makePicnic(rng: RNG): THREE.Group {
   const g = new THREE.Group();
   box(2.6, 0.05, 2.0, 0xc8453c, 0, 0, 0, g);
   for (let i = 0; i < 4; i++) box(2.6, 0.06, 0.25, 0xf2f2f8, 0, 0.01, -0.75 + i * 0.5, g);
-  box(0.7, 0.45, 0.45, 0x9a6a3a, 0.6, 0.05, -0.3, g);
-  box(0.3, 0.3, 0.3, 0xffd24a, -0.5, 0.05, 0.3, g);
-  box(0.2, 0.3, 0.2, 0x3a6aa8, -0.2, 0.05, -0.4, g);
+  const food = [box(0.7, 0.45, 0.45, 0x9a6a3a, 0.6, 0.05, -0.3, g), box(0.3, 0.3, 0.3, 0xffd24a, -0.5, 0.05, 0.3, g), box(0.2, 0.3, 0.2, 0x3a6aa8, -0.2, 0.05, -0.4, g)];
   const f = makeFigure(rng, {});
   f.group.position.set(-1.6, 0, 0);
   f.group.rotation.y = Math.PI / 2;
   g.add(f.group);
   g.userData.fig = f;
+  g.userData.food = food;
+  snapshot(g);
   return g;
 }
 
@@ -299,9 +509,17 @@ export function makeCave(noise: Noise2D, rng: RNG): THREE.Group {
   return g;
 }
 
-/** A hot-air balloon drifting downhill with a rope you can grab. */
+/**
+ * A hot-air balloon with a rope you can grab. It waits on a pad, inflates as you
+ * approach, lifts off and drifts downhill; once you let go (or after a while) it
+ * comes down and settles. `userData.body` rises, `userData.env` is the envelope.
+ */
 export function makeBalloon(rng: RNG): THREE.Group {
   const g = new THREE.Group();
+  box(3.2, 0.1, 3.2, 0x7a5a3c, 0, 0, 0, g); // the launch pad
+  box(2.6, 0.04, 2.6, 0x9a7a52, 0, 0.1, 0, g);
+  const body = new THREE.Group();
+  g.add(body);
   const env = new THREE.IcosahedronGeometry(3, 1).toNonIndexed();
   const cols = [0xd8453c, 0xffd24a, 0x3a6aa8, 0xf2f2f8];
   const pos = env.getAttribute('position');
@@ -315,27 +533,34 @@ export function makeBalloon(rng: RNG): THREE.Group {
   }
   env.setAttribute('color', new THREE.BufferAttribute(col, 3));
   env.scale(1, 1.15, 1);
-  mesh(env, vcol, 0, 12, 0, g);
-  box(1.2, 0.9, 1.2, 0x8a5a3a, 0, 7.4, 0, g);
-  for (const x of [-0.5, 0.5]) box(0.05, 1.8, 0.05, 0x3a2a20, x, 8.2, 0, g);
+  const bag = mesh(env, vcol, 0, 12, 0, body);
+  box(1.2, 0.9, 1.2, 0x8a5a3a, 0, 7.4, 0, body);
+  for (const x of [-0.5, 0.5]) box(0.05, 1.8, 0.05, 0x3a2a20, x, 8.2, 0, body);
   const f = makeFigure(rng, { scale: 0.8 });
   f.group.position.set(0, 7.6, 0);
-  g.add(f.group);
-  box(0.06, 6.4, 0.06, 0xd8c8a0, 0, 1.0, 0, g); // the rope
+  body.add(f.group);
+  box(0.06, 6.4, 0.06, 0xd8c8a0, 0, 1.0, 0, body); // the rope
+  g.userData.body = body;
+  g.userData.env = bag;
+  snapshot(g);
   return g;
 }
 
-/** A glowing collectible: a pine cone, or (rarely) a golden snowflake. */
+/** A pine cone lying on the snow with a faint glow, or (rarely) a golden snowflake glinting flat on it. */
 export function makeCollectible(glow: THREE.Material, gold: THREE.Material, golden: boolean): THREE.Group {
   const g = new THREE.Group();
   const s = new THREE.Group();
-  s.position.y = 1.0;
+  s.position.y = golden ? 0.12 : 0.05;
   g.add(s);
   if (golden) {
-    for (let i = 0; i < 3; i++) box(0.9, 0.14, 0.14, gold, 0, -0.07, 0, s).rotation.z = (i * Math.PI) / 3;
+    for (let i = 0; i < 3; i++) box(0.9, 0.14, 0.14, gold, 0, 0, 0, s).rotation.y = (i * Math.PI) / 3;
   } else {
-    box(0.32, 0.5, 0.32, 0x7a4e2a, 0, -0.25, 0, s);
-    box(0.2, 0.2, 0.2, glow, 0, 0.2, 0, s).castShadow = false;
+    const cone = new THREE.Group();
+    cone.rotation.z = 1.25;
+    cone.position.y = 0.16;
+    box(0.3, 0.5, 0.3, 0x7a4e2a, 0, -0.25, 0, cone);
+    box(0.2, 0.18, 0.2, glow, 0, 0.2, 0, cone).castShadow = false;
+    s.add(cone);
   }
   g.userData.spin = s;
   return g;

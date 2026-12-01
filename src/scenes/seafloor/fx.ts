@@ -140,6 +140,27 @@ export class Sea {
   /** Fish alive in schools, to keep the total under budget. */
   fish: { n: number; alive(): boolean }[] = [];
   private chunks = new WeakMap<World, Chunk>();
+  /** Creatures others take notice of (puffers puff, cuttlefish flash, divers photograph). */
+  readonly watched: { obj: THREE.Object3D; kind: string }[] = [];
+
+  /** Let others notice this creature. `kind`: 'big' (turtle, ray, manta, grouper), 'diver', 'moray'. */
+  watch(obj: THREE.Object3D, kind: string): void {
+    if (this.watched.length > 80) this.watched.shift();
+    this.watched.push({ obj, kind });
+  }
+
+  /** The nearest watched creature of one of `kinds` (a space-separated list) within `r` of (x, z), apart from `except`. */
+  nearest(x: number, z: number, r: number, kinds: string, except?: THREE.Object3D): THREE.Object3D | null {
+    let best: THREE.Object3D | null = null;
+    let bd = r * r;
+    for (let i = 0; i < this.watched.length; i++) {
+      const o = this.watched[i];
+      if (o.obj === except || !o.obj.visible || !o.obj.parent || !kinds.includes(o.kind)) continue;
+      const d = (o.obj.position.x - x) ** 2 + (o.obj.position.z - z) ** 2;
+      if (d < bd) (bd = d), (best = o.obj);
+    }
+    return best;
+  }
 
   constructor(scene: THREE.Scene) {
     this.bubbles = new Bubbles(scene);

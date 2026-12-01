@@ -18,6 +18,7 @@ import { Avalanche } from './avalanche';
 import { Yeti, YetiEvent } from './yeti';
 import { Secrets, SECRETS, TOTAL } from './secrets';
 import { Snowfall, Puffs } from './fx';
+import type { Ctx } from './folk';
 import { wireBack } from '../../engine/home';
 wireBack(); // first, before anything that waits (the start screen)
 
@@ -148,6 +149,13 @@ let t = 0;
 /** Slow-motion at the top of a big jump (real seconds left). */
 let slowT = 0;
 let zoomed = false;
+/** Time of the player's latest jump (the photographer's flash). */
+let launchT = -99;
+/** A restart in progress: the screen whitens, then the world is rebuilt behind it. */
+let restartT = 0;
+let fadeIn = 0;
+/** What the folk on the hill can see of the player and the avalanche (one object, refilled every frame). */
+const ctx: Ctx = { px: 0, py: 0, pz: 0, speed: 0, air: false, launchT: -99, avZ: 0, avSpeed: 0, avOn: false, cam };
 const passedGates = new Map<number, number>();
 const dbg = { autopilot: false as boolean | 'straight', freeze: false };
 let wasDark = false;
@@ -175,7 +183,7 @@ function reset() {
   puffs.clear();
   player.reset(startZ);
   player.dist = startZ;
-  avalanche.reset(startZ - 40);
+  avalanche.reset(startZ - 13); // the cornice at the top of the first screen: it lets go when the run starts
   yeti.reset();
   yeti.nextAt = 2500;
   secrets.newRun();
@@ -277,6 +285,7 @@ player.on = (ev: SkierEvent) => {
       secrets.find(ev.id);
       break;
     case 'launch':
+      launchT = t;
       if (ev.vy >= 13) setZoom(true);
       break;
     case 'apex':
@@ -358,7 +367,7 @@ function catchPlayer(by: 'avalanche' | 'yeti') {
   state = 'caught';
   caughtBy = by;
   stateT = 0;
-  player.show(false);
+  // The skier is not hidden: the beast scoops them up and carries them off, or the snow rolls over them.
   setZoom(false);
   slowT = 0;
   puffs.burst(player.x, 0.5, player.z, 34, 3, 5, 0, by === 'yeti' ? 2 : avalanche.speed);
@@ -392,6 +401,13 @@ function simulate(dt: number) {
     yeti.update(dt, t, player.x, player.z, player.y, player.speed, metres, cruise(d), onYeti);
   } else if (state === 'caught' || state === 'over') {
     yeti.update(dt, t, player.x, player.z, 0, 0, metres, cruise(d), () => {});
+    if (caughtBy === 'yeti') {
+      if (yeti.carrying) player.heldAt(yeti.carryX, yeti.carryY, yeti.carryZ, t);
+      else player.show(false); // carried out of sight
+    } else {
+      player.rolledBy(avalanche.z, t, smoothstep(0, 1.2, stateT));
+      if (avalanche.z > player.z + 3) player.show(false); // under the mass
+    }
   }
   if (playing || state === 'caught' || state === 'over') {
     riders.update(dt, t, target.z, d, density(d), avalanche.z, avalanche.speed, player, sound);
@@ -404,7 +420,16 @@ function simulate(dt: number) {
   if (playing && gap < 0.6) catchPlayer('avalanche');
   if (state !== 'caught' && state !== 'over') follow(dt);
   slope.ensure(target.z - cam.hz - 6, target.z + cam.hz + 12, cam.hx);
-  slope.update(dt, t, player.x, player.z, player.speed);
+  ctx.px = player.x;
+  ctx.py = player.y;
+  ctx.pz = player.z;
+  ctx.speed = player.speed;
+  ctx.air = player.air;
+  ctx.launchT = launchT;
+  ctx.avZ = avalanche.z;
+  ctx.avSpeed = avalanche.speed;
+  ctx.avOn = playing || state === 'caught' || state === 'over';
+  slope.update(dt, t, ctx);
   puffs.update(dt, shade);
 
   // Light: the time of day comes from how far you've skied.
@@ -451,6 +476,16 @@ function frame(now: number) {
   // Slow motion at the top of a big jump: the world runs at half speed for a moment.
   slowT = Math.max(0, slowT - dt);
   if (state !== 'paused' && !dbg.freeze) simulate(dt * (slowT > 0 ? 0.45 : 1));
+  if (restartT > 0) {
+    restartT -= dt;
+    if (restartT <= 0) {
+      restartT = 0;
+      reset(); // the screen is opaque white by now
+      state = 'play';
+      stateT = 0;
+      fadeIn = 1;
+    }
+  }
   ui(dt);
   // Send changed ground pixels to the GPU right before drawing (once per drawn
   // frame: a repainted tile must go up whole before any partial row updates).
@@ -483,11 +518,10 @@ function begin() {
   if (state === 'title') {
     state = 'play';
     stateT = 0;
-  } else if (state === 'over' && stateT > 0.6) {
-    reset();
-    state = 'play';
-    stateT = 0;
-  }
+  } else if (state === 'over' && stateT > 0.6) startRestart();
+}
+function startRestart() {
+  if (!restartT) restartT = 0.4;
 }
 function pause(on: boolean) {
   if (on && state === 'play') state = 'paused';
@@ -532,8 +566,7 @@ addEventListener('keydown', (e) => {
       pause(state === 'play');
       break;
     case 'r':
-      reset();
-      state = 'play';
+      startRestart();
       break;
     case 'n':
       newSeed();
@@ -675,13 +708,19 @@ function ui(dt = 0) {
     yetiEl.style.opacity = String(behind > 0 ? 0.35 + 0.65 * (1 - smoothstep(4, 50, behind)) : 0);
     yetiEl.textContent = `▲ yeti ${Math.max(0, Math.round(behind))} m${yeti.state === 'dazed' ? ' (dazed)' : yeti.state === 'distracted' ? ' (snacking)' : ''}`;
   } else yetiEl.style.opacity = '0';
+  // The beast's carry stays in view (a softer wash); the avalanche takes the whole screen.
+  const peak = caughtBy === 'yeti' ? 0.6 : 1;
+  fadeIn = Math.max(0, fadeIn - dt * 1.6);
+  let wv = 0;
   if (state === 'caught') {
-    white.style.opacity = String(smoothstep(0.2, 1.6, stateT));
+    wv = smoothstep(0.2, 1.6, stateT) * peak;
     if (stateT > 2) {
       state = 'over';
       stateT = 0;
     }
-  } else white.style.opacity = state === 'over' ? '0.55' : '0';
+  } else if (state === 'over') wv = caughtBy === 'yeti' ? 0.6 : 0.55;
+  if (restartT > 0) wv = Math.max(wv, 1 - restartT / 0.4);
+  white.style.opacity = String(Math.max(wv, fadeIn));
 }
 
 let vols: Volumes = { master: 0.2, music: 0.8, ambience: 0.8 }; // starts quiet until the viewer changes it
