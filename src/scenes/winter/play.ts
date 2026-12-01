@@ -9,8 +9,8 @@
 // hand-written state machine in the tag game, which has no generator.
 import * as THREE from 'three';
 import { RNG, lerp, clamp } from '../../engine/rng';
-import { box, mesh } from '../../engine/kit';
-import { makeFigure, makeDog, Walker, stride, arms, bend, arc, ball, Figure, FigureOpts } from '../../engine/actors';
+import { box, mesh, boxGeo } from '../../engine/kit';
+import { makeFigure, makeDog, Walker, stride, arms, bend, arc, ball, Figure, FigureOpts, COATS } from '../../engine/actors';
 import type { Activity, ActivityDef, Obstacle, World } from '../../engine/world';
 import { makeSled } from './core';
 
@@ -73,7 +73,17 @@ function* tween(c: Ctx, dur: number, fn: (u: number) => void): Co {
 /** Walk a Walker to a point; `each` runs every frame (carry things, add y...). */
 function* walk(c: Ctx, k: Walker, x: number, z: number, each?: () => void, limit = 40): Co {
   k.goTo(x, z);
-  for (let e = 0; e < limit && k.update(c.dt); e += c.dt) {
+  // The Walker turns by blending headings, which stalls when it faces exactly away: nudge it sideways first.
+  const gx = x - k.x;
+  const gz = z - k.z;
+  const gl = Math.hypot(gx, gz);
+  if (gl > 0.5 && (k.hx * gx + k.hz * gz) / gl < -0.8) {
+    const hx = k.hx;
+    k.hx = -k.hz;
+    k.hz = hx;
+  }
+  let e = 0;
+  for (; e < limit && k.update(c.dt); e += c.dt) {
     each?.();
     yield;
   }
@@ -274,152 +284,1202 @@ function lump(parent: THREE.Object3D, x: number, z: number, s: number): void {
   box(s, s * 0.7, s, SNOW, x, 0, z, parent);
 }
 
-// ---- Rolling balls (snowman, giant snowball) ------------------------------------------
+// ---- Small life: fidgets, angels ---------------------------------------------------------
+
+/** A little gesture while standing about: brush snow off the coat, glance around, wave at someone far off. Ends at rest. */
+function* fidget(c: Ctx, rng: RNG, k: Walker): Co {
+  const p = rng.next();
+  if (p < 0.4) {
+    // Brush off snow: a few swipes down the front.
+    k.w.sound('swish', k.x, k.z);
+    yield* tween(c, 1.5, (u) => {
+      bend(k.fig, 0.2 * Math.sin(u * PI));
+      k.fig.armR.rotation.x = -0.5 + Math.sin(u * PI * 5) * 0.45;
+      k.fig.armR.rotation.z = 0.2;
+      k.fig.armL.rotation.x = Math.sin(u * PI * 5 + 1) * 0.1;
+    });
+  } else if (p < 0.78) {
+    // A glance one way, a pause, then the other (the body turns: figures have no neck).
+    const a0 = Math.atan2(k.hx, k.hz);
+    const d = rng.range(0.6, 1.0) * (rng.chance(0.5) ? 1 : -1);
+    const turn = (from: number, to: number, dur: number): Co =>
+      tween(c, dur, (u) => {
+        const a = lerp(from, to, sm(u));
+        k.hx = Math.sin(a);
+        k.hz = Math.cos(a);
+        k.place();
+      });
+    yield* turn(a0, a0 + d, 0.5);
+    yield* wait(c, rng.range(0.5, 1.0));
+    yield* turn(a0 + d, a0 - d * 0.6, 0.7);
+    yield* wait(c, 0.4);
+    yield* turn(a0 - d * 0.6, a0, 0.5);
+  } else {
+    // A wave at somebody passing by.
+    yield* tween(c, 0.35, (u) => (k.fig.armR.rotation.x = -2.5 * u));
+    yield* tween(c, 1.5, (u) => {
+      k.fig.armR.rotation.z = Math.sin(u * PI * 6) * 0.35;
+      k.fig.armR.rotation.x = -2.5;
+    });
+    yield* tween(c, 0.35, (u) => {
+      k.fig.armR.rotation.x = -2.5 * (1 - u);
+      k.fig.armR.rotation.z *= 1 - u;
+    });
+  }
+  rest(k.fig);
+  k.place();
+}
+
+/** Stand about for `secs` (cut short on wrap-up), now and then fidgeting. */
+function* chill(c: Ctx, rng: RNG, k: Walker, secs: number): Co {
+  for (let e = 0; e < secs && !c.self.ending; ) {
+    if (secs - e > 3 && rng.chance(0.45)) {
+      yield* fidget(c, rng, k);
+      e += 2;
+    } else {
+      const s = Math.min(secs - e, rng.range(1, 2));
+      yield* idle(c, s);
+      e += s;
+    }
+  }
+}
+
+/** Walk to the feet end of an angel-to-be and face the way the kid will fall. */
+function* angelSpot(c: Ctx, k: Walker, px: number, pz: number): Co {
+  const len = 2.1 * k.fig.group.scale.x;
+  yield* walk(c, k, px, pz + len / 2);
+  yield* glide(c, k, px, pz + len / 2, px, pz + len / 2 + 1, 0.3);
+}
 
 /**
- * Push a ball from (sx, sz) to (tx, tz). It is a unit cube scaled to size s, so
- * "growing" is just scale: the longer it rolls, the more snow it picks up.
- * The wide track stamped behind it is what makes it look like it is rolling.
+ * Walk to (px, pz + len/2), flop back into fresh snow with a puff, sweep an angel (arms and legs
+ * stamp the fan), get up. `hands` -1/+1: that arm is held out straight to a friend. The kid ends standing at the feet.
  */
-function* roll(c: Ctx, w: World, k: Walker, b: THREE.Mesh, sx: number, sz: number, tx: number, tz: number, s0: number, s1: number, speed: number): Co {
-  const dx = tx - sx;
-  const dz = tz - sz;
-  const d = Math.hypot(dx, dz) || 1;
-  const nx = dx / d;
-  const nz = dz / d;
-  b.visible = true;
-  b.scale.setScalar(s0);
-  w.cam.place(b, sx, sz);
-  yield* walk(c, k, sx - nx * 0.9, sz - nz * 0.9);
-  let last = 0;
-  yield* tween(c, d / speed, (u) => {
-    const s = lerp(s0, s1, u);
-    const bx = sx + dx * u;
-    const bz = sz + dz * u;
-    b.scale.setScalar(s);
-    w.cam.place(b, bx, bz);
-    w.stamp(bx, bz, 0.9, 2);
-    k.x = bx - nx * (s / 2 + 0.3);
-    k.z = bz - nz * (s / 2 + 0.3);
-    k.hx = nx;
-    k.hz = nz;
-    k.place();
-    bend(k.fig, 0.3 + 0.15 * u);
-    stride(k.fig, Math.sin(u * d * 3.2) * 0.45);
-    arms(k.fig, -1.2);
-    const step = Math.floor(u * d * 1.1);
-    if (step !== last) {
-      last = step;
-      w.sound('snow', k.x);
+function* angel(c: Ctx, w: World, rng: RNG, k: Walker, px: number, pz: number, hands: number, flakes: Flakes, sweep = rng.range(3, 4), placed = false): Co {
+  const sc = k.fig.group.scale.x;
+  const len = 2.1 * sc;
+  if (!placed) yield* angelSpot(c, k, px, pz);
+  yield* tween(c, 0.7, (u) => {
+    k.fig.group.rotation.x = -sm(u) * (PI / 2);
+    k.place(0.2 * sc * sm(u));
+    k.fig.group.rotation.x = -sm(u) * (PI / 2);
+    if (u > 0.9) arms(k.fig, 0);
+  });
+  w.sound('puff', k.x);
+  flakes.burst(px, 0.25, pz, 8, 1.3, rng);
+  const shoulderZ = pz + len / 2 - len * 0.62;
+  yield* tween(c, sweep, (u) => {
+    const s = 0.5 - 0.5 * Math.cos(u * TAU * 2.5);
+    const arm = 0.25 + s * 2.4;
+    const aR = hands === 1 ? 1.45 : arm;
+    const aL = hands === -1 ? 1.45 : arm;
+    k.fig.armR.rotation.z = aR;
+    k.fig.armL.rotation.z = -aL;
+    k.fig.legR.rotation.z = 0.05 + s * 0.45;
+    k.fig.legL.rotation.z = -0.05 - s * 0.45;
+    for (let l = 0.3; l < 1.05; l += 0.12) {
+      w.stamp(px + Math.sin(aR) * l, shoulderZ + Math.cos(aR) * l, 1, 1);
+      w.stamp(px - Math.sin(aL) * l, shoulderZ + Math.cos(aL) * l, 1, 1);
+      w.stamp(px + Math.sin(0.05 + s * 0.45) * l, pz + len / 2 - 0.1 + l * 0.8, 1, 1);
+      w.stamp(px - Math.sin(0.05 + s * 0.45) * l, pz + len / 2 - 0.1 + l * 0.8, 1, 1);
     }
+    for (let l = 0; l < len; l += 0.15) w.stamp(px, pz + len / 2 - l, 1, 2);
+    w.stamp(px, pz + len / 2 - len - 0.15, 1, 2);
+  });
+  yield* wait(c, 0.8);
+  yield* tween(c, 0.7, (u) => {
+    k.fig.group.rotation.x = -(1 - sm(u)) * (PI / 2);
+    k.place(0.2 * sc * (1 - sm(u)));
+    k.fig.group.rotation.x = -(1 - sm(u)) * (PI / 2);
   });
   rest(k.fig);
+  k.place();
+}
+
+/** Step back beyond the feet and look down at the angel, leaning over a little, with a slow nod. */
+function* admire(c: Ctx, k: Walker, px: number, pz: number): Co {
+  const len = 2.1 * k.fig.group.scale.x;
+  yield* walk(c, k, px + 0.2, pz + len / 2 + 1.1);
+  yield* glide(c, k, px + 0.2, pz + len / 2 + 1.1, px, pz, 0.4);
+  yield* tween(c, 2.6, (u) => {
+    bend(k.fig, 0.22 * Math.sin(Math.min(1, u * 3) * PI * 0.5) * (1 - clamp((u - 0.9) * 10, 0, 1)) + Math.sin(u * PI * 3) * 0.04);
+    k.fig.armL.rotation.x = k.fig.armR.rotation.x = 0.3 * Math.sin(Math.min(1, u * 3) * PI * 0.5);
+  });
+  rest(k.fig);
+  k.place();
+}
+
+// ---- Rolling balls (snowman, giant snowball) ------------------------------------------
+
+const ease = (u: number) => u * u * (3 - 2 * u);
+const IDENT = new THREE.Quaternion();
+
+/** Run several coroutines side by side until every one has finished. */
+function* all(...gens: Co[]): Co {
+  const live = gens.slice();
+  while (live.length) {
+    for (let i = live.length - 1; i >= 0; i--) if (live[i].next().done) live.splice(i, 1);
+    if (live.length) yield;
+  }
+}
+
+/** Slide a Walker to an exact spot and heading (walk() stops up to half a unit short). */
+function* glide(c: Ctx, k: Walker, x: number, z: number, fx = x, fz = z, dur = 0.4): Co {
+  const x0 = k.x;
+  const z0 = k.z;
+  const h0x = k.hx;
+  const h0z = k.hz;
+  let hx = fx - x;
+  let hz = fz - z;
+  const hl = Math.hypot(hx, hz);
+  if (hl < 1e-3) (hx = h0x), (hz = h0z);
+  else (hx /= hl), (hz /= hl);
+  yield* tween(c, dur, (u) => {
+    const s = sm(u);
+    k.x = lerp(x0, x, s);
+    k.z = lerp(z0, z, s);
+    const ax = lerp(h0x, hx, s);
+    const az = lerp(h0z, hz, s);
+    const l = Math.hypot(ax, az) || 1;
+    k.hx = ax / l;
+    k.hz = az / l;
+    const a = Math.sin(u * PI * 2) * 0.35 * (1 - u);
+    k.fig.legL.rotation.x = a;
+    k.fig.legR.rotation.x = -a;
+    k.place();
+  });
+  k.fig.legL.rotation.x = k.fig.legR.rotation.x = 0;
+}
+
+/** Reach up (u = 0..1): arms overhead, a little on tiptoe. */
+function reachUp(k: Walker, u: number, hold = 0): void {
+  const sc = k.fig.group.scale.x;
+  arms(k.fig, -1.2 - 1.4 * u);
+  bend(k.fig, -0.12 * u);
+  k.place(0.11 * sc * u + hold);
+}
+
+const GEM = [[1, 1, 1], [-1, 1, 1], [1, -1, 1], [1, 1, -1], [-1, -1, 1], [-1, 1, -1], [1, -1, -1], [-1, -1, -1]];
+
+/**
+ * A snowball that really rolls: a rounded "gem" of three overlapping boxes with
+ * off-white dimples, so you can see it turn. The root sits on the ground and is
+ * scaled to the diameter, the spinner inside turns about the rolling axis.
+ */
+class Snowball {
+  /** Top level, always on the ground (the director hides owned props that sit high). */
+  readonly root = new THREE.Group();
+  /** Scaled to the diameter; its y is the height of the ball's base. */
+  readonly body = new THREE.Group();
+  private spin = new THREE.Group();
+  private q = new THREE.Quaternion();
+  private dq = new THREE.Quaternion();
+  private ax = new THREE.Vector3();
+  r = 0.1;
+  x = 0;
+  z = 0;
+  cy = 0;
+  constructor(private w: World, rng: RNG) {
+    this.spin.position.y = 0.5;
+    this.body.add(this.spin);
+    this.root.add(this.body);
+    const a = mesh(boxGeo(0.7, 0.7, 0.7), SNOW, 0, 0, 0, this.spin);
+    const b = mesh(boxGeo(0.7, 0.7, 0.7), SNOW, 0, 0, 0, this.spin);
+    const c = mesh(boxGeo(0.7, 0.7, 0.7), SNOW, 0, 0, 0, this.spin);
+    b.rotation.y = PI / 4;
+    c.rotation.x = PI / 4;
+    a.castShadow = b.castShadow = c.castShadow = false;
+    for (const [dx, dy, dz] of GEM) mesh(boxGeo(0.15, 0.15, 0.15), 0xc9d3ea, dx * 0.29, dy * 0.29, dz * 0.29, this.spin).castShadow = false;
+    this.q.setFromEuler(new THREE.Euler(rng.range(0, TAU), rng.range(0, TAU), rng.range(0, TAU)));
+    this.spin.quaternion.copy(this.q);
+    this.root.visible = false;
+    w.scene.add(this.root);
+  }
+  size(r: number): void {
+    this.r = r;
+    this.body.scale.setScalar(r * 2);
+  }
+  /** Centre at (x, z), height cy. */
+  put(x: number, z: number, cy: number): void {
+    this.x = x;
+    this.z = z;
+    this.cy = cy;
+    this.w.cam.place(this.root, x, z, 0);
+    const p = this.w.cam.ppu * this.w.cam.cos;
+    this.body.position.y = Math.round((cy - this.r) * p) / p;
+  }
+  /** Turn toward the upright pose (t 0..1), so a stacked ball has a known face. */
+  squareUp(t: number): void {
+    this.spin.quaternion.copy(this.q).slerp(IDENT, t);
+  }
+  /** Roll forward `d` units heading (hx, hz): the top moves the way we go. */
+  turn(d: number, hx: number, hz: number): void {
+    this.ax.set(hz, 0, -hx);
+    this.dq.setFromAxisAngle(this.ax, d / this.r);
+    this.q.premultiply(this.dq).normalize();
+    this.spin.quaternion.copy(this.q);
+  }
+}
+
+/** A polyline with arc length: the track a ball is pushed along. */
+class Path {
+  private xs: number[] = [];
+  private zs: number[] = [];
+  private cum: number[] = [];
+  readonly len: number;
+  private i = 0;
+  constructor(pts: Pt[]) {
+    let l = 0;
+    pts.forEach((p, k) => {
+      if (k) l += Math.hypot(p.x - pts[k - 1].x, p.z - pts[k - 1].z);
+      this.xs.push(p.x);
+      this.zs.push(p.z);
+      this.cum.push(l);
+    });
+    this.len = Math.max(l, 0.1);
+  }
+  /** Position after distance d. `keep` false = a peek that does not advance the cursor. */
+  at(d: number, out: Pt, keep = true): Pt {
+    const n = this.xs.length;
+    let i = this.i;
+    while (i < n - 2 && this.cum[i + 1] < d) i++;
+    if (keep) this.i = i;
+    const l = this.cum[i + 1] - this.cum[i] || 1;
+    const u = clamp((d - this.cum[i]) / l, 0, 1);
+    out.x = lerp(this.xs[i], this.xs[i + 1], u);
+    out.z = lerp(this.zs[i], this.zs[i + 1], u);
+    return out;
+  }
+}
+
+type RollKind = 'spiral' | 'wiggle' | 'loop';
+
+/**
+ * A meandering rolling track from S to T, kept inside radius 4.5 of C. 'spiral'
+ * winds inward around T (S must be on a ring around it); 'wiggle' weaves; 'loop'
+ * makes a full circle on the way. The cleared snow shows each of them.
+ */
+function meander(rng: RNG, S: Pt, T: Pt, C: Pt, kind: RollKind, lim = 4.5): Pt[] {
+  const pts: Pt[] = [];
+  const dx = T.x - S.x;
+  const dz = T.z - S.z;
+  const L = Math.hypot(dx, dz) || 1;
+  const px = -dz / L;
+  const pz = dx / L;
+  const dir = rng.chance(0.5) ? 1 : -1;
+  if (kind === 'spiral') {
+    const a0 = Math.atan2(S.z - T.z, S.x - T.x);
+    const turns = rng.range(1.1, 1.6);
+    for (let i = 0; i <= 56; i++) {
+      const s = i / 56;
+      const a = a0 + dir * turns * TAU * Math.min(1, s / 0.8);
+      pts.push({ x: T.x + Math.cos(a) * L * (1 - s), z: T.z + Math.sin(a) * L * (1 - s) });
+    }
+  } else if (kind === 'wiggle') {
+    const amp = rng.range(0.9, 1.7) * dir;
+    const k = rng.pick([1, 1.5, 2]);
+    for (let i = 0; i <= 40; i++) {
+      const s = i / 40;
+      const off = Math.sin(TAU * k * s) * amp * Math.sqrt(Math.sin(PI * s));
+      pts.push({ x: S.x + dx * s + px * off, z: S.z + dz * s + pz * off });
+    }
+  } else {
+    const R = rng.range(0.9, 1.2);
+    const mx = (S.x + T.x) / 2 + px * dir * rng.range(0.7, 1.1);
+    const mz = (S.z + T.z) / 2 + pz * dir * rng.range(0.7, 1.1);
+    const a0 = Math.atan2(S.z - mz, S.x - mx);
+    pts.push({ x: S.x, z: S.z });
+    for (let i = 0; i <= 24; i++) pts.push({ x: mx + Math.cos(a0 + (dir * TAU * i) / 24) * R, z: mz + Math.sin(a0 + (dir * TAU * i) / 24) * R });
+    pts.push({ x: T.x, z: T.z });
+  }
+  for (const p of pts) {
+    const r = Math.hypot(p.x - C.x, p.z - C.z);
+    if (r > lim) (p.x = C.x + ((p.x - C.x) / r) * lim), (p.z = C.z + ((p.z - C.z) / r) * lim);
+  }
+  return pts;
+}
+
+const _a: Pt = { x: 0, z: 0 };
+const _b: Pt = { x: 0, z: 0 };
+
+/** Start of a path and the way it first heads. */
+function startOf(p: Path, out: { x: number; z: number; hx: number; hz: number }): void {
+  p.at(0, _a, false);
+  p.at(0.7, _b, false);
+  const l = Math.hypot(_b.x - _a.x, _b.z - _a.z) || 1;
+  out.x = _a.x;
+  out.z = _a.z;
+  out.hx = (_b.x - _a.x) / l;
+  out.hz = (_b.z - _a.z) / l;
+}
+
+/**
+ * Pack a snowball in the hands (crouch, pat it between the palms while it grows),
+ * then set it down at the start of its track.
+ */
+function* pack(c: Ctx, w: World, rng: RNG, k: Walker, b: Snowball, p: Path, flakes: Flakes): Co {
+  const s = { x: 0, z: 0, hx: 0, hz: 0 };
+  startOf(p, s);
+  const r0 = 0.17;
+  const gap = r0 + 0.42;
+  const px = s.x - s.hx * gap;
+  const pz = s.z - s.hz * gap;
+  yield* walk(c, k, px, pz);
+  yield* glide(c, k, px, pz, s.x, s.z, 0.4);
+  const sc = k.fig.group.scale.x;
+  const hand = (pat = 0) => b.put(k.x + k.hx * 0.3, k.z + k.hz * 0.3, 0.42 * sc + 0.03 * pat);
+  b.size(0.05);
+  yield* tween(c, 0.6, (u) => {
+    bend(k.fig, 0.5 * u, 0.9 * u);
+    arms(k.fig, 0.5 * u);
+  });
+  w.sound('snow', k.x);
+  b.root.visible = true;
+  hand();
+  yield* tween(c, 2.4, (u) => {
+    const pat = Math.sin(u * TAU * 4);
+    arms(k.fig, -0.9 + 0.12 * pat, -0.9 - 0.12 * pat);
+    b.size(lerp(0.05, r0, sm(u)));
+    hand(pat);
+    if (u > 0.5 && u < 0.5 + c.dt / 2.4) w.sound('snow', k.x);
+  });
+  yield* tween(c, 0.7, (u) => {
+    const e = sm(u);
+    bend(k.fig, lerp(0.5, 0.3, e), 0.9 * (1 - e));
+    arms(k.fig, lerp(-0.9, -1.15, e));
+    b.put(lerp(k.x + k.hx * 0.3, s.x, e), lerp(k.z + k.hz * 0.3, s.z, e), lerp(0.42 * sc, r0 * 0.94, e));
+  });
+  b.put(s.x, s.z, r0 * 0.94);
+  w.sound('puff', s.x);
+  w.stamp(s.x, s.z, 1, 1);
+  flakes.burst(s.x, 0.1, s.z, 3, 0.6, rng);
+}
+
+/**
+ * Push a ball along its track. It grows with the distance rolled (radius ~ sqrt of
+ * the area picked up), turns as it goes, and leaves a deep band as wide as itself.
+ * Cut short (the ball stays where it is) if the activity is asked to wrap up.
+ */
+function* rollOn(c: Ctx, w: World, rng: RNG, k: Walker, b: Snowball, p: Path, r0: number, r1: number, speed: number, flakes: Flakes): Co {
+  const pos: Pt = { x: 0, z: 0 };
+  const ahead: Pt = { x: 0, z: 0 };
+  let d = 0;
+  let hx = k.hx;
+  let hz = k.hz;
+  let ph = 0;
+  let lastBand = -1;
+  let lastStep = 0;
+  let lastSpray = 0;
+  let foot = 1;
+  b.root.visible = true;
+  while (d < p.len && !c.self.ending) {
+    const grow = d / p.len;
+    const v = speed * lerp(1, 0.65, grow);
+    d = Math.min(p.len, d + v * c.dt);
+    p.at(d, pos);
+    p.at(d + 0.5, ahead, false);
+    const l = Math.hypot(ahead.x - pos.x, ahead.z - pos.z);
+    if (l > 1e-3) {
+      hx = lerp(hx, (ahead.x - pos.x) / l, Math.min(1, c.dt * 5));
+      hz = lerp(hz, (ahead.z - pos.z) / l, Math.min(1, c.dt * 5));
+      const hl = Math.hypot(hx, hz) || 1;
+      hx /= hl;
+      hz /= hl;
+    }
+    const r = Math.sqrt(r0 * r0 + (r1 * r1 - r0 * r0) * grow);
+    b.size(r);
+    b.put(pos.x, pos.z, r * 0.94);
+    b.turn(v * c.dt, hx, hz);
+    // The pusher: leaning in, arms out, small steps behind the ball.
+    k.hx = hx;
+    k.hz = hz;
+    k.x = pos.x - hx * (r + 0.42);
+    k.z = pos.z - hz * (r + 0.42);
+    k.place();
+    ph += (v * c.dt * PI) / 0.4;
+    bend(k.fig, lerp(0.62, 0.32, grow));
+    k.fig.legL.rotation.x = Math.sin(ph) * 0.5;
+    k.fig.legR.rotation.x = -Math.sin(ph) * 0.5;
+    arms(k.fig, -1.2);
+    // The trail: a band as wide as the ball, pressed deep.
+    if (d - lastBand > 0.1) {
+      lastBand = d;
+      for (let o = -r; o <= r + 0.01; o += 0.11) w.stamp(pos.x + hz * o, pos.z - hx * o, 1, 1);
+    }
+    if (d - lastStep > 0.42) {
+      lastStep = d;
+      foot = -foot;
+      w.stamp(k.x + hz * 0.19 * foot, k.z - hx * 0.19 * foot, 0.95);
+      w.sound('snow', k.x, k.z);
+    }
+    if (d - lastSpray > 1.4) {
+      lastSpray = d;
+      flakes.burst(pos.x - hx * r * 0.8, 0.1, pos.z - hz * r * 0.8, 2, 0.5, rng);
+    }
+    yield;
+  }
+  rest(k.fig);
+  k.place();
 }
 
 // ---- 1. Snowman -------------------------------------------------------------------------
 
-/** 2-3 kids each roll a ball, one stacks them, decorates, everyone admires it. */
+const DARK = 0x222228;
+
+/** The one-off materials of a snowman: balls, the face, supplies lying at the edge. */
+interface SM {
+  cx: number;
+  cz: number;
+  /** Radii bottom to top and the centre height each rests at. */
+  R: number[];
+  cy: number[];
+  a0: number;
+  balls: Snowball[];
+  /** The head's frame: everything on the head is parented to it, so a crooked head carries its face. */
+  rig: THREE.Group;
+  /** Ground-level parent of the rig and of the stick arms. */
+  anchor: THREE.Group;
+  rigX: number;
+  /** Family variant: -1 left, +1 right, 0 alone. */
+  side: number;
+  /** Where the balls get staged (angle round the base) and the base's track. */
+  stageA: number;
+  basePath: Path | null;
+  tilt: number;
+  rich: boolean;
+  donor: number;
+  scarf: THREE.Group;
+  handScarf: THREE.Mesh;
+  face: THREE.Mesh[];
+  handful: THREE.Mesh;
+  sticks: THREE.Mesh[];
+  stickAt: Pt[];
+  coal: THREE.Mesh[];
+  coalAt: Pt;
+  carrot: THREE.Mesh;
+  carrotAt: Pt;
+  hat: THREE.Group | null;
+  hatAt: Pt;
+}
+
+/** The scarf box on a figure's neck (matched by size and height, the colour is not unique). */
+function scarfMesh(f: Figure): THREE.Mesh | null {
+  for (const ch of f.torso.children) {
+    const m = ch as THREE.Mesh;
+    const p = (m.geometry as THREE.BoxGeometry | undefined)?.parameters;
+    if (p && Math.abs(p.height - 0.16) < 0.02 && Math.abs(m.position.y - 0.94) < 0.03) return m;
+  }
+  return null;
+}
+
+function makeSM(w: World, rng: RNG, x: number, z: number, cx: number, cz: number, R: number[], rich: boolean, scarfCol: number, donor: number, side = 0): SM {
+  const a0 = rng.range(0, TAU);
+  const cy: number[] = [];
+  R.forEach((r, i) => cy.push(i ? cy[i - 1] + R[i - 1] + r - 0.07 : r * 0.94));
+  const anchor = new THREE.Group();
+  w.scene.add(anchor);
+  w.cam.place(anchor, cx, cz, 0);
+  const rig = new THREE.Group();
+  anchor.add(rig);
+  const R2 = R[R.length - 1];
+  const balls = R.map(() => new Snowball(w, rng));
+  // Supplies are lying at the edge of the clearing from the start: the director builds
+  // them in with everything else, and the kids carry them over one by one.
+  const as = a0 + 3.15;
+  const sx0 = ringX(x, 4.3, as);
+  const sz0 = ringZ(z, 4.3, as);
+  const tx = -Math.sin(as);
+  const tz = Math.cos(as);
+  const at = (o: number): Pt => ({ x: sx0 + tx * o, z: sz0 + tz * o });
+  const put = <T extends THREE.Object3D>(o: T, p: Pt, y: number): T => {
+    w.scene.add(o);
+    w.cam.place(o, p.x, p.z, y);
+    return o;
+  };
+  const stickAt = [at(-1.2), at(-0.7)];
+  const sticks = stickAt.map((p) => {
+    const m = put(box(0.9, 0.06, 0.06, 0x5a3a22), p, 0.03);
+    m.rotation.y = rng.range(0, PI);
+    return m;
+  });
+  const coalAt = at(0);
+  const coal = Array.from({ length: 9 }, () => {
+    const s = rng.range(0.07, 0.1);
+    return put(box(s, s, s, rng.chance(0.3) ? 0x34343c : DARK), { x: coalAt.x + rng.range(-0.18, 0.18), z: coalAt.z + rng.range(-0.18, 0.18) }, s / 2);
+  });
+  const carrotAt = at(0.55);
+  const carrot = put(box(0.07, 0.07, 0.3, 0xe8873a), carrotAt, 0.035);
+  carrot.rotation.y = rng.range(0, PI);
+  const hatAt = at(1.2);
+  let hat: THREE.Group | null = null;
+  if (rich && rng.chance(0.65)) {
+    hat = new THREE.Group();
+    if (rng.chance(0.5)) {
+      box(0.5, 0.05, 0.5, 0x2a2a30, 0, 0, 0, hat); // top hat
+      box(0.32, 0.3, 0.32, 0x2a2a30, 0, 0.05, 0, hat);
+      box(0.33, 0.06, 0.33, 0xc2453f, 0, 0.08, 0, hat);
+    } else {
+      box(0.4, 0.34, 0.4, 0x8a96a8, 0, 0, 0, hat); // a bucket
+      box(0.46, 0.05, 0.46, 0xa8b2c4, 0, 0.3, 0, hat);
+    }
+    put(hat, hatAt, 0);
+    hat.rotation.y = rng.range(0, TAU);
+  }
+  const ps = clamp(R2 * 0.28, 0.06, 0.1);
+  const face = Array.from({ length: 7 }, () => {
+    const m = box(ps, ps, ps * 0.8, DARK);
+    m.visible = false;
+    w.scene.add(m);
+    return m;
+  });
+  const handful = box(0.12, 0.08, 0.1, DARK);
+  handful.visible = false;
+  w.scene.add(handful);
+  const handScarf = box(0.3, 0.1, 0.2, scarfCol);
+  handScarf.visible = false;
+  w.scene.add(handScarf);
+  const scarf = new THREE.Group();
+  box(R2 * 1.75, 0.11, R2 * 1.75, scarfCol, 0, -R2 * 0.8 - 0.05, 0, scarf);
+  box(0.11, 0.32, 0.07, scarfCol, R2 * 0.4, -R2 * 0.8 - 0.36, R2 * 0.9, scarf);
+  scarf.visible = false;
+  rig.add(scarf);
+  return { cx, cz, R, cy, a0, balls, rig, anchor, rigX: 0, side, stageA: 0, basePath: null, tilt: 0, rich, donor, scarf, handScarf, face, handful, sticks, stickAt, coal, coalAt, carrot, carrotAt, hat, hatAt };
+}
+
+const _v = new THREE.Vector3();
+
+/** Kids make a snowman: pack, roll, stack, decorate, admire. One short story, about a minute and a half. */
 const snowman: ActivityDef = {
   id: 'snowman',
   radius: 5,
   weight: 1.6,
+  life: [150, 260],
   spawn(w, x, z, rng, home) {
-    const nk = rng.int(2, 3);
-    const a0 = rng.range(0, TAU);
-    const kids = Array.from({ length: nk }, (_, i) => mkKid(w, rng, ringX(x, 3.5, a0 + i * 2), ringZ(z, 3.5, a0 + i * 2), home));
-    const f = rng.range(0.9, 1.15);
-    const S = [1.0 * f, 0.75 * f, 0.55 * f]; // base, body, head
-    const balls = S.map(() => {
-      const b = box(1, 1, 1, SNOW);
-      b.visible = false;
-      w.scene.add(b);
-      return b;
+    const v = rng.next();
+    const variant = v < 0.5 ? 'classic' : v < 0.7 ? 'tall' : v < 0.85 ? 'little' : 'family';
+    const f = rng.range(0.92, 1.12);
+    const nk = variant === 'little' ? rng.int(1, 2) : variant === 'family' ? rng.int(2, 3) : rng.pick([1, 2, 2, 3, 3]);
+    const a0k = rng.range(0, TAU);
+    const scarfOf: number[] = [];
+    const kids = Array.from({ length: nk }, (_, j) => {
+      const coat = rng.pick(COATS);
+      const scarf = rng.pick(COATS.filter((q) => q !== coat));
+      scarfOf.push(scarf);
+      const o: FigureOpts = { coat, scarf };
+      if (variant === 'little' || (nk > 1 && j === nk - 1)) o.scale = rng.range(0.58, 0.64);
+      return mkKid(w, rng, ringX(x, 3.5, a0k + j * 2.1), ringZ(z, 3.5, a0k + j * 2.1), home, o);
     });
-    // Each ball starts on a ring and is pushed toward the centre (the base) or to
-    // a spot next to it (body, head), from where it will be lifted onto the stack.
-    const from = S.map((_, i) => ({ x: ringX(x, 4.1, a0 + i * 2.1), z: ringZ(z, 4.1, a0 + i * 2.1) }));
-    const to = S.map((_, i) => (i === 0 ? { x, z } : { x: ringX(x, 1.6, a0 + i * 2.1), z: ringZ(z, 1.6, a0 + i * 2.1) }));
-    // Decoration is built once, hidden, and revealed at the right moment.
-    const deco = new THREE.Group();
-    const face = new THREE.Group();
-    const sticks = new THREE.Group();
-    const hy = S[0] + S[1];
-    deco.add(face, sticks);
-    face.visible = sticks.visible = false;
-    box(0.1, 0.1, 0.34, 0xe8873a, 0, hy + S[2] * 0.42, S[2] / 2 + 0.1, face); // carrot
-    for (const sx of [-1, 1]) {
-      box(0.09, 0.09, 0.05, 0x222228, sx * S[2] * 0.22, hy + S[2] * 0.62, S[2] / 2 + 0.02, face);
-      const arm = box(0.9, 0.07, 0.07, 0x5a3a22, sx * (S[1] / 2 + 0.4), S[0] + S[1] * 0.55, 0, sticks);
-      arm.rotation.z = sx * 0.5;
-    }
-    for (const by of [0.7, 0.4]) box(0.09, 0.09, 0.05, 0x222228, 0, S[0] + S[1] * by, S[1] / 2 + 0.02, face);
-    if (rng.chance(0.5)) box(S[2] * 0.65, S[2] * 0.5, S[2] * 0.65, 0x2a2a30, 0, hy + S[2], 0, face);
-    else box(S[2] * 1.05, 0.14, S[2] * 1.05, rng.pick([0xc2453f, 0x2f7f86, 0xd9a23a]), 0, hy + S[2] * 0.8, 0, face); // a scarf-hat band
-    w.scene.add(deco);
-    w.cam.place(deco, x, z);
+    const lead = kids[0];
+    const mate = kids[1] ?? null;
+    const tiny = kids[nk - 1];
+    const donor = nk - 1;
+    const radii = variant === 'tall' ? [0.46, 0.38, 0.31, 0.24] : variant === 'little' ? [0.36, 0.26] : [0.55, 0.42, 0.3];
+    const off = variant === 'family' ? 1.35 : 0;
+    const sms: SM[] = [makeSM(w, rng, x, z, x - off, z, radii.map((r) => r * f), variant !== 'little', scarfOf[donor], donor, variant === 'family' ? -1 : 0)];
+    if (variant === 'family') sms.push(makeSM(w, rng, x, z, x + off, z + 0.4, [0.34 * f, 0.25 * f], false, 0, -1, 1));
+    const flakes = new Flakes(w, 28);
+    const C: Pt = { x, z };
 
-    let rolled = 0;
-    let built = false;
-    // The builder lifts a finished ball onto the stack along a little arc.
-    function* lift(c: Ctx, i: number, y: number): Co {
-      const b = balls[i];
-      const sx = to[i].x;
-      const sz = to[i].z;
-      yield* tween(c, 1.1, (u) => {
-        w.cam.place(b, lerp(sx, x, sm(u)), lerp(sz, z, sm(u)), y * sm(u) + Math.sin(PI * u) * 0.7);
-        arms(kids[0].fig, -1.5 - u);
-        bend(kids[0].fig, 0.15);
-      });
-      w.sound('puff', x);
-      rest(kids[0].fig);
-      yield* wait(c, 0.5);
+    const settleHead = (sm: SM) => {
+      const p = w.cam.ppu * w.cam.cos;
+      sm.rig.position.set(sm.rigX, Math.round(sm.cy[sm.R.length - 1] * p) / p, 0);
+    };
+    const tidy = (c: Ctx) => all(...kids.map((k) => relax(c, k.fig, 0.4)));
+
+    // Decide the base's track first: where the other balls get staged follows from where it arrives
+    // (opposite side), so nothing is ploughed through. A family keeps to its own side.
+    function planBase(sm: SM): void {
+      const fam = sm.side !== 0;
+      const T: Pt = { x: sm.cx, z: sm.cz };
+      const rr = fam ? 2.4 : rng.range(3.0, 3.6);
+      const aS = fam ? PI / 2 + rng.range(-0.4, 0.4) : sm.a0 + 1;
+      const S: Pt = { x: ringX(sm.cx, rr, aS), z: ringZ(sm.cz, rr, aS) };
+      const kind: RollKind = fam ? rng.pick<RollKind>(['wiggle', 'loop']) : rng.chance(0.65) ? 'spiral' : 'loop';
+      const p = new Path(meander(rng, S, T, C, kind, 3.9));
+      sm.basePath = p;
+      if (fam) sm.stageA = sm.side > 0 ? 0 : PI;
+      else {
+        p.at(Math.max(0, p.len - 0.8), _a, false);
+        sm.stageA = Math.atan2(_a.z - T.z, _a.x - T.x) + PI;
+      }
     }
-    const script = (j: number) =>
-      function* (c: Ctx): Co {
-        const k = kids[j];
-        for (let i = j; i < 3; i += nk) {
-          yield* roll(c, w, k, balls[i], from[i].x, from[i].z, to[i].x, to[i].z, 0.4, S[i], rng.range(0.7, 1.0));
-          rolled++;
-          yield* wait(c, 0.4);
+
+    // One kid packs a ball and rolls it along its own meandering track.
+    function* oneBall(c: Ctx, sm: SM, k: Walker, i: number): Co {
+      const b = sm.balls[i];
+      let T: Pt = { x: sm.cx, z: sm.cz };
+      let p = sm.basePath!;
+      if (i > 0) {
+        const ang = sm.stageA + (i - sm.R.length / 2);
+        const d = sm.R[0] + sm.R[i] + 0.95;
+        T = { x: ringX(sm.cx, d, ang), z: ringZ(sm.cz, d, ang) };
+        const rr = sm.side ? 2.9 : 3.4;
+        const aS = ang + rng.range(0.6, 1.2) * (rng.chance(0.5) ? 1 : -1);
+        p = new Path(meander(rng, { x: ringX(sm.cx, rr, aS), z: ringZ(sm.cz, rr, aS) }, T, C, rng.pick<RollKind>(['wiggle', 'wiggle', 'loop']), 3.9));
+      }
+      yield* pack(c, w, rng, k, b, p, flakes);
+      if (c.self.ending) return;
+      yield* rollOn(c, w, rng, k, b, p, 0.17, sm.R[i], rng.range(0.8, 1.0), flakes);
+      if (c.self.ending) return;
+      b.put(T.x, T.z, b.r * 0.94);
+      w.sound('puff', T.x);
+      yield* wait(c, 0.3);
+    }
+
+    // Lift a middle ball onto the stack: both kids crouch at its sides, heave it up on an arc, a little wobble.
+    function* liftMid(c: Ctx, sm: SM, i: number, L: Walker[]): Co {
+      const b = sm.balls[i];
+      const R = b.r;
+      const bx = b.x;
+      const bz = b.z;
+      const cy0 = b.cy;
+      const cy1 = sm.cy[i];
+      let dx = sm.cx - bx;
+      let dz = sm.cz - bz;
+      const dl = Math.hypot(dx, dz) || 1;
+      dx /= dl;
+      dz /= dl;
+      const px = dz;
+      const pz = -dx;
+      const side = (j: number) => (L.length === 1 ? 0 : j ? 1 : -1);
+      const off0 = R + 0.45;
+      const off1 = sm.R[0] + 0.42;
+      const kx = (j: number, off: number, X: number) => (L.length === 1 ? X - dx * off : X + px * side(j) * off);
+      const kz = (j: number, off: number, Z: number) => (L.length === 1 ? Z - dz * off : Z + pz * side(j) * off);
+      yield* all(...L.map((k, j) => (function* (): Co { yield* walk(c, k, kx(j, off0, bx), kz(j, off0, bz)); yield* glide(c, k, kx(j, off0, bx), kz(j, off0, bz), bx, bz, 0.3); })()));
+      yield* tween(c, 0.8, (u) => {
+        for (let j = 0; j < L.length; j++) {
+          bend(L[j].fig, 0.45 * u, 0.9 * u);
+          arms(L[j].fig, -1.0 * u);
         }
-        if (j === 0) {
-          while (rolled < 3) yield;
-          yield* walk(c, k, x + 0.2, z + 2.3);
-          k.face(x, z);
-          yield* lift(c, 1, S[0]);
-          yield* lift(c, 2, S[0] + S[1]);
-          yield* wait(c, 0.6);
-          face.visible = true; // carrot nose, eyes, buttons
-          w.sound('puff', x);
-          yield* wait(c, 1.2);
-          sticks.visible = true; // stick arms
-          w.sound('puff', x);
-          yield* wait(c, 1.0);
-          built = true;
-        } else while (!built) yield;
-        // Stand back and admire: arms up briefly, then wander the ring slowly.
-        // After a few rounds the story is over: everyone stands calmly and we are done.
-        for (let round = rng.int(2, 3); round > 0 && !c.self.ending; round--) {
-          const a = rng.range(0, TAU);
-          yield* walk(c, k, ringX(x, rng.range(2.8, 3.8), a), ringZ(z, rng.range(2.8, 3.8), a));
-          k.face(x, z);
-          if (rng.chance(0.6)) {
-            yield* tween(c, 1.6, (u) => {
-              arms(k.fig, -2.7 * Math.sin(u * PI) ** 0.5);
-              k.place(Math.abs(Math.sin(u * PI * 3)) * 0.12);
-            });
-            rest(k.fig);
-          }
-          yield* idle(c, rng.range(2, 6));
+      });
+      w.sound('snow', bx);
+      yield* tween(c, 2.2, (u) => {
+        const s = ease(u);
+        const X = lerp(bx, sm.cx, s);
+        const Z = lerp(bz, sm.cz, s);
+        b.put(X, Z, lerp(cy0, cy1, s) + Math.sin(PI * u) * 0.35);
+        b.body.rotation.z = Math.sin(u * PI * 3) * 0.07 * Math.sin(PI * u);
+        const up = clamp((u - 0.25) / 0.6, 0, 1);
+        for (let j = 0; j < L.length; j++) {
+          const k = L[j];
+          const sc = k.fig.group.scale.x;
+          const off = lerp(off0, off1, s);
+          k.x = kx(j, off, X);
+          k.z = kz(j, off, Z);
+          k.hx = L.length === 1 ? dx : -px * side(j);
+          k.hz = L.length === 1 ? dz : -pz * side(j);
+          bend(k.fig, 0.45 * (1 - up) - 0.1 * up, 0.9 * (1 - ease(Math.min(1, u * 2))));
+          arms(k.fig, -1.0 - 1.7 * up);
+          k.place(0.1 * sc * up);
         }
+        b.squareUp(s);
+      });
+      b.body.rotation.z = 0;
+      w.sound('puff', sm.cx);
+      w.stamp(sm.cx, sm.cz, 0.9, 2);
+      flakes.burst(sm.cx, cy1 - R * 0.8, sm.cz, 6, 1.1, rng);
+      yield* all(...L.map((k) => relax(c, k.fig, 0.6)));
+      for (const k of L) {
+        rest(k.fig);
+        k.place();
+      }
+    }
+
+    // The head: the smallest kid carries it over, a friend boosts them up (or they stand on tiptoe and hop), and sets it on top.
+    function* headUp(c: Ctx, sm: SM): Co {
+      const i = sm.R.length - 1;
+      const b = sm.balls[i];
+      const R = b.r;
+      const k = tiny;
+      const helper = nk > 1 ? (k === lead ? mate! : lead) : null;
+      const sc = k.fig.group.scale.x;
+      let dx = sm.cx - b.x;
+      let dz = sm.cz - b.z;
+      const dl = Math.hypot(dx, dz) || 1;
+      dx /= dl;
+      dz /= dl;
+      const chest = 0.75 * sc;
+      const cy0 = b.cy;
+      yield* walk(c, k, b.x - dx * (R + 0.45), b.z - dz * (R + 0.45));
+      yield* glide(c, k, b.x - dx * (R + 0.42), b.z - dz * (R + 0.42), b.x, b.z, 0.3);
+      yield* tween(c, 0.7, (u) => {
+        bend(k.fig, 0.5 * u, 0.9 * u);
+        arms(k.fig, -1.0 * u);
+      });
+      w.sound('snow', b.x);
+      const bx0 = b.x;
+      const bz0 = b.z;
+      const carry = () => b.put(k.x + k.hx * (R + 0.2), k.z + k.hz * (R + 0.2), chest + R);
+      yield* tween(c, 0.7, (u) => {
+        bend(k.fig, lerp(0.5, 0.15, u), 0.9 * (1 - ease(u)));
+        arms(k.fig, -1.1);
+        b.put(lerp(bx0, k.x + k.hx * (R + 0.2), ease(u)), lerp(bz0, k.z + k.hz * (R + 0.2), ease(u)), lerp(cy0, chest + R, ease(u)));
+      });
+      // Carry it to the front of the snowman (the face looks at the viewer).
+      const fx = sm.cx + 0.05;
+      const fz = sm.cz + sm.R[0] + 0.55;
+      yield* walk(c, k, fx, fz, () => {
+        arms(k.fig, -1.1);
+        bend(k.fig, 0.15);
+        k.face(fx, fz);
+        carry();
+      });
+      yield* glide(c, k, fx, fz, sm.cx, sm.cz, 0.3);
+      carry();
+      if (helper) {
+        yield* walk(c, helper, fx + 0.6, fz);
+        yield* glide(c, helper, fx + 0.6, fz + 0.05, fx, fz, 0.3);
+        yield* tween(c, 0.5, (u) => bend(helper.fig, 0.1 * u, 0.9 * u));
+      }
+      // Boost: the helper straightens up, lifting the little one with them.
+      const hy = 0.5;
+      yield* tween(c, 0.9, (u) => {
+        const s = ease(u);
+        k.place(helper ? hy * s : 0.1 * sc * s);
+        if (helper) {
+          bend(helper.fig, 0.1, 0.9 * (1 - s));
+          arms(helper.fig, -0.4 - 0.8 * s);
+        }
+        arms(k.fig, -1.1 - 0.9 * s);
+        b.put(k.x + k.hx * (R + 0.2), k.z + k.hz * (R + 0.2), chest + R + (helper ? hy * s : 0.1 * sc * s) + 0.25 * s);
+      });
+      // Up and onto the top.
+      const bx = b.x;
+      const bz = b.z;
+      const by = b.cy;
+      const ty = sm.cy[i];
+      const lift = helper ? hy : 0.1 * sc;
+      yield* tween(c, 1.1, (u) => {
+        const s = ease(u);
+        arms(k.fig, -2.0 - 0.7 * s);
+        bend(k.fig, 0.15 - 0.27 * s);
+        const hop = helper ? 0 : Math.sin(clamp((u - 0.45) / 0.35, 0, 1) * PI) * 0.18; // alone: a little hop to reach
+        k.place(lift + hop);
+        b.put(lerp(bx, sm.cx, s), lerp(bz, sm.cz, s), lerp(by, ty, s) + Math.sin(PI * u) * 0.3 + hop * 0.6);
+        b.body.rotation.z = Math.sin(u * PI * 3) * 0.08 * Math.sin(PI * u);
+        b.squareUp(s);
+      });
+      b.body.rotation.z = 0;
+      // The head joins its rig: from now on a tilt carries the face along.
+      sm.rig.add(b.root);
+      b.root.position.set(0, -R, 0);
+      b.body.position.y = 0;
+      sm.tilt = rng.chance(0.4) ? rng.pick([-1, 1]) * rng.range(0.14, 0.24) : 0;
+      sm.rigX = sm.tilt * 0.3;
+      settleHead(sm);
+      sm.rig.rotation.z = 0;
+      w.sound('puff', sm.cx);
+      flakes.burst(sm.cx, ty - R * 0.9, sm.cz, 7, 1.0, rng);
+      yield* tween(c, 0.6, (u) => {
+        sm.rig.rotation.z = sm.tilt * ease(u) + Math.sin(u * PI * 3) * 0.05 * (1 - u);
+        arms(k.fig, -2.7 + 1.0 * u);
+      });
+      // Lower the little one, and everyone relaxes.
+      yield* tween(c, 0.7, (u) => {
+        k.place(lift * (1 - ease(u)));
+        if (helper) {
+          bend(helper.fig, 0.1 * (1 - u), 0.9 * u * (1 - u) * 2);
+          arms(helper.fig, -1.2 * (1 - u));
+        }
+        arms(k.fig, -1.7 * (1 - u));
+        bend(k.fig, -0.12 * (1 - u));
+      });
+      rest(k.fig);
+      k.place();
+      if (helper) {
+        rest(helper.fig);
+        helper.place();
+      }
+    }
+
+    // Walk to an item lying at the edge, crouch, and pick it up (`got` runs at the bottom).
+    function* gather(c: Ctx, k: Walker, p: Pt, got: () => void): Co {
+      let dx = x - p.x;
+      let dz = z - p.z;
+      const dl = Math.hypot(dx, dz) || 1;
+      dx /= dl;
+      dz /= dl;
+      yield* walk(c, k, p.x + dx * 0.6, p.z + dz * 0.6);
+      yield* glide(c, k, p.x + dx * 0.55, p.z + dz * 0.55, p.x, p.z, 0.3);
+      yield* tween(c, 0.5, (u) => {
+        bend(k.fig, 0.5 * u, 0.9 * u);
+        arms(k.fig, 0.1 + 0.4 * u);
+      });
+      w.sound('snow', k.x);
+      got();
+      yield* wait(c, 0.2);
+      yield* tween(c, 0.5, (u) => {
+        bend(k.fig, 0.5 * (1 - u), 0.9 * (1 - u));
+        arms(k.fig, lerp(0.5, -1.1, u));
+      });
+    }
+
+    // Item in the hands, walking, to a spot.
+    function* carryTo(c: Ctx, k: Walker, o: THREE.Object3D, tx: number, tz: number, y: number, yaw = false): Co {
+      const each = () => {
+        arms(k.fig, -1.1);
+        hold(w, k, o, y);
+        if (yaw) o.rotation.y = Math.atan2(k.hx, k.hz) + PI / 2;
       };
-    return act(null, ...kids.map((_, j) => script(j)));
+      yield* walk(c, k, tx, tz, each);
+      yield* glide(c, k, tx, tz, sm0().cx, sm0().cz, 0.3);
+      each();
+    }
+    let curSM: SM = sms[0];
+    const sm0 = () => curSM;
+
+    // Hand -> a spot on the head (in the rig's frame), then it stays there.
+    function* fly(c: Ctx, sm: SM, k: Walker, o: THREE.Object3D, lx: number, ly: number, lz: number, dur = 0.3): Co {
+      sm.anchor.updateMatrixWorld(true);
+      _v.set(lx, ly, lz);
+      sm.rig.localToWorld(_v);
+      const ox = o.position.x;
+      const oy = o.position.y;
+      const oz = o.position.z;
+      const tx = _v.x;
+      const ty = _v.y;
+      const tz = _v.z;
+      const yaw0 = o.rotation.y;
+      yield* tween(c, dur, (u) => {
+        const s = ease(u);
+        w.cam.place(o, lerp(ox, tx, s), lerp(oz, tz, s), lerp(oy, ty, s) + Math.sin(PI * u) * 0.1);
+        o.rotation.y = yaw0 * (1 - s);
+        reachUp(k, 1);
+      });
+      sm.rig.add(o);
+      o.position.set(lx, ly, lz);
+      o.rotation.set(0, 0, 0);
+    }
+    
+    function* faceSpot(c: Ctx, sm: SM, k: Walker, dxk: number): Co {
+      const fx = sm.cx + dxk;
+      const fz = sm.cz + sm.R[0] + 0.32;
+      yield* walk(c, k, fx, fz);
+      yield* glide(c, k, fx, fz, sm.cx, sm.cz, 0.3);
+    }
+
+    // Coal from the pile: two eyes, then a smile, one pebble at a time.
+    function* coalBeat(c: Ctx, sm: SM, k: Walker, dxk: number): Co {
+      const sc = k.fig.group.scale.x;
+      curSM = sm;
+      yield* gather(c, k, sm.coalAt, () => {
+        for (let i = 0; i < sm.coal.length; i++) sm.coal[i].visible = false;
+        hold(w, k, sm.handful, 0.95);
+        sm.handful.visible = true;
+      });
+      yield* walk(c, k, sm.cx + dxk, sm.cz + sm.R[0] + 0.32, () => {
+        arms(k.fig, -1.1);
+        hold(w, k, sm.handful, 0.95);
+      });
+      yield* glide(c, k, sm.cx + dxk, sm.cz + sm.R[0] + 0.32, sm.cx, sm.cz, 0.3);
+      const R2 = sm.R[sm.R.length - 1];
+      // Pebbles on the head's face (R2 units): two eyes, then a smile; z follows the surface of the gem.
+      const spots: Array<[number, number]> = [[-0.36, 0.22], [0.36, 0.22], [-0.4, -0.2], [-0.2, -0.36], [0, -0.4], [0.2, -0.36], [0.4, -0.2]];
+      for (let j = 0; j < 7; j++) {
+        const m = sm.face[j];
+        m.visible = true;
+        hold(w, k, m, 0.95);
+        yield* tween(c, 0.3, (u) => {
+          reachUp(k, u);
+          hold(w, k, m, lerp(0.95, 1.5, u));
+          hold(w, k, sm.handful, lerp(0.95, 1.5, u) - 0.1);
+        });
+        const [lx, ly] = spots[j];
+        yield* fly(c, sm, k, m, lx * R2, ly * R2, Math.max(0.7, 0.99 - Math.abs(lx), 0.99 - Math.abs(ly)) * R2 + 0.01, 0.3);
+        w.sound('tap', sm.cx);
+        yield* tween(c, 0.2, (u) => {
+          reachUp(k, 1 - u);
+          hold(w, k, sm.handful, 0.95);
+        });
+        if (c.self.ending) break;
+      }
+      sm.handful.visible = false;
+      rest(k.fig);
+      k.place();
+    }
+
+    function* carrotBeat(c: Ctx, sm: SM, k: Walker, dxk: number): Co {
+      curSM = sm;
+      yield* gather(c, k, sm.carrotAt, () => {});
+      yield* carryTo(c, k, sm.carrot, sm.cx + dxk, sm.cz + sm.R[0] + 0.32, 0.95, true);
+      const R2 = sm.R[sm.R.length - 1];
+      yield* tween(c, 0.4, (u) => {
+        reachUp(k, u);
+        hold(w, k, sm.carrot, lerp(0.95, 1.5, u));
+      });
+      yield* fly(c, sm, k, sm.carrot, 0, -R2 * 0.1, R2 * 0.99 + 0.1, 0.3);
+      w.sound('tap', sm.cx);
+      yield* tween(c, 0.4, (u) => reachUp(k, 1 - u));
+      rest(k.fig);
+      k.place();
+    }
+
+    // A kid unwinds their own scarf (their neck goes back to coat colour) and wraps the snowman.
+    function* scarfBeat(c: Ctx, sm: SM, k: Walker): Co {
+      curSM = sm;
+      const R2 = sm.R[sm.R.length - 1];
+      yield* faceSpot(c, sm, k, 0.15);
+      const m = scarfMesh(k.fig);
+      yield* tween(c, 0.6, (u) => {
+        arms(k.fig, -1.2 - 1.0 * Math.sin(Math.min(1, u * 1.5) * PI * 0.5));
+        if (u > 0.5) {
+          if (m) m.visible = false;
+          sm.handScarf.visible = true;
+        }
+        k.place();
+      });
+      yield* tween(c, 0.5, (u) => {
+        arms(k.fig, lerp(-2.2, -1.1, u));
+        hold(w, k, sm.handScarf, 0.95);
+      });
+      yield* tween(c, 0.4, (u) => {
+        reachUp(k, u);
+        hold(w, k, sm.handScarf, lerp(0.95, 1.5, u));
+      });
+      yield* fly(c, sm, k, sm.handScarf, 0, -R2 * 0.8, 0, 0.3);
+      sm.handScarf.visible = false;
+      sm.scarf.visible = true;
+      sm.scarf.scale.set(1.35, 1, 1.35);
+      w.sound('puff', sm.cx);
+      yield* tween(c, 0.5, (u) => {
+        reachUp(k, 1 - u);
+        sm.scarf.scale.set(lerp(1.35, 1, ease(u)), 1, lerp(1.35, 1, ease(u)));
+      });
+      rest(k.fig);
+      k.place();
+    }
+
+    // A stick for an arm: fetched from the edge, carried over, poked in.
+    function* stickBeat(c: Ctx, sm: SM, k: Walker, idx: number): Co {
+      curSM = sm;
+      const stick = sm.sticks[idx];
+      const sx = idx ? 1 : -1;
+      const ab = sm.R.length - 2;
+      const Rb = sm.R[ab];
+      yield* gather(c, k, sm.stickAt[idx], () => {});
+      const gx = sm.cx + sx * (Rb + 0.8);
+      const gz = sm.cz + 0.55;
+      yield* carryTo(c, k, stick, gx, gz, 0.8, true);
+      const a = 0.55;
+      const fx = sm.cx + sx * (0.9 * Rb + 0.45 * Math.cos(a));
+      const fy = sm.cy[ab] + 0.05 + 0.45 * Math.sin(a);
+      const x0 = stick.position.x;
+      const z0 = stick.position.z;
+      const y0 = stick.position.y;
+      const yaw0 = ((stick.rotation.y + PI / 2) % PI) - PI / 2;
+      yield* tween(c, 0.7, (u) => {
+        const s = ease(u);
+        reachUp(k, Math.min(1, u * 2) * 0.7);
+        w.cam.place(stick, lerp(x0, fx, s), lerp(z0, sm.cz, s), lerp(y0, fy, s));
+        stick.rotation.y = yaw0 * (1 - s);
+        stick.rotation.z = sx * a * s;
+      });
+      sm.anchor.add(stick); // from here on it is part of the snowman (and stays on retire)
+      stick.position.set(fx - sm.cx, fy, 0);
+      stick.rotation.set(0, 0, sx * a);
+      w.sound('tap', fx);
+      yield* tween(c, 0.4, (u) => reachUp(k, 0.7 * (1 - u)));
+      rest(k.fig);
+      k.place();
+    }
+
+    function* hatBeat(c: Ctx, sm: SM, k: Walker): Co {
+      const hat = sm.hat;
+      if (!hat) return;
+      curSM = sm;
+      const R2 = sm.R[sm.R.length - 1];
+      yield* gather(c, k, sm.hatAt, () => {});
+      yield* carryTo(c, k, hat, sm.cx + 0.1, sm.cz + sm.R[0] + 0.32, 0.9);
+      yield* tween(c, 0.5, (u) => {
+        reachUp(k, u);
+        hold(w, k, hat, lerp(0.9, 1.45, u));
+      });
+      yield* fly(c, sm, k, hat, 0, R2 * 0.92, 0, 0.35);
+      w.sound('puff', sm.cx);
+      flakes.burst(sm.cx, sm.cy[sm.R.length - 1] + R2, sm.cz, 3, 0.7, rng);
+      yield* tween(c, 0.4, (u) => reachUp(k, 1 - u));
+      rest(k.fig);
+      k.place();
+    }
+
+    // A crooked head: a kid reaches up and straightens it with a little shake.
+    function* straighten(c: Ctx, sm: SM, k: Walker): Co {
+      curSM = sm;
+      yield* faceSpot(c, sm, k, 0);
+      yield* tween(c, 0.5, (u) => reachUp(k, u));
+      const r0 = sm.rigX;
+      yield* tween(c, 1.0, (u) => {
+        const s = ease(u);
+        sm.rig.rotation.z = sm.tilt * (1 - s) + Math.sin(u * PI * 4) * 0.03 * (1 - u);
+        sm.rigX = r0 * (1 - s);
+        settleHead(sm);
+        reachUp(k, 1);
+      });
+      sm.tilt = 0;
+      sm.rigX = 0;
+      sm.rig.rotation.z = 0;
+      settleHead(sm);
+      w.sound('puff', sm.cx);
+      yield* tween(c, 0.5, (u) => reachUp(k, 1 - u));
+      rest(k.fig);
+      k.place();
+    }
+
+    // Everyone steps back; a hop or a hug; one waves at the snowman; the music notes it.
+    function* celebrate(c: Ctx, sm: SM): Co {
+      yield* all(...kids.map((k, j) => (function* (): Co {
+        const sx = sm.cx + (j - (nk - 1) / 2) * 1.0;
+        const sz = sm.cz + 3.1;
+        yield* walk(c, k, sx, sz);
+        yield* glide(c, k, sx, sz, sm.cx, sm.cz, 0.4);
+      })()));
+      if (c.self.ending) return;
+      yield* wait(c, 0.8);
+      w.cue('finish', sm.cx, sm.cz);
+      if (nk > 1 && rng.chance(0.5)) {
+        // A hug between the first two.
+        const mx = (lead.x + mate!.x) / 2;
+        yield* all(
+          glide(c, lead, mx - 0.3, lead.z, mx + 0.3, lead.z, 0.5),
+          glide(c, mate!, mx + 0.3, mate!.z, mx - 0.3, mate!.z, 0.5),
+        );
+        yield* tween(c, 2.2, (u) => {
+          const e = Math.sin(Math.min(1, u * 3) * PI * 0.5);
+          arms(lead.fig, -1.4 * e);
+          arms(mate!.fig, -1.4 * e);
+          bend(lead.fig, 0.15 * e);
+          bend(mate!.fig, 0.15 * e);
+          lead.fig.group.rotation.z = mate!.fig.group.rotation.z = Math.sin(u * PI * 3) * 0.04 * e;
+        });
+        lead.fig.group.rotation.z = mate!.fig.group.rotation.z = 0;
+      } else {
+        // A little hop for joy, twice.
+        yield* tween(c, 1.6, (u) => {
+          for (let j = 0; j < kids.length; j++) {
+            arms(kids[j].fig, -2.5 * Math.sin(Math.min(1, u * 4) * PI * 0.5) * (1 - clamp((u - 0.85) * 6.6, 0, 1)));
+            kids[j].place(Math.abs(Math.sin((u + j * 0.08) * PI * 2)) * 0.2);
+          }
+        });
+      }
+      for (const k of kids) {
+        rest(k.fig);
+        k.place();
+      }
+      yield* wait(c, 0.5);
+      const waver = rng.pick(kids);
+      waver.face(sm.cx, sm.cz);
+      yield* tween(c, 0.4, (u) => arms(waver.fig, 0, -2.5 * u));
+      yield* tween(c, 2.4, (u) => {
+        waver.fig.armR.rotation.z = Math.sin(u * PI * 7) * 0.4;
+        if (u > 0.05 && u < 0.05 + c.dt / 2.4) w.sound('swish', sm.cx);
+      });
+      yield* tween(c, 0.4, (u) => {
+        waver.fig.armR.rotation.x = -2.5 * (1 - u);
+        waver.fig.armR.rotation.z *= 1 - u;
+      });
+      rest(waver.fig);
+      waver.place();
+    }
+
+    // The decorating, spread over however many kids there are. Every beat finishes what it has in
+    // hand; when asked to wrap up, no new beat begins.
+    function* decorate(c: Ctx, sm: SM): Co {
+      const D = nk;
+      const go = () => !c.self.ending;
+      if (D === 1) {
+        if (sm.rich) {
+          yield* stickBeat(c, sm, lead, 0);
+          if (go()) yield* stickBeat(c, sm, lead, 1);
+        }
+        if (go()) yield* coalBeat(c, sm, lead, 0);
+        if (go()) yield* carrotBeat(c, sm, lead, 0);
+        if (go() && sm.rich && sm.donor >= 0) yield* scarfBeat(c, sm, kids[sm.donor]);
+        if (go() && sm.hat) yield* hatBeat(c, sm, lead);
+      } else {
+        const trackA = function* (): Co {
+          if (sm.rich) {
+            yield* stickBeat(c, sm, lead, 0);
+            if (go()) yield* stickBeat(c, sm, lead, 1);
+          }
+          if (go() && sm.hat) yield* hatBeat(c, sm, lead);
+        };
+        const trackB = function* (): Co {
+          const k = kids[1];
+          yield* coalBeat(c, sm, k, -0.38);
+          if (D === 2) {
+            if (go()) yield* carrotBeat(c, sm, k, 0.3);
+            if (go() && sm.rich && sm.donor >= 0) yield* scarfBeat(c, sm, kids[sm.donor]);
+          }
+        };
+        const trackC = function* (): Co {
+          const k = kids[2];
+          yield* wait(c, 3);
+          if (go()) yield* carrotBeat(c, sm, k, 0.38);
+          if (go() && sm.rich && sm.donor >= 0) yield* scarfBeat(c, sm, kids[sm.donor]);
+        };
+        yield* all(trackA(), trackB(), ...(D === 3 ? [trackC()] : []));
+      }
+      if (go() && sm.tilt !== 0) yield* straighten(c, sm, lead);
+    }
+
+    function* story(c: Ctx, sm: SM): Co {
+      curSM = sm;
+      planBase(sm);
+      // Everyone packs and rolls their own ball(s) at once.
+      yield* all(...kids.map((k, j) => (function* (): Co {
+        for (let i = j; i < sm.R.length; i += nk) {
+          yield* oneBall(c, sm, k, i);
+          if (c.self.ending) return;
+        }
+      })()));
+      if (c.self.ending) return;
+      // The base stays where it was rolled: a big settling puff, then the stack.
+      w.sound('puff', sm.cx);
+      yield* wait(c, 0.4);
+      const lifters = nk >= 2 ? [lead, mate!] : [lead];
+      for (let i = 1; i < sm.R.length - 1 && !c.self.ending; i++) yield* liftMid(c, sm, i, lifters);
+      if (c.self.ending) return;
+      yield* headUp(c, sm);
+      if (c.self.ending) return;
+      yield* wait(c, 0.6);
+      yield* decorate(c, sm);
+    }
+
+    return act((dt) => flakes.update(dt), function* (c: Ctx): Co {
+      yield* wait(c, rng.range(0, 2));
+      for (const sm of sms) {
+        yield* story(c, sm);
+        if (c.self.ending) break;
+        if (sm !== sms[sms.length - 1]) w.cue('finish', sm.cx, sm.cz);
+      }
+      if (!c.self.ending) {
+        yield* celebrate(c, sms[sms.length - 1]);
+        // And off they wander, each their own way, before settling to stand.
+        yield* all(...kids.map((k) => (function* (): Co {
+          const a = rng.range(0, TAU);
+          yield* walk(c, k, ringX(x, rng.range(3.4, 4.4), a), ringZ(z, rng.range(3.0, 4.0), a));
+          k.face(x, z);
+        })()));
+        yield* idle(c, rng.range(1, 3));
+      }
+      yield* tidy(c);
+      for (const k of kids) {
+        rest(k.fig);
+        k.place();
+      }
+    });
   },
 };
 
+
 // ---- 2. Snowball fight ----------------------------------------------------------------
 
-/** Two small teams a few units apart, maybe behind a low wall; slow, soft lobs. */
+/**
+ * Two small teams a few units apart, maybe behind a low wall; slow, soft lobs. Incoming balls make
+ * kids duck behind the wall; a near miss sends one spinning round; a hit leaves a white splat on
+ * the coat that falls off later; at the end both sides put their arms up for a truce.
+ */
 const fight: ActivityDef = {
   id: 'snowball-fight',
   radius: 6,
@@ -428,26 +1488,84 @@ const fight: ActivityDef = {
     const gap = rng.range(3.0, 3.6);
     const walled = rng.chance(0.5) ? (rng.chance(0.5) ? 0 : 1) : -1; // which team has a wall
     const teams: Walker[][] = [[], []];
+    const flat: Walker[] = [];
     const flakes = new Flakes(w, 16);
     for (let t = 0; t < 2; t++) {
       const side = t ? 1 : -1;
       const n = rng.int(1, 3);
-      for (let i = 0; i < n; i++) teams[t].push(mkKid(w, rng, x + side * gap + rng.range(-0.4, 0.4), z + (i - (n - 1) / 2) * 1.5, home));
+      for (let i = 0; i < n; i++) {
+        const k = mkKid(w, rng, x + side * gap + rng.range(-0.4, 0.4), z + (i - (n - 1) / 2) * 1.5, home);
+        teams[t].push(k);
+        flat.push(k);
+      }
       if (walled === t) {
         // Wall just in front of the team: three lumps of slightly different height.
         for (let i = -1; i <= 1; i++) box(0.6, rng.range(0.42, 0.6), 1.05, SNOW, x + side * (gap - 1.4), 0, z + i * 1.05 + rng.range(-0.1, 0.1), w.scene);
       }
     }
+    // Per kid: when a ball is due, how it will end (0 none, 1 near miss, 2 hit), and a splat on the coat.
+    const dueAt = flat.map(() => 0);
+    const outcome = flat.map(() => 0);
+    const outcomeAt = flat.map(() => -9);
+    const splat = flat.map((k) => {
+      const m = box(0.22, 0.2, 0.05, 0xffffff, rng.range(-0.16, 0.16), 0.2, 0.25, k.fig.torso);
+      m.visible = false;
+      return m;
+    });
+    const splatT = flat.map(() => 0);
     const player = (t: number, me: Walker) =>
       function* (c: Ctx): Co {
         const side = t ? 1 : -1;
         const sc = me.fig.group.scale.x;
+        const id = flat.indexOf(me);
         const b = ball(SNOW, 0.3);
         b.visible = false;
         w.scene.add(b);
         const a = new THREE.Vector3();
         const e = new THREE.Vector3();
         const out = new THREE.Vector3();
+        // Standing about between throws, still watching for trouble.
+        function* lookOut(secs: number): Co {
+          for (let el = 0; el < secs && !c.self.ending; el += c.dt) {
+            if (dueAt[id] > c.t && walled === t) {
+              // A ball is coming: duck behind the wall until it has landed.
+              yield* tween(c, 0.25, (u) => bend(me.fig, 0.1 * u, 0.9 * u));
+              while (dueAt[id] > c.t - 0.3) yield;
+              yield* tween(c, 0.3, (u) => bend(me.fig, 0.1 * (1 - u), 0.9 * (1 - u)));
+              rest(me.fig);
+              me.place();
+            }
+            if (outcome[id] && c.t - outcomeAt[id] < 1.2) {
+              if (outcome[id] === 1) {
+                // Whoosh, a near miss: spin round to see where it went.
+                const a0 = Math.atan2(me.hx, me.hz);
+                yield* tween(c, 0.8, (u) => {
+                  const ang = a0 + sm(u) * TAU;
+                  me.hx = Math.sin(ang);
+                  me.hz = Math.cos(ang);
+                  me.place(Math.sin(u * PI) * 0.1);
+                  arms(me.fig, -0.8 * Math.sin(u * PI));
+                });
+              } else {
+                // Splat! A white mark on the coat; a stagger and a shake.
+                splat[id].visible = true;
+                splat[id].position.y = 0.2;
+                splatT[id] = rng.range(5, 8);
+                w.sound('puff', me.x);
+                flakes.burst(me.x, 0.9 * sc, me.z, 4, 0.8, rng);
+                yield* tween(c, 0.5, (u) => {
+                  bend(me.fig, -0.25 * Math.sin(u * PI));
+                  arms(me.fig, -0.5 * Math.sin(u * PI));
+                  me.fig.group.rotation.z = Math.sin(u * PI * 3) * 0.1;
+                });
+              }
+              rest(me.fig);
+              me.place();
+            }
+            outcome[id] = 0;
+            yield;
+          }
+        }
         yield* wait(c, rng.range(0, 3));
         // When wrapping up, the throw in flight lands and the kid simply stands.
         while (!c.self.ending) {
@@ -455,6 +1573,7 @@ const fight: ActivityDef = {
           const bx = x + side * (gap + (walled === t ? 0.4 : 0)) + rng.range(-0.5, 0.5);
           yield* walk(c, me, bx, z + rng.range(-2.2, 2.2));
           const foe = rng.pick(teams[1 - t]);
+          const fid = flat.indexOf(foe);
           me.face(foe.x, foe.z);
           yield* tween(c, 0.6, (u) => {
             bend(me.fig, 0.5 * u, 0.8 * u);
@@ -477,7 +1596,9 @@ const fight: ActivityDef = {
           a.set(me.x + me.hx * 0.3, 1.7 * sc, me.z + me.hz * 0.3);
           e.set(tx, 0.15, tz);
           const h = rng.range(1.5, 2.5);
-          yield* tween(c, rng.range(0.9, 1.3), (u) => {
+          const dur = rng.range(0.9, 1.3);
+          if (Math.hypot(tx - foe.x, tz - foe.z) < 1.2) dueAt[fid] = c.t + dur; // it is headed their way
+          yield* tween(c, dur, (u) => {
             arc(a, e, h, u, out);
             w.cam.place(b, out.x, out.z, out.y);
             arms(me.fig, 0, lerp(-2.8, -0.3, Math.min(1, u * 5))); // throw
@@ -486,13 +1607,35 @@ const fight: ActivityDef = {
           w.sound('puff', tx);
           w.stamp(tx, tz, 0.7, 1);
           flakes.burst(tx, 0.2, tz, 5, 1.2, rng);
+          // Where did it land, compared with where the target is standing now?
+          const miss = Math.hypot(tx - foe.x, tz - foe.z);
+          if (miss < 0.6) (outcome[fid] = 2), (outcomeAt[fid] = c.t);
+          else if (miss < 1.2) (outcome[fid] = 1), (outcomeAt[fid] = c.t);
+          dueAt[fid] = 0;
           rest(me.fig);
-          yield* idle(c, rng.range(1, 3.5));
+          yield* lookOut(rng.range(1, 3.5));
         }
+        // Truce: when it is over, everyone raises both arms, then calmly lowers them.
+        yield* tween(c, 0.5, (u) => arms(me.fig, -2.7 * u));
+        yield* tween(c, 1.4, (u) => {
+          arms(me.fig, -2.7 + Math.sin(u * PI * 3) * 0.1);
+          me.place(0);
+        });
+        yield* relax(c, me.fig, 0.5);
+        rest(me.fig);
       };
     const scripts: Array<(c: Ctx) => Co> = [];
     teams.forEach((tm, t) => tm.forEach((k) => scripts.push(player(t, k))));
-    return act((dt) => flakes.update(dt), ...scripts);
+    return act((dt) => {
+      flakes.update(dt);
+      // Splats slide off the coat in the end and vanish.
+      for (let i = 0; i < splatT.length; i++) {
+        if (splatT[i] <= 0) continue;
+        splatT[i] -= dt;
+        if (splatT[i] < 0.9) splat[i].position.y -= dt * 0.35;
+        if (splatT[i] <= 0) splat[i].visible = false;
+      }
+    }, ...scripts);
   },
 };
 
@@ -516,11 +1659,38 @@ const sledHill: ActivityDef = {
     const start = x - R - 1.4;
     const end = x + R + 2.4;
     const n = rng.int(1, 2);
+    // Somebody who tumbled off at the bottom and is lying in the snow laughing, waiting for a hand up.
+    let fallen: { k: Walker; claimed: boolean; pulled: boolean } | null = null;
+    // The other rider, if there is one, lends a hand when they get a chance.
+    function* helpUp(c: Ctx, me: Walker, tow: Tow): Co {
+      const f = fallen;
+      if (!f || f.claimed || f.k === me) return;
+      f.claimed = true;
+      const sc = me.fig.group.scale.x;
+      yield* walkTow(c, me, tow, f.k.x + 0.2, f.k.z + 0.9, hillY);
+      yield* glide(c, me, f.k.x + 0.15, f.k.z + 0.85, f.k.x, f.k.z, 0.3);
+      yield* tween(c, 0.5, (u) => {
+        bend(me.fig, 0.35 * u, 0.2 * u);
+        arms(me.fig, -1.3 * u);
+      });
+      f.pulled = true;
+      yield* tween(c, 1.1, (u) => {
+        const s = sm(u);
+        bend(me.fig, 0.35 - 0.55 * s, 0.2 * (1 - s));
+        arms(me.fig, -1.3 + 0.4 * s);
+        me.place();
+        void sc;
+      });
+      yield* relax(c, me.fig, 0.4);
+      rest(me.fig);
+      me.place();
+    }
     const rider = (j: number) =>
       function* (c: Ctx): Co {
         const lz = z + (n === 1 ? rng.range(-0.8, 0.8) : j ? 1.0 : -0.9);
         const k = mkKid(w, rng, start - 1, lz, home);
         const tow = new Tow(w, makeSled(rng, false), start - 2, lz, 2.0, hillY);
+        const sc = k.fig.group.scale.x;
         yield* wait(c, j * 4 + rng.range(0, 2));
         while (!c.self.ending) {
           yield* walkTow(c, k, tow, x - 0.2, lz, hillY); // climb up, pulling the sled
@@ -538,13 +1708,48 @@ const sledHill: ActivityDef = {
               w.sound('swish', tow.x);
             }
           });
+          const tumble = !c.self.ending && rng.chance(0.35);
           stand(w, k, tow.x + 0.5, tow.z + 0.7, -1, 0);
+          if (tumble) {
+            // Off the side and flat on the back in the snow, shoulders shaking with laughter (no sound).
+            const me = { k, claimed: false, pulled: false };
+            fallen = me;
+            w.sound('puff', k.x);
+            yield* tween(c, 0.6, (u) => {
+              k.fig.group.rotation.x = -sm(u) * (PI / 2);
+              k.place(0.2 * sc * sm(u));
+              k.fig.group.rotation.x = -sm(u) * (PI / 2);
+              arms(k.fig, -0.3 * u);
+              k.fig.armL.rotation.z = -1.0 * u;
+              k.fig.armR.rotation.z = 1.0 * u;
+            });
+            for (let el = 0; !me.pulled && !c.self.ending && (el < 6 || me.claimed); el += c.dt) {
+              k.fig.group.rotation.z = Math.sin(el * 14) * 0.05;
+              k.fig.legL.rotation.x = Math.sin(el * 9) * 0.25;
+              k.fig.legR.rotation.x = Math.sin(el * 9 + 2) * 0.25;
+              yield;
+            }
+            fallen = null;
+            yield* tween(c, 0.8, (u) => {
+              k.fig.group.rotation.x = -(1 - sm(u)) * (PI / 2);
+              k.place(0.2 * sc * (1 - sm(u)));
+              k.fig.group.rotation.x = -(1 - sm(u)) * (PI / 2);
+              k.fig.group.rotation.z = 0;
+              stride(k.fig, 0);
+              k.fig.armL.rotation.z = -(1 - u);
+              k.fig.armR.rotation.z = 1 - u;
+            });
+            rest(k.fig);
+            k.place();
+          }
           // Wrapping up after the run: the sled stays at the bottom, the rider stands by it.
           if (c.self.ending) break;
           tow.rope.visible = true;
+          if (fallen) yield* helpUp(c, k, tow);
           yield* wait(c, 1.2);
           // Back round the foot of the hill, then to the start.
           yield* walkTow(c, k, tow, x + 0.5, z + R + 1.2, hillY);
+          if (fallen) yield* helpUp(c, k, tow);
           yield* walkTow(c, k, tow, start, lz, hillY);
         }
         tow.rope.visible = false;
@@ -556,18 +1761,39 @@ const sledHill: ActivityDef = {
 
 // ---- 4. Snow angels ---------------------------------------------------------------------
 
-/** Lie back, sweep arms and legs (stamping the fan as they go), get up, move on. */
+/** Lie back with a puff, sweep the fan, get up and admire it; sometimes two friends make one holding hands. */
 const angels: ActivityDef = {
   id: 'snow-angels',
   radius: 4,
   weight: 1.2,
   spawn(w, x, z, rng, home) {
     const n = rng.int(1, 2);
+    const pair = n === 2 && rng.chance(0.6);
+    const flakes = new Flakes(w, 20);
+    const kids = Array.from({ length: n }, (_, j) => mkKid(w, rng, ringX(x, 2, j * PI), ringZ(z, 2, j * PI), home));
+    // Two friends: side by side, the inner arms joined, the outer arms and legs sweeping.
+    const pairScript = function* (c: Ctx): Co {
+      let first = true;
+      for (let made = rng.int(1, 2); made > 0 && !c.self.ending; made--) {
+        let cx = x;
+        let cz = z;
+        if (!first) {
+          const q = w.spot(3, rng);
+          if (q) (cx = q.x), (cz = q.z);
+        }
+        first = false;
+        yield* all(angelSpot(c, kids[0], cx - 0.52, cz), angelSpot(c, kids[1], cx + 0.52, cz));
+        if (c.self.ending) break;
+        yield* wait(c, 0.3);
+        const sweep = rng.range(3, 4);
+        yield* all(angel(c, w, rng, kids[0], cx - 0.52, cz, 1, flakes, sweep, true), angel(c, w, rng, kids[1], cx + 0.52, cz, -1, flakes, sweep, true));
+        yield* all(admire(c, kids[0], cx - 0.52, cz), admire(c, kids[1], cx + 0.52, cz));
+        yield* chill(c, rng, kids[0], rng.range(1, 3));
+      }
+    };
     const kid = (j: number) =>
       function* (c: Ctx): Co {
-        const k = mkKid(w, rng, ringX(x, 2, j * PI), ringZ(z, 2, j * PI), home);
-        const sc = k.fig.group.scale.x;
-        const len = 2.1 * sc;
+        const k = kids[j];
         yield* wait(c, j * 2 + rng.range(0, 3));
         let first = true;
         // A few angels each, then the kid is happy with the field of prints (or: wrap up
@@ -581,55 +1807,18 @@ const angels: ActivityDef = {
             for (let s = rng.chance(0.5) ? rng.int(1, 3) : 0; s > 0; s--) {
               const q = w.spot(1.5, rng);
               if (q) yield* walk(c, k, q.x, q.z);
-              yield* wait(c, rng.range(1, 4));
+              yield* chill(c, rng, k, rng.range(1, 4));
             }
             const q = w.spot(2.5, rng);
             if (q) (px = q.x), (pz = q.z);
           }
           first = false;
-          yield* walk(c, k, px, pz + len / 2);
-          k.hx = 0;
-          k.hz = 1;
-          k.place();
-          // Fall back: tilt about the feet (the figure's pivot) to lie face-up, head toward -z.
-          yield* tween(c, 0.7, (u) => {
-            k.fig.group.rotation.x = -sm(u) * (PI / 2);
-            k.place(0.2 * sc * sm(u));
-            k.fig.group.rotation.x = -sm(u) * (PI / 2);
-            if (u > 0.9) arms(k.fig, 0);
-          });
-          w.sound('puff', k.x);
-          // Sweep: arm angle a (0 = at the side, ~2.7 = over the head), legs spread opposite.
-          const shoulderZ = pz + len / 2 - len * 0.62;
-          yield* tween(c, rng.range(3, 4), (u) => {
-            const s = 0.5 - 0.5 * Math.cos(u * TAU * 2.5); // 0..1..0..
-            const arm = 0.25 + s * 2.4;
-            k.fig.armR.rotation.z = arm;
-            k.fig.armL.rotation.z = -arm;
-            k.fig.legR.rotation.z = 0.05 + s * 0.45;
-            k.fig.legL.rotation.z = -0.05 - s * 0.45;
-            // Stamp along both arms and legs: the swept fan is the angel's wings.
-            // Deep, wide presses (radius 1 texel = a 3-texel brush) so the angel reads clearly.
-            for (let l = 0.3; l < 1.05; l += 0.12) {
-              w.stamp(px + Math.sin(arm) * l, shoulderZ + Math.cos(arm) * l, 1, 1);
-              w.stamp(px - Math.sin(arm) * l, shoulderZ + Math.cos(arm) * l, 1, 1);
-              w.stamp(px + Math.sin(0.05 + s * 0.45) * l, pz + len / 2 - 0.1 + l * 0.8, 1, 1);
-              w.stamp(px - Math.sin(0.05 + s * 0.45) * l, pz + len / 2 - 0.1 + l * 0.8, 1, 1);
-            }
-            for (let l = 0; l < len; l += 0.15) w.stamp(px, pz + len / 2 - l, 1, 2);
-            w.stamp(px, pz + len / 2 - len - 0.15, 1, 2); // the head
-          });
-          yield* wait(c, 0.8);
-          yield* tween(c, 0.7, (u) => {
-            k.fig.group.rotation.x = -(1 - sm(u)) * (PI / 2);
-            k.place(0.2 * sc * (1 - sm(u)));
-            k.fig.group.rotation.x = -(1 - sm(u)) * (PI / 2);
-          });
-          rest(k.fig);
-          yield* idle(c, rng.range(1, 3));
+          yield* angel(c, w, rng, k, px, pz, 0, flakes);
+          if (rng.chance(0.7)) yield* admire(c, k, px, pz);
+          yield* chill(c, rng, k, rng.range(1, 3));
         }
       };
-    return act(null, ...Array.from({ length: n }, (_, j) => kid(j)));
+    return act((dt) => flakes.update(dt), ...(pair ? [pairScript] : Array.from({ length: n }, (_, j) => kid(j))));
   },
 };
 
@@ -647,6 +1836,9 @@ const tag: ActivityDef = {
     const wobble = kids.map(() => rng.range(0, 6));
     let chaser = 0;
     let freeze = 2.5; // the chaser counts with hands on eyes before running
+    let spinOn = false; // a freshly tagged kid spins round once, surprised
+    let spinA0 = 0;
+    const slip = kids.map(() => 0); // seconds left of a slide on a patch of ice
     let tags = 0;
     const calmAfter = rng.int(6, 10);
     let endFor = 0; // how long we have been asked to wrap up
@@ -665,8 +1857,19 @@ const tag: ActivityDef = {
           freeze -= dt;
           arms(ch.fig, -2.2);
           stride(ch.fig, 0);
-          ch.place();
-          if (freeze <= 0) rest(ch.fig);
+          if (spinOn) {
+            const u = clamp((1.8 - freeze) / 0.8, 0, 1);
+            const ang = spinA0 + sm(u) * TAU;
+            ch.hx = Math.sin(ang);
+            ch.hz = Math.cos(ang);
+            ch.place(Math.sin(u * PI) * 0.12);
+            arms(ch.fig, -2.2 * u - 0.6 * (1 - u), -2.2);
+          } else ch.place();
+          if (freeze <= 0) {
+            spinOn = false;
+            rest(ch.fig);
+            ch.place();
+          }
         }
         for (let i = 0; i < n; i++) {
           const k = kids[i];
@@ -684,6 +1887,11 @@ const tag: ActivityDef = {
             if (bd < 0.9) {
               chaser = best; // tag! the tagged kid counts to a couple, others scatter
               freeze = 1.8;
+              spinOn = true;
+              slip[best] = 0;
+              rest(kids[best].fig);
+              spinA0 = Math.atan2(kids[best].hx, kids[best].hz);
+              w.sound('puff', kids[best].x);
               rest(k.fig);
               tags++;
               // The game ends on a tag (after a good few rounds, or when asked to wrap up):
@@ -701,6 +1909,27 @@ const tag: ActivityDef = {
             }
           } else {
             k.speed = 2.2;
+            if (slip[i] > 0) {
+              // Skidding on ice: carried on in the heading, arms flailing, leaning, then a wobbly recovery.
+              slip[i] -= dt;
+              const f = slip[i] / 0.9;
+              const lean = Math.sin(clamp((1 - f) * 3, 0, 1) * PI * 0.5) * f;
+              k.x += k.hx * 2.0 * f * dt;
+              k.z += k.hz * 2.0 * f * dt;
+              w.stamp(k.x, k.z, 0.85, 1);
+              k.place();
+              k.fig.group.rotation.z = 0.5 * lean * (i % 2 ? 1 : -1);
+              k.fig.armL.rotation.z = -1.1 * f;
+              k.fig.armR.rotation.z = 1.1 * f;
+              k.fig.legL.rotation.x = 0.5 * f;
+              k.fig.legR.rotation.x = -0.4 * f;
+              if (slip[i] <= 0) {
+                rest(k.fig);
+                k.place();
+                retarget[i] = 0;
+              }
+              continue;
+            }
             retarget[i] -= dt;
             if (retarget[i] <= 0) {
               // Flee: away from the chaser, with a sideways sine so paths curve in loose loops.
@@ -719,6 +1948,12 @@ const tag: ActivityDef = {
                 gz = z + ((gz - z) / r) * 4.6;
               }
               k.goTo(gx, gz);
+              // Now and then a patch of ice: a slip and a slide (never right after a tag, never far out).
+              if (freeze <= 0 && r < 4 && !self.ending && rng.chance(0.03)) {
+                slip[i] = 0.9;
+                w.sound('swish', k.x);
+                continue;
+              }
             }
             if (!k.update(dt)) retarget[i] = 0;
           }
@@ -740,32 +1975,94 @@ const tag: ActivityDef = {
 
 // ---- 6. Catching snowflakes --------------------------------------------------------------------
 
-/** Arms out, head tipped back, turning slowly on the spot; now and then a few steps. */
+/**
+ * Arms out, head tipped back, turning slowly on the spot; between spins a twirl, a tongue-out
+ * moment (leaning far back), or a catch: one mitten shoots up, closes, and comes down to look.
+ */
 const flakeCatcher: ActivityDef = {
   id: 'catch-flakes',
   radius: 2.5,
   weight: 1.1,
   spawn(w, x, z, rng, home) {
     const n = rng.int(1, 2);
+    const kids = Array.from({ length: n }, (_, j) => mkKid(w, rng, x + j * 1.6 - 0.8, z, home));
     const kid = (j: number) =>
       function* (c: Ctx): Co {
-        const k = mkKid(w, rng, x + j * 1.6 - 0.8, z, home);
+        const k = kids[j];
         let ang = rng.range(0, TAU);
         const spin = rng.range(0.25, 0.5) * (rng.chance(0.5) ? 1 : -1);
+        const face = () => {
+          k.hx = Math.sin(ang);
+          k.hz = Math.cos(ang);
+        };
+        // The base pose: leaning back, arms out wide and swaying.
+        const pose = (lean = -0.28, spread = 1.15) => {
+          bend(k.fig, lean);
+          const sway = Math.sin(c.t * 1.3 + j) * 0.12;
+          k.fig.armL.rotation.z = -(spread + sway);
+          k.fig.armR.rotation.z = spread - sway;
+          k.fig.armL.rotation.x = k.fig.armR.rotation.x = -0.2;
+          k.fig.group.rotation.z = Math.sin(c.t * 0.9 + j * 2) * 0.04;
+        };
+        function* beat(): Co {
+          const p = rng.next();
+          if (p < 0.34) {
+            // A twirl: one fast turn with arms flung wide, a little hop.
+            const a0 = ang;
+            yield* tween(c, 1.5, (u) => {
+              ang = a0 + sm(u) * TAU * rng_dir;
+              face();
+              pose(-0.1, 1.45);
+              k.place(Math.sin(u * PI) * 0.1);
+            });
+          } else if (p < 0.67) {
+            // Tongue out: head tipped right back for a long moment.
+            yield* tween(c, 2.6, (u) => {
+              ang += spin * c.dt * 0.4;
+              face();
+              pose(-0.28 - 0.3 * Math.sin(Math.min(1, u * 4) * PI * 0.5) * (1 - clamp((u - 0.85) * 6.6, 0, 1)), 0.55 + 0.5 * (1 - u));
+              k.fig.group.rotation.z += Math.sin(u * PI * 7) * 0.03;
+              k.place();
+            });
+          } else {
+            // A catch: a mitten shoots up, snaps shut, comes down to look; a happy hop.
+            yield* tween(c, 0.4, (u) => {
+              face();
+              pose(-0.2, 1.0);
+              k.fig.armR.rotation.x = -0.2 - 2.1 * sm(u);
+              k.fig.armR.rotation.z = 0.5;
+            });
+            yield* tween(c, 0.7, (u) => {
+              face();
+              pose(-0.1, 0.9);
+              k.fig.armR.rotation.x = lerp(-2.3, -1.3, sm(u));
+              k.fig.armR.rotation.z = lerp(0.5, -0.1, sm(u));
+              bend(k.fig, lerp(-0.1, 0.25, sm(u)));
+            });
+            w.sound('chime', k.x);
+            yield* tween(c, 0.5, (u) => {
+              face();
+              k.place(Math.sin(u * PI) * 0.14);
+            });
+            yield* wait(c, 0.4);
+          }
+          rest(k.fig);
+          k.place();
+        }
+        const rng_dir = rng.chance(0.5) ? 1 : -1;
         // A few spins (cut short when asked to wrap up), then lower the arms and stand.
         for (let rounds = rng.int(2, 3); rounds > 0 && !c.self.ending; rounds--) {
           const dur = rng.range(10, 20);
+          let nextBeat = rng.range(3, 7);
           for (let e = 0; e < dur && !c.self.ending; e += c.dt) {
             ang += spin * c.dt;
-            k.hx = Math.sin(ang);
-            k.hz = Math.cos(ang);
+            face();
+            pose();
             k.place();
-            bend(k.fig, -0.28); // lean back
-            const sway = Math.sin(c.t * 1.3 + j) * 0.12;
-            k.fig.armL.rotation.z = -(1.15 + sway);
-            k.fig.armR.rotation.z = 1.15 - sway;
-            k.fig.armL.rotation.x = k.fig.armR.rotation.x = -0.2;
-            k.fig.group.rotation.z = Math.sin(c.t * 0.9 + j * 2) * 0.04;
+            if (e > nextBeat && dur - e > 3) {
+              nextBeat = e + rng.range(5, 9);
+              yield* beat();
+            }
             yield;
           }
           yield* relax(c, k.fig);
@@ -816,9 +2113,14 @@ const fort: ActivityDef = {
     let next = 0;
     let placed = 0;
     const nk = rng.int(2, 3);
-    const builder = () =>
+    const kids = Array.from({ length: nk }, () => mkKid(w, rng, px + rng.range(-1, 1), pz + rng.range(1, 2), home));
+    const flakes = new Flakes(w, 12);
+    const snowball = ball(SNOW, 0.3);
+    snowball.visible = false;
+    w.scene.add(snowball);
+    const builder = (j: number) =>
       function* (c: Ctx): Co {
-        const k = mkKid(w, rng, px + rng.range(-1, 1), pz + rng.range(1, 2), home);
+        const k = kids[j];
         const s = k.fig.group.scale.x;
         yield* wait(c, rng.range(0, 3));
         while (next < slots.length && !c.self.ending) {
@@ -862,11 +2164,46 @@ const fort: ActivityDef = {
           yield* tween(c, 0.6, (u) => bend(k.fig, 0.1 * u, u));
           yield* idle(c, rng.range(2, 6));
           yield* tween(c, 0.6, (u) => bend(k.fig, 0.1 * (1 - u), 1 - u));
-          yield* idle(c, rng.range(1, 4));
+          yield* chill(c, rng, k, rng.range(1, 4));
+        }
+        // From behind the wall one of them scoops up snow, stands, and lobs a snowball out over it.
+        if (j === 0 && placed >= slots.length && !c.self.ending) {
+          const ta = rng.range(0, TAU);
+          const tx = ringX(x, 4.3, ta);
+          const tz = ringZ(z, 4.1, ta);
+          k.face(tx, tz);
+          yield* tween(c, 0.6, (u) => {
+            bend(k.fig, 0.5 * u, 0.9 * u);
+            arms(k.fig, 0.5 * u);
+          });
+          w.sound('snow', k.x);
+          snowball.visible = true;
+          yield* tween(c, 0.6, (u) => {
+            bend(k.fig, 0.5 * (1 - u), 0.9 * (1 - u));
+            arms(k.fig, 0.5 * (1 - u), -1.1 * u);
+            hold(w, k, snowball);
+          });
+          yield* tween(c, 0.35, (u) => {
+            arms(k.fig, 0, lerp(-1.1, -2.8, u));
+            hold(w, k, snowball, lerp(1.0, 1.7, u));
+          });
+          const a = new THREE.Vector3(k.x + k.hx * 0.3, 1.7 * s, k.z + k.hz * 0.3);
+          const e = new THREE.Vector3(tx, 0.15, tz);
+          const out = new THREE.Vector3();
+          yield* tween(c, 1.2, (u) => {
+            arc(a, e, 2.4, u, out);
+            w.cam.place(snowball, out.x, out.z, out.y);
+            arms(k.fig, 0, lerp(-2.8, -0.3, Math.min(1, u * 5)));
+          });
+          snowball.visible = false;
+          w.sound('puff', tx);
+          w.stamp(tx, tz, 0.7, 1);
+          flakes.burst(tx, 0.2, tz, 5, 1.2, rng);
+          yield* wait(c, 0.5);
         }
         rest(k.fig);
       };
-    return act(null, ...Array.from({ length: nk }, builder));
+    return act((dt) => flakes.update(dt), ...Array.from({ length: nk }, (_, j) => builder(j)));
   },
 };
 
@@ -874,7 +2211,31 @@ const fort: ActivityDef = {
 
 type Pt = { x: number; z: number };
 /** Each shape is a list of strokes; the kid walks each stroke, jumping between them without prints. */
-const SHAPES: Record<string, (s: number) => Pt[][]> = {
+// Big letters (x across, z down the screen), one stroke list each: the kid's initials.
+const LETTERS: Record<string, Pt[][]> = {
+  L: [[{ x: -0.5, z: -1 }, { x: -0.5, z: 1 }, { x: 0.55, z: 1 }]],
+  T: [[{ x: -0.6, z: -1 }, { x: 0.6, z: -1 }], [{ x: 0, z: -1 }, { x: 0, z: 1 }]],
+  Z: [[{ x: -0.55, z: -1 }, { x: 0.55, z: -1 }, { x: -0.55, z: 1 }, { x: 0.55, z: 1 }]],
+  N: [[{ x: -0.5, z: 1 }, { x: -0.5, z: -1 }, { x: 0.5, z: 1 }, { x: 0.5, z: -1 }]],
+  H: [[{ x: -0.5, z: -1 }, { x: -0.5, z: 1 }], [{ x: 0.5, z: -1 }, { x: 0.5, z: 1 }], [{ x: -0.5, z: 0 }, { x: 0.5, z: 0 }]],
+  M: [[{ x: -0.6, z: 1 }, { x: -0.6, z: -1 }, { x: 0, z: 0.1 }, { x: 0.6, z: -1 }, { x: 0.6, z: 1 }]],
+  E: [[{ x: 0.5, z: -1 }, { x: -0.5, z: -1 }, { x: -0.5, z: 1 }, { x: 0.5, z: 1 }], [{ x: -0.5, z: 0 }, { x: 0.3, z: 0 }]],
+  A: [[{ x: -0.55, z: 1 }, { x: 0, z: -1 }, { x: 0.55, z: 1 }], [{ x: -0.3, z: 0.35 }, { x: 0.3, z: 0.35 }]],
+};
+/** Two initials side by side, each half the picture's width. */
+function initials(s: number, rng: RNG): Pt[][] {
+  const keys = Object.keys(LETTERS);
+  const a = rng.pick(keys);
+  const b = rng.pick(keys.filter((q) => q !== a));
+  const out: Pt[][] = [];
+  [a, b].forEach((key, i) => {
+    for (const st of LETTERS[key]) out.push(st.map((p) => ({ x: (p.x * 0.5 + (i ? 0.62 : -0.62)) * s, z: p.z * s * 0.85 })));
+  });
+  return out;
+}
+const SHAPES: Record<string, (s: number, rng: RNG) => Pt[][]> = {
+  // The kid's initials, stomped in big letters.
+  initials: (s, rng) => initials(s, rng),
   // Heart: the classic parametric curve, flipped so the point faces the viewer.
   heart: (s) => [Array.from({ length: 29 }, (_, i) => {
     const t = PI + (i * TAU) / 28;
@@ -915,10 +2276,14 @@ const trackArt: ActivityDef = {
   spawn(w, x, z, rng, home) {
     const kind = rng.pick(Object.keys(SHAPES));
     const s = rng.range(2.2, 3.1);
-    const strokes = SHAPES[kind](s);
+    const strokes = SHAPES[kind](s, rng);
     const k = mkKid(w, rng, x, z + s + 1.5, home);
     k.speed = rng.range(1.4, 1.9);
-    return act(null, function* (c: Ctx): Co {
+    // Sometimes a friend watches, then lies down in the middle of the finished picture.
+    const friend = rng.chance(0.5) ? mkKid(w, rng, x + s + 1.2, z + 0.5, home) : null;
+    const flakes = new Flakes(w, 16);
+    let drawn = false;
+    const artist = function* (c: Ctx): Co {
       yield* wait(c, rng.range(0, 3));
       for (const st of strokes) {
         k.o.prints = 0; // walk to the start of the stroke without drawing
@@ -934,36 +2299,86 @@ const trackArt: ActivityDef = {
       k.o.prints = 0.95;
       yield* walk(c, k, x, z + s + 1.5);
       k.face(x, z);
+      drawn = true;
       yield* tween(c, 1.6, (u) => arms(k.fig, -2.6 * Math.sin(u * PI)));
       rest(k.fig);
       // Admire it a while, maybe walk round to see it from another side; then the picture is done.
       for (let looks = rng.int(1, 2); looks > 0 && !c.self.ending; looks--) {
-        yield* idle(c, rng.range(3, 8));
+        yield* chill(c, rng, k, rng.range(3, 8));
         if (c.self.ending) break;
         k.o.prints = 0;
         const a = rng.range(0, TAU);
         yield* walk(c, k, ringX(x, rng.range(s + 1, 4.5), a), ringZ(z, rng.range(s + 1, 4.5), a));
         k.face(x, z);
       }
-      yield* idle(c, rng.range(1, 3));
+      yield* chill(c, rng, k, rng.range(1, 3));
       rest(k.fig);
-    });
+    };
+    const watcher = function* (c: Ctx): Co {
+      const f = friend!;
+      f.face(x, z);
+      // Watching the picture grow (small glances and waves), then in with a flop.
+      while (!drawn && !c.self.ending) yield* chill(c, rng, f, 4);
+      if (c.self.ending) return;
+      yield* wait(c, 1.0);
+      yield* angel(c, w, rng, f, x, z + 0.1, 0, flakes);
+      yield* admire(c, f, x, z);
+      rest(f.fig);
+    };
+    return act((dt) => flakes.update(dt), artist, ...(friend ? [watcher] : []));
   },
 };
 
 // ---- 9. Belly slide --------------------------------------------------------------------------------------
 
-/** Run, flop face-down, slide with arms forward, get up, brush off, go again. */
+/**
+ * Run, flop face-down, slide with arms forward, get up, brush off, go again. Two kids sometimes
+ * race side by side from a "ready, steady" crouch; whoever slides farther hops for joy.
+ */
 const bellySlide: ActivityDef = {
   id: 'belly-slide',
   radius: 5,
   weight: 1.1,
   spawn(w, x, z, rng, home) {
     const n = rng.int(1, 2);
+    const race = n === 2 && rng.chance(0.65);
+    const kids = Array.from({ length: n }, (_, j) => mkKid(w, rng, x + (j ? 1 : -1) * 0.8, z + 2, home));
+    const flakes = new Flakes(w, 14);
+    // From a running start: flop face-down, glide to a stop (dist), lie a moment.
+    function* slide(c: Ctx, k: Walker, dx: number, dz: number, dist: number, lie: number): Co {
+      const sc = k.fig.group.scale.x;
+      const fx = k.x;
+      const fz = k.z;
+      w.sound('swish', fx);
+      flakes.burst(fx, 0.2, fz, 4, 1.0, rng, dx, dz);
+      yield* tween(c, 0.3, (u) => {
+        k.place(0.17 * sc * u);
+        k.fig.group.rotation.x = u * (PI / 2);
+        arms(k.fig, -3 * u);
+      });
+      yield* tween(c, 1.7, (u) => {
+        const e = 1 - (1 - u) * (1 - u); // quick start, long glide to a stop
+        k.x = fx + dx * dist * e;
+        k.z = fz + dz * dist * e;
+        k.place(0.17 * sc);
+        k.fig.group.rotation.x = PI / 2;
+        w.stamp(k.x, k.z, 0.85, 1);
+      });
+      yield* wait(c, lie);
+    }
+    function* getUp(c: Ctx, k: Walker): Co {
+      const sc = k.fig.group.scale.x;
+      yield* tween(c, 0.6, (u) => {
+        k.place(0.17 * sc * (1 - u));
+        k.fig.group.rotation.x = (1 - sm(u)) * (PI / 2);
+        arms(k.fig, -3 * (1 - u));
+      });
+      rest(k.fig);
+      k.place();
+    }
     const kid = (j: number) =>
       function* (c: Ctx): Co {
-        const k = mkKid(w, rng, x, z + 2, home);
-        const sc = k.fig.group.scale.x;
+        const k = kids[j];
         const walkSpeed = k.speed;
         yield* wait(c, j * 4 + rng.range(0, 2));
         while (!c.self.ending) {
@@ -976,36 +2391,68 @@ const bellySlide: ActivityDef = {
           yield* walk(c, k, sx, sz);
           k.speed = 3.0; // a few running steps
           yield* walk(c, k, sx + dx * 2.2, sz + dz * 2.2);
-          // Flop: rotate +90 degrees about x (the feet) so the figure lies on its front, head forward.
-          const fx = k.x;
-          const fz = k.z;
-          const dist = rng.range(2.4, 3.4);
-          w.sound('swish', fx);
-          yield* tween(c, 0.3, (u) => {
-            k.place(0.17 * sc * u);
-            k.fig.group.rotation.x = u * (PI / 2);
-            arms(k.fig, -3 * u);
-          });
-          yield* tween(c, 1.7, (u) => {
-            const e = 1 - (1 - u) * (1 - u); // quick start, long glide to a stop
-            k.x = fx + dx * dist * e;
-            k.z = fz + dz * dist * e;
-            k.place(0.17 * sc);
-            k.fig.group.rotation.x = PI / 2;
-            w.stamp(k.x, k.z, 0.85, 1);
-          });
-          yield* wait(c, 0.9);
-          yield* tween(c, 0.6, (u) => {
-            k.place(0.17 * sc * (1 - u));
-            k.fig.group.rotation.x = (1 - sm(u)) * (PI / 2);
-            arms(k.fig, -3 * (1 - u));
-          });
-          rest(k.fig);
-          yield* idle(c, rng.range(1, 2.5));
+          yield* slide(c, k, dx, dz, rng.range(2.4, 3.4), 0.9);
+          yield* getUp(c, k);
+          yield* chill(c, rng, k, rng.range(1, 2.5));
         }
         k.speed = walkSpeed;
       };
-    return act(null, ...Array.from({ length: n }, (_, j) => kid(j)));
+    // The race: two lanes, a crouched "ready, steady", a sprint, a flop, and the winner's hop.
+    const racing = function* (c: Ctx): Co {
+      const speeds = kids.map((k) => k.speed);
+      yield* wait(c, rng.range(0, 2));
+      while (!c.self.ending) {
+        const a = rng.range(0, TAU);
+        const dx = Math.cos(a);
+        const dz = Math.sin(a);
+        const px = -dz;
+        const pz = dx;
+        const sx = x - dx * 2.8;
+        const sz = z - dz * 2.8;
+        yield* all(...kids.map((k, j) => (function* (): Co {
+          const lane = j ? 0.55 : -0.55;
+          yield* walk(c, k, sx + px * lane, sz + pz * lane);
+          yield* glide(c, k, sx + px * lane, sz + pz * lane, sx + px * lane + dx, sz + pz * lane + dz, 0.4);
+        })()));
+        if (c.self.ending) break;
+        // Ready... steady...: both crouch and bob, arms back, then GO.
+        yield* tween(c, 1.6, (u) => {
+          for (let j = 0; j < 2; j++) {
+            const e = Math.min(1, u * 3);
+            bend(kids[j].fig, 0.35 * e, 0.6 * e + Math.abs(Math.sin(u * PI * 2)) * 0.15);
+            arms(kids[j].fig, 0.8 * e);
+          }
+        });
+        for (const k of kids) (k.speed = 3.2), rest(k.fig);
+        const d0 = rng.range(2.4, 3.4);
+        const d1 = rng.range(2.4, 3.4);
+        yield* all(...kids.map((k, j) => (function* (): Co {
+          const lane = j ? 0.55 : -0.55;
+          yield* walk(c, k, sx + px * lane + dx * 2.2, sz + pz * lane + dz * 2.2);
+          yield* slide(c, k, dx, dz, j ? d1 : d0, 0.9);
+        })()));
+        const win = d0 >= d1 ? 0 : 1;
+        // Both get up; the winner hops for joy, the other claps along.
+        yield* all(getUp(c, kids[0]), getUp(c, kids[1]));
+        const w1 = kids[win];
+        const l1 = kids[1 - win];
+        w1.face(l1.x, l1.z);
+        l1.face(w1.x, w1.z);
+        yield* tween(c, 1.5, (u) => {
+          w1.place(Math.abs(Math.sin(u * PI * 2)) * 0.25);
+          arms(w1.fig, -2.6 * Math.sin(Math.min(1, u * 5) * PI * 0.5));
+          l1.fig.armL.rotation.x = l1.fig.armR.rotation.x = -1.0 + Math.sin(u * PI * 8) * 0.25;
+        });
+        rest(w1.fig);
+        rest(l1.fig);
+        w1.place();
+        l1.place();
+        for (let j = 0; j < 2; j++) kids[j].speed = speeds[j];
+        yield* chill(c, rng, kids[0], rng.range(1, 3));
+      }
+      for (let j = 0; j < 2; j++) kids[j].speed = speeds[j];
+    };
+    return act((dt) => flakes.update(dt), ...(race ? [racing] : Array.from({ length: n }, (_, j) => kid(j))));
   },
 };
 
@@ -1225,17 +2672,62 @@ const driftJump: ActivityDef = {
     const n = rng.int(2, 3);
     let turn = 0;
     const base = rng.range(0, TAU);
+    const kids = Array.from({ length: n }, (_, j) => mkKid(w, rng, ringX(x, 3.6, base + (j * TAU) / n), ringZ(z, 3.6, base + (j * TAU) / n), home));
+    // Somebody stuck waist-deep: the next in the queue comes to pull them out by the hands.
+    let stuck: { j: number; a: number; p: number; claimed: boolean; out: boolean } | null = null;
+    function* rescue(c: Ctx, k: Walker): Co {
+      const s = stuck!;
+      s.claimed = true;
+      const ox = Math.cos(s.a);
+      const oz = Math.sin(s.a);
+      const ax = ringX(x, 1.75, s.a);
+      const az = ringZ(z, 1.75, s.a);
+      yield* walk(c, k, ax, az);
+      yield* glide(c, k, ax, az, x + ox * 0.9, z + oz * 0.9, 0.3);
+      yield* tween(c, 0.5, (u) => {
+        bend(k.fig, 0.3 * u, 0.2 * u);
+        arms(k.fig, -1.4 * u);
+      });
+      // Heave: lean back, step back, the stuck one rises out of the snow.
+      for (let i = 0; i < 2; i++) {
+        yield* tween(c, 0.35, (u) => {
+          k.x = ax + ox * (0.15 * i + 0.15 * u);
+          k.z = az + oz * (0.15 * i + 0.15 * u);
+          bend(k.fig, 0.3 - 0.35 * u, 0.2);
+          s.p = (i + sm(u)) * 0.2;
+          k.place();
+        });
+      }
+      yield* tween(c, 1.1, (u) => {
+        const e = sm(u);
+        k.x = ax + ox * (0.3 + 0.4 * e);
+        k.z = az + oz * (0.3 + 0.4 * e);
+        bend(k.fig, -0.05 - 0.15 * e, 0.2 * (1 - e));
+        s.p = 0.4 + 0.6 * e;
+        k.place();
+      });
+      s.out = true;
+      w.sound('puff', k.x);
+      flakes.burst(x + ox * 0.9, top + 0.1, z + oz * 0.9, 6, 1.2, rng);
+      yield* relax(c, k.fig, 0.4);
+      rest(k.fig);
+      k.place();
+    }
     const kid = (j: number) =>
       function* (c: Ctx): Co {
         const home0 = base + (j * TAU) / n;
-        const k = mkKid(w, rng, ringX(x, 3.6, home0), ringZ(z, 3.6, home0), home);
-        const sc = k.fig.group.scale.x;
+        const k = kids[j];
         const walkSpeed = k.speed;
         while (!c.self.ending) {
           k.face(x, z);
-          while (turn !== j && !c.self.ending) yield; // waiting in the queue, watching
+          while (turn !== j && !c.self.ending) {
+            // Waiting in the queue, watching, ready to help.
+            if (stuck && !stuck.claimed && (stuck.j + 1) % n === j) yield* rescue(c, k);
+            else yield;
+          }
           if (c.self.ending) break;
           const a = rng.range(0, TAU);
+          const mine = !c.self.ending && rng.chance(0.4); // this leap will end waist-deep and stuck
           k.speed = walkSpeed;
           yield* walk(c, k, ringX(x, 3.6, a), ringZ(z, 3.6, a));
           k.face(x, z);
@@ -1244,8 +2736,9 @@ const driftJump: ActivityDef = {
           yield* walk(c, k, ringX(x, 1.7, a), ringZ(z, 1.7, a)); // run up
           const x0 = k.x;
           const z0 = k.z;
-          const lx = ringX(x, 0.15, a);
-          const lz = ringZ(z, 0.15, a);
+          const lr = mine ? 0.9 : 0.15;
+          const lx = ringX(x, lr, a);
+          const lz = ringZ(z, lr, a);
           // Leap: straight-line travel plus a sine hump for height; arms up, then tuck.
           yield* tween(c, 0.75, (u) => {
             k.x = lerp(x0, lx, u);
@@ -1263,21 +2756,43 @@ const driftJump: ActivityDef = {
             k.fig.group.rotation.x = u * 0.9;
             arms(k.fig, -2);
           });
-          turn = (j + 1) % n; // next kid can go now
-          yield* wait(c, rng.range(1, 2));
-          yield* tween(c, 0.6, (u) => {
-            k.place(top * 0.6 + u * top * 0.4);
-            k.fig.group.rotation.x = 0.9 * (1 - u);
-          });
+          const sink = top - 0.4;
+          if (mine && n > 1) {
+            // Stuck! Wriggle and push until a friend arrives (or climb out alone after a while).
+            stuck = { j, a, p: 0, claimed: false, out: false };
+            const me = stuck;
+            for (let el = 0; !me.out && !c.self.ending && (el < 7 || me.claimed); el += c.dt) {
+              const p = me.p;
+              k.place(sink + p * 0.4);
+              k.fig.group.rotation.x = 0.9 * (1 - p) + Math.sin(el * 6) * 0.05 * (1 - p);
+              arms(k.fig, -2 + Math.sin(el * 7) * 0.25 * (1 - p), -2 - Math.sin(el * 7) * 0.25 * (1 - p));
+              yield;
+            }
+            if (!me.out) {
+              yield* tween(c, 0.8, (u) => {
+                k.place(sink + 0.4 * u);
+                k.fig.group.rotation.x = 0.9 * (1 - u);
+              });
+            }
+            stuck = null;
+            turn = (j + 1) % n;
+          } else {
+            turn = (j + 1) % n; // next kid can go now
+            yield* wait(c, rng.range(1, 2));
+            yield* tween(c, 0.6, (u) => {
+              k.place(top * 0.6 + u * top * 0.4);
+              k.fig.group.rotation.x = 0.9 * (1 - u);
+            });
+          }
           k.x = ringX(x, 1.3, a);
           k.z = ringZ(z, 1.3, a);
           k.speed = walkSpeed;
           rest(k.fig);
           k.place();
-          void sc;
           yield* wait(c, 0.3);
           yield* walk(c, k, ringX(x, 3.6, home0), ringZ(z, 3.6, home0));
         }
+        k.speed = walkSpeed;
       };
     return act((dt) => flakes.update(dt), ...Array.from({ length: n }, (_, j) => kid(j)));
   },
@@ -1419,24 +2934,43 @@ const giantBall: ActivityDef = {
   weight: 1.1,
   spawn(w, x, z, rng, home) {
     const a = rng.range(0, TAU);
-    const sx = ringX(x, -4.2, a);
-    const sz = ringZ(z, -4.2, a) * 1;
-    const tx = ringX(x, 2.0, a);
-    const tz = ringZ(z, 2.0, a);
-    const k = mkKid(w, rng, sx - 1, sz, home);
-    const b = box(1, 1, 1, SNOW);
-    b.visible = false;
-    w.scene.add(b);
-    const big = rng.range(2.1, 2.5);
-    return act(null, function* (c: Ctx): Co {
+    const tx = ringX(x, 1.5, a);
+    const tz = ringZ(z, 1.5, a);
+    const k = mkKid(w, rng, ringX(x, -3.8, a), ringZ(z, -3.8, a), home);
+    const flakes = new Flakes(w, 16);
+    const b = new Snowball(w, rng);
+    const big = rng.range(1.0, 1.2);
+    const S: Pt = { x: ringX(tx, 3.4, a + PI + 0.6), z: ringZ(tz, 3.4, a + PI + 0.6) };
+    const path = new Path(meander(rng, S, { x: tx, z: tz }, { x, z }, rng.pick<RollKind>(['spiral', 'loop', 'wiggle'])));
+    return act((dt) => flakes.update(dt), function* (c: Ctx): Co {
       yield* wait(c, rng.range(0, 3));
-      yield* roll(c, w, k, b, sx, sz, tx, tz, 0.5, big, rng.range(0.55, 0.75));
+      yield* pack(c, w, rng, k, b, path, flakes);
+      yield* rollOn(c, w, rng, k, b, path, 0.17, big, rng.range(0.6, 0.8), flakes);
+      if (c.self.ending) return;
       w.sound('puff', tx);
-      // Too big to push any further: step back, look up, hands on head, then wander off.
+      // Too big to push any further: one more shove that goes nowhere, step back, look up, hands on head.
+      const bx = b.x;
+      const bz = b.z;
+      let dx = k.x - bx;
+      let dz = k.z - bz;
+      const dl = Math.hypot(dx, dz) || 1;
+      dx /= dl;
+      dz /= dl;
+      const kx = k.x;
+      const kz = k.z;
+      yield* wait(c, 0.4);
+      yield* tween(c, 1.2, (u) => {
+        const s = Math.sin(u * PI * 2) * 0.5 + 0.5;
+        k.x = kx - dx * 0.08 * s;
+        k.z = kz - dz * 0.08 * s;
+        k.place();
+        bend(k.fig, 0.55 * Math.sin(Math.min(1, u * 1.3) * PI * 0.5));
+        arms(k.fig, -1.3);
+        if (u > 0.55 && u < 0.55 + c.dt / 1.2) w.sound('puff', bx);
+      });
       k.speed = 1.5;
-      k.face(tx, tz);
-      yield* walk(c, k, ringX(tx, -(big / 2 + 1.0), a), ringZ(tz, -(big / 2 + 1.0), a));
-      k.face(tx, tz);
+      yield* walk(c, k, bx + dx * (big + 0.9), bz + dz * (big + 0.9));
+      k.face(bx, bz);
       yield* tween(c, 2.0, (u) => {
         bend(k.fig, -0.2 * Math.sin(u * PI));
         arms(k.fig, -2.4 * Math.sin(Math.min(1, u * 2) * PI * 0.5));
@@ -1444,7 +2978,7 @@ const giantBall: ActivityDef = {
       rest(k.fig);
       // Shrug, wander off once or twice, and that is the story: the ball stays.
       for (let r = rng.int(1, 2); r > 0 && !c.self.ending; r--) {
-        yield* idle(c, rng.range(3, 7));
+        yield* chill(c, rng, k, rng.range(3, 7));
         if (c.self.ending) break;
         const q = rng.range(0, TAU);
         yield* walk(c, k, ringX(x, rng.range(1, 4.2), q), ringZ(z, rng.range(1, 3.8), q));

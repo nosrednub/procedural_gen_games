@@ -330,7 +330,12 @@ export class Director {
     for (const o of a.owned ?? []) {
       const leave = leaveOf(o);
       if (!leave) {
-        if (o.position.y > 0.4) o.visible = false; // things in mid-air (a thrown snowball)
+        // Small loose things left in mid-air (a thrown snowball) go; anything
+        // bigger that was built up high (a fort's top course, a snowman's head) stays.
+        if (o.position.y > 0.4) {
+          const size = new THREE.Box3().setFromObject(o).getSize(new THREE.Vector3());
+          if (Math.max(size.x, size.y, size.z) < 0.5) o.visible = false;
+        }
         continue;
       }
       if (!walkAway || !o.visible) {
