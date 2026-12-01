@@ -3,6 +3,7 @@
 import type * as THREE from 'three';
 import type { World } from './world';
 import type { PixelCamera } from './kit';
+import type { StyleId } from './audio';
 
 /** The musical character of a scene; the audio engine composes from it. */
 export interface Mood {
@@ -17,6 +18,8 @@ export interface Mood {
   density?: number;
   /** Pad brightness as a lowpass cutoff in Hz (default 1200). */
   padCutoff?: number;
+  /** The scene's default music style (default 'ambient'). */
+  style?: StyleId;
 }
 
 export interface SceneOpts {

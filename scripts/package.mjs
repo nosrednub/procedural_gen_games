@@ -6,7 +6,7 @@
 // It packages the last COMMIT, never the working folder, so half-finished
 // edits in progress can't leak into what gets shared.
 import { execSync } from 'node:child_process';
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync, symlinkSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 
 const repo = new URL('..', import.meta.url).pathname;
@@ -31,7 +31,18 @@ cpSync(join(root, 'skill', 'SKILL.md'), join(skill, 'SKILL.md'));
 for (const f of ['package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts', 'vite.still.mjs', 'index.html', 'ski.html', '.gitignore'])
   if (existsSync(join(root, f))) cpSync(join(root, f), join(tpl, f));
 cpSync(join(root, 'src'), join(tpl, 'src'), { recursive: true });
-execSync(`zip -qr ${join(site, 'pixel-scenes-skill.zip')} pixel-scenes`, { cwd: join(out, 'skill') });
+// Artifacts serve text, not archives: bundle the files as JSON (path -> text);
+// the page zips them in the browser when someone clicks download.
+const bundle = {};
+const walk = (dir, rel) => {
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) walk(p, `${rel}/${e.name}`);
+    else bundle[`${rel}/${e.name}`] = readFileSync(p, 'utf8');
+  }
+};
+walk(skill, 'pixel-scenes');
+writeFileSync(join(site, 'pixel-scenes-skill.json'), JSON.stringify(bundle));
 
 // 3. The artifact page: the built index.html without its own document skeleton.
 const html = readFileSync(join(site, 'index.html'), 'utf8');

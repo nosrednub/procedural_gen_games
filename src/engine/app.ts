@@ -2,8 +2,9 @@
 // pixel pipeline, runs audio, and handles keys, HUD and volume.
 import * as THREE from 'three';
 import { SCENES } from '../scenes';
-import { Ambience, Volumes } from './audio';
+import { Ambience, Volumes, STYLES, StyleId } from './audio';
 import { PixelPass } from './pixel';
+import { zip } from './zip';
 
 const params = new URLSearchParams(location.search);
 let seed = parseInt(params.get('seed') ?? '', 10);
@@ -192,20 +193,41 @@ addEventListener('keydown', (e) => {
   }
 });
 
+// ---- Music style: the scene's own, or any style the viewer picks (remembered) ----------
+const STYLE_KEY = 'pixel-scenes-style';
+const styleSel = $('c-style') as HTMLSelectElement;
+styleSel.add(new Option(`scene default (${STYLES.find((x) => x.id === (def.mood.style ?? 'ambient'))?.label})`, ''));
+for (const st of STYLES) styleSel.add(new Option(st.label, st.id));
+try {
+  styleSel.value = localStorage.getItem(STYLE_KEY) ?? '';
+} catch {}
+const applyStyle = () => audio.setStyle((styleSel.value || def.mood.style || 'ambient') as StyleId);
+applyStyle();
+styleSel.addEventListener('change', () => {
+  applyStyle();
+  try {
+    localStorage.setItem(STYLE_KEY, styleSel.value);
+  } catch {}
+});
+
 // ---- Download the skill -------------------------------------------------------------
-// Inside a claude.ai artifact, files are offered through the `downloads`
+// The skill (a guide plus this whole engine as a template) is published next
+// to the page as a JSON bundle of text files; the zip is assembled here on
+// click. Inside a claude.ai artifact it's offered through the `downloads`
 // capability; anywhere else an ordinary download link works. The button only
-// shows when the zip is published next to the page (`npm run package`).
+// shows when the bundle is there (`npm run package`).
+const SKILL_URL = 'pixel-scenes-skill.json';
 const skillBtn = $('c-skill');
 const skillRow = skillBtn.parentElement!;
 const skillLabel = skillRow.previousElementSibling as HTMLElement;
 const showSkill = (on: boolean) => ((skillRow.hidden = !on), (skillLabel.hidden = !on));
 showSkill(false);
-fetch('pixel-scenes-skill.zip', { method: 'HEAD' })
-  .then((r) => showSkill(r.ok && !(r.headers.get('content-type') ?? '').includes('html')))
+fetch(SKILL_URL, { method: 'HEAD' })
+  .then((r) => showSkill(r.ok && (r.headers.get('content-type') ?? '').includes('json')))
   .catch(() => {});
 skillBtn.addEventListener('click', async () => {
-  const blob = await (await fetch('pixel-scenes-skill.zip')).blob();
+  const files = (await (await fetch(SKILL_URL)).json()) as Record<string, string>;
+  const blob = zip(files);
   const claude = (window as unknown as { claude?: { use(n: string): Promise<{ save(r: { filename: string; data: Blob }): Promise<unknown> } | null> } }).claude;
   const downloads = claude ? await claude.use('downloads') : null;
   if (downloads) {

@@ -230,6 +230,156 @@ class Bass implements Instrument {
   }
 }
 
+/** Plucky synth bass: a bright wave whose lowpass closes quickly (a "pew" that thumps), so each note is short. */
+class PluckBass implements Instrument {
+  constructor(private ctx: AudioContext, private out: AudioNode, private tone: { wave: OscillatorType; cutoff: number; level: number }) {}
+
+  noteOn(midi: number, when: number, _dur: number, vel: number): void {
+    const { ctx, tone } = this;
+    const lp = filter(ctx, 'lowpass', tone.cutoff * 2.5, 1.2);
+    lp.frequency.setValueAtTime(tone.cutoff * 2.5, when);
+    lp.frequency.exponentialRampToValueAtTime(tone.cutoff * 0.5, when + 0.22); // the closing filter is the "pluck"
+    const env = strike(ctx, when, 0.006, vel * tone.level, when + 0.45);
+    lp.connect(env).connect(this.out);
+    const o = osc(ctx, tone.wave, mtof(midi), lp, when, when + 0.5);
+    o.onended = () => dispose(o, lp, env);
+  }
+}
+
+/** Warm lo-fi keys: two triangles a hair apart (chorus) through a dull lowpass, with a soft quick-fading envelope. */
+class Keys implements Instrument {
+  constructor(private ctx: AudioContext, private out: AudioNode, private rng: RNG) {}
+
+  noteOn(midi: number, when: number, dur: number, vel: number, p?: number): void {
+    const { ctx } = this;
+    const f = mtof(midi);
+    const end = when + Math.max(0.4, dur);
+    const lp = filter(ctx, 'lowpass', 1800);
+    const env = strike(ctx, when, 0.012, vel * 0.1, end);
+    const pan = panner(ctx, p ?? this.rng.range(-0.3, 0.3));
+    lp.connect(env).connect(pan).connect(this.out);
+    const a = osc(ctx, 'triangle', f, lp, when, end + 0.05);
+    const b = osc(ctx, 'triangle', f * 1.006, lp, when, end + 0.05);
+    a.onended = () => dispose(a, b, lp, env, pan);
+  }
+}
+
+/** Drum voices are not pitched notes, so they get their own tiny interface. */
+export type DrumKind = 'kick' | 'snare' | 'hat' | 'brush';
+interface Percussion {
+  hit(kind: DrumKind, when: number, vel: number, pan?: number): void;
+}
+
+/** Soft synthesised drums: a sine kick with a quick pitch drop, and bandpassed-noise snare / hats / brush. */
+class Drums implements Percussion {
+  constructor(private ctx: AudioContext, private out: AudioNode, private noise: AudioBuffer) {}
+
+  hit(kind: DrumKind, when: number, vel: number, pan = 0): void {
+    const { ctx } = this;
+    const t = Math.max(when, ctx.currentTime);
+    if (kind === 'kick') {
+      // Pitch falls 110 -> 48 Hz in 80 ms: that downward "thump" is what the ear hears as a kick.
+      const env = strike(ctx, t, 0.003, vel * 0.16, t + 0.32);
+      env.connect(this.out);
+      const o = osc(ctx, 'sine', 110, env, t, t + 0.36);
+      o.frequency.setValueAtTime(110, t); // anchor the start, or the ramp would begin at time zero
+      o.frequency.exponentialRampToValueAtTime(48, t + 0.08);
+      o.onended = () => dispose(o, env);
+      return;
+    }
+    // [filter type, centre Hz, Q, length, attack, level]: snare is mid, hat is bright and short, brush is slow and airy.
+    const [type, freq, q, dur, attack, level]: [BiquadFilterType, number, number, number, number, number] =
+      kind === 'snare' ? ['bandpass', 2400, 0.7, 0.16, 0.006, 0.07]
+        : kind === 'hat' ? ['highpass', 6500, 0.7, 0.05, 0.002, 0.035]
+          : ['bandpass', 5000, 0.6, 0.14, 0.03, 0.03];
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    const f = filter(ctx, type, freq, q);
+    const env = strike(ctx, t, attack, vel * level, t + dur);
+    const p = panner(ctx, clamp(pan, -1, 1));
+    src.connect(f).connect(env).connect(p).connect(this.out);
+    src.start(t, Math.random() * 3, dur + 0.02); // random start point, like the effect noise
+    src.onended = () => dispose(src, f, env, p);
+    if (kind === 'snare') {
+      // A faint tone under the noise gives the snare a body.
+      const tone = strike(ctx, t, 0.003, vel * 0.03, t + 0.09);
+      tone.connect(p);
+      const o = osc(ctx, 'sine', 190, tone, t, t + 0.1);
+      o.onended = () => dispose(o, tone);
+    }
+  }
+}
+
+// --------------------------------------------------------------------- styles
+
+export type StyleId = 'ambient' | 'musicbox' | 'groove' | 'lofi' | 'drone';
+export const STYLES: { id: StyleId; label: string }[] = [
+  { id: 'ambient', label: 'ambient' },
+  { id: 'musicbox', label: 'music box' },
+  { id: 'groove', label: 'workshop groove' },
+  { id: 'lofi', label: 'lo-fi' },
+  { id: 'drone', label: 'drone' },
+];
+
+/** Drum thresholds are energy levels (0..1) at which each part joins in. */
+interface BeatSpec { kick: number; snare: number; hat: number; snareAt: number; hatAt: number; ghostAt: number; swing: number; kickExtra: number }
+
+/**
+ * One row per style: which parts play and how loud. The Composer reads this table
+ * instead of branching on the style's name, so adding a style means adding a row.
+ */
+interface StyleSpec {
+  tempo: number; // beat-length multiplier (1.15 = 15% slower)
+  bpm?: [number, number]; // replaces the scene's tempo range
+  pad: number; // pad level (0 = no pad)
+  cut: number; // pad lowpass multiplier (lower = warmer)
+  melody: number; // melody density multiplier (0 = none)
+  leads: 'scene' | 'solo' | Lead[]; // scene: the scene's lead plus seeded extras; solo: the scene's lead only
+  bass: 'long' | 'pluck' | 'pedal' | 'none'; // long: a note per chord; pluck: a short seeded pattern; pedal: one tonic per section
+  bassTone?: { wave: OscillatorType; cutoff: number; level: number };
+  beat?: BeatSpec; // drums
+  keys: boolean; // lo-fi chord stabs
+  work: boolean; // the scene's hammering/knocking is quantised into tuned percussion
+  arp: boolean; // the pulsing arpeggio and the counter line
+  gestures: boolean; // cues like 'finish' may play a short lead gesture
+  slow: boolean; // chords change every two bars
+  crackle: boolean; // vinyl crackle
+  music: number; // music bus level
+  bed: number; // ambience bed level
+}
+
+const SPECS: Record<StyleId, StyleSpec> = {
+  // Exactly the original behaviour: every multiplier is 1 and every extra part is off.
+  ambient: { tempo: 1, pad: 1, cut: 1, melody: 1, leads: 'scene', bass: 'long', keys: false, work: false, arp: true, gestures: true, slow: false, crackle: false, music: 1, bed: 1 },
+  // A wind-up music box: slow, sparse and high, with almost no pad.
+  musicbox: { tempo: 1.15, pad: 0.3, cut: 0.8, melody: 0.55, leads: ['celesta', 'bell'], bass: 'none', keys: false, work: false, arp: false, gestures: true, slow: false, crackle: false, music: 1, bed: 1 },
+  // A quiet beat at the scene's tempo; the elves' work joins in as tuned percussion.
+  groove: {
+    tempo: 1, pad: 0.75, cut: 0.8, melody: 0.3, leads: 'solo', bass: 'pluck', bassTone: { wave: 'sawtooth', cutoff: 650, level: 0.16 },
+    beat: { kick: 1, snare: 0.8, hat: 0.8, snareAt: 0.25, hatAt: 0.4, ghostAt: 0.7, swing: 0, kickExtra: 0 },
+    keys: false, work: true, arp: false, gestures: true, slow: false, crackle: false, music: 1, bed: 1,
+  },
+  // Slow, swung, dusty: soft drums, warm keys on the off-beats.
+  lofi: {
+    tempo: 1, bpm: [60, 72], pad: 0.35, cut: 0.7, melody: 0.45, leads: 'solo', bass: 'pluck', bassTone: { wave: 'triangle', cutoff: 500, level: 0.22 },
+    beat: { kick: 0.8, snare: 0.5, hat: 0.6, snareAt: 0, hatAt: 0.1, ghostAt: 0.5, swing: 0.14, kickExtra: 0.35 },
+    keys: true, work: false, arp: false, gestures: true, slow: false, crackle: true, music: 1, bed: 1,
+  },
+  // No rhythm, no melody: long pad chords over a tonic pedal, with the bed brought forward.
+  drone: { tempo: 1, pad: 1.25, cut: 0.9, melody: 0, leads: 'solo', bass: 'pedal', keys: false, work: false, arp: false, gestures: false, slow: true, crackle: false, music: 0.85, bed: 1.7 },
+};
+
+/** Everything a style plays with. Each style gets its own, on its own fader, so two styles can crossfade. */
+interface Rig {
+  out: GainNode;
+  pad: Pad;
+  leads: Instrument[];
+  bass: Instrument | null;
+  perc: Percussion | null;
+  keys: Instrument | null;
+  work: Instrument | null;
+}
+
 // ------------------------------------------------------------------- composer
 
 const MODES: Record<Mood['scale'], number[]> = {
@@ -288,17 +438,27 @@ class Composer {
   private soft = false;
   private lastCue = -99;
   private stepNow = 0;
+  // Style: a row of the SPECS table and the instruments built for it (see configure()).
+  // `srng` is a separate stream, so style choices never disturb the ambient composition.
+  private spec: StyleSpec = SPECS.ambient;
+  private srng: RNG;
+  private moodBeat: number;
+  private pad!: Pad;
+  private leads!: Instrument[];
+  private bass: Instrument | null = null;
+  private perc: Percussion | null = null;
+  private keys: Instrument | null = null;
+  private bassPat = { core: [0], extra: [] as number[] };
+  private comp: number[] = [];
 
-  constructor(
-    seed: number, mood: Mood, private pad: Pad, private leads: Instrument[], private bass: Instrument,
-    private live: { energy: number; intensity: number },
-  ) {
+  constructor(seed: number, mood: Mood, private live: { energy: number; intensity: number }) {
+    this.srng = new RNG(seed ^ 0x57e1e);
     this.rng = new RNG(seed ^ 0x5eed);
     this.root = this.rng.pick(mood.roots);
-    this.baseBeat = 60 / this.rng.range(mood.bpm[0], mood.bpm[1]);
+    this.baseBeat = this.moodBeat = 60 / this.rng.range(mood.bpm[0], mood.bpm[1]);
     this.prog = this.rng.pick(PROGRESSIONS);
     this.chord = this.prog[0];
-    this.voice = leads[0];
+    this.voice = null!; // set by configure()
     this.phase = this.rng.range(0, 6.28);
     this.scale = MODES[mood.scale];
     this.ladder = mood.scale === 'dorian' || mood.scale === 'aeolian' ? MINOR_PENTA : MAJOR_PENTA;
@@ -313,9 +473,36 @@ class Composer {
     }
   }
 
+  /** Switch to a style (called at a bar line): new instruments, tempo and part levels. The harmony carries on. */
+  configure(spec: StyleSpec, rig: Rig): void {
+    this.spec = spec;
+    this.pad = rig.pad;
+    this.leads = rig.leads;
+    this.bass = rig.bass;
+    this.perc = rig.perc;
+    this.keys = rig.keys;
+    this.voice = rig.leads[0];
+    this.baseBeat = spec.bpm ? 60 / this.srng.range(spec.bpm[0], spec.bpm[1]) : this.moodBeat;
+    this.makeBassPattern();
+  }
+
   /** Quarter-note length now: drifts +-6% over minutes and slows ~10% at night. */
   get beat(): number {
-    return this.baseBeat * this.tempo;
+    return this.baseBeat * this.tempo * this.spec.tempo;
+  }
+
+  /** A chord tone of the current chord as a midi note, `oct` octaves above the key's third octave. For pitched percussion. */
+  chordTone(oct: number): number {
+    const t = this.chord.tones;
+    return this.degree(this.chord.deg + this.srng.pick(t)) + 24 + 12 * oct;
+  }
+
+  /** A simple seeded bass pattern over one 4-beat measure (8 steps): a few core notes, plus extras that need energy. */
+  private makeBassPattern(): void {
+    const { srng } = this;
+    const second = srng.pick([3, 5, 6]);
+    const pool = [2, 3, 4, 5, 6, 7].filter((x) => x !== second);
+    this.bassPat = { core: [0, second], extra: [srng.pick(pool), srng.pick(pool)] };
   }
 
   private get key(): number {
@@ -352,9 +539,11 @@ class Composer {
     const d = this.chord.deg;
     switch (q.name) {
       case 'finish': // a short rising arpeggio of the current chord
+        if (!this.spec.gestures) break;
         [0, 2, 4, 7].forEach((k, n) => this.leads[0].noteOn(this.degree(d + k) + 24, when + (n * this.beat) / 3, 2, 0.3, q.pan));
         break;
       case 'arrive': // the 5th, then the root an octave up
+        if (!this.spec.gestures) break;
         this.leads[0].noteOn(this.degree(4) + 24, when, 2, 0.25, q.pan);
         this.leads[0].noteOn(this.degree(0) + 36, when + this.beat / 2, 2, 0.25, q.pan);
         break;
@@ -401,7 +590,7 @@ class Composer {
     const mod = this.forcedMod ?? (this.sinceMod >= 3 && rng.chance(0.5) ? rng.pick([5, -2, 3, -3]) : 0);
     this.forcedMod = null;
     if (mod) {
-      this.pad.noteOn(this.key + 12, when, barLen + 1, 0.35);
+      this.pad.noteOn(this.key + 12, when, barLen + 1, 0.35 * this.spec.pad);
       this.trans += mod;
       if (this.trans > 6) this.trans -= 12;
       if (this.trans < -6) this.trans += 12;
@@ -421,21 +610,62 @@ class Composer {
     const barLen = this.beat * 8;
     if (this.barsLeft <= 0 || this.forced) this.nextSection(when, barLen, night);
     this.barsLeft--;
-    const drone = this.kind === 'drone';
+    const sp = this.spec;
+    const drone = this.kind === 'drone' || sp.slow;
     if (!drone || this.barInSec % 2 === 0) {
       const len = drone ? barLen * 2 : barLen; // drones hold each chord for two bars
       this.chord = this.prog[(drone ? this.barInSec >> 1 : this.barInSec) % 4];
       const d = this.chord.deg;
       const tones = this.chord.tones.map((t) => d + t);
       if (rng.chance(0.35)) tones.push(d + 8); // colour tone: the 9th
-      const vel = 0.5 * (1 + 0.25 * this.live.intensity); // wind/current swells the pad a little
+      const vel = 0.5 * (1 + 0.25 * this.live.intensity) * sp.pad; // wind/current swells the pad a little
       for (const t of tones) this.pad.noteOn(this.degree(t) + 12, when, len + 0.5, vel);
-      this.bass.noteOn(this.degree(d) - 12, when, len, 0.6);
+      if (sp.bass === 'long') this.bass?.noteOn(this.degree(d) - 12, when, len, 0.6);
     }
+    // A pedal bass holds the tonic for the whole section and only moves when the section (and maybe the key) changes.
+    if (sp.bass === 'pedal' && this.barInSec === 0) this.bass?.noteOn(this.degree(0) - 12, when, barLen * (this.barsLeft + 1), 0.6);
+    if (sp.keys) this.comp = this.srng.pick([[3, 11], [3, 7, 13], [1, 5, 11], [3, 9, 15]]); // off-beat stab positions this bar
     this.restBar = rng.chance(0.25); // sometimes the melody just breathes
     this.barInSec++;
     this.bright *= 0.85;
-    this.pad.cutoff = this.padBase * (1 + 0.4 * this.live.energy) * (1 + 0.5 * this.bright);
+    this.pad.cutoff = this.padBase * (1 + 0.4 * this.live.energy) * (1 + 0.5 * this.bright) * sp.cut;
+  }
+
+  /** Drums, once per half-beat. Kick on beats 1 and 3, snare/brush on 2 and 4, hats on off-beats; energy brings parts in. */
+  private drums(s: number, when: number, night: number): void {
+    const b = this.spec.beat;
+    const p = this.perc;
+    if (!b || !p) return;
+    const { srng: r } = this;
+    const e = this.live.energy;
+    const soft = 1 - 0.4 * night; // quieter at night
+    const human = () => r.range(0.85, 1.15); // velocity wobble
+    const jit = () => r.range(-0.01, 0.01); // +-10 ms timing wobble
+    const sixteenth = (this.beat / 2) * (0.5 + b.swing); // the "e" 16th after this step; swing pushes it late
+    if (s % 4 === 0) p.hit('kick', when, b.kick * soft);
+    else if (b.kickExtra && s % 8 === 5 && r.chance(b.kickExtra)) p.hit('kick', when, b.kick * 0.6 * soft);
+    if (s % 4 === 2 && e >= b.snareAt) p.hit('snare', when + jit(), b.snare * soft * human());
+    if (s % 2 === 1 && e >= b.hatAt && night < 0.6 && r.chance(0.5 + 0.5 * e)) p.hit('hat', when + jit(), b.hat * soft * human(), r.range(-0.3, 0.3));
+    if (e >= b.ghostAt && night < 0.4 && r.chance(0.4)) p.hit('hat', when + sixteenth + jit(), b.hat * 0.5 * soft * human(), r.range(-0.3, 0.3));
+  }
+
+  /** The plucky bass line: chord roots (sometimes the 5th or octave) on a seeded pattern; extra notes need energy. */
+  private bassLine(s: number, when: number, night: number): void {
+    if (this.spec.bass !== 'pluck' || !this.bass) return;
+    const m = s % 8;
+    const { core, extra } = this.bassPat;
+    if (!core.includes(m) && !(extra.includes(m) && this.live.energy > 0.45 && night < 0.5)) return;
+    const d = this.chord.deg;
+    const note = m === 0 ? 0 : this.srng.pick([0, 0, 4, 7]); // 0: root, 4: scale 5th, 7: octave
+    this.bass.noteOn(this.degree(d + note) - 12, when, 0.4, 0.6 * (1 - 0.3 * night));
+  }
+
+  /** Lo-fi keys: the current chord, lightly strummed, on this bar's off-beat positions. */
+  private keyStabs(s: number, when: number, night: number): void {
+    if (!this.keys || !this.comp.includes(s) || this.srng.chance(0.6 * night)) return;
+    const d = this.chord.deg;
+    const vel = (0.45 + 0.15 * this.live.energy) * (1 - 0.3 * night);
+    this.chord.tones.forEach((t, i) => this.keys!.noteOn(this.degree(d + t) + 12, when + i * 0.012, this.beat * 1.5, vel));
   }
 
   /** Called once per half-beat. `step` counts forever; a bar is 16 steps (8 beats). */
@@ -447,10 +677,14 @@ class Composer {
     this.tempo = (1 + 0.06 * Math.sin(step * 0.0035 + this.phase)) * (1 + 0.1 * night);
     if (s === 0) this.startBar(when, night);
     if (s % 2 === 0) this.runCue(when);
-    if (this.kind === 'drone') return;
+    const sp = this.spec;
+    this.drums(s, when, night);
+    this.bassLine(s, when, night);
+    this.keyStabs(s, when, night);
+    if (this.kind === 'drone' || sp.melody === 0) return;
 
     // Lively scenes get a very soft pulsing arpeggio of the chord.
-    if (e > 0.6 && this.kind !== 'sparse') {
+    if (sp.arp && e > 0.6 && this.kind !== 'sparse') {
       const t = this.chord.tones;
       this.second.noteOn(this.degree(this.chord.deg + t[[0, 1, 2, 1][s % 4] % t.length]) + 24, when, 1, 0.05 + 0.1 * (e - 0.6));
     }
@@ -462,6 +696,7 @@ class Composer {
       const v = (this.barInSec >> 1) % 4;
       for (const n of this.motif) {
         if ((n.s + (v === 3 ? 2 : 0)) % 16 !== s) continue;
+        if (sp.melody < 1 && !this.srng.chance(sp.melody)) continue; // sparser styles drop some motif notes
         const i = v === 1 ? n.i + 2 : v === 2 ? 2 * this.motif[0].i - n.i : n.i;
         this.play(this.ladderNote(clamp(i, 0, 9)), when, rng.range(0.3, 0.45));
       }
@@ -472,13 +707,13 @@ class Composer {
     this.melodyIdx = clamp(this.melodyIdx + rng.pick([-2, -1, -1, 1, 1, 2]), 0, 9);
     const base = s % 4 === 0 ? 0.55 : s % 2 === 0 ? 0.3 : 0.12; // strong beats favoured
     // Sparser at night, busier with energy (0.4x-1.6x), scaled by the scene's density (0.5 = unchanged).
-    const p = Math.min(0.9, base * (0.6 + 0.4 * (1 - night)) * (this.density / 0.5) * (0.4 + 1.2 * e) * (this.kind === 'sparse' ? 0.35 : 1));
+    const p = Math.min(0.9, base * (0.6 + 0.4 * (1 - night)) * (this.density / 0.5) * (0.4 + 1.2 * e) * (this.kind === 'sparse' ? 0.35 : 1) * sp.melody);
     if (rng.chance(p)) this.play(this.ladderNote(this.melodyIdx), when, rng.range(0.25, 0.5));
   }
 
   /** A slower, lower line on the second instrument under theme sections, when the scene is lively. */
   private counterLine(s: number, when: number): void {
-    if (this.live.energy <= 0.5 || s % 8 !== 0 || !this.rng.chance(0.5)) return;
+    if (!this.spec.arp || this.live.energy <= 0.5 || s % 8 !== 0 || !this.rng.chance(0.5)) return;
     this.second.noteOn(this.key + 12 + this.rng.pick(this.ladder), when, 2.5, 0.22);
   }
 }
@@ -516,9 +751,29 @@ export class Ambience {
   private nextTime = 0;
   private lastSfx = new Map<Sfx, number>();
   private rng: RNG;
+  private styleRng: RNG; // separate from `rng`, so a style never changes the beds or the ambient music
+  /** The style asked for (the UI reads this); `activeStyle` is the one actually playing, which changes at a bar line. */
+  style: StyleId;
+  private activeStyle: StyleId;
+  private pendingStyle: StyleId | null = null;
+  private rig: Rig | null = null;
+  // The beat grid, for quantising the scene's sounds: the last scheduled step and its length.
+  private stepTime = 0;
+  private stepLen = 0.3;
+  private lastWorkHit = -1;
 
   constructor(private seed: number, private mood: Mood) {
     this.rng = new RNG(seed ^ 0xf00d);
+    this.styleRng = new RNG(seed ^ 0x57e1);
+    this.style = this.activeStyle = mood.style ?? 'ambient';
+  }
+
+  /** Choose a music style. Safe before start(); once playing, it takes effect at the next bar line with a crossfade. */
+  setStyle(id: StyleId): void {
+    if (!SPECS[id]) return;
+    this.style = id;
+    if (!this.started) this.activeStyle = id; // init() builds whatever is current when it runs
+    else this.pendingStyle = id === this.activeStyle ? null : id;
   }
 
   /** Must run inside a user gesture, or the browser keeps the context suspended. */
@@ -543,23 +798,79 @@ export class Ambience {
     this.buildBed(ctx);
     this.bedSet(this.live.intensity);
 
-    const { mood } = this;
-    const out = this.musicBus;
-    // The scene's lead plays the melody; one or two others (chosen by seed) take turns in some sections.
-    const others = LEADS.filter((k) => k !== mood.lead);
-    const leads = [this.makeLead(ctx, out, mood.lead)];
-    for (let n = this.rng.chance(0.5) ? 2 : 1; n > 0; n--) {
-      leads.push(this.makeLead(ctx, out, others.splice(Math.floor(this.rng.range(0, others.length)), 1)[0]));
-    }
-    const pad = new Pad(ctx, out, mood.padCutoff ?? 1200);
-    this.composer = new Composer(this.seed, mood, pad, leads, new Bass(ctx, out), this.live);
+    this.activeStyle = this.style;
+    this.pendingStyle = null;
+    const spec = SPECS[this.activeStyle];
+    this.rig = this.makeRig(ctx, this.activeStyle, spec.music);
+    this.composer = new Composer(this.seed, this.mood, this.live);
+    this.composer.configure(spec, this.rig);
+    this.bedBus.gain.value = spec.bed;
     this.nextTime = ctx.currentTime + 0.3;
     setInterval(() => this.tick(), 100);
+    // Vinyl crackle (lo-fi): sparse, very quiet clicks on the ambience bus.
+    this.every(() => this.styleRng.range(0.08, 0.6), () => {
+      if (!SPECS[this.activeStyle].crackle) return;
+      const r = this.styleRng;
+      this.burst({ type: 'bandpass', freq: r.range(2500, 6000), q: 1, dur: r.range(0.003, 0.012), attack: 0.001, peak: r.range(0.004, 0.012), pan: r.range(-0.6, 0.6), to: this.bedBus });
+    });
     this.started = true;
   }
 
-  private makeLead(ctx: AudioContext, out: AudioNode, kind: Lead): Instrument {
-    const rng = this.rng.fork();
+  /** Build every instrument a style plays, on a fader of its own at `level`. */
+  private makeRig(ctx: AudioContext, id: StyleId, level: number): Rig {
+    const spec = SPECS[id];
+    const { mood } = this;
+    const out = gain(ctx, level);
+    out.connect(this.musicBus);
+    // Ambient keeps drawing from the original stream, so it sounds exactly as it always did.
+    const rng = id === 'ambient' ? this.rng : this.styleRng;
+    let leads: Instrument[];
+    if (spec.leads === 'scene') {
+      // The scene's lead plays the melody; one or two others (chosen by seed) take turns in some sections.
+      const others = LEADS.filter((k) => k !== mood.lead);
+      leads = [this.makeLead(ctx, out, mood.lead, rng)];
+      for (let n = rng.chance(0.5) ? 2 : 1; n > 0; n--) {
+        leads.push(this.makeLead(ctx, out, others.splice(Math.floor(rng.range(0, others.length)), 1)[0], rng));
+      }
+    } else {
+      leads = (spec.leads === 'solo' ? [mood.lead] : spec.leads).map((k) => this.makeLead(ctx, out, k, rng));
+    }
+    const tone = spec.bassTone;
+    const bass = spec.bass === 'none' ? null : spec.bass === 'pluck' && tone ? new PluckBass(ctx, out, tone) : new Bass(ctx, out);
+    return {
+      out,
+      pad: new Pad(ctx, out, mood.padCutoff ?? 1200),
+      leads,
+      bass,
+      perc: spec.beat ? new Drums(ctx, out, this.noise) : null,
+      keys: spec.keys ? new Keys(ctx, out, this.styleRng.fork()) : null,
+      // The elves' work as music: a short, woody, marimba-like blip.
+      work: spec.work ? new Plucked(ctx, out, this.styleRng.fork(), { parts: [sine(1, 0.3, 0.3), sine(3.9, 0.07, 0.07)], attack: 0.002 }) : null,
+    };
+  }
+
+  /** At a bar line: bring in the new style's instruments, fade the old ones out, and retune the composer. */
+  private swapStyle(when: number): void {
+    const ctx = this.ctx!;
+    const id = this.pendingStyle!;
+    const spec = SPECS[id];
+    const old = this.rig;
+    this.pendingStyle = null;
+    this.activeStyle = id;
+    this.rig = this.makeRig(ctx, id, 0);
+    // Crossfade: the new fader rises over ~1.2 s while the old one dies away; its tails ring out underneath.
+    this.rig.out.gain.setValueAtTime(0.25 * spec.music, when);
+    this.rig.out.gain.linearRampToValueAtTime(spec.music, when + 1.2);
+    this.bedBus.gain.setTargetAtTime(spec.bed, when, 0.8);
+    if (old) {
+      old.out.gain.setTargetAtTime(0, when, 0.5);
+      setTimeout(() => old.out.disconnect(), (when - ctx.currentTime + 5) * 1000);
+    }
+    this.composer!.configure(spec, this.rig);
+  }
+
+  private makeLead(ctx: AudioContext, out: AudioNode, kind: Lead, from: RNG): Instrument {
+    const rng = from.fork();
     if (kind === 'celesta' || kind === 'marimba' || kind === 'kalimba') return new Plucked(ctx, out, rng, PLUCKS[kind]);
     return kind === 'flute' ? new Flute(ctx, out, rng, this.noise) : new Bell(ctx, out, rng);
   }
@@ -776,6 +1087,7 @@ export class Ambience {
     const now = ctx.currentTime;
     if (now - (this.lastSfx.get(kind) ?? -1) < 0.06) return; // rate limit per kind
     this.lastSfx.set(kind, now);
+    if (this.activeStyle === 'groove' && this.workSfx(kind, pan)) return;
     const noise = (o: BurstOpts) => this.burst({ ...o, pan });
     const tone = (o: BlipOpts) => this.blip({ ...o, pan });
     const bp = (freq: number, dur: number, peak: number, q = 1, o: Partial<BurstOpts> = {}): BurstOpts =>
@@ -804,6 +1116,35 @@ export class Ambience {
     }
   }
 
+  /** The next point on a grid of `cell`-second cells anchored at the last scheduled step (never in the past). */
+  private nextOnGrid(cell: number): number {
+    const t0 = this.ctx!.currentTime + 0.01;
+    return this.stepTime + Math.ceil((t0 - this.stepTime) / cell - 1e-6) * cell;
+  }
+
+  /**
+   * Workshop groove: the elves' work becomes the rhythm. Hammering and knocking wait for the next 16th note
+   * and sound as tuned wood percussion on a chord tone; a swish becomes a soft brush on the next 8th.
+   * Returns false when the sound is not one of these (it then plays as normal).
+   */
+  private workSfx(kind: Sfx, pan: number): boolean {
+    const rig = this.rig;
+    const comp = this.composer;
+    if (!rig || !comp) return false;
+    if (kind === 'swish') {
+      rig.perc?.hit('brush', this.nextOnGrid(this.stepLen), 0.8, pan);
+      return true;
+    }
+    if (kind !== 'tap' && kind !== 'wood') return false;
+    const cell = this.stepLen / 2; // a 16th note
+    const t = this.nextOnGrid(cell);
+    if (t - this.lastWorkHit < cell * 0.5) return true; // at most one tuned hit per 16th
+    this.lastWorkHit = t;
+    // A knock is lower and rounder than a tap; both sit on tones of the chord that is playing.
+    rig.work?.noteOn(comp.chordTone(kind === 'wood' ? 0 : 1), t, 0.3, kind === 'wood' ? 0.6 : 0.4, clamp(pan, -1, 1));
+    return true;
+  }
+
   toggleMute(): boolean {
     this.muted = !this.muted;
     this.applyVolumes(0.1);
@@ -827,6 +1168,9 @@ export class Ambience {
       this.nextTime += skipped * stepDur;
     }
     while (this.nextTime < now + 0.4) {
+      if (this.pendingStyle && this.stepIdx % 16 === 0) this.swapStyle(this.nextTime); // style changes only on a bar line
+      this.stepTime = this.nextTime;
+      this.stepLen = comp.beat / 2;
       comp.scheduleStep(this.stepIdx, this.nextTime, this.night);
       this.stepIdx++;
       this.nextTime += comp.beat / 2;
