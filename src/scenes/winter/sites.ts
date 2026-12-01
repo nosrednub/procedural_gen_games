@@ -152,7 +152,8 @@ export function layout(c: Chunk, land: Land, B: Builders): void {
   if (plan) buildVignette(c, land, plan, B);
   // Dev aid: where every landmark is, by chunk (handy for finding them to look at).
   if (import.meta.env.DEV) {
-    const g = globalThis as unknown as { __winterSites?: Map<string, { name: string; x: number; z: number }[]> };
+    const g = globalThis as unknown as { __winterSites?: Map<string, { name: string; x: number; z: number }[]>; __winterLand?: Land };
+    g.__winterLand = land;
     (g.__winterSites ??= new Map()).set(`${c.cx},${c.cz}`, Object.entries(w.places).map(([name, p]) => ({ name, x: Math.round(p.x), z: Math.round(p.z) })));
   }
   if (r.chance(0.12)) {
@@ -243,13 +244,15 @@ function fishHut(c: Chunk, r: RNG, x: number, z: number, hx: number, hz: number,
 /** Before the ground freezes: a cleared skating rink and fishing holes on the lake. */
 function lakePaint(c: Chunk, land: Land, r: RNG, site: Site, huts: { x: number; z: number; hx: number; hz: number }[]) {
   const w = c.world;
+  // On a vast lake there is room for more: a few rinks and huts scattered far apart.
+  const big = site.lake > 0.4 && land.grandDepth(c.x, c.z) > -3;
   const iceAt = (x: number, z: number, rad: number) => {
     if (!land.onIce(x, z) || land.lake(x, z) < 0.5) return false;
     for (let a = 0; a < 6.28; a += 0.8) if (!land.onIce(x + Math.cos(a) * rad, z + Math.sin(a) * rad) || land.lake(x + Math.cos(a) * rad, z + Math.sin(a) * rad) < 0.2) return false;
     return true;
   };
   // A rink swept clear of snow: it is the chunk's `pond`, so skaters come.
-  if (site.lake > 0.2 && r.chance(0.6)) {
+  if (site.lake > 0.2 && r.chance(big ? 0.45 : 0.6)) {
     const rx = r.range(5, 7.5);
     const rz = rx * r.range(0.6, 0.75);
     const p = pick(c, r, rx + 3, (x, z) => iceAt(x, z, rx + 1.2), 60);
@@ -269,7 +272,7 @@ function lakePaint(c: Chunk, land: Land, r: RNG, site: Site, huts: { x: number; 
     }
   }
   // Ice-fishing huts, out where it is deep.
-  for (let i = r.chance(0.55) ? r.int(1, 2) : 0; i > 0; i--) {
+  for (let i = r.chance(big ? 0.4 : 0.55) ? r.int(1, big ? 1 : 2) : 0; i > 0; i--) {
     const p = pick(c, r, 5, (x, z) => iceAt(x, z, 2.5) && !w.within('rink', x, z, 1.4) && !huts.some((h) => Math.hypot(h.x - x, h.z - z) < 8));
     if (!p) continue;
     huts.push({ x: p.x, z: p.z, hx: p.x + 0.3, hz: p.z + 1.7 });
@@ -291,13 +294,15 @@ function dressLake(c: Chunk, land: Land, r: RNG) {
     mesh(reedGeometry(r.fork()), vcol, x, 0, z, c.group);
     reeds++;
   }
-  // A shore point: just on land, with the ice downhill of it.
   const grad = (x: number, z: number) => {
     const gx = land.lake(x + 1, z) - land.lake(x - 1, z);
     const gz = land.lake(x, z + 1) - land.lake(x, z - 1);
     const l = Math.hypot(gx, gz) || 1;
     return { gx: gx / l, gz: gz / l };
   };
+  shoreScenery(c, land, r, grad);
+  iceRoute(c, land, r);
+  // A shore point: just on land, with the ice downhill of it.
   const shore = pick(c, r, 8, (x, z) => {
     const v = land.lake(x, z);
     if (v > -0.15 || v < -0.6 || !w.isFree(x, z, 2) || land.trailDist(x, z) < 2) return false;
@@ -306,7 +311,7 @@ function dressLake(c: Chunk, land: Land, r: RNG) {
   }, 80);
   if (!shore) return;
   const { gx, gz } = grad(shore.x, shore.z);
-  if (r.chance(0.5)) {
+  if (r.chance(land.grandDepth(shore.x, shore.z) > -2.5 ? 0.3 : 0.5)) {
     // A small wooden jetty running out over the ice.
     const len = r.range(5, 7);
     const vb = new VB();
@@ -328,6 +333,104 @@ function dressLake(c: Chunk, land: Land, r: RNG) {
   } else {
     w.places.lake = Object.assign({ x: shore.x, z: shore.z, rx: 0.8, rz: 0.8 }, { shore: { x: shore.x - gx * 2, z: shore.z - gz * 2 }, ice: { x: shore.x + gx * 5, z: shore.z + gz * 5 }, jetty: false });
   }
+}
+
+/** Is (x, z) on or by one of the vast lakes (as opposed to a lake or pond)? */
+const vast = (land: Land, x: number, z: number) => land.grandDepth(x, z) > -2.5;
+
+/**
+ * The look of a shore: loose groups of conifers right at the edge, boulders at
+ * the waterline (more of both round a vast lake), and a bench facing the water.
+ */
+function shoreScenery(c: Chunk, land: Land, r: RNG, grad: (x: number, z: number) => { gx: number; gz: number }) {
+  const w = c.world;
+  const onShore = (x: number, z: number, lo: number, hi: number, rad: number) => {
+    const v = land.lake(x, z);
+    return v > lo && v < hi && land.creekDist(x, z) > rad + 1.2 && w.isFree(x, z, rad) && land.trailDist(x, z) > rad + 1.5 && inside(c, x, z, 1.5);
+  };
+  // Groups of trees a little back from the ice.
+  for (let gi = r.int(0, 2) + (r.chance(0.6) && land.grandDepth(c.x, c.z) > -6 ? 1 : 0); gi > 0; gi--) {
+    const p = pick(c, r, 4, (x, z) => onShore(x, z, -0.95, -0.3, 1.5), 60);
+    if (!p || (!vast(land, p.x, p.z) && r.chance(0.6))) continue;
+    for (let i = r.int(2, 5); i > 0; i--) {
+      const x = p.x + r.range(-4, 4);
+      const z = p.z + r.range(-4, 4);
+      if (!onShore(x, z, -1.4, -0.25, 0.9)) continue;
+      const h = r.range(4.5, 9);
+      const t = r.chance(0.5) ? spruceGeometry(r.fork(), h) : r.chance(0.5) ? firGeometry(r.fork(), h * 0.7) : coniferGeometry(r.fork(), h);
+      mesh(t.geometry, vcol, x, 0, z, c.group).rotation.y = r.range(0, 6.28);
+      w.block(x, z, 0.8);
+    }
+  }
+  // Boulders at the waterline, singly or in twos.
+  for (let i = 0; i < 40; i++) {
+    const x = c.x0 + 1 + r.next() * (c.size - 2);
+    const z = c.z0 + 1 + r.next() * (c.size - 2);
+    if (!onShore(x, z, -0.45, -0.06, 0.8) || r.next() > (vast(land, x, z) ? 0.35 : 0.08)) continue;
+    const rad = r.range(0.5, 1.3);
+    mesh(rockGeometry(r.fork(), land.noise, rad, r.chance(0.4)), vcol, x, 0, z, c.group).rotation.y = r.range(0, 6.28);
+    w.block(x, z, rad * 1.1);
+  }
+  // A bench on a vast lake's bank, facing the water; registers `lakebench`.
+  if (!r.chance(0.55)) return;
+  const p = pick(c, r, 6, (x, z) => vast(land, x, z) && onShore(x, z, -0.4, -0.12, 1.4) && land.onIce(x + grad(x, z).gx * 7, z + grad(x, z).gz * 7), 70);
+  if (!p) return;
+  const { gx, gz } = grad(p.x, p.z);
+  const vb = new VB();
+  const wood = r.pick(GREY_WOOD);
+  vb.box(2.2, 0.14, 0.7, wood, 0, 0.55, 0);
+  vb.box(2.2, 0.6, 0.12, wood, 0, 0.7, -0.34);
+  vb.box(0.14, 0.55, 0.6, wood, -0.9, 0, 0);
+  vb.box(0.14, 0.55, 0.6, wood, 0.9, 0, 0);
+  vb.box(2.0, 0.08, 0.5, SNOW, 0, 0.69, 0.05);
+  mesh(vb.geo(), vcol, p.x, 0, p.z, c.group).rotation.y = Math.atan2(gx, gz);
+  w.block(p.x, p.z, 1.3, 1.0);
+  w.places.lakebench = Object.assign({ x: p.x, z: p.z, rx: 1, rz: 1 }, { face: { x: gx, z: gz } });
+}
+
+/**
+ * A gentle line across the ice for walkers: the longest clear chord of this
+ * chunk's ice, bowed a little so nobody walks a ruler. Registers `iceroute`.
+ */
+function iceRoute(c: Chunk, land: Land, r: RNG) {
+  const w = c.world;
+  const ok = (x: number, z: number) => inside(c, x, z, 2.5) && land.onIce(x, z) && land.lake(x, z) > 0.25 && w.isFree(x, z, 0.7);
+  let best: { a: P; b: P } | null = null;
+  let bestLen = 0;
+  for (let t = 0; t < 14; t++) {
+    const x = c.x0 + 4 + r.next() * (c.size - 8);
+    const z = c.z0 + 4 + r.next() * (c.size - 8);
+    if (!ok(x, z)) continue;
+    const a = r.range(0, Math.PI);
+    const dx = Math.cos(a);
+    const dz = Math.sin(a);
+    let lo = 0;
+    let hi = 0;
+    while (lo < 60 && ok(x - dx * (lo + 2), z - dz * (lo + 2))) lo += 2;
+    while (hi < 60 && ok(x + dx * (hi + 2), z + dz * (hi + 2))) hi += 2;
+    if (lo + hi > bestLen) {
+      bestLen = lo + hi;
+      best = { a: { x: x - dx * lo, z: z - dz * lo }, b: { x: x + dx * hi, z: z + dz * hi } };
+    }
+  }
+  if (!best || bestLen < 20) return;
+  const { a, b } = best;
+  const n = Math.floor(bestLen / 3);
+  const nx = -(b.z - a.z) / bestLen;
+  const nz = (b.x - a.x) / bestLen;
+  const build = (amp: number, k: number, ph: number) => {
+    const pts: PathPt[] = [];
+    for (let i = 0; i <= n; i++) {
+      const u = i / n;
+      const off = Math.sin(u * Math.PI * k + ph) * amp * Math.sin(u * Math.PI);
+      pts.push({ x: a.x + (b.x - a.x) * u + nx * off, z: a.z + (b.z - a.z) * u + nz * off, h: 0, dx: (b.x - a.x) / bestLen, dz: (b.z - a.z) / bestLen });
+    }
+    return pts;
+  };
+  let pts = build(Math.min(3.5, bestLen * 0.08), r.pick([1, 2]), r.range(0, 6.28));
+  if (!pts.every((p) => ok(p.x, p.z))) pts = build(0, 1, 0);
+  const m = pts[pts.length >> 1];
+  w.places.iceroute = Object.assign({ x: m.x, z: m.z, rx: 1, rz: 1 }, { pts });
 }
 
 // ---- Bridges and signposts ------------------------------------------------------------------------
@@ -923,9 +1026,9 @@ function scatter(c: Chunk, land: Land, r: RNG, site: Site) {
   }
   // Islands on a lake get a few small firs.
   if (site.lake > 0.05)
-    for (let i = 0; i < 160; i++) {
+    for (let i = 0; i < 320; i++) {
       const { x, z } = at();
-      if (!land.island(x, z) || land.noise(x / 13 + 3.3, z / 13 - 9.1) < 0.88 || near(x, z, 1.3)) continue;
+      if (land.islandAt(land.lake(x, z), x, z) < 0.005 || near(x, z, 1.3)) continue;
       w.block(x, z, Math.min(0.8, grow(r.pick<Sp>(['spruce', 'fir', 'sapling']), x, z, 0.6)));
       placed.push({ x, z });
     }

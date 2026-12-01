@@ -1001,7 +1001,156 @@ export const trailWalk: ActivityDef = {
   },
 };
 
-export const SPOTS: ActivityDef[] = [campfire, chopping, bridgeWalk, birdWatch, wellWater, shrineCandles, creekSlide, treeReader, iceFisher, feeder, fallsVisit, lakeGaze, trailWalk];
+// =====================================================================================
+// Vast lakes: walking across the ice, a seat on the bank
+// =====================================================================================
+
+/**
+ * Walking across a frozen lake along the gentle line `iceroute` lays over the
+ * ice (sites.ts): alone, as a pair, or a grown-up with a child. They stop to
+ * look out, to peer down through the ice or to point, a child may take a short
+ * slide, and every step leaves a print on the ice.
+ */
+export const iceCrossing: ActivityDef = {
+  id: 'ice-crossing',
+  radius: 0.8,
+  weight: 9,
+  max: 3,
+  needs: ['iceroute'],
+  life: [60, 130],
+  at: (w, rng) => {
+    const pts = place<{ pts: PathPt[] }>(w, 'iceroute').pts;
+    const p = rng.chance(0.5) ? pts[0] : pts[pts.length - 1];
+    return w.isFree(p.x, p.z, 0.8) ? { x: p.x, z: p.z } : null;
+  },
+  spawn(w, x, z, rng) {
+    const pts = place<{ pts: PathPt[] }>(w, 'iceroute').pts;
+    const fwd = Math.hypot(pts[0].x - x, pts[0].z - z) < Math.hypot(pts[pts.length - 1].x - x, pts[pts.length - 1].z - z);
+    const route = fwd ? pts.slice(1) : pts.slice(0, -1).reverse();
+    const self: Activity = { update() {} };
+    const mode = rng.pick(['solo', 'solo', 'pair', 'family']);
+    const n = mode === 'solo' ? 1 : 2;
+    const speed = rng.range(1.3, 1.8);
+    // Where along the route the party stops, and what they do there.
+    const stops = new Map<number, 'look' | 'peer' | 'point' | 'slide'>();
+    const hi = route.length - 2;
+    stops.set(Math.max(1, Math.floor(hi * rng.range(0.25, 0.45))), rng.pick(['look', 'peer', 'point']));
+    if (rng.chance(0.7)) stops.set(Math.max(2, Math.floor(hi * rng.range(0.6, 0.8))), rng.pick(['look', 'look', 'point', 'slide']));
+    const stories = Array.from({ length: n }, (_, k) => {
+      const child = mode === 'family' && k === 1;
+      const p = new Person(w, child ? kid(rng) : adult(rng), x, z, speed * (child ? 1.15 : 1), child ? 0.42 : 0.6);
+      p.sfx = rng.chance(0.4) ? 'tap' : 'swish';
+      const side = n === 1 ? 0 : k === 0 ? -0.6 : 0.6;
+      const f = p.fig;
+      const steps: Step[] = [];
+      let slid = 0;
+      route.forEach((q, i) => {
+        const tx = q.x - q.dz * side;
+        const tz = q.z + q.dx * side;
+        steps.push(walk(p, tx, tz));
+        const stop = stops.get(i);
+        if (!stop) return;
+        const lat = rng.chance(0.5) ? 1 : -1; // which side of the lake to look at
+        const lx = tx - q.dz * 6 * lat;
+        const lz = tz + q.dx * 6 * lat;
+        if (stop === 'look') {
+          steps.push(once(() => p.face(lx, lz)), hold(self, rng.range(4, 9), (_u, t) => bend(f, Math.sin(t * 0.5 + k) * 0.03)));
+        } else if (stop === 'peer') {
+          // Crouching over the ice to see what is under it.
+          steps.push(
+            once(() => p.face(tx + q.dz * 0.3, tz + q.dx * 0.3)),
+            hold(self, 1.0, (u) => bend(f, 0.4 * u), true),
+            hold(self, rng.range(3, 6), (_u, t) => bend(f, 0.4 + Math.sin(t * 1.3) * 0.03)),
+            hold(self, 0.8, (u) => bend(f, 0.4 * (1 - u)), true),
+            once(() => bend(f, 0)),
+          );
+        } else if (stop === 'point') {
+          steps.push(
+            once(() => p.face(lx, lz)),
+            hold(self, 1.0, (u) => arms(f, -0.3, -1.5 * u), true),
+            hold(self, rng.range(2.5, 4.5), (_u, t) => arms(f, -0.3, -1.5 + Math.sin(t * 2) * 0.05)),
+            once(() => arms(f, 0)),
+          );
+        } else if (child || n === 1) {
+          // A short slide along the way, arms out for balance.
+          steps.push(
+            once(() => p.face(q.x + q.dx * 6, q.z + q.dz * 6)),
+            hold(self, 1.3, (u, _t, dt) => {
+              stride(f, 0);
+              arms(f, -0.5, -0.5);
+              p.x += q.dx * 2.6 * (1 - u) * dt;
+              p.z += q.dz * 2.6 * (1 - u) * dt;
+              p.place();
+              slid += dt;
+              if (slid > 0.12) {
+                slid = 0;
+                w.stamp(p.x, p.z, 0.5);
+              }
+            }, true),
+            once(() => (arms(f, 0), w.sound('swish', p.x, p.z))),
+          );
+        }
+      });
+      steps.push(once(() => k === 0 && w.cue('finish', p.x, p.z)));
+      return new Story(self, steps, [once(() => p.stand())]);
+    });
+    return together(self, stories);
+  },
+};
+
+/** Sitting on the bank bench looking out over the lake, one person or two, with a warm drink. */
+export const lakeBench: ActivityDef = {
+  id: 'lake-bench',
+  radius: 1,
+  weight: 12,
+  needs: ['lakebench'],
+  life: [50, 120],
+  at: (w) => {
+    const b = place<{ face: Pt }>(w, 'lakebench');
+    const p = { x: b.x + b.face.x * 2.6, z: b.z + b.face.z * 2.6 };
+    return w.isFree(p.x, p.z, 0.8) ? p : null;
+  },
+  spawn(w, x, z, rng) {
+    const b = place<{ face: Pt }>(w, 'lakebench');
+    const fx = b.face.x;
+    const fz = b.face.z;
+    const self: Activity = { update() {} };
+    const n = rng.chance(0.45) ? 2 : 1;
+    const stories = Array.from({ length: n }, (_, k) => {
+      const p = new Person(w, k === 1 && rng.chance(0.4) ? kid(rng) : adult(rng), x + k * 0.7, z, 1.3);
+      const f = p.fig;
+      const sx = b.x + fz * (n === 1 ? 0 : k === 0 ? -0.45 : 0.45);
+      const sz = b.z - fx * (n === 1 ? 0 : k === 0 ? -0.45 : 0.45);
+      const cup = box(0.14, 0.18, 0.14, rng.pick([0xe8e0d0, 0xb83a32, 0x3a7a8a]), 0, -0.95, 0.12, f.armR);
+      cup.visible = false;
+      const steps: Step[] = [
+        walk(p, sx + fx * 0.9, sz + fz * 0.9),
+        // Turn round and sit, looking out over the ice.
+        walk(p, sx, sz, 0.8),
+        once(() => {
+          p.face(sx + fx * 5, sz + fz * 5);
+          p.sit(0.7);
+        }),
+      ];
+      for (let i = rng.int(2, 4); i > 0; i--) {
+        steps.push(hold(self, rng.range(6, 14), (_u, t) => (p.sit(0.7), arms(f, -0.1, -0.1), bend(f, Math.sin(t * 0.35 + k * 2) * 0.03))));
+        if (rng.chance(0.5))
+          steps.push(
+            once(() => (cup.visible = true)),
+            hold(self, 1.0, (u) => (p.sit(0.7), arms(f, -0.2, -0.9 - u * 0.9)), true),
+            hold(self, 1.2, () => (p.sit(0.7), arms(f, -0.2, -1.8)), true),
+            hold(self, 0.8, (u) => (p.sit(0.7), arms(f, -0.2, -1.8 + u * 1.7)), true),
+            once(() => (cup.visible = false)),
+          );
+      }
+      steps.push(once(() => k === 0 && w.cue('finish', p.x, p.z)));
+      return new Story(self, steps, [once(() => ((cup.visible = false), p.stand())), walk(p, sx + fx * 1.0, sz + fz * 1.0)]);
+    });
+    return together(self, stories);
+  },
+};
+
+export const SPOTS: ActivityDef[] = [campfire, chopping, bridgeWalk, birdWatch, wellWater, shrineCandles, creekSlide, treeReader, iceFisher, feeder, fallsVisit, lakeGaze, trailWalk, iceCrossing, lakeBench];
 
 // Dev aid: `&spot=<id prefix>` makes matching activities near-certain wherever
 // their place exists, to watch one through its whole arc.

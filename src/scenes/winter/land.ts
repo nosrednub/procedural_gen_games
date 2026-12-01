@@ -38,6 +38,8 @@ export class Land {
   private fa: number;
   private fb: number;
   private lakeT: number;
+  private pondT: number;
+  private grandT: number;
   private offEW: number;
   private offNS: number;
   private offC: number;
@@ -47,20 +49,33 @@ export class Land {
     // ~70% clearing, ~17% woodland edge, ~12% forest, ~3% lake.
     const f: number[] = [];
     const l: number[] = [];
+    const m: number[] = [];
+    const gr: number[] = [];
     const s = new RNG(0x51ed);
     for (let i = 0; i < 2500; i++) {
       const x = s.range(-4000, 4000);
       const z = s.range(-4000, 4000);
       f.push(this.forestRaw(x, z));
       l.push(this.lakeRaw(x, z));
+      m.push(this.pondRaw(x, z));
     }
+    // The grandest lakes are rare, so the calibration needs more samples.
+    for (let i = 0; i < 9000; i++) gr.push(this.grandRaw(s.range(-9000, 9000), s.range(-9000, 9000)));
     f.sort((a, b) => a - b);
     l.sort((a, b) => a - b);
+    m.sort((a, b) => a - b);
+    gr.sort((a, b) => a - b);
     const q = (a: number[], p: number) => a[Math.floor(a.length * p)];
     const lean = rng.range(-0.03, 0.03); // a little more or less forest per seed
     this.fa = q(f, 0.7 + lean);
     this.fb = q(f, 0.965 + lean * 0.2);
-    this.lakeT = q(l, 0.958);
+    // Water at three scales (all world-space, so chunk seams never show): lakes
+    // (~2%, 100-300 units across), now and then a vast lake (~1.2%, a few hundred
+    // across), and mid ponds (~2%, 10-40 units across). Small ponds and puddles
+    // come per chunk (sites.ts).
+    this.lakeT = q(l, 0.968);
+    this.pondT = q(m, 0.98);
+    this.grandT = q(gr, 0.988);
     this.offEW = rng.range(0, TRAIL_EW);
     this.offNS = rng.range(0, TRAIL_NS);
     this.offC = rng.range(0, CREEK_SP);
@@ -97,6 +112,23 @@ export class Land {
   private lakeRaw(x: number, z: number): number {
     return fbm(this.noise, x / 300 - 120.3, z / 300 + 77.7, 3);
   }
+  private pondRaw(x: number, z: number): number {
+    return this.tier(x / 80 - 77.2, z / 80 + 140.9, 0);
+  }
+  private grandRaw(x: number, z: number): number {
+    return this.tier(x / 650 + 410.7, z / 650 - 88.3, 0);
+  }
+  /** Three-octave fbm (as `fbm`) that gives up early (returning -1) when even the best case stays under `floor`. */
+  private tier(x: number, y: number, floor: number): number {
+    const n = this.noise;
+    const a = n(x, y) * 0.5;
+    if (floor > 0 && (a + 0.375) / 0.875 < floor) return -1;
+    const x2 = x * 2 + 17.3;
+    const y2 = y * 2 + 9.1;
+    const b = a + n(x2, y2) * 0.25;
+    if (floor > 0 && (b + 0.125) / 0.875 < floor) return -1;
+    return (b + n(x2 * 2 + 17.3, y2 * 2 + 9.1) * 0.125) / 0.875;
+  }
   /** 0 at the opening view, 1 well away from it: keeps the first shot open and calm. */
   private away(x: number, z: number): number {
     return smoothstep(24, 90, Math.hypot(x, z));
@@ -109,15 +141,47 @@ export class Land {
 
   /** Lake depth: < 0 on land, 0 at the shoreline, ~1 far out on the ice. */
   lake(x: number, z: number): number {
-    return (this.lakeRaw(x, z) - 0.1 * (1 - this.away(x, z)) - this.lakeT) / 0.04;
+    const away = this.away(x, z);
+    const a = (this.lakeRaw(x, z) - 0.1 * (1 - away) - this.lakeT) / 0.04;
+    const b = this.grandDepth(x, z, away);
+    const c = this.pondDepth(x, z, away);
+    return a > b ? (a > c ? a : c) : b > c ? b : c;
   }
-  /** A snowy island out on the lake. */
+  /** Depth of the vast lakes alone (-9 well away from one). Their shores wander in bays and points. */
+  grandDepth(x: number, z: number, away = this.away(x, z)): number {
+    const raw = this.tier(x / 650 + 410.7, z / 650 - 88.3, this.grandT - 0.06);
+    if (raw < 0) return -9;
+    const wob = (this.noise(x / 34 + 7.7, z / 34 - 5.1) - 0.5) * 0.9 + (this.noise(x / 11 - 3, z / 11 + 9) - 0.5) * 0.25;
+    return (raw - 0.22 * (1 - away) - this.grandT) / 0.025 + wob;
+  }
+  /** Depth of the mid ponds alone. */
+  pondDepth(x: number, z: number, away = this.away(x, z)): number {
+    const raw = this.tier(x / 80 - 77.2, z / 80 + 140.9, this.pondT - 0.04);
+    if (raw < 0) return -9;
+    return (raw - 0.1 * (1 - away) - this.pondT) / 0.045;
+  }
+  /**
+   * >= 0 on a snowy island out on a lake, 0 at the beach, larger inland; -1 if
+   * not an island. `v` is `lake(x, z)`. Small islets in any lake, and now and
+   * then a big wooded island well out in a vast one.
+   */
+  islandAt(v: number, x: number, z: number): number {
+    if (v < 0.7) return -1;
+    const s = this.noise(x / 13 + 3.3, z / 13 - 9.1) - 0.875;
+    if (s > 0) return s;
+    if (v > 2.5) {
+      const b = this.noise(x / 38 + 51.1, z / 38 - 27.3) - 0.82;
+      if (b > 0) return b * 0.6;
+    }
+    return -1;
+  }
   island(x: number, z: number): boolean {
-    return this.noise(x / 13 + 3.3, z / 13 - 9.1) > 0.875 && this.lake(x, z) > 0.7;
+    return this.islandAt(this.lake(x, z), x, z) > 0;
   }
   /** On the ice of a lake (not on an island). */
   onIce(x: number, z: number, grow = 0): boolean {
-    return this.lake(x, z) > -grow && !this.island(x, z);
+    const v = this.lake(x, z);
+    return v > -grow && this.islandAt(v, x, z) <= 0;
   }
 
   // ---- Trails ---------------------------------------------------------------------
@@ -223,18 +287,18 @@ export class Land {
         const j = i * 4;
         if (v < 0) {
           // The shore: a bright snowy rim with a soft blue shadow just behind it.
-          g.surface[i] = BANK;
-          if (v > -0.12) d.set([246, 249, 255], j);
-          else {
-            d[j] = d[j] * 0.92;
-            d[j + 1] = d[j + 1] * 0.93;
-            d[j + 2] = Math.min(255, d[j + 2] * 0.98);
+          // Only the rim is kept (kind BANK); behind it the ordinary snow carries on,
+          // so a wide lake does not wear a pale ribbon the wind-blown snow lacks.
+          if (v > -0.12) {
+            g.surface[i] = BANK;
+            d.set([246, 249, 255], j);
           }
           continue;
         }
-        if (v > 0.7 && this.island(x, z)) {
+        const iv = v > 0.7 ? this.islandAt(v, x, z) : -1;
+        if (iv > 0) {
           g.surface[i] = BANK;
-          const rim = n(x / 13 + 3.3, z / 13 - 9.1) < 0.885;
+          const rim = iv < 0.01;
           d.set(rim ? [246, 249, 255] : [d[j], d[j + 1], d[j + 2]], j);
           continue;
         }

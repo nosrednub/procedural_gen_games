@@ -450,8 +450,29 @@ export class Drift {
     const bx = cam.hx + 10;
     const bz = cam.hz + 20;
     const scatter = bx < this.lastBx - 1e-3 || bz < this.lastBz - 1e-3;
+    // When the box grows (zooming out), the particles are all still in the old,
+    // smaller box. Move a share of them, the new area's fraction, to random
+    // spots in the whole box so the density stays even instead of bunched in the middle.
+    // They go only into the newly uncovered margin, so inside and outside match.
+    const ox = this.lastBx;
+    const oz = this.lastBz;
+    const grow = ox > 0 && bx * bz > ox * oz + 1e-3 ? 1 - (ox * oz) / (bx * bz) : 0;
     this.lastBx = bx;
     this.lastBz = bz;
+    if (grow > 0) {
+      for (let i = 0; i < o.count; i++) {
+        if (rng.next() >= grow) continue;
+        let x = 0;
+        let z = 0;
+        for (let k = 0; k < 8; k++) {
+          x = rng.range(-bx, bx);
+          z = rng.range(-bz, bz);
+          if (Math.abs(x) > ox || Math.abs(z) > oz) break;
+        }
+        pos[i * 3] = cx + x;
+        pos[i * 3 + 2] = cz + z;
+      }
+    }
     const rise = o.fall[0] < 0;
     for (let i = 0; i < o.count; i++) {
       const j = i * 3;
