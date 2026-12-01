@@ -6,6 +6,7 @@
 import * as THREE from 'three';
 import { RNG, makeNoise2D, smoothstep, clamp, hash3 } from '../../engine/rng';
 import { PixelCamera, DayCycle, Drift, Lamps, LightKey, OFF, box, mesh, lam, vcol } from '../../engine/kit';
+import { trace } from '../../engine/touch';
 import { Chunks, Chunk } from '../../engine/chunks';
 import { installTerrain } from '../../engine/terrain';
 import { World, Shared } from '../../engine/world';
@@ -309,12 +310,30 @@ const scene: SceneDef = {
       }
     };
 
+    // The viewer touching the snow: draw mode presses lines in (they fill back in
+    // as the ground heals, much faster while it snows); a tap kicks up powder.
+    const press = (x: number, z: number, amt: number, r: number) => chunks.at(x, z)?.ground.stamp(x, z, amt, r);
+    const kick = (x: number, z: number, n: number) => {
+      for (let i = 0; i < n; i++) {
+        const a = rng.range(0, 6.28);
+        const v = rng.range(0.4, 1.3);
+        puffs.emit(x, rng.range(0.05, 0.25), z, Math.cos(a) * v, rng.range(0.6, 1.6), Math.sin(a) * v * 0.7, rng.range(0.6, 1.4));
+      }
+    };
+    const draw = trace(press, { depth: 5, radius: 1, onStep: (x, z) => (kick(x, z, 2), world.sound('swish', x, z)) });
+
     return {
       scene: three,
       camera: cam.camera,
       view: cam,
       world,
       resize: (w, h) => cam.resize(w, h),
+      touch(t) {
+        if (t.phase !== 'tap') return draw(t);
+        press(t.x, t.z, 1.5, 1);
+        kick(t.x, t.z, 9);
+        world.sound('snow', t.x, t.z);
+      },
       update(dt, t) {
         const p = opts.time !== undefined ? opts.time : (t / (opts.cycle ?? 360)) % 1;
         sky.apply(p);

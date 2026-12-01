@@ -153,7 +153,8 @@ export class Ground {
     this.mesh.removeFromParent();
   }
 
-  /** Press the ground at a world point. `amt` 0..1; `r` radius in texels. */
+  /** Press the ground at a world point. `amt` 0..1 is how deep it shows; above 1 it
+   *  shows fully and lasts longer (it heals down through 1 before it fades). `r`: radius in texels. */
   stamp(x: number, z: number, amt: number, r = 0): void {
     const cx = Math.floor(this.tx(x));
     const cy = Math.floor(this.ty(z));
@@ -200,9 +201,10 @@ export class Ground {
       }
       depth[i] = d;
       this.active[n++] = i;
+      const s = d < 1 ? d : 1;
       for (let k = 0; k < 3; k++) {
-        const m = st.mul ? 1 - d * (1 - st.mul[k]) : 1;
-        out[j + k] = base[j + k] * m + (st.add ? st.add[k] * d : 0);
+        const m = st.mul ? 1 - s * (1 - st.mul[k]) : 1;
+        out[j + k] = base[j + k] * m + (st.add ? st.add[k] * s : 0);
       }
     }
     this.active.length = n;

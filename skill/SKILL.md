@@ -85,9 +85,9 @@ Every tagged character (anything with `userData.leave`: `makeFigure`/`makeElf`/`
 - **Personality** (`personality.ts`): a primary and a secondary trait from `cheerful, shy, grumpy, playful, sleepy, curious, hungry, proud, clumsy, polite`, plus `energy` and `sociability` (0..1). Odds depend on the kind (`person, child, elf, santa, mrs, dog, beast, bird, fish, crawler, thing`): Santa is never grumpy, dogs are mostly playful or hungry. Engine figures carry `userData.kind` and a seed `userData.pseed` read from the rng's state without drawing, so adding personalities changed no scene's random stream. Other creatures get a seed from the scene seed and where they were first seen. A scene may preset traits: `obj.userData.personality = { primary: 'grumpy' }` (the rest is filled in).
 - **Kinds** are inferred when not tagged: `canFly` is a bird (a fish if the mood's bed is `underwater`), a figure with `head` and `tail` is a `beast`, a walker underwater is a `crawler`, anything else is a `thing`. Set `userData.kind` to be exact, or to your own name.
 - **Clicks** (`interact.ts`): a press that moves under 5 px and lets go within 0.6 s is a click; anything more is a pan. The ray is tested against each character's box padded by 0.3 units, and the box whose middle is nearest the ray wins (riders before their vehicle). The cursor turns into a hand over a character.
-- **Reactions** last 1-3 s. They are picked by personality, never the same one twice in a row. A second click favours bigger reactions. A third click is a big one, or a shy, polite or grumpy character steps politely aside and comes back. From the fifth click on, the icon is a calm "...". Arm gestures happen only when the arms hang free and hold nothing. Turning and stepping happen only when the character stands still. Otherwise the character answers with a hop, a nod, a glance, or a head shake.
+- **Reactions** last 1-3 s. They are picked by personality, never the same one twice in a row. A second click favours bigger reactions. A third click is a big one, or a shy, polite or grumpy character steps politely aside and comes back. From the fifth click on, reactions stay small. Arm gestures happen only when the arms hang free and hold nothing. Turning and stepping happen only when the character stands still. Otherwise the character answers with a hop, a nod, a glance, or a head shake.
 - **Overlay, not interference.** After the scene's update each frame, the overlay saves the rig's transforms (group, torso, arms, legs, head, neck, tail, body, plus anything a reaction `track()`s) and applies the reaction on top. Before the next update it puts them back. The activity never sees the reaction, and the pose comes back exactly. The app calls `interact.before()` and `interact.after(dt, t)` around `handle.update`.
-- **Icons**: heart, note, !, ?, zZ, sparkle, sweat, anger, crumb, dots and bubble. Each is pixel art with an automatic dark outline and is drawn unlit and on top. One icon pixel is one screen pixel at any zoom.
+- **Icons**: off by default (`new Interact({ ..., icons: true })` turns them on). In an ambient scene the reaction itself is the answer; nothing should float over the world. They exist for games: heart, note, !, ?, zZ, sparkle, sweat, anger, crumb, dots and bubble, pixel art drawn unlit and on top.
 - **Idles**: a character that has stood still for 1.5 s, with an unchanged pose, may now and then do a small thing of its own: glance round, nod, yawn, tap a foot, take a nibble, or wave at someone walking past. A dog may wag or sit, a deer may lift its head. Idles are skipped while the character's activity is arriving, ending or retired (`spawnAt` stores `userData.act` on what it owns). At most two run at once, and each character waits at least 20 s between them.
 - **Sound**: soft sfx only ('chime' for a wave, 'puff' for a landing or sitting down, 'tap' for foot taps, 'bubble' underwater). Three different characters clicked within 10 s cue `'gather'`, at most every 30 s.
 
@@ -104,6 +104,21 @@ registerReaction({
 ```
 
 Or give one object its own: `obj.userData.reactions = [{ id, kinds: '*', dur, pose }]`. These are favoured over the defaults. A `ReactionDef` can set `arms` (needs free arms), `still` (needs standing), `big` (favoured on repeat clicks), and `idle: amp` (also usable as a quiet idle at that amplitude). In `pose(c)` write the rig's transforms freely, relative to their current values (`+=`, or blend toward a target with `c.k`). `c.at(sec)` is true on the frame the reaction passes `sec`. `c.icon(name)` and `c.sound(sfx)` are there too. Never allocate in `pose`. `interact.react(obj, id?)` plays a reaction from a script. `pickCharacter(scene, camera, rect, x, y)` picks without an Interact (the gallery).
+
+## Touching the world
+
+Characters aren't the only thing to touch. A scene's handle may have `touch(t)` (`t.phase` is `'tap' | 'start' | 'move' | 'end'`, at ground point `t.x, t.z`):
+
+- A click on empty ground (no character hit) is a `'tap'`.
+- With **draw** on in the controls (or Shift held while dragging), a drag is a stroke (`start`, `move`..., `end`) instead of a pan. The draw toggle only shows in scenes that have `touch`.
+- `trace(stamp, opts)` in `engine/touch.ts` turns strokes into lines pressed into the ground texture, the same tracks footprints use, so they heal the way that ground heals. A track depth above 1 shows fully and lasts longer. Winter heals faster while it snows, so drawings fill back in with fresh snow.
+
+```ts
+const draw = trace((x, z, amt, r) => chunks.at(x, z)?.ground.stamp(x, z, amt, r), { depth: 3 });
+touch: (t) => (t.phase === 'tap' ? world.sound('snow', t.x, t.z) : draw(t)),
+```
+
+Keep answers in the world: a puff of powder, a soft sound, a mark that fades. No pop-ups.
 
 ## Look
 

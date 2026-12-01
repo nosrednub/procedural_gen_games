@@ -10,8 +10,9 @@ import * as THREE from 'three';
 import { RNG, makeNoise2D, smoothstep, clamp } from '../../engine/rng';
 import { PixelCamera, DayCycle, Drift, Lamps, LightKey, OFF } from '../../engine/kit';
 import { Chunks, Chunk } from '../../engine/chunks';
+import { trace } from '../../engine/touch';
 import { World, Shared } from '../../engine/world';
-import type { SceneDef } from '../../engine/scene';
+import type { SceneDef, Touch } from '../../engine/scene';
 import { WATER, soak } from './water';
 import { initSea, Parts } from './fx';
 import { buildSeabed } from './seabed';
@@ -133,6 +134,11 @@ const scene: SceneDef = {
       view: cam,
       world,
       resize: (w, h) => cam.resize(w, h),
+      // The viewer can trace lines in the ground (draw mode); they heal like footprints.
+      touch: (() => {
+        const draw = trace((x, z, amt, r) => chunks.at(x, z)?.ground.stamp(x, z, amt, r), { depth: 3, onStep: (x, z) => world.sound('bubble', x, z) });
+        return (t: Touch) => (t.phase === 'tap' ? world.sound('bubble', t.x, t.z) : draw(t));
+      })(),
       update(dt, t) {
         const p = opts.time !== undefined ? opts.time : (t / (opts.cycle ?? 360)) % 1;
         sky.apply(p);

@@ -25,6 +25,13 @@ Fill these in from the last reports of the helpers (see the end of this file).
 
 ## Backlog
 
+- **Touching the world:** you can draw in the snow, reef sand and park paths, and a tap on open snow kicks up powder. Ideas for more:
+  - Tap a tree to shake snow off, or a bush to send birds up.
+  - Tap pond ice for a soft ring and a skater who glides over.
+  - Tap a chimney for a puff of smoke, or the village gate to ring the bell.
+  - Characters notice a fresh drawing and walk over to look.
+  - Drop a few crumbs and birds come to eat.
+  - Under the sea, tapping sand sends crabs scuttling and a bubble rises.
 - **Click reactions and personalities:** built in `engine/interact.ts` and `engine/personality.ts`. A scene adds its own reactions with `registerReaction`. Left to do:
   - **Watch in the browser:** the dog reactions and the wagging tail, the idles, and the small reactions for anyone seated or riding.
   - **"Walks away politely":** today it only steps aside and comes back. A real walk-off needs the Director.

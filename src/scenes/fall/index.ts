@@ -7,9 +7,10 @@ import * as THREE from 'three';
 import { RNG, makeNoise2D, smoothstep, lerp } from '../../engine/rng';
 import { PixelCamera, DayCycle, Lamps, LightKey, OFF } from '../../engine/kit';
 import { Chunks, Chunk } from '../../engine/chunks';
+import { trace } from '../../engine/touch';
 import { installTerrain } from '../../engine/terrain';
 import { World, Shared } from '../../engine/world';
-import type { SceneDef } from '../../engine/scene';
+import type { SceneDef, Touch } from '../../engine/scene';
 import { Park, LANE, plotOf } from './park';
 import { Env, buildChunk } from './layout';
 import { Leaves, Drizzle, GroundAt } from './weather';
@@ -99,6 +100,11 @@ const scene: SceneDef = {
       view: cam,
       world,
       resize: (w, h) => cam.resize(w, h),
+      // The viewer can trace lines in the ground (draw mode); they heal like footprints.
+      touch: (() => {
+        const draw = trace((x, z, amt, r) => chunks.at(x, z)?.ground.stamp(x, z, amt, r), { depth: 3, onStep: (x, z) => world.sound('leaf', x, z) });
+        return (t: Touch) => (t.phase === 'tap' ? world.sound('leaf', t.x, t.z) : draw(t));
+      })(),
       update(dt, t) {
         const p = opts.time ?? 0; // the app drives the clock
         sky.apply(p);

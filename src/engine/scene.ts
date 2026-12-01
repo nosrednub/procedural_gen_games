@@ -41,6 +41,18 @@ export interface SceneHandle {
   view?: PixelCamera;
   resize(lowW: number, lowH: number): void;
   update(dt: number, t: number): void;
+  /**
+   * The viewer touching the world (not a character) at ground point (x, z):
+   * 'tap' is a click on empty ground; 'start', 'move', 'end' are a stroke in draw
+   * mode. Optional: a scene without it just ignores touches. See engine/touch.ts.
+   */
+  touch?(t: Touch): void;
+}
+
+export interface Touch {
+  phase: 'tap' | 'start' | 'move' | 'end';
+  x: number;
+  z: number;
 }
 
 export interface SceneDef {

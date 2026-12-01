@@ -8,7 +8,7 @@
 //              same twice in a row; repeated clicks escalate gently.
 //   idles      now and then a character standing still does a tiny thing of
 //              its own: glances round, yawns, waves at someone walking past.
-//   icons      little pixel icons (heart, note, !, ?, zZ...) pop up overhead.
+//   icons      optional little pixel icons (heart, note, !, ?, zZ...) overhead; off by default.
 //
 // Everything is an overlay: after the scene's update the pose is saved and
 // the reaction is applied on top; before the next update the saved pose is
@@ -954,6 +954,9 @@ export interface InteractOpts {
   seed: number;
   /** The scene's mood: an 'underwater' bed makes flyers (canFly) fish rather than birds. */
   mood?: { bed?: string };
+  /** Show little icons (heart, !, ?) over reacting characters. Off by default:
+   *  in an ambient scene the reaction itself is the answer, nothing floats over it. */
+  icons?: boolean;
   /** Or say so directly. */
   underwater?: boolean;
   /** Quiet idle expressions when nobody clicks (default on). */
@@ -1422,6 +1425,7 @@ export class Interact {
   }
 
   private showIcon(name: IconName, obj: THREE.Object3D, k: Cand | null): void {
+    if (!this.o.icons) return;
     let ic = this.icons.find((i) => i.obj === obj && i.t < i.life);
     if (!ic) ic = this.icons.find((i) => i.t >= i.life);
     if (!ic) {

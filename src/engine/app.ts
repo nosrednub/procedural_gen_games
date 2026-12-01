@@ -365,19 +365,35 @@ addEventListener('blur', () => held.clear());
 // So a drag never makes anyone react, and a click never nudges the view.
 const DRAG_PX = 5;
 canvas.style.touchAction = 'none';
-let drag: { x: number; y: number; x0: number; y0: number; at: number; panning: boolean } | null = null;
+let drag: { x: number; y: number; x0: number; y0: number; at: number; panning: boolean; drawing: boolean } | null = null;
+// Draw mode: a drag draws into the ground (SceneHandle.touch) instead of panning.
+// The checkbox turns it on; holding Shift while pressing does it for one stroke.
+const drawIn = $('c-draw') as HTMLInputElement;
+drawIn.hidden = (drawIn.parentElement!.hidden = !handle.touch);
+drawIn.addEventListener('change', () => drawIn.blur());
+const touchAt = (phase: 'tap' | 'start' | 'move' | 'end', sx: number, sy: number) => {
+  if (handle.touch && view) handle.touch({ phase, ...screenToWorld(sx, sy) });
+};
 canvas.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
-  drag = { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, at: performance.now(), panning: false };
+  const drawing = !!handle.touch && (drawIn.checked || e.shiftKey);
+  drag = { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, at: performance.now(), panning: false, drawing };
   canvas.setPointerCapture(e.pointerId);
+  if (drawing) touchAt('start', e.clientX, e.clientY);
 });
 canvas.addEventListener('pointermove', (e) => {
   if (!drag) {
     // Hovering: a hand cursor over anyone who can be clicked.
-    if (!document.body.classList.contains('idle')) canvas.style.cursor = interact.hover(e.clientX, e.clientY, canvas.getBoundingClientRect()) ? 'pointer' : '';
+    if (!document.body.classList.contains('idle'))
+      canvas.style.cursor = interact.hover(e.clientX, e.clientY, canvas.getBoundingClientRect()) ? 'pointer' : drawIn.checked && handle.touch ? 'crosshair' : '';
     return;
   }
   if (!view) return;
+  if (drag.drawing) {
+    touchAt('move', e.clientX, e.clientY);
+    idleFor = 0;
+    return;
+  }
   if (!drag.panning) {
     if (Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < DRAG_PX) return;
     // From here on it's a pan, measured from where the press began (so the
@@ -395,10 +411,19 @@ canvas.addEventListener('pointermove', (e) => {
 canvas.addEventListener('pointerup', (e) => {
   const d = drag;
   drag = null;
+  if (d?.drawing) {
+    touchAt('move', e.clientX, e.clientY); // finish the line where the pointer lets go
+    touchAt('end', e.clientX, e.clientY);
+  }
   if (!d || d.panning || performance.now() - d.at > 600) return;
+  if (Math.hypot(e.clientX - d.x0, e.clientY - d.y0) >= DRAG_PX) return; // a drawn stroke, not a click
   if (interact.click(e.clientX, e.clientY, canvas.getBoundingClientRect())) pickedAt = performance.now();
+  else touchAt('tap', e.clientX, e.clientY); // empty ground: the scene may answer
 });
-canvas.addEventListener('pointercancel', () => (drag = null));
+canvas.addEventListener('pointercancel', (e) => {
+  if (drag?.drawing) touchAt('end', e.clientX, e.clientY);
+  drag = null;
+});
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
   // Mouse wheels send big steps, trackpads (and pinch, which arrives as ctrl+wheel) small ones.
