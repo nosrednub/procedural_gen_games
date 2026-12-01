@@ -19,6 +19,15 @@
         "vite.still.mjs"
       ],
       "port": 5190
+    },
+    {
+      "name": "play",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "play"
+      ],
+      "port": 5200
     }
   ]
 }

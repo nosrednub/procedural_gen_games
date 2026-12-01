@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "vite --port 5180 --strictPort",
     "build": "vite build",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "play": "vite build --outDir .play --emptyOutDir && vite preview --outDir .play --port 5200 --strictPort"
   },
   "keywords": [],
   "author": "",

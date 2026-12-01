@@ -105,7 +105,12 @@ const go = (changes: Record<string, string>) => {
 };
 const sceneSel = $('c-scene') as HTMLSelectElement;
 for (const sc of SCENES) sceneSel.add(new Option(sc.title, sc.id, false, sc === entry));
-sceneSel.addEventListener('change', () => go({ scene: sceneSel.value }));
+// The skiing game lives on its own page.
+sceneSel.add(new Option('Powder Run (game)', 'ski'));
+sceneSel.addEventListener('change', () => {
+  if (sceneSel.value === 'ski') location.href = `ski.html?seed=${seed}`;
+  else go({ scene: sceneSel.value });
+});
 const seedIn = $('c-seed') as HTMLInputElement;
 seedIn.value = String(seed);
 seedIn.addEventListener('change', () => {
@@ -193,6 +198,8 @@ const startView = handle.view;
 const home = startView ? { ppu: startView.ppu, x: startView.target.x, z: startView.target.z } : null;
 $('c-reset').addEventListener('click', () => {
   if (startView && home) {
+    zoomGoal = home.ppu;
+    anchor = null;
     startView.setZoom(home.ppu);
     startView.lookAt(home.x, home.z);
   }
@@ -208,27 +215,32 @@ $('c-reset').addEventListener('click', () => {
   history.replaceState(null, '', `?${params}`);
 });
 
-// ---- Moving around: arrows/WASD or drag to pan, wheel or +/- to zoom -----------------
-// Zoom steps are whole pixels per world unit, so pixels stay square at every zoom.
-const ZOOMS = [3, 4, 6, 8, 12, 16];
+// ---- Moving around: arrows/WASD or drag to pan, wheel/pinch or +/- to zoom -----------
+// Zoom is continuous: the camera eases toward a goal, keeping the point under
+// the cursor fixed. Screen pixels stay whole squares at any zoom (the canvas is
+// always scaled by a whole number); only the world's size on screen changes.
+const ZOOM_MIN = 3;
+const ZOOM_MAX = 20;
 const view = handle.view;
 const held = new Set<string>();
 let idleFor = 0;
 let drift = 0;
+let zoomGoal = view?.ppu ?? 8;
+let anchor: { sx: number; sy: number } | null = null; // screen point to zoom around
 addEventListener('keydown', (e) => {
   if (inControl(e)) return;
   held.add(e.key.toLowerCase());
   idleFor = 0;
-  if (e.key === '+' || e.key === '=') zoomBy(1);
-  if (e.key === '-' || e.key === '_') zoomBy(-1);
+  if (e.key === '+' || e.key === '=') zoomBy(1.25);
+  if (e.key === '-' || e.key === '_') zoomBy(0.8);
 });
-function zoomBy(d: number) {
-  if (!view) return;
-  const z = ZOOMS.indexOf(view.ppu);
-  view.setZoom(ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, (z < 0 ? 3 : z) + d))]);
+function zoomBy(f: number, sx?: number, sy?: number) {
+  zoomGoal = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, zoomGoal * f));
+  anchor = sx === undefined ? null : { sx, sy: sy! };
+  idleFor = 0;
 }
-$('c-in').addEventListener('click', () => zoomBy(1));
-$('c-out').addEventListener('click', () => zoomBy(-1));
+$('c-in').addEventListener('click', () => zoomBy(1.25));
+$('c-out').addEventListener('click', () => zoomBy(0.8));
 $('c-full').addEventListener('click', toggleFullscreen);
 addEventListener('keyup', (e) => held.delete(e.key.toLowerCase()));
 addEventListener('blur', () => held.clear());
@@ -246,19 +258,30 @@ canvas.addEventListener('pointermove', (e) => {
   idleFor = 0;
 });
 canvas.addEventListener('pointerup', () => (drag = null));
-let wheelAcc = 0;
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
-  if (!view) return;
-  wheelAcc += e.deltaY;
-  if (Math.abs(wheelAcc) < 60) return; // trackpads send many tiny steps
-  zoomBy(wheelAcc < 0 ? 1 : -1);
-  wheelAcc = 0;
-  idleFor = 0;
+  // Mouse wheels send big steps, trackpads (and pinch, which arrives as ctrl+wheel) small ones.
+  zoomBy(Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)), e.clientX, e.clientY);
 }, { passive: false });
+
+/** Ease the zoom toward its goal, keeping the anchored screen point over the same ground. */
+function easeZoom(dt: number) {
+  if (!view || Math.abs(view.ppu - zoomGoal) < 0.002) return;
+  const before = anchor && screenToWorld(anchor.sx, anchor.sy);
+  view.setZoom(view.ppu + (zoomGoal - view.ppu) * Math.min(1, dt * 10));
+  if (before && anchor) {
+    const after = screenToWorld(anchor.sx, anchor.sy);
+    view.lookAt(view.target.x + before.x - after.x, view.target.z + before.z - after.z);
+  }
+}
+function screenToWorld(sx: number, sy: number) {
+  const k = 1 / (scale * view!.ppu);
+  return { x: view!.target.x + (sx - innerWidth / 2) * k, z: view!.target.z + ((sy - innerHeight / 2) * k) / view!.sin };
+}
 
 function steer(dt: number) {
   if (!view) return;
+  easeZoom(dt);
   idleFor += dt;
   const speed = 28 / (view.ppu / 8) * dt;
   let dx = 0;
