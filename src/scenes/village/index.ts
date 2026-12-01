@@ -1,9 +1,10 @@
-// North Pole Village: an endless snowy village of elves, streamed in chunks.
-// The lane network and squares are world-wide functions (region.ts), each
-// chunk fills its own houses, stable, pond and trees; houses come from a
-// generator with many independent choices (houses.ts) and the rest of the
-// village furniture from landmarks.ts; the elves, reindeer and Santa live in
-// the activity files (work.ts, animals.ts, play.ts), shared helpers in props.ts.
+// North Pole Village: one whole village, different for every seed. plan.ts
+// lays it out up front (the square, lanes that wander out and branch, five or
+// six neighbourhoods with their own character, fields, farms and the gate on
+// the road out); the chunk streamer then builds only the part near the view
+// (region.ts), and the camera stays inside the village and its countryside.
+// Buildings: houses.ts, shops.ts, specials.ts, square.ts, landmarks.ts. Life:
+// work.ts, animals.ts, play.ts, town.ts; shared helpers in props.ts.
 import * as THREE from 'three';
 import { RNG, makeNoise2D, smoothstep } from '../../engine/rng';
 import { PixelCamera, DayCycle, Drift, Lamps, LightKey, OFF } from '../../engine/kit';
@@ -11,7 +12,8 @@ import { Chunks, Chunk } from '../../engine/chunks';
 import { World, Shared, type ActivityDef } from '../../engine/world';
 import { installTerrain } from '../../engine/terrain';
 import type { SceneDef } from '../../engine/scene';
-import { makePlan, buildChunk, snowAt, HEART } from './region';
+import { buildChunk, snowAt } from './region';
+import { makeVillage, HEART } from './plan';
 import { Aurora } from './props';
 import { WORK } from './work';
 import { ANIMALS } from './animals';
@@ -52,13 +54,15 @@ const scene: SceneDef = {
     three.background = new THREE.Color(0x141a30);
     const cam = new PixelCamera(58);
     cam.resize(opts.lowW, opts.lowH);
-    cam.lookAt(HEART.x, HEART.z); // open on Santa's square
     const shared = new Shared();
     const world = new World(three, cam, rng, noise, null, undefined, shared);
     const sky = new DayCycle(three, KEYS, 110);
     const lamps = new Lamps(three, 7);
-    const plan = makePlan(seed, noise);
-    const chunks = new Chunks({ parent: three, cam, shared, seed, noise, lamps, pool: POOL, build: (c: Chunk) => buildChunk(c, { plan, noise }) });
+    // The whole village is planned once, up front; the camera and the chunks stay inside it.
+    const village = makeVillage(seed, noise);
+    cam.bounds = village.bounds;
+    cam.lookAt(HEART.x, HEART.z);
+    const chunks = new Chunks({ parent: three, cam, shared, seed, noise, lamps, pool: POOL, only: village.bounds, build: (c: Chunk) => buildChunk(c, { village, noise }) });
 
     // ---- Weather -------------------------------------------------------------------------
     const heavy = rng.range(0.3, 1.1); // light flurries; some seeds nearly still

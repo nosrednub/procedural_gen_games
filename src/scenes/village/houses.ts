@@ -26,7 +26,7 @@ export interface LampSite {
   reach: number;
 }
 
-type Style = 'timber' | 'ginger' | 'stone' | 'painted' | 'log' | 'brick';
+export type Style = 'timber' | 'ginger' | 'stone' | 'painted' | 'log' | 'brick';
 const STYLES: Record<Style, { walls: number[]; trim: number[]; roof: number[] }> = {
   timber: { walls: [0xeee2c8, 0xf2e8d0, 0xe8d8b0, 0xf0e0d0, 0xe8e0e8], trim: [0x4a3226, 0x5a3a2a, 0x3a2a2a], roof: [0xa83a32, 0x3a6a4a, 0x5a3a2e, 0x4a4e66] },
   ginger: { walls: [0xa8622e, 0xb87238, 0x9a5426], trim: [0xf8f4ee], roof: [0xd85a6a, 0x8a4a2a, 0x4a8a5a, 0xf0e8e0] },
@@ -70,6 +70,16 @@ export interface HouseOpts {
   d?: number;
   /** Leave the string lights off (an elf will hang them). */
   bare?: boolean;
+  /** A neighbourhood's own palette: which styles, roof colours and wall tints it uses. */
+  palette?: Palette2;
+  /** Storeys to choose from (a neighbourhood of low cottages, or tall town houses). */
+  storeys?: number[];
+}
+
+export interface Palette2 {
+  styles: Style[];
+  roofs: number[];
+  walls: number[];
 }
 
 /** Width and depth for a kind of building, so a row can be planned before building. */
@@ -201,14 +211,16 @@ export interface Look {
   win: { w: number; h: number; arch: boolean; shutters: number; boxes: boolean };
 }
 
-function look(rng: RNG, kind: Kind): Look {
-  const style: Style = kind === 'santa' ? 'painted' : kind === 'workshop' || kind === 'repair' || kind === 'feed' ? rng.pick<Style>(['timber', 'log', 'brick']) : rng.pick<Style>(['timber', 'ginger', 'stone', 'painted', 'log', 'brick', 'painted', 'timber']);
+function look(rng: RNG, kind: Kind, pal?: Palette2): Look {
+  const style: Style = kind === 'santa' ? 'painted' : kind === 'workshop' || kind === 'repair' || kind === 'feed' ? rng.pick<Style>(['timber', 'log', 'brick']) : pal ? rng.pick(pal.styles) : rng.pick<Style>(['timber', 'ginger', 'stone', 'painted', 'log', 'brick', 'painted', 'timber']);
   const S = STYLES[style];
+  // A neighbourhood tints its painted, timbered and brick walls from its own few colours.
+  const tinted = pal && (style === 'painted' || style === 'timber') && pal.walls.length;
   const l: Look = {
     style,
-    wall: rng.pick(S.walls),
+    wall: tinted ? rng.pick(pal!.walls) : rng.pick(S.walls),
     trim: rng.pick(S.trim),
-    roofC: rng.pick(S.roof),
+    roofC: pal ? rng.pick(pal.roofs) : rng.pick(S.roof),
     timber: style === 'timber' ? rng.pick(['grid', 'cross', 'diag'] as const) : 'none',
     win: { w: rng.pick([0.6, 0.7, 0.8, 1.0, 1.2]), h: rng.pick([0.7, 0.8, 1.0, 1.1]), arch: rng.chance(0.25), shutters: rng.chance(0.35) ? rng.pick(DOORS) : 0, boxes: rng.chance(0.3) },
   };
@@ -271,11 +283,11 @@ export function buildHouse(b: Builder, rng: RNG, P: Palette, x: number, z: numbe
   const kind = o.kind ?? 'cottage';
   const shop = (SHOP_KINDS as readonly string[]).includes(kind);
   const big = kind === 'santa' || kind === 'workshop' || kind === 'repair' || kind === 'feed';
-  const L = look(rng, kind);
+  const L = look(rng, kind, o.palette);
   const size = o.w && o.d ? { w: o.w, d: o.d } : houseSize(rng, kind);
   const { w, d } = size;
   // Storeys: cottages one or two (sometimes three), shops at least two over the shopfront.
-  const storeys = kind === 'santa' ? 2 : big ? 1 : shop ? rng.pick([2, 2, 3]) : rng.pick([1, 1, 2, 2, 3]);
+  const storeys = kind === 'santa' ? 2 : big ? 1 : shop ? rng.pick([2, 2, 3]) : rng.pick(o.storeys ?? [1, 1, 2, 2, 3]);
   const sh = big && kind !== 'santa' ? rng.range(3.4, 3.9) : rng.range(1.5, 1.75);
   const H = storeys * sh + (shop ? 0.95 : 0);
   // Footprint: a plain block, or an L or T with a wing stepping forward toward us.
