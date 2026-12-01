@@ -25,7 +25,10 @@ Fill these in from the last reports of the helpers (see the end of this file).
 
 ## Backlog
 
-- **Click reactions and personalities:** finish and tune them, and give every scene's characters their own traits and idle moments.
+- **Click reactions and personalities:** built in `engine/interact.ts` and `engine/personality.ts`. A scene adds its own reactions with `registerReaction`. Left to do:
+  - **Watch in the browser:** the dog reactions and the wagging tail, the idles, and the small reactions for anyone seated or riding.
+  - **"Walks away politely":** today it only steps aside and comes back. A real walk-off needs the Director.
+  - **Scene-specific reactions:** add them per scene, e.g. octopus, reindeer pulling a sleigh, Mrs. Claus offering cookies.
 - **Santa's Workshop:**
   - The elves are still small at the default zoom. Try a closer default, or an even smaller room.
   - Many seeds get only 2–3 bench islands, so bench stations compete for space.
