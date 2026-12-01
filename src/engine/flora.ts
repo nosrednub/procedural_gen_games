@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { RNG, Noise2D } from '../rng';
+import { RNG, Noise2D } from './rng';
 
 const UP = new THREE.Vector3(0, 1, 0);
 // Thinnest branch allowed. Below about half a screen pixel a branch breaks up

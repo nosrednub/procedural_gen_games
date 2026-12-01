@@ -1,0 +1,44 @@
+// The contract between the app shell and a scene. A scene is one folder under
+// src/scenes/ whose index.ts default-exports a SceneDef.
+import type * as THREE from 'three';
+import type { World } from './world';
+
+/** The musical character of a scene; the audio engine composes from it. */
+export interface Mood {
+  scale: 'major' | 'lydian' | 'mixolydian' | 'dorian' | 'aeolian';
+  /** Root note choices as MIDI numbers, around 48-55. */
+  roots: number[];
+  bpm: [number, number];
+  lead: 'bell' | 'celesta' | 'marimba' | 'kalimba' | 'flute';
+  /** The ambient sound bed under the music. */
+  bed: 'wind' | 'breeze' | 'hearth' | 'underwater' | 'village';
+  /** Melody busyness 0..1 (default 0.5). */
+  density?: number;
+  /** Pad brightness as a lowpass cutoff in Hz (default 1200). */
+  padCutoff?: number;
+}
+
+export interface SceneOpts {
+  /** Freeze the time of day at 0..1 (for screenshots). */
+  time?: number;
+  /** Seconds for a full day cycle. */
+  cycle?: number;
+  /** Initial low-res render size, so the scene can place things in view. */
+  lowW: number;
+  lowH: number;
+}
+
+export interface SceneHandle {
+  scene: THREE.Scene;
+  camera: THREE.Camera;
+  /** World holds night, gust and the sound hook the app wires to audio. */
+  world: World;
+  resize(lowW: number, lowH: number): void;
+  update(dt: number, t: number): void;
+}
+
+export interface SceneDef {
+  title: string;
+  mood: Mood;
+  create(seed: number, opts: SceneOpts): SceneHandle;
+}

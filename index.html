@@ -3,9 +3,10 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Winter Clearing</title>
+<title>Pixel Scenes</title>
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #1a1c2c; }
+  body { font: 11px ui-monospace, Menlo, monospace; color: rgba(238, 242, 255, 0.8); }
   body.idle { cursor: none; }
   /* The canvas drawing buffer is tiny; CSS scales it up with hard pixel edges. */
   #view { position: absolute; left: 0; top: 0; image-rendering: pixelated; }
@@ -13,25 +14,28 @@
     position: fixed; inset: 0; display: flex; flex-direction: column;
     align-items: center; justify-content: center; cursor: pointer;
     background: rgba(18, 20, 38, 0.45); color: #eef2ff;
-    font-family: ui-monospace, Menlo, monospace;
     opacity: 1; transition: opacity 0.8s;
   }
   #start.gone { opacity: 0; pointer-events: none; }
-  #start h1 { margin: 0 0 14px; font-size: 28px; font-weight: normal; letter-spacing: 0.3em; }
+  #start h1 { margin: 0 0 14px; font-size: 28px; font-weight: normal; letter-spacing: 0.3em; text-transform: uppercase; }
   #start p { margin: 0; font-size: 13px; opacity: 0.8; }
-  #hud {
-    position: fixed; left: 12px; bottom: 12px;
-    font: 11px ui-monospace, Menlo, monospace;
-    color: rgba(238, 242, 255, 0.75); text-shadow: 0 1px 0 rgba(0, 0, 0, 0.5);
-    opacity: 1; transition: opacity 0.6s;
-  }
-  #hud.idle { opacity: 0; }
+  .ui { position: fixed; bottom: 12px; text-shadow: 0 1px 0 rgba(0, 0, 0, 0.5); transition: opacity 0.6s; }
+  .ui.idle { opacity: 0; pointer-events: none; }
+  #hud { left: 12px; }
+  #vol { right: 12px; display: grid; grid-template-columns: auto 90px; gap: 4px 8px; align-items: center;
+         background: rgba(18, 20, 38, 0.35); padding: 8px 10px; border-radius: 4px; }
+  #vol input { width: 90px; accent-color: #eef2ff; margin: 0; }
 </style>
 </head>
 <body>
 <canvas id="view"></canvas>
-<div id="start"><h1>WINTER CLEARING</h1><p>click to begin · sound on</p></div>
-<div id="hud"></div>
-<script type="module" src="/src/main.ts"></script>
+<div id="start"><h1 id="title"></h1><p>click to begin · sound on</p></div>
+<div id="hud" class="ui"></div>
+<div id="vol" class="ui">
+  <label for="v-master">volume</label><input id="v-master" type="range" min="0" max="1" step="0.01" />
+  <label for="v-music">music</label><input id="v-music" type="range" min="0" max="1" step="0.01" />
+  <label for="v-ambience">ambience</label><input id="v-ambience" type="range" min="0" max="1" step="0.01" />
+</div>
+<script type="module" src="/src/engine/app.ts"></script>
 </body>
 </html>
