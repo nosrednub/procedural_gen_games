@@ -514,9 +514,16 @@ export class Walker {
   }
 
   goTo(x: number, z: number): void {
+    if (x !== this.tx || z !== this.tz) (this.best = Infinity), (this.stall = 0);
     this.tx = x;
     this.tz = z;
   }
+
+  // Safety net: a target inside an obstacle can never be reached, and steering
+  // would circle it forever. If we stop getting closer for a few seconds, we
+  // settle where we are instead (the activity sees us as arrived).
+  private best = Infinity;
+  private stall = 0;
 
   /** Pick a random free spot within the current view. */
   wander(rng: RNG, margin = 1.5): void {
@@ -542,7 +549,9 @@ export class Walker {
     let dx = this.tx - this.x;
     let dz = this.tz - this.z;
     const dist = Math.hypot(dx, dz);
-    if (dist < 0.5) {
+    if (dist < this.best - 0.3) (this.best = dist), (this.stall = 0);
+    else if ((this.stall += dt) > 3) (this.tx = this.x), (this.tz = this.z);
+    if (dist < 0.5 || this.stall > 3) {
       stride(this.fig, 0);
       this.place();
       return false;

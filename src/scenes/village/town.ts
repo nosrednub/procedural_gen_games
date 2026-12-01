@@ -10,7 +10,7 @@ import { RNG } from '../../engine/rng';
 import { box, lam } from '../../engine/kit';
 import { Walker, makeElf, makeSanta, makeMrsClaus, arms, bend, stride, arc } from '../../engine/actors';
 import type { Activity, ActivityDef, Place, World } from '../../engine/world';
-import { Script, Step, walk, wait, once, slide, elfWalker, hold, holdPose, makePresent, makeReindeer, pal, scripted, WRAPS } from './props';
+import { Script, Step, walk, wait, once, slide, elfWalker, hold, holdPose, makePresent, makeReindeer, pal, scripted, WRAPS, reachable, nextReachable, laneStart } from './props';
 import { doorsOf, DoorPlace, LanePlace } from './region';
 
 const ICE = 0xcfe4f4;
@@ -516,9 +516,10 @@ export const deliverySleigh: ActivityDef = {
   weight: 4,
   needs: ['lane'],
   life: [200, 320],
-  at: (w) => (shopsOf(w).length ? (w.places.lane as LanePlace).pts[0] : null),
-  spawn(w, x, z, rng) {
-    const pts = (w.places.lane as LanePlace).pts;
+  at: (w) => (shopsOf(w).length ? laneStart(w, (w.places.lane as LanePlace).pts, [{ x: 0, z: 0 }, { x: 0, z: -2.3 }, { x: 0, z: 1 }]) : null),
+  spawn(w, x, z, rng, home) {
+    // The route runs from wherever the sleigh was started along the lane.
+    const pts = (w.places.lane as LanePlace).pts.filter((p) => p.x >= x - 1e-6);
     const deer = new Walker(w, makeReindeer(rng), x, z, { speed: 1.3, stride: 0.7, sfx: 'paw', prints: 0.45 });
     // The small sleigh hangs behind the reindeer, inside its group, so it follows every turn.
     const sl = new THREE.Group();
@@ -556,6 +557,13 @@ export const deliverySleigh: ActivityDef = {
           else if (p === 3 && !driver.update(dt)) stop = null;
           return;
         }
+        // Skip lane points that sit inside something's clearance: the deer could never arrive and would circle it.
+        const blocked = deer.arrived ? false : !reachable(w, pts[k], home);
+        if (blocked) {
+          k = nextReachable(w, pts, k + 1, home);
+          if (k >= pts.length) return void (self.done = true);
+          deer.goTo(pts[k].x, pts[k].z);
+        }
         if (!deer.update(dt)) {
           k += 2;
           const s = stops.find((q) => q.i >= k - 2 && q.i < k);
@@ -565,6 +573,7 @@ export const deliverySleigh: ActivityDef = {
             w.sound('chime', deer.x);
             return;
           }
+          k = nextReachable(w, pts, k, home);
           if (k >= pts.length || (self.ending && k > 4)) return void (self.done = true);
           deer.goTo(pts[k].x, pts[k].z);
         }

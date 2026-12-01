@@ -332,6 +332,36 @@ export function comeOut(wk: Walker, door: () => P & { dx: number; dz: number }):
 
 // ---- Characters and things they carry ------------------------------------------------
 
+/**
+ * Can a Walker actually arrive at (x, z)? The Walker's steering pushes it away from any obstacle it is
+ * within ~1.6 of (in obstacle-radius-plus-0.7 units) and slides it sideways round them; a target inside
+ * that zone is never reached, and the walker just circles it. `own` (the activity's home) is ignored.
+ */
+export function reachable(w: World, p: { x: number; z: number }, own?: { x: number; z: number }): boolean {
+  for (const o of w.obstacles) {
+    if (o === own) continue;
+    if (Math.hypot((p.x - o.x) / (o.rx + 0.7), (p.z - o.z) / (o.rz + 0.7)) < 1.35) return false;
+  }
+  return true;
+}
+
+/** First index >= k in a route whose point can be reached (route.length when none is left). */
+export function nextReachable(w: World, route: { x: number; z: number }[], k: number, own?: { x: number; z: number }): number {
+  while (k < route.length && !reachable(w, route[k], own)) k++;
+  return k;
+}
+
+/**
+ * Where a lane-bound group (a cart, a sleigh) can start: the first lane point where every member can stand
+ * (`offsets` are their spots relative to it, in world x/z). The lane start is the same point every time, and
+ * the circle a finished run left there (kept until it has been off screen a while) or a lamp post beside it
+ * would sit on top of a newcomer's start; its walk-in then circles for ever, never arriving.
+ */
+export function laneStart(w: World, pts: { x: number; z: number }[], offsets: { x: number; z: number }[], keep = 8): { x: number; z: number } | null {
+  for (let i = 0; i + keep < pts.length; i++) if (offsets.every((o) => reachable(w, { x: pts[i].x + o.x, z: pts[i].z + o.z }))) return pts[i];
+  return null;
+}
+
 /** An elf with a quick, small-stepped shuffle. Only some make footstep sounds. */
 export function elfWalker(w: World, rng: RNG, x: number, z: number, o: ElfOpts = {}): Walker {
   const fig = makeElf(rng, o.coat ? { coat: o.coat } : {});

@@ -7,7 +7,7 @@ import { box } from '../../engine/kit';
 import { Walker, canLeave, arms, bend } from '../../engine/actors';
 import type { Activity, ActivityDef, World, Obstacle } from '../../engine/world';
 import type { LanePlace } from './region';
-import { Script, walk, wait, once, elfWalker, hold, holdPose, makeReindeer, makePresent, makeLine, setLine, pal, scripted, Beast } from './props';
+import { Script, walk, wait, once, elfWalker, hold, holdPose, makeReindeer, makePresent, makeLine, setLine, pal, scripted, reachable, nextReachable, laneStart, Beast } from './props';
 
 function deer(w: World, rng: RNG, x: number, z: number, o: { calf?: boolean; home?: Obstacle } = {}): Walker & { fig: Beast } {
   const fig = canLeave(makeReindeer(rng, { calf: o.calf, nose: rng.chance(0.15) ? pal(w).nose : undefined }), 'paw');
@@ -173,6 +173,15 @@ export const calfWalk: ActivityDef = {
   id: 'calf-walk',
   radius: 0.5,
   weight: 1,
+  // The calf starts 1.5 to the elf's west; the plain free-spot check only covers the elf, so a calf could
+  // start (and walk in) inside a prop's clearance, where its steering circles for ever.
+  at(w, rng) {
+    for (let i = 0; i < 16; i++) {
+      const p = w.spot(1, rng);
+      if (p && reachable(w, p) && reachable(w, { x: p.x - 1.5, z: p.z })) return p;
+    }
+    return null;
+  },
   spawn(w, x, z, rng) {
     const wk = elfWalker(w, rng, x, z, { speed: 1.4 });
     const calf = deer(w, rng, x - 1.5, z, { calf: true });
@@ -219,9 +228,10 @@ export const laneCart: ActivityDef = {
   weight: 3,
   needs: ['lane'],
   life: [200, 320],
-  at: (w) => (w.places.lane as LanePlace).pts[0],
-  spawn(w, x, z, rng) {
-    const pts = (w.places.lane as LanePlace).pts;
+  at: (w) => laneStart(w, (w.places.lane as LanePlace).pts, [{ x: 0, z: 0 }, { x: 0, z: 1.1 }]),
+  spawn(w, x, z, rng, home) {
+    // The route runs from wherever the cart was started along the lane.
+    const pts = (w.places.lane as LanePlace).pts.filter((p) => p.x >= x - 1e-6);
     const d = deer(w, rng, x, z);
     d.speed = 1.2;
     // The cart hangs off the reindeer's own group, so it follows every turn (and leaves with it).
@@ -243,8 +253,11 @@ export const laneCart: ActivityDef = {
     const self: Activity = {
       update(dt, t) {
         if (self.done) return;
-        if (!d.update(dt)) {
-          k += 3;
+        // A lane point inside something's clearance (a prop, another group's circle) can never be reached:
+        // the steering would push the deer round it forever. Skip such points, now and as new ones appear.
+        const blocked = d.arrived ? false : !reachable(w, pts[k], home);
+        if (blocked || !d.update(dt)) {
+          k = nextReachable(w, pts, k + (blocked ? 1 : 3), home);
           if (k >= pts.length || (self.ending && k > 6)) return void (self.done = true);
           d.goTo(pts[k].x, pts[k].z);
         }
