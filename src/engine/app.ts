@@ -6,18 +6,43 @@ import { Ambience, Volumes, STYLES, StyleId } from './audio';
 import { PixelPass } from './pixel';
 import { zip } from './zip';
 
+// ---- Where we start: what the viewer was looking at, never the start screen ----------
+// Two things can reload the page under the viewer: a new version of the
+// artifact being published (the claude.ai viewer hands us a `hot` snapshot to
+// resume from), and our own scene/seed switches (carried in sessionStorage,
+// since artifact frames don't keep query strings). The URL is the fallback.
+type Boot = { scene?: string; seed?: number; time?: number; cycle?: number; moving?: boolean; x?: number; z?: number; ppu?: number; started?: boolean };
+type Hot = { data?: Boot; ready?(start: (d?: Boot) => void): void; snapshot?(take: () => Boot): void };
+const NEXT_KEY = 'pixel-scenes-next';
+const hot = (window as unknown as { claude?: { hot?: Hot } }).claude?.hot;
+const restored: Boot = await new Promise((res) => {
+  if (!hot?.ready) return res(hot?.data ?? {});
+  const t = setTimeout(() => res(hot.data ?? {}), 1500);
+  hot.ready((d) => (clearTimeout(t), res(d ?? hot.data ?? {})));
+});
+let carried: Boot = {};
+try {
+  carried = JSON.parse(sessionStorage.getItem(NEXT_KEY) ?? '{}');
+  sessionStorage.removeItem(NEXT_KEY);
+} catch {}
+const boot: Boot = { ...restored, ...carried };
+
 const params = new URLSearchParams(location.search);
-let seed = parseInt(params.get('seed') ?? '', 10);
-if (Number.isNaN(seed)) {
-  seed = Math.floor(Math.random() * 1e6);
-  params.set('seed', String(seed));
-  history.replaceState(null, '', `?${params}`);
-}
+const setUrl = () => {
+  try {
+    history.replaceState(null, '', `?${params}`);
+  } catch {}
+};
+let seed = boot.seed ?? parseInt(params.get('seed') ?? '', 10);
+if (Number.isNaN(seed)) seed = Math.floor(Math.random() * 1e6);
+params.set('seed', String(seed));
 const num = (k: string) => {
   const v = parseFloat(params.get(k) ?? '');
   return Number.isNaN(v) ? undefined : v;
 };
-const entry = SCENES.find((s) => s.id === params.get('scene')) ?? SCENES[0];
+const entry = SCENES.find((s) => s.id === (boot.scene ?? params.get('scene'))) ?? SCENES[0];
+params.set('scene', entry.id);
+setUrl();
 const $ = (id: string) => document.getElementById(id)!;
 
 const canvas = $('view') as HTMLCanvasElement;
@@ -45,8 +70,8 @@ $('title').textContent = def.title;
 // The app owns the clock of the day: it always hands the scene an explicit
 // time (0..1), advancing it itself unless the viewer froze it. Scenes read
 // opts.time every frame, so changing it here takes effect live.
-const opts = { time: num('time') ?? 0, cycle: num('cycle') ?? 360, lowW, lowH };
-let timeMoving = num('time') === undefined;
+const opts = { time: boot.time ?? num('time') ?? 0, cycle: boot.cycle ?? num('cycle') ?? 360, lowW, lowH };
+let timeMoving = boot.moving ?? num('time') === undefined;
 const handle = def.create(seed, opts);
 const audio = new Ambience(seed, def.mood);
 handle.world.onSfx = (kind, pan) => audio.sfx(kind, pan);
@@ -100,9 +125,15 @@ people.addEventListener('input', () => {
 // ---- Controls panel (bottom left) ---------------------------------------------------
 const uis = [$('ctl'), $('vol')];
 let hudHidden = false;
-const go = (changes: Record<string, string>) => {
-  for (const [k, v] of Object.entries(changes)) params.set(k, v);
-  location.search = params.toString();
+/** Switch scene or seed: carry the viewer's settings across the reload. */
+const go = (changes: { scene?: string; seed?: string }) => {
+  const next: Boot = { scene: changes.scene ?? entry.id, seed: changes.seed ? +changes.seed : seed, time: opts.time, cycle: opts.cycle, moving: timeMoving, started };
+  try {
+    sessionStorage.setItem(NEXT_KEY, JSON.stringify(next));
+  } catch {}
+  for (const [k, v] of Object.entries(changes)) params.set(k, v!);
+  setUrl();
+  location.reload();
 };
 const sceneSel = $('c-scene') as HTMLSelectElement;
 for (const sc of SCENES) sceneSel.add(new Option(sc.title, sc.id, false, sc === entry));
@@ -129,7 +160,7 @@ const saveTime = () => {
   if (timeMoving) params.delete('time');
   else params.set('time', opts.time.toFixed(3));
   params.set('cycle', String(opts.cycle));
-  history.replaceState(null, '', `?${params}`);
+  setUrl();
 };
 timeIn.addEventListener('input', () => {
   opts.time = +timeIn.value;
@@ -173,11 +204,23 @@ for (const el of document.querySelectorAll<HTMLElement>('.panel select, .panel b
 const toggleFullscreen = () =>
   (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {});
 canvas.addEventListener('dblclick', toggleFullscreen);
-$('start').addEventListener('pointerdown', () => {
+let started = false;
+const begin = () => {
   // Browsers only allow audio after a user gesture, hence the click overlay.
+  started = true;
   audio.start().catch((e: unknown) => console.warn('audio start failed', e));
   $('start').classList.add('gone');
-});
+};
+$('start').addEventListener('pointerdown', begin);
+if (boot.started) {
+  // Coming back from a reload the viewer didn't ask for (or a scene switch):
+  // no start screen; sound resumes on their next click or key.
+  started = true;
+  $('start').classList.add('gone');
+  const resume = () => begin();
+  addEventListener('pointerdown', resume, { once: true });
+  addEventListener('keydown', resume, { once: true });
+}
 /** Keys typed into a control (the seed box, a menu, a slider) belong to that control. */
 const inControl = (e: Event) => e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLButtonElement;
 addEventListener('keydown', (e) => {
@@ -261,7 +304,7 @@ $('c-reset').addEventListener('click', () => {
     localStorage.setItem(PEOPLE_KEY, '10');
   } catch {}
   for (const k of ['time', 'cycle', 'px']) params.delete(k);
-  history.replaceState(null, '', `?${params}`);
+  setUrl();
 });
 
 // ---- Moving around: arrows/WASD or drag to pan, wheel/pinch or +/- to zoom -----------
@@ -274,7 +317,13 @@ const view = handle.view;
 const held = new Set<string>();
 let idleFor = 0;
 let drift = 0;
+if (view && boot.x !== undefined && boot.z !== undefined) {
+  if (boot.ppu) view.setZoom(boot.ppu);
+  view.lookAt(boot.x, boot.z);
+}
 let zoomGoal = view?.ppu ?? 8;
+// Hand the viewer what to restore if a new version of the page is published.
+hot?.snapshot?.(() => ({ scene: entry.id, seed, time: opts.time, cycle: opts.cycle, moving: timeMoving, x: view?.target.x, z: view?.target.z, ppu: view?.ppu, started }));
 let anchor: { sx: number; sy: number } | null = null; // screen point to zoom around
 addEventListener('keydown', (e) => {
   if (inControl(e)) return;
