@@ -2990,8 +2990,9 @@ const giantBall: ActivityDef = {
 
 // ---- 16. Hopscotch ----------------------------------------------------------------------------------------------------------------------
 
+// Kept for a future summer scene: deliberately not in the winter PLAY pool.
 /** A hopscotch grid scratched in the snow; a kid hops the squares up and back. */
-const hopscotch: ActivityDef = {
+export const hopscotch: ActivityDef = {
   id: 'hopscotch',
   radius: 3.8,
   weight: 1.0,
@@ -3061,6 +3062,267 @@ const hopscotch: ActivityDef = {
       }
       rest(k.fig);
     });
+  },
+};
+
+// ---- 16b. Follow the leader in deep snow -------------------------------------------------------------------------------------------------
+
+const wrapA = (d: number) => ((((d + PI) % TAU) + TAU) % TAU) - PI;
+
+/** One high-knee step to (tx, tz): the stepping leg lifts, arms out for balance, `wob` > 0 sways and flails. Leaves a deep print. */
+function* highStep(c: Ctx, w: World, k: Walker, tx: number, tz: number, dur: number, left: boolean, wob: number): Co {
+  const f = k.fig;
+  const sx = k.x;
+  const sz = k.z;
+  const dl = Math.hypot(tx - sx, tz - sz) || 1;
+  const thx = (tx - sx) / dl;
+  const thz = (tz - sz) / dl;
+  const hs = left ? 1 : -1;
+  yield* tween(c, dur, (u) => {
+    const b = Math.min(1, c.dt * 9);
+    let hx = lerp(k.hx, thx, b);
+    let hz = lerp(k.hz, thz, b);
+    const hl = Math.hypot(hx, hz);
+    if (hl < 0.2) (hx = thx), (hz = thz);
+    else (hx /= hl), (hz /= hl);
+    k.hx = hx;
+    k.hz = hz;
+    const e = sm(u);
+    k.x = lerp(sx, tx, e);
+    k.z = lerp(sz, tz, e);
+    const s = Math.sin(u * PI);
+    k.place(s * 0.1);
+    f.legL.rotation.x = left ? -1.25 * s : 0;
+    f.legR.rotation.x = left ? 0 : -1.25 * s;
+    f.torso.rotation.x = 0.1 + 0.08 * s;
+    f.armL.rotation.x = f.armR.rotation.x = 0;
+    f.armL.rotation.z = -(0.95 + 0.12 * Math.sin(u * PI * 2) + 0.5 * wob * Math.sin(u * PI * 3 + hs));
+    f.armR.rotation.z = 0.95 + 0.12 * Math.sin(u * PI * 2 + 1) + 0.5 * wob * Math.sin(u * PI * 3);
+    f.group.rotation.z = s * 0.2 * wob * hs;
+  });
+  f.legL.rotation.x = f.legR.rotation.x = 0;
+  f.group.rotation.z = 0;
+  w.stamp(tx, tz, 1, 1);
+  w.sound('snow', tx, tz);
+}
+
+/** Lose balance, sit down in the snow with a soft puff, sit a moment, then get up again (ends at rest). */
+function* sitDown(c: Ctx, w: World, rng: RNG, k: Walker, flakes: Flakes): Co {
+  const f = k.fig;
+  const sc = f.group.scale.x;
+  yield* tween(c, 0.5, (u) => {
+    const s = Math.sin(u * PI * 3);
+    f.armL.rotation.z = -1.3 - 0.4 * s;
+    f.armR.rotation.z = 1.3 + 0.4 * s;
+    f.group.rotation.z = Math.sin(u * PI * 2.5) * 0.28;
+  });
+  yield* tween(c, 0.55, (u) => {
+    const e = sm(u);
+    f.group.rotation.z = 0.2 * (1 - e);
+    f.legL.rotation.x = f.legR.rotation.x = -1.45 * e;
+    f.torso.rotation.x = 0.1 - 0.3 * e;
+    f.armL.rotation.z = -1.3 + 0.6 * e;
+    f.armR.rotation.z = 1.3 - 0.6 * e;
+    k.place(-0.72 * sc * e);
+  });
+  w.sound('puff', k.x);
+  w.stamp(k.x, k.z, 1, 1);
+  flakes.burst(k.x, 0.2, k.z, 8, 1.2, rng);
+  yield* wait(c, rng.range(0.9, 1.5));
+  yield* tween(c, 0.8, (u) => {
+    const e = sm(u);
+    f.legL.rotation.x = f.legR.rotation.x = -1.45 * (1 - e);
+    f.torso.rotation.x = -0.2 + 0.5 * Math.sin(u * PI) + 0.2 * e;
+    f.armL.rotation.z = -0.7 * (1 - e);
+    f.armR.rotation.z = 0.7 * (1 - e);
+    k.place(-0.72 * sc * (1 - e));
+  });
+  rest(f);
+  f.group.rotation.z = 0;
+  k.place();
+  yield* fidget(c, rng, k);
+}
+
+/** Turn on the spot to face (x, z). */
+function* turnTo(c: Ctx, k: Walker, x: number, z: number, dur: number): Co {
+  const a0 = Math.atan2(k.hx, k.hz);
+  const d = wrapA(Math.atan2(x - k.x, z - k.z) - a0);
+  yield* tween(c, dur, (u) => {
+    const a = a0 + d * sm(u);
+    k.hx = Math.sin(a);
+    k.hz = Math.cos(a);
+    k.place();
+  });
+}
+
+/** A little cheer: arms up, a few small hops, arms down. */
+function* cheer(c: Ctx, k: Walker, delay: number): Co {
+  yield* wait(c, delay);
+  yield* tween(c, 0.4, (u) => arms(k.fig, -2.8 * sm(u)));
+  yield* tween(c, 1.5, (u) => {
+    const s = Math.sin(u * PI * 4);
+    k.place(Math.max(0, s) * 0.16);
+    k.fig.armL.rotation.z = -0.3 - 0.12 * s;
+    k.fig.armR.rotation.z = 0.3 + 0.12 * s;
+  });
+  yield* tween(c, 0.4, (u) => {
+    arms(k.fig, -2.8 * (1 - sm(u)));
+    k.fig.armL.rotation.z *= 1 - u;
+    k.fig.armR.rotation.z *= 1 - u;
+  });
+  rest(k.fig);
+  k.place();
+}
+
+/**
+ * Follow the leader through fresh, deep snow. The leader high-steps a winding path (now and then a big
+ * zig-zag or a spiral) leaving deep prints; one or two followers step exactly into those prints, arms out
+ * for balance. One follower loses balance and sits down in the snow, then catches up. At the end they look
+ * back along the line of prints, cheer, and wander off.
+ */
+const deepFollow: ActivityDef = {
+  id: 'deep-snow-follow',
+  radius: 5,
+  weight: 1.0,
+  spawn(w, x, z, rng, home) {
+    const SL = 0.62; // step length
+    const CAP = 120; // most prints one run may lay
+    const LIM = 4.2; // how far from the centre the path may wander
+    const nF = rng.int(1, 2);
+    const h0 = rng.range(0, TAU);
+    const dx = Math.sin(h0);
+    const dz = Math.cos(h0);
+    const sx = x - dx * 1.8;
+    const sz = z - dz * 1.8;
+    const flakes = new Flakes(w, 20);
+    const leader = mkKid(w, rng, sx, sz, home);
+    const fol = Array.from({ length: nF }, (_, i) => mkKid(w, rng, sx - dx * 1.1 * (i + 1), sz - dz * 1.1 * (i + 1), home));
+    const kids = [leader, ...fol];
+    for (const k of kids) {
+      k.hx = dx;
+      k.hz = dz;
+      k.place();
+    }
+    // Every print the leader leaves, in order; the followers walk point to point through them.
+    const px = new Float32Array(CAP);
+    const pz = new Float32Array(CAP);
+    px[0] = sx;
+    pz[0] = sz;
+    let count = 1;
+    let leaderDone = false;
+    let sitting = false;
+    let fell = false;
+    const next = fol.map(() => 0); // the print each follower steps into next
+    const lag = fol.map((_, i) => 2 + i * 2); // prints kept between it and the one ahead
+    const faller = rng.int(0, nF - 1);
+    const fallAt = rng.int(10, 20);
+    const slowest = (): number => {
+      let m = 1e9;
+      for (let i = 0; i < next.length; i++) if (next[i] < m) m = next[i];
+      return m;
+    };
+
+    const lead = function* (c: Ctx): Co {
+      let hdg = h0;
+      let bx = sx;
+      let bz = sz;
+      let side = 1;
+      let extra = 0;
+      let kindPrev = -1;
+      let usedZig = false;
+      let usedSpiral = false;
+      yield* wait(c, rng.range(0.5, 2));
+      route: for (let leg = rng.int(4, 6); leg > 0; leg--) {
+        // 0 winding, 1 big zig-zag, 2 spiral: the showy ones only now and then, never twice running.
+        let kind = 0;
+        if (kindPrev === 0) {
+          const r = rng.next();
+          if (r < 0.35 && !usedZig) kind = 1;
+          else if (r < 0.7 && !usedSpiral) kind = 2;
+        }
+        kindPrev = kind;
+        if (kind === 1) usedZig = true;
+        if (kind === 2) usedSpiral = true;
+        const n = kind === 0 ? rng.int(8, 13) : kind === 1 ? 16 : 18;
+        const sgn = rng.chance(0.5) ? 1 : -1;
+        const ph = rng.range(0, TAU);
+        const base = hdg;
+        for (let i = 0; i < n; i++) {
+          if (c.self.ending && extra++ >= 3) break route;
+          if (count >= CAP - 1) break route;
+          if (kind === 0) hdg += 0.34 * Math.sin(i * 0.55 + ph) + rng.range(-0.1, 0.1);
+          else if (kind === 1) {
+            if (i % 4 === 0) hdg = base + sgn * ((i / 4) & 1 ? -0.85 : 0.85);
+          } else hdg += (sgn * SL) / (1.2 + 0.07 * i);
+          // Turn back toward the middle near the edge of the clearing.
+          const ex = x - bx;
+          const ez = z - bz;
+          if (Math.hypot(ex, ez) > LIM - 1) hdg += clamp(wrapA(Math.atan2(ex, ez) - hdg), -0.6, 0.6);
+          // Don't run too far ahead of the slowest follower.
+          while (count - slowest() > 10) yield;
+          bx += Math.sin(hdg) * SL;
+          bz += Math.cos(hdg) * SL;
+          side = -side;
+          const tx = bx + Math.cos(hdg) * 0.1 * side;
+          const tz = bz - Math.sin(hdg) * 0.1 * side;
+          yield* highStep(c, w, leader, tx, tz, 0.72, side > 0, 0);
+          px[count] = tx;
+          pz[count] = tz;
+          count++;
+        }
+      }
+      leaderDone = true;
+    };
+
+    const follow = (j: number) =>
+      function* (c: Ctx): Co {
+        const k = fol[j];
+        for (;;) {
+          const idx = next[j];
+          if (idx + lag[j] >= count) {
+            if (leaderDone) break;
+            yield;
+            continue;
+          }
+          if (sitting) {
+            yield;
+            continue;
+          }
+          const dur = count - idx - lag[j] > 3 ? 0.46 : 0.72; // hurry to catch up
+          const wob = j === faller && idx === fallAt - 1 && !fell ? 1 : rng.chance(0.1) ? rng.range(0.4, 0.8) : 0;
+          yield* highStep(c, w, k, px[idx], pz[idx], dur, (idx & 1) === 0, wob);
+          next[j] = idx + 1;
+          if (j === faller && idx === fallAt && !fell) {
+            fell = sitting = true;
+            yield* sitDown(c, w, rng, k, flakes);
+            sitting = false;
+          }
+        }
+      };
+
+    return act(
+      (dt) => flakes.update(dt),
+      function* (c: Ctx): Co {
+        yield* wait(c, rng.range(0, 3));
+        yield* all(lead(c), ...fol.map((_, j) => follow(j)(c)));
+        yield* all(...kids.map((k) => relax(c, k.fig, 0.5)));
+        for (const k of kids) {
+          rest(k.fig);
+          k.fig.group.rotation.z = 0;
+          k.place();
+        }
+        if (c.self.ending) return;
+        // Turn and look back along the long line of prints, then a little cheer.
+        yield* all(...kids.map((k) => turnTo(c, k, px[0], pz[0], 0.9)));
+        yield* idle(c, rng.range(1.5, 2.5));
+        w.cue('finish', leader.x, leader.z);
+        yield* all(...kids.map((k, i) => cheer(c, k, i * 0.2)));
+        yield* idle(c, 0.8);
+        // Wander off.
+        const dest = kids.map(() => w.spot(2, rng));
+        yield* all(...kids.map((k, i) => (dest[i] ? walk(c, k, dest[i]!.x, dest[i]!.z) : wait(c, 0))));
+      },
+    );
   },
 };
 
@@ -3188,7 +3450,7 @@ export const PLAY: ActivityDef[] = [
   skier,
   iceShuffle,
   giantBall,
-  hopscotch,
+  deepFollow,
   snowKicker,
   sledRamp,
 ];
