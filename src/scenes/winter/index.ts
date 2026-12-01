@@ -1,21 +1,26 @@
 // Winter Clearing: an endless snowy woodland. The world is streamed in chunks
-// (see engine/chunks.ts); each chunk decides from its own seed whether it holds
-// a cabin, a pond, a decorated tree, thick forest or open clearing, then
-// populates a few activities. Characters live in core.ts, play.ts and life.ts.
+// (see engine/chunks.ts). The land (clearings, woods, lakes, creeks, trails) is
+// world-space (land.ts); each chunk's layout (ponds, cabin, one rare vignette,
+// trees and bushes) is in sites.ts. Characters live in core.ts, play.ts,
+// life.ts, more.ts, and spots.ts (activities at the vignettes).
 import * as THREE from 'three';
 import { RNG, makeNoise2D, fbm, smoothstep } from '../../engine/rng';
 import { PixelCamera, DayCycle, Drift, Lamps, LightKey, OFF, box, mesh, lam, vcol } from '../../engine/kit';
 import { Chunks, Chunk } from '../../engine/chunks';
 import { installTerrain } from '../../engine/terrain';
 import { World, Shared } from '../../engine/world';
-import { bareTreeGeometry, coniferGeometry, rockGeometry } from '../../engine/flora';
+import { coniferGeometry } from '../../engine/flora';
 import type { SceneDef } from '../../engine/scene';
 import { CORE } from './core';
 import { PLAY } from './play';
 import { LIFE } from './life';
+import { MORE } from './more';
+import { SPOTS } from './spots';
+import { Land } from './land';
+import { layout } from './sites';
 
 const SNOW = 0xeef2ff;
-const POOL = [...CORE, ...PLAY, ...LIFE];
+const POOL = [...CORE, ...PLAY, ...LIFE, ...MORE, ...SPOTS];
 
 // Afternoon, sunset, a moonlit night, dawn, midday. The moon stays off to one
 // side: straight behind the camera its shadows would read as reflections.
@@ -37,12 +42,15 @@ const KEYS: LightKey[] = [
 const WALLS = [0x7d4c3b, 0x8a5a3a, 0x6a4a5a, 0x9a6a4a, 0x5a4a3a, 0xa04a3a, 0x7a6a58, 0x4a5a6a];
 const ROOFS = [0x6a4033, 0x4a3a44, 0x3a4a4a, 0x7a3a30, 0x5a5048];
 const DOORS = [0x3c2a2c, 0x7a2a2a, 0x2a4a3a, 0x2a3a5a, 0x8a6a3a];
-const BARK = [0x4b3640, 0x5a4038, 0x45383e, 0xd8d4cc]; // the last is birch
 
-/** Snow colour at a world point. Drifts are fractal noise that slides downwind over time. */
+/**
+ * Snow colour at a world point (in texels). Only the broad drift pattern slides
+ * downwind (`shift`); fine grain and sparkles stay put. Every chunk is painted
+ * with this same function, so neighbours always match at their edges.
+ */
 function snowAt(noise: (x: number, y: number) => number, gx: number, gy: number, shift: number): [number, number, number] {
-  const n = fbm(noise, (gx - shift) / 120, gy / 120, 4);
-  const m = noise((gx - shift * 0.6) / 7, gy / 7);
+  const n = fbm(noise, (gx - shift) / 120, gy / 120, 2);
+  const m = noise(gx / 7, gy / 7);
   // A cheap hash gives fixed sparkles and grain that don't move with the wind.
   const h = ((Math.imul(gx | 0, 73856093) ^ Math.imul(gy | 0, 19349663)) >>> 0) / 4294967296;
   if (h < 0.0012) return [255, 255, 255];
@@ -67,123 +75,26 @@ const scene: SceneDef = {
     const sky = new DayCycle(three, KEYS, 110);
     const lamps = new Lamps(three, 6);
     const snowMat = lam(SNOW);
-    const forestScale = rng.range(0.6, 1.4); // some seeds are deep forest, some open fields
-    let windShift = 0; // how far (texels) the drift pattern has blown so far
+    const land = new Land(noise, rng.fork()); // forests, clearings, lakes, creeks, trails
+    let windShift = 0; // how far (texels) the wind has blown so far
+    // The drift pattern every chunk is painted at. It catches up with the wind in
+    // small steps, once per round of repainting, so neighbouring chunks painted
+    // at different moments differ by a few texels at most (no visible seams).
+    let paintShift = 0;
+    const paintSnow = (c: Chunk, y0: number, y1: number) => {
+      const g = c.ground;
+      g.reshade(y0, y1, (x, z, kind) => (kind === 0 ? snowAt(noise, x * g.tpu, z * g.tpu, paintShift) : null));
+    };
 
     // ---- One chunk ---------------------------------------------------------------
+    // Biomes, lakes, creeks and trails are world-space (land.ts); the chunk's
+    // own layout (ponds, cabin, one rare vignette, trees, bushes) is in sites.ts.
     function build(c: Chunk) {
-      const { rng: r, group: g, world: w, ground } = c;
-      const inner = (m: number) => ({ x: c.x0 + m + r.next() * (c.size - 2 * m), z: c.z0 + m + r.next() * (c.size - 2 * m) });
-      ground.fillNoise(noise, r.fork(), [236, 240, 252], { speck: 0.0012 });
-
-      // Pond: a wobbly ellipse painted with canvas paths; tracks on it are pale scratches.
-      if (r.chance(0.35)) {
-        const p = { ...inner(14), rx: r.range(6, 9), rz: r.range(4, 6) };
-        const wob = [r.range(0, 6.28), r.range(0, 6.28), r.range(0, 6.28)];
-        const k = (th: number) => 1 + 0.12 * Math.sin(2 * th + wob[0]) + 0.08 * Math.sin(3 * th + wob[1]) + 0.05 * Math.sin(5 * th + wob[2]);
-        const pts = Array.from({ length: 48 }, (_, i) => {
-          const th = (i / 48) * Math.PI * 2;
-          return { x: p.x + Math.cos(th) * p.rx * k(th), z: p.z + Math.sin(th) * p.rz * k(th) };
-        });
-        ground.styles[1] = { add: [60, 46, 30], decay: 0.007 };
-        ground.markSurface(1, pts);
-        const cx = ground.ctx;
-        const px = ground.tx(p.x);
-        const py = ground.ty(p.z);
-        cx.save();
-        ground.outline(pts);
-        const grad = cx.createRadialGradient(px, py, 4, px, py, p.rx * 9.6);
-        grad.addColorStop(0, '#b4cfe6');
-        grad.addColorStop(1, '#8fb0d2');
-        cx.fillStyle = grad;
-        cx.fill();
-        cx.clip();
-        cx.strokeStyle = 'rgba(255,255,255,0.28)';
-        for (let i = 0; i < 22; i++) {
-          const x0 = px + r.range(-1, 1) * p.rx * 8;
-          const y0 = py + r.range(-1, 1) * p.rz * 8;
-          const a = r.range(0, Math.PI);
-          const len = r.range(8, 36);
-          cx.beginPath();
-          cx.moveTo(x0, y0);
-          cx.lineTo(x0 + Math.cos(a) * len, y0 + Math.sin(a) * len * 0.6);
-          cx.stroke();
-        }
-        cx.restore();
-        ground.outline(pts);
-        cx.strokeStyle = 'rgba(246,249,255,0.9)';
-        cx.lineWidth = 3;
-        cx.stroke();
-        w.places.pond = { x: p.x, z: p.z, rx: p.rx, rz: p.rz };
-        w.block(p.x, p.z, p.rx * 1.18, p.rz * 1.18);
-        // A bench and a lamp on the far bank.
-        const bx = p.x + r.range(-0.4, 0.4) * p.rx;
-        const bz = p.z - p.rz * 1.25 - 1.6;
-        const b = new THREE.Group();
-        b.position.set(bx, 0, bz);
-        b.rotation.y = r.range(-0.15, 0.15);
-        const wood = r.pick([0x5a3a2c, 0x6a4a3a, 0x3a4a5a]);
-        box(2.2, 0.14, 0.7, wood, 0, 0.55, 0, b);
-        box(2.2, 0.6, 0.12, wood, 0, 0.7, -0.34, b);
-        box(0.14, 0.55, 0.6, wood, -0.9, 0, 0, b);
-        box(0.14, 0.55, 0.6, wood, 0.9, 0, 0, b);
-        box(2.0, 0.1, 0.5, SNOW, 0, 0.69, 0.05, b);
-        g.add(b);
-        w.block(bx, bz, 1.5, 1.0);
-        w.places.bench = { x: bx, z: bz + 0.8, rx: 1, rz: 0.4 };
-        post(c, bx + r.pick([-3, 3]), bz);
-      }
-      ground.freeze();
-
-      // Cabin: every one different (size, pitch, colours, chimney, windows, porch light).
-      if (r.chance(0.4)) {
-        const p = inner(9);
-        if (w.isFree(p.x, p.z, 5)) cabin(c, p.x, p.z);
-      }
-      // A decorated tree out in the open.
-      if (r.chance(0.22)) {
-        const p = inner(6);
-        if (w.isFree(p.x, p.z, 3)) xmasTree(c, p.x, p.z);
-      }
-
-      // Scatter: forest density comes from world-space noise, so woods and
-      // clearings continue smoothly across chunk edges.
-      const dense = (x: number, z: number) => smoothstep(0.35, 0.7, fbm(noise, x / 70 + 300, z / 70, 3)) * forestScale;
-      const spots = (n: number, spacing: number, make: (x: number, z: number) => number, odds: (x: number, z: number) => number) => {
-        const placed: { x: number; z: number }[] = [];
-        for (let i = 0; i < n * 3; i++) {
-          const x = c.x0 + r.next() * c.size;
-          const z = c.z0 + r.next() * c.size;
-          if (r.next() > odds(x, z) || !w.isFree(x, z, spacing * 0.5)) continue;
-          if (placed.some((q) => Math.hypot(q.x - x, q.z - z) < spacing)) continue;
-          placed.push({ x, z });
-          const rad = make(x, z);
-          if (rad > 0) w.block(x, z, rad);
-        }
-      };
-      spots(26, 2.2, (x, z) => {
-        const bark = r.chance(0.15) ? BARK[3] : r.pick(BARK.slice(0, 3));
-        mesh(bareTreeGeometry(r.fork(), r.range(6, 12)), bark, x, 0, z, g).rotation.y = r.range(0, 6.28);
-        return 0.7;
-      }, (x, z) => 0.12 + dense(x, z) * 0.5);
-      spots(40, 1.7, (x, z) => {
-        const { geometry, baseRadius } = coniferGeometry(r.fork(), r.chance(0.2) ? r.range(2, 3.2) : r.range(3.6, 8.5));
-        mesh(geometry, vcol, x, 0, z, g);
-        return baseRadius * 0.8;
-      }, (x, z) => 0.08 + dense(x, z) * 0.9);
-      spots(10, 1.4, (x, z) => {
-        const rad = r.range(0.6, 1.5);
-        mesh(rockGeometry(r.fork(), noise, rad), vcol, x, 0, z, g).rotation.y = r.range(0, 6.28);
-        return rad * 1.1;
-      }, () => 0.5);
-      spots(9, 1.2, (x, z) => {
-        mesh(rockGeometry(r.fork(), noise, r.range(1, 2.2), true), vcol, x, 0, z, g).rotation.y = r.range(0, 6.28);
-        return 0;
-      }, () => 0.6);
-
+      layout(c, land, { smoke, post, cabin, xmasTree });
+      paintSnow(c, 0, c.ground.th); // the same drift paint as every other chunk
       // Life: busier in open ground, quieter deep in the woods.
-      const open = 1 - dense(c.x, c.z);
-      c.populate(Math.round(chunks.director.perChunk(c.size, r) * (0.4 + open)));
+      const open = 1 - land.density(c.x, c.z);
+      c.populate(Math.round(chunks.director.perChunk(c.size, c.rng) * (0.25 + 0.8 * open)));
     }
 
     /** A lamp post with a snow cap; its light comes from the shared pool. */
@@ -330,17 +241,16 @@ const scene: SceneDef = {
         reshadeAt += dt;
         if (reshadeAt > 0.25) {
           reshadeAt = 0;
-          if (!order.length) chunks.forEach((c) => order.push(c));
+          if (!order.length) {
+            // A new round: every chunk will be repainted at the same, slightly advanced drift.
+            paintShift += Math.min(windShift - paintShift, 4);
+            chunks.forEach((c) => order.push(c));
+          }
           const c = order[0];
           if (c) {
-            const g = c.ground;
-            const ox = (c.x0) * g.tpu;
-            const oy = (c.z0) * g.tpu;
-            g.reshade(reshadeRow, reshadeRow + 48, (x, z, kind) =>
-              kind === 0 ? snowAt(noise, (x - c.x0) * g.tpu + ox, (z - c.z0) * g.tpu + oy, windShift) : null,
-            );
+            paintSnow(c, reshadeRow, reshadeRow + 48);
             reshadeRow += 48;
-            if (reshadeRow >= g.th) {
+            if (reshadeRow >= c.ground.th) {
               reshadeRow = 0;
               order.shift();
             }

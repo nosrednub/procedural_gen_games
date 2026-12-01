@@ -1,14 +1,15 @@
-// One bay of the endless workshop: a 48 x 48 chunk of the hall. Every bay row
-// has the same skeleton, laid out from world coordinates so it lines up with
-// its neighbours: a strip of snowy courtyard, a timber far wall (posts every
-// 12 units, a beam, windows), then the hall floor running toward us. What
-// fills each wall slot, the floor wood, rugs, lamps, decorations and stations
-// all come from the bay's own seed, so no two bays look alike.
+// The workshop: ONE room, laid out fresh from the seed. Seen from above with
+// the near side cut away: a snowy courtyard behind the back wall, the back wall
+// (six slots between posts: the fireplace, Mrs. Claus's kitchen, the Big List,
+// windows, shelves...), low side walls, and the floor with rows of workbenches
+// and an open play area at the front for the floor stations (the train, races,
+// the doll house). Which slot holds what, the woods, colours, rugs, lamps,
+// props and stations all come from the seed, so every seed is a different room.
 //
-//   z0 ........ courtyard (snow, open sky)
-//   z0+5 ...... far wall, windows in it
-//   z0+5.8 .... hall floor (stations live here)
-//   z1-12..z1 . roof ends: sun through this gap shines through the NEXT row's windows
+//   z 0 ........ courtyard (snow, open sky; seen through the windows)
+//   z 5 ........ back wall
+//   z 5.8 ...... floor: three bench rows, then the open front
+//   ROOM.near .. the cut-away near edge (the camera side)
 import * as THREE from 'three';
 import { RNG, Noise2D, fbm } from '../../engine/rng';
 import { box, boxGeo, mesh, vcol } from '../../engine/kit';
@@ -24,7 +25,13 @@ export const COURT = 5;
 export const WALL_T = 0.8;
 export const WALL_H = 10.5;
 export const ROOF_Y = 11;
-const GAP = 12;
+/** Back-wall slots: six of them, SLOT_W wide, between posts. */
+const SLOT_W = 11;
+const SLOTS = 6;
+/** The room in world units (inside faces of the walls), and the chunk that holds it. */
+export const ROOM = { x0: 5, x1: 5 + SLOT_W * SLOTS, wall: COURT + WALL_T, near: COURT + WALL_T + 40 };
+export const CHUNK = 76;
+const SIDE_H = 2.4; // the side walls are low, so we can see in
 
 // Floor woods as RGB: honey, pine, walnut, cherry, oak, weathered.
 const FLOORS: [number, number, number][] = [
@@ -50,37 +57,40 @@ interface Rug {
   round: boolean;
 }
 
-export function buildBay(c: Chunk, shop: Shop, noise: Noise2D): void {
+export function buildRoom(c: Chunk, shop: Shop, noise: Noise2D): void {
   const { rng, group, world: w } = c;
-  const x0 = c.x0;
-  const x1 = c.x0 + c.size;
-  const z1 = c.z0 + c.size;
-  const wz = c.z0 + COURT + WALL_T; // inside face of the far wall
+  const { x0, x1, near } = ROOM;
+  const wz = ROOM.wall; // inside face of the back wall
   const bay = makeBay(c, shop, wz);
   const b = new Batch();
   const p = b.put;
   const cd = candles(bay);
   const rugs: Rug[] = [];
-  // Keep stations off the courtyard and the wall strip.
-  // Many small circles rather than a few big ones: walkers are pushed away from
-  // well beyond an obstacle's edge, and a big one would push them far into the hall.
-  for (let x = x0 + 2; x < x1; x += 4) w.block(x, c.z0 + 3.8, 2.6, 2.6);
+  // Keep stations and walkers inside the room: off the courtyard, the back wall,
+  // the side walls and the open near edge. Many small circles rather than a few
+  // big ones: walkers are pushed away from well beyond an obstacle's edge.
+  for (let x = 2; x < CHUNK; x += 4) {
+    w.block(x, 3.8, 2.6, 2.6);
+    for (let z = near + 2.4; z < CHUNK + 2; z += 4) w.block(x, z, 2.6, 2.6); // the snow beyond the near edge
+  }
+  for (let z = wz; z < near + 1; z += 3.5) w.block(x0 - 2, z, 2.2, 2.2), w.block(x1 + 2, z, 2.2, 2.2);
 
-  // ---- The far wall: four 12-unit slots between posts ---------------------------------
+  // ---- The back wall: six slots between posts ---------------------------------------
   const wallWood = rng.pick([0x8a5a36, 0x9a6a40, 0x7a4e30, 0xa07850, 0x6e4a34]);
   const postWood = rng.pick([0x5a3a24, 0x4a2e1e, 0x6a4228]);
   const frameCol = rng.pick(FRAMES);
   const winStyle = rng.pick(['grid', 'arch', 'tall', 'round', 'wide'] as const);
-  const slots: Slot[] = ['window', 'window', 'window', 'window'];
-  if (rng.chance(0.55)) slots[rng.int(0, 3)] = 'fire';
-  for (const kind of ['shelf', 'board', 'door', 'kitchen', 'tools'] as const) {
+  // Always a fireplace, Mrs. Claus's kitchen and the Big List; the rest windows
+  // (at least two), with now and then the toy shelves, a tool wall or the big doors.
+  const slots: Slot[] = Array<Slot>(SLOTS).fill('window');
+  for (const kind of ['fire', 'kitchen', 'board', 'shelf', 'tools', 'door'] as const) {
     const free = slots.map((k, j) => (k === 'window' ? j : -1)).filter((j) => j >= 0);
-    const odds = { shelf: 0.4, board: 0.4, door: 0.2, kitchen: 0.4, tools: 0.45 }[kind];
-    if (free.length > 1 && rng.chance(odds)) slots[rng.pick(free)] = kind;
+    const odds = { fire: 1, kitchen: 1, board: 1, shelf: 0.75, tools: 0.5, door: 0.25 }[kind];
+    if (free.length > 2 && rng.chance(odds)) slots[rng.pick(free)] = kind;
   }
   const holes: Hole[] = [];
   slots.forEach((kind, j) => {
-    const cx = x0 + 6 + j * 12;
+    const cx = x0 + SLOT_W / 2 + j * SLOT_W;
     if (kind === 'window') {
       const hs = windowHoles(winStyle, cx, rng);
       holes.push(...hs);
@@ -99,14 +109,14 @@ export function buildBay(c: Chunk, shop: Shop, noise: Noise2D): void {
       poinsettia(p, rng, cx + 3.6, 0, wz + 0.6);
     }
     if (kind === 'shelf') {
-      bay.spot('shelf', cx, wz + 2.4).n = shelfUnit(p, rng, cx, wz, 0, rng.int(8, 10));
-      w.block(cx, wz + 0.8, 5, 1.2);
+      bay.spot('shelf', cx, wz + 2.4).n = shelfUnit(p, rng, cx, wz, 0, rng.int(7, 9));
+      w.block(cx, wz + 0.8, 4.6, 1.2);
     }
     if (kind === 'board') {
       board(bay, p, cx);
       // Sacks of letters waiting to be read, either side of the List.
-      for (const dx of [-4.6, 4.6]) if (rng.chance(0.75)) letterSack(p, rng, cx + dx, wz + 0.9);
-      w.block(cx - 4.6, wz + 1.1, 0.9), w.block(cx + 4.6, wz + 1.1, 0.9);
+      for (const dx of [-4.3, 4.3]) if (rng.chance(0.75)) letterSack(p, rng, cx + dx, wz + 0.9);
+      w.block(cx - 4.3, wz + 1.1, 0.9), w.block(cx + 4.3, wz + 1.1, 0.9);
     }
     if (kind === 'door') {
       // Big double doors (closed) with iron straps and a wreath above.
@@ -117,8 +127,8 @@ export function buildBay(c: Chunk, shop: Shop, noise: Noise2D): void {
       wreath(p, cx, 7.6, wz + 0.3);
       rugs.push({ x: cx, z: wz + 1.6, w: 4, d: 2, round: false });
       for (const dx of [-3.4, 3.4]) poinsettia(p, rng, cx + dx, 0, wz + 0.6, 1.2);
-      letterSack(p, rng, cx + 4.6, wz + 1.0);
-      w.block(cx + 4.6, wz + 1.2, 0.9);
+      letterSack(p, rng, cx + 4.2, wz + 1.0);
+      w.block(cx + 4.2, wz + 1.2, 0.9);
     }
   });
   // Wall boards, one unit wide, split around the window holes.
@@ -131,23 +141,28 @@ export function buildBay(c: Chunk, shop: Shop, noise: Noise2D): void {
     else p(1, h.lo(cx), WALL_T, col, cx, 0, zc), p(1, WALL_H - h.hi(cx), WALL_T, col, cx, h.hi(cx), zc);
   }
   for (const h of holes) windowTrim(bay, p, h, frameCol, rng, cd);
-  for (let j = 0; j < 4; j++) p(1, WALL_H + 0.3, 1.4, postWood, x0 + j * 12, 0, wz - 0.1);
-  if (rng.chance(0.75)) cuckooClock(bay, p, rng, x0 + 12 * rng.int(1, 3), 5.4, wz + 0.6);
-  p(c.size, 0.7, 1.0, postWood, x0 + c.size / 2, 8.6, wz + 0.1);
-  p(c.size, 0.4, 0.2, postWood, x0 + c.size / 2, 0, wz + 0.1);
+  for (let j = 0; j <= SLOTS; j++) p(1, WALL_H + 0.3, 1.4, postWood, x0 + j * SLOT_W, 0, wz - 0.1);
+  cuckooClock(bay, p, rng, x0 + SLOT_W * rng.int(1, SLOTS - 1), 5.4, wz + 0.6);
+  p(x1 - x0 + 1, 0.7, 1.0, postWood, (x0 + x1) / 2, 8.6, wz + 0.1);
+  p(x1 - x0, 0.4, 0.2, postWood, (x0 + x1) / 2, 0, wz + 0.1);
   garland(bay, p, rng, x0, x1);
+  sideWalls(bay, p, rng, wallWood, postWood);
 
   // ---- Roof: shadow-only, with an optional skylight crossed by rafters -------------
-  // It ends GAP short of the next wall: sun through that gap falls on the next
-  // row's courtyard and in through its windows, so every window has light.
+  // Daylight only gets in through the back windows (the sun is always behind the
+  // back wall) and the skylight; shadow-only walls above the low side walls keep
+  // slanting sun from pouring in at the sides.
   const roofB = new Batch();
   // Pieces overlap a little: box sizes are rounded to 1/32, and a hairline gap
   // in a roof shows up as a bright line of sun across the floor.
   const roof = { put: (w2: number, h: number, d: number, c: number, x: number, y: number, z: number) => roofB.put(w2 + 0.25, h, d + 0.25, c, x, y, z) };
-  const r0 = c.z0 + COURT;
-  const r1 = z1 - GAP;
-  const sky = rng.chance(0.6) ? { z: rng.range(r0 + 8, r1 - 8), d: rng.range(2.5, 4) } : null;
-  const slab = (za: number, zb: number) => roof.put(c.size, 0.4, zb - za, 0, c.x, ROOF_Y, (za + zb) / 2);
+  const rw = x1 - x0 + 1.4;
+  const rx = (x0 + x1) / 2;
+  const r0 = COURT;
+  const r1 = near;
+  for (const sx of [x0 - 0.3, x1 + 0.3]) roof.put(0.6, ROOF_Y - SIDE_H, r1 - r0, 0, sx, SIDE_H, (r0 + r1) / 2);
+  const sky = rng.chance(0.6) ? { z: rng.range(r0 + 6, r1 - 22), d: rng.range(2.5, 4) } : null; // its light lands ~14 further on
+  const slab = (za: number, zb: number) => roof.put(rw, 0.4, zb - za, 0, rx, ROOF_Y, (za + zb) / 2);
   if (!sky) slab(r0, r1);
   else {
     slab(r0, sky.z);
@@ -155,33 +170,38 @@ export function buildBay(c: Chunk, shop: Shop, noise: Noise2D): void {
     // Roof lights: one pane per slot (or every other slot); the roof fills in between.
     const pw = rng.pick([3, 4, 5]);
     const every = rng.chance(0.6) ? 1 : 2;
-    for (let j = 0; j < 4; j++) {
-      const cx = x0 + 6 + j * 12;
+    const half = SLOT_W / 2;
+    for (let j = 0; j < SLOTS; j++) {
+      const cx = x0 + half + j * SLOT_W;
       const open = j % every === 0;
       const zc = sky.z + sky.d / 2;
-      if (!open) roof.put(12, 0.4, sky.d, 0, cx, ROOF_Y, zc);
+      if (!open) roof.put(SLOT_W, 0.4, sky.d, 0, cx, ROOF_Y, zc);
       else {
-        roof.put(6 - pw / 2, 0.4, sky.d, 0, cx - 3 - pw / 4, ROOF_Y, zc);
-        roof.put(6 - pw / 2, 0.4, sky.d, 0, cx + 3 + pw / 4, ROOF_Y, zc);
+        roof.put(half - pw / 2, 0.4, sky.d, 0, cx - half / 2 - pw / 4, ROOF_Y, zc);
+        roof.put(half - pw / 2, 0.4, sky.d, 0, cx + half / 2 + pw / 4, ROOF_Y, zc);
         // Glazing bars across the pane: thin shadow stripes in the patch of light.
         for (let k = 1; k < pw; k++) roof.put(0.05, 0.3, sky.d, 0, cx - pw / 2 + k, ROOF_Y - 0.3, zc);
         roof.put(pw, 0.3, 0.05, 0, cx, ROOF_Y - 0.3, zc);
       }
     }
+    // The room's ends beyond the outer slots.
+    roof.put(0.7, 0.4, sky.d, 0, x0 - 0.35, ROOF_Y, sky.z + sky.d / 2), roof.put(0.7, 0.4, sky.d, 0, x1 + 0.35, ROOF_Y, sky.z + sky.d / 2);
   }
   // Invisible to the camera, still casts: the shadow pass ignores colorWrite.
   roofB.build(group)!.material = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
 
   // ---- A tree with its present pile, then sacks and crates along the wall ----------
-  if (rng.chance(0.5)) {
+  // The tree stands against the back wall between two quiet slots (or in a corner).
+  {
     const roomy = (k: Slot) => k !== 'fire' && k !== 'kitchen' && k !== 'tools';
-    const edges = [1, 2, 3].filter((j) => roomy(slots[j - 1]) && roomy(slots[j]));
-    if (edges.length) tree(bay, p, rng, x0 + 12 * rng.pick(edges), wz + 3.4);
+    const edges = [1, 2, 3, 4, 5].filter((j) => roomy(slots[j - 1]) && roomy(slots[j]));
+    if (edges.length) tree(bay, p, rng, x0 + SLOT_W * rng.pick(edges), wz + 3.4);
+    else tree(bay, p, rng, rng.chance(0.5) ? x0 + 3.2 : x1 - 3.2, wz + 3.6);
   }
-  for (let k = rng.int(2, 5); k > 0; k--) {
-    const j = rng.int(0, 3);
-    if (slots[j] === 'fire' || slots[j] === 'door' || slots[j] === 'shelf') continue;
-    const sx = x0 + 6 + j * 12 + rng.range(-4, 4);
+  for (let k = rng.int(3, 6); k > 0; k--) {
+    const j = rng.int(0, SLOTS - 1);
+    if (slots[j] === 'fire' || slots[j] === 'door' || slots[j] === 'shelf' || slots[j] === 'kitchen') continue;
+    const sx = x0 + SLOT_W / 2 + j * SLOT_W + rng.range(-3.5, 3.5);
     const sz = wz + rng.range(1.0, 1.8);
     if (!w.isFree(sx, sz, 0.2)) continue;
     bay.stores.push({ x: sx, z: sz + 1.3 });
@@ -201,8 +221,8 @@ export function buildBay(c: Chunk, shop: Shop, noise: Noise2D): void {
   const lampStyle = rng.pick(['shade', 'lantern', 'star'] as const);
   const shadeCol = rng.pick([0x3f7a4a, 0xc8503a, 0xe8dcc0, 0xc8a050]);
   // Over the workbenches, where the light is needed (a pool of light per island).
-  const over = islands.length ? islands : [{ x: c.x, z: wz + 12 }];
-  for (let k = 0, n = Math.min(over.length, rng.int(2, 4)); k < n; k++) {
+  const over = [...islands, { x: rng.range(x0 + 12, x1 - 12), z: wz + 33 }];
+  for (let k = 0, n = Math.min(over.length, rng.int(4, 6)); k < n; k++) {
     const { x: lx, z: lz } = over.splice(rng.int(0, over.length - 1), 1)[0];
     const ly = rng.range(6.2, 7.2);
     p(0.08, ROOF_Y - ly - 0.6, 0.08, 0x2a2420, lx, ly + 0.6, lz);
@@ -238,7 +258,7 @@ export function buildBay(c: Chunk, shop: Shop, noise: Noise2D): void {
   b.build(group);
 
   // ---- Floor: painted last, so it shows the sawdust stations asked for ---------------
-  paintFloor(c.ground, rng, noise, c, rugs, bay.dust);
+  paintFloor(c.ground, rng, noise, rugs, bay.dust);
   scatter(c.ground, rng, benchesAt);
   c.ground.freeze();
   outside(c, rng);
@@ -275,7 +295,7 @@ function sweeper(c: Chunk, bay: Bay): void {
 
 // ---- Floor painting -----------------------------------------------------------------
 
-function paintFloor(g: Ground, rng: RNG, noise: Noise2D, c: Chunk, rugs: Rug[], dust: { x: number; z: number; r: number }[]): void {
+function paintFloor(g: Ground, rng: RNG, noise: Noise2D, rugs: Rug[], dust: { x: number; z: number; r: number }[]): void {
   const ctx = g.ctx;
   const img = ctx.getImageData(0, 0, g.tw, g.th);
   const d = img.data;
@@ -288,15 +308,18 @@ function paintFloor(g: Ground, rng: RNG, noise: Noise2D, c: Chunk, rugs: Rug[], 
     const h = Math.sin(a * 127.1 + b * 311.7 + salt) * 43758.5453;
     return h - Math.floor(h);
   };
-  const wallT = Math.round(g.ty(c.z0 + COURT));
+  const wallT = Math.round(g.ty(COURT));
+  const left = Math.round(g.tx(ROOM.x0 - 0.6));
+  const right = Math.round(g.tx(ROOM.x1 + 0.6));
+  const front = Math.round(g.ty(ROOM.near));
   for (let y = 0; y < g.th; y++) {
     for (let x = 0; x < g.tw; x++) {
       const j = (y * g.tw + x) * 4;
-      // World texel coordinates, so snow drifts and boards line up between bays.
-      const gx = x + c.x0 * g.tpu;
-      const gy = y + c.z0 * g.tpu;
+      const gx = x;
+      const gy = y;
       d[j + 3] = 255;
-      if (y < wallT) {
+      // Outside the room: snow.
+      if (y < wallT || x < left || x >= right || y >= front) {
         const sn = 0.9 + 0.1 * fbm(noise, gx / 40, gy / 40, 3) + (hash(gx, gy) - 0.5) * 0.03;
         d[j] = 232 * sn;
         d[j + 1] = 238 * sn;
@@ -329,9 +352,11 @@ function paintFloor(g: Ground, rng: RNG, noise: Noise2D, c: Chunk, rugs: Rug[], 
     }
   }
   ctx.putImageData(img, 0, 0);
-  // A dark threshold beam at the bay's left edge: a change of wood reads as a new room.
-  ctx.fillStyle = 'rgba(60,36,22,0.9)';
-  ctx.fillRect(0, wallT, 3, g.th - wallT);
+  // The cut-away near edge: the end of the floorboards and a dark sill beam.
+  ctx.fillStyle = 'rgba(60,36,22,0.95)';
+  ctx.fillRect(left, front - 3, right - left, 3);
+  ctx.fillStyle = 'rgba(40,26,18,0.5)';
+  ctx.fillRect(left, front, right - left, 3);
 
   for (const r of rugs) {
     const col = rng.pick(RUGS);
@@ -425,7 +450,7 @@ function windowHoles(style: 'grid' | 'arch' | 'tall' | 'round' | 'wide', cx: num
       return [{ x0: cx - 3, x1: cx + 3, lo: (x) => 4.8 - disc(x), hi: (x) => 4.8 + disc(x) }];
     }
     case 'wide':
-      return [{ x0: cx - 5, x1: cx + 5, lo: flat(3), hi: flat(6.6) }];
+      return [{ x0: cx - 4.4, x1: cx + 4.4, lo: flat(3), hi: flat(6.6) }];
   }
 }
 
@@ -648,25 +673,26 @@ function hallFloor(bay: Bay, p: Put, rng: RNG, cd: Candles): { x: number; z: num
   const w = c.world;
   const islands: { x: number; z: number }[] = [];
   const wood = rng.pick(WOODS);
-  const beltRow = rng.chance(0.35) ? rng.int(1, 4) : -1;
+  const beltRow = rng.chance(0.3) ? rng.int(1, 2) : -1;
   const fire = w.places.hearth;
   let sleigh = rng.chance(0.4);
   yards.length = 0;
-  for (let r = 0; r < 6; r++) {
-    const z = wz + 8.5 + r * 6.2;
+  // Three rows of benches; the front of the room stays open for the floor stations.
+  for (let r = 0; r < 3; r++) {
+    const z = wz + 9 + r * 8.5;
     let opened = false; // at most one open yard per row
     if (r === beltRow) {
       belt(bay, p, rng, z);
       continue;
     }
-    let x = c.x0 + rng.range(1.5, 4);
+    let x = ROOM.x0 + rng.range(2, 4);
     for (;;) {
       let kind = sleigh && rng.chance(0.2) ? 'sleigh' : rng.pick(['bench', 'bench', 'bench', 'bench', 'open', 'racks', 'stack'] as const);
       if (kind === 'open' && opened) kind = 'bench';
       if (kind === 'open') opened = true;
       const slots = rng.int(2, 4);
       const len = kind === 'bench' ? slots * SLOT : kind === 'sleigh' ? 6 : rng.range(5, 9);
-      if (x + len > c.x0 + c.size - 1.5) break;
+      if (x + len > ROOM.x1 - 2) break;
       const cx = x + len / 2;
       x += len + rng.range(2.1, 3.2); // the aisle after it
       // Keep clear of what is already there, and leave the hearth side cosy and open.
@@ -775,8 +801,8 @@ function rack(p: Put, rng: RNG, cx: number, z: number, len: number): void {
  */
 function belt(bay: Bay, p: Put, rng: RNG, z: number): void {
   const { c } = bay;
-  const xa = c.x0 + 4;
-  const xb = c.x0 + c.size - 4;
+  const xa = ROOM.x0 + 4;
+  const xb = ROOM.x1 - 4;
   const col = rng.pick([0x5a3a24, 0x3a4a5a, 0xa8302c, 0x2f6a44]);
   p(xb - xa, 0.14, 1.1, col, (xa + xb) / 2, 0.6, z);
   p(xb - xa, 0.04, 0.9, 0x3a3434, (xa + xb) / 2, 0.74, z);
@@ -887,7 +913,7 @@ function sack(p: Put, rng: RNG, x: number, z: number): void {
 function outside(c: Chunk, rng: RNG): void {
   for (let k = rng.int(3, 6); k > 0; k--) {
     const { geometry } = coniferGeometry(rng.fork(), rng.range(3, 5.5));
-    mesh(geometry, vcol, c.x0 + rng.range(2, c.size - 2), 0, c.z0 + rng.range(1.2, COURT - 1.8), c.group);
+    mesh(geometry, vcol, rng.range(ROOM.x0 + 1, ROOM.x1 - 1), 0, rng.range(1.2, COURT - 1.8), c.group);
   }
 }
 
@@ -904,7 +930,8 @@ function wallBits(bay: Bay, p: Put, rng: RNG, cx: number, hs: Hole[], cd: Candle
   const w = bay.c.world;
   const lo = Math.min(...hs.map((h) => h.x0));
   const hi = Math.max(...hs.map((h) => h.x1));
-  const spans: [number, number][] = [[cx - 5.2, lo - 0.25], [hi + 0.25, cx + 5.2]];
+  const e = SLOT_W / 2 - 0.8;
+  const spans: [number, number][] = [[cx - e, lo - 0.25], [hi + 0.25, cx + e]];
   for (let k = 0; k < hs.length - 1; k++) spans.push([hs[k].x1 + 0.25, hs[k + 1].x0 - 0.25]);
   for (const [a, b] of spans) {
     const span = b - a;
@@ -937,10 +964,11 @@ function wallBits(bay: Bay, p: Put, rng: RNG, cx: number, hs: Hole[], cd: Candle
 function floorProps(bay: Bay, p: Put, rng: RNG): void {
   const { c, wallZ: wz } = bay;
   const w = c.world;
-  let n = rng.int(5, 8);
-  for (let tries = 0; n > 0 && tries < 60; tries++) {
-    const x = c.x0 + rng.range(3, c.size - 3);
-    const z = wz + 12.1 + rng.int(0, 4) * 6.2 + rng.range(-0.3, 0.3);
+  let n = rng.int(6, 9);
+  for (let tries = 0; n > 0 && tries < 80; tries++) {
+    const x = rng.range(ROOM.x0 + 3, ROOM.x1 - 3);
+    // In the aisles between the rows, or around the edges of the open front.
+    const z = rng.chance(0.6) ? wz + 13.3 + rng.int(0, 1) * 8.5 + rng.range(-0.3, 0.3) : rng.pick([wz + 31, ROOM.near - 2]) + rng.range(-0.5, 0.5);
     if (!w.isFree(x, z, 1.5)) continue;
     if (yards.some((y) => Math.abs(x - y.x) < y.half + 2 && Math.abs(z - y.z) < 5)) continue;
     n--;
@@ -1024,4 +1052,51 @@ function scatter(g: Ground, rng: RNG, benches: { x: number; z: number }[]): void
     if (rng.chance(0.4)) for (let i = 0; i < 4; i++) dot(b.x + rng.range(-2, 2), b.z + rng.range(0.8, 1.6), 1, 1, rng.pick([[216, 67, 58], [47, 143, 208], [242, 194, 58]] as [number, number, number][]), 0.85);
   }
   ctx.putImageData(img, 0, 0);
+}
+
+/**
+ * Low side walls (so we can see in over them): boards with a top rail and
+ * posts, a row of coat pegs with elves' hats and scarves, little shelves and
+ * plants along the inside, a lantern on a post or two.
+ */
+function sideWalls(bay: Bay, p: Put, rng: RNG, wood: number, post: number): void {
+  const { wallZ: wz } = bay;
+  const len = ROOM.near - wz + 0.8;
+  const zc = wz - 0.8 + len / 2;
+  for (const [sx, dir] of [[ROOM.x0, 1], [ROOM.x1, -1]] as const) {
+    const xc = sx - dir * 0.3;
+    for (let z = wz - 0.8; z < ROOM.near - 0.01; z++) p(0.6, SIDE_H, 1, shade(wood, rng.range(0.88, 1.08)), xc, 0, z + 0.5);
+    p(0.9, 0.16, len, post, xc, SIDE_H, zc);
+    p(0.7, 0.3, len, post, xc + dir * 0.05, 0, zc); // skirting
+    for (let z = wz + 4; z < ROOM.near; z += 6) p(0.9, SIDE_H + 0.5, 0.9, post, xc, 0, z);
+    p(1.0, SIDE_H + 0.7, 1.0, post, xc, 0, ROOM.near - 0.5); // the corner post at the cut-away edge
+    // Things along the inside of the wall, kept clear of the corners.
+    const ix = sx + dir * 0.6; // just inside
+    for (let z = wz + 6; z < ROOM.near - 3; z += rng.range(4, 6.5)) {
+      const k = rng.int(0, 3);
+      if (k === 0) {
+        // Coat pegs: hats and scarves hanging.
+        p(0.1, 0.1, 2.4, post, sx + dir * 0.05, 1.7, z);
+        for (let i = 0; i < 3; i++) {
+          const zz = z - 0.8 + i * 0.8;
+          const col = rng.pick([0x2f7a4a, 0xb83a3a, 0x35477d, 0xd9a23a]);
+          if (rng.chance(0.5)) p(0.2, 0.3, 0.3, col, ix - dir * 0.3, 1.45, zz), p(0.12, 0.18, 0.12, 0xf2d04a, ix - dir * 0.3, 1.25, zz);
+          else p(0.12, 0.7, 0.24, col, ix - dir * 0.35, 1.0, zz), p(0.14, 0.12, 0.26, 0xf2efe6, ix - dir * 0.35, 0.95, zz);
+        }
+      } else if (k === 1) {
+        // A little shelf of toys on the wall.
+        p(0.5, 0.08, 2.0, post, ix - dir * 0.1, 1.5, z);
+        for (let i = 0; i < 3; i++) toy(p, rng.pick(TOY_KINDS), rng.pick(TOY_COLS), rng.pick(TOY_COLS), ix - dir * 0.1, 1.58, z - 0.6 + i * 0.6, 0.55);
+      } else if (k === 2) {
+        poinsettia(p, rng, ix + dir * 0.2, 0, z, 0.9);
+        bay.c.world.block(ix + dir * 0.2, z, 0.5);
+      } else {
+        // A stack of crates against the wall.
+        crate(p, ix + dir * 0.4, z, rng.pick(WOODS), 0.9);
+        for (let i = 0; i < 2; i++) toy(p, rng.pick(TOY_KINDS), rng.pick(TOY_COLS), rng.pick(TOY_COLS), ix + dir * 0.4, 0.3, z - 0.2 + i * 0.4, 0.7);
+        bay.stores.push({ x: ix + dir * 1.6, z });
+        bay.c.world.block(ix + dir * 0.4, z, 0.7);
+      }
+    }
+  }
 }

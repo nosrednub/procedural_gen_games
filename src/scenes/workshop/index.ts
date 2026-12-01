@@ -1,7 +1,8 @@
-// Santa's Workshop: an endless timber hall seen from above, where elves make,
-// paint, test and wrap toys at calm stations. The hall is streamed in 48-unit
-// bays (engine/chunks.ts); bay.ts builds one bay, the stations live in make.ts,
-// test.ts, pack.ts and life.ts, shared helpers in shop.ts.
+// Santa's Workshop: one cosy timber room seen from above, laid out fresh from
+// the seed, where elves make, paint, test and wrap toys at calm stations, and
+// Santa and Mrs. Claus look in. bay.ts builds the room (one chunk, the camera
+// kept inside it), the stations live in make.ts, test.ts, pack.ts, life.ts and
+// mrs.ts, wall and corner pieces in fixtures.ts, shared helpers in shop.ts.
 //
 // Lighting an interior seen from above: the roof is invisible but casts shadows
 // (bay.ts), so daylight only reaches the floor through the windows and
@@ -13,7 +14,7 @@ import { PixelCamera, DayCycle, Drift, Lamps, LightKey, OFF } from '../../engine
 import { Chunks } from '../../engine/chunks';
 import { World, Shared } from '../../engine/world';
 import type { SceneDef } from '../../engine/scene';
-import { buildBay, COURT, WALL_T } from './bay';
+import { buildRoom, ROOM, CHUNK } from './bay';
 import { Shop } from './shop';
 import { MAKE } from './make';
 import { TEST } from './test';
@@ -50,21 +51,26 @@ const scene: SceneDef = {
     const noise = makeNoise2D(rng.fork());
     const three = new THREE.Scene();
     three.background = new THREE.Color(0x1c1a26);
-    // A steeper camera than outdoors: we look down into the room, and the far
-    // wall's face is foreshortened to a band at the top of each bay.
+    // A steeper camera than outdoors: we look down into the room, and the back
+    // wall's face is foreshortened to a band along the top.
     const cam = new PixelCamera(64);
-    cam.resize(opts.lowW, opts.lowH);
     const shared = new Shared();
     const world = new World(three, cam, rng, noise, null, undefined, shared);
-    const sky = new DayCycle(three, KEYS, 110); // wide enough for the furthest zoom
+    const sky = new DayCycle(three, KEYS, 60); // follow() fits it to the view each frame
     const lamps = new Lamps(three, 6);
     const shop = new Shop(shared);
 
-    // Start a little closer than outdoor scenes (12 px per unit) with a far wall
-    // near the top of the view. The viewer can zoom and pan from here.
-    cam.setZoom(12);
-    cam.lookAt(24, COURT + WALL_T + cam.hz - 5);
-    const chunks = new Chunks({ parent: three, cam, shared, seed, noise, lamps, pool: POOL, build: (c) => buildBay(c, shop, noise) });
+    // The camera stays in the room: it can't pan past the walls or zoom out past
+    // the whole room, and starts there, the whole room filling the screen.
+    cam.bounds = { x0: ROOM.x0 - 2, z0: 0.5, x1: ROOM.x1 + 2, z1: ROOM.near + 1.5 };
+    cam.resize(opts.lowW, opts.lowH);
+    cam.setZoom(cam.minPpu);
+    cam.lookAt((ROOM.x0 + ROOM.x1) / 2, (0.5 + ROOM.near + 1.5) / 2);
+    const chunks = new Chunks({
+      parent: three, cam, shared, seed, noise, lamps, pool: POOL,
+      size: CHUNK, only: { x0: 0, z0: 0, x1: CHUNK, z1: CHUNK },
+      build: (c) => buildRoom(c, shop, noise),
+    });
 
     // Dust motes drifting in the air: a few warm specks, brighter in daylight.
     const motes = new Drift(three, rng.fork(), { count: 160, size: 1, colors: [0xfff0c8, 0xffe0a0], yMax: 9, fall: [0.05, 0.25], sway: 0.35 });
@@ -79,8 +85,7 @@ const scene: SceneDef = {
         const p = opts.time !== undefined ? opts.time : (t / (opts.cycle ?? 420)) % 1;
         sky.apply(p);
         // Fit the shadow box to the view: a caster and its shadow share light-space
-        // x/y, so only the view's footprint (plus a margin) needs covering. This keeps
-        // the shadow pass from drawing every loaded bay.
+        // x/y, so only the view's footprint (plus a margin) needs covering.
         sky.follow(cam.target, Math.max(cam.hx, cam.hz) + 10);
         shared.night = sky.night;
         // The hearths are the scene's "weather": the hearth bed in the music swells with them.

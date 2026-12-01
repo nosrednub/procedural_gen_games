@@ -20,7 +20,7 @@ export type Spot = Place & {
   data?: unknown;
 };
 
-/** One loaded bay (a chunk of the endless hall) as its stations see it. */
+/** The room (one chunk) as its stations see it: landmarks, benches, stations. */
 export interface Bay {
   c: Chunk;
   shop: Shop;
