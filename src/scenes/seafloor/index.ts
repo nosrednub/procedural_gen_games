@@ -21,10 +21,10 @@ import { POOL } from './creatures';
 // Light through the water. The "sun" carries the caustics (they multiply direct
 // light), so its colour is the caustic colour: teal by day, gold at dawn and
 // dusk, a faint blue moon at night. Ambient is the diffuse glow of the water.
-const DAY = { sun: [0.4, 0.56, 0.6] as [number, number, number], amb: [0.1, 0.2, 0.28] as [number, number, number] };
+const DAY = { sun: [0.47, 0.6, 0.58] as [number, number, number], amb: [0.07, 0.2, 0.27] as [number, number, number] };
 const KEYS: LightKey[] = [
   { t: 0.0, el: 72, az: -150, ...DAY, night: 0 },
-  { t: 0.13, el: 52, az: -125, sun: [0.42, 0.5, 0.44], amb: [0.09, 0.18, 0.26], night: 0 },
+  { t: 0.13, el: 52, az: -125, sun: [0.5, 0.56, 0.5], amb: [0.07, 0.18, 0.26], night: 0 },
   { t: 0.2, el: 34, az: -110, sun: [0.42, 0.28, 0.12], amb: [0.05, 0.1, 0.22], night: 0.15 },
   { t: 0.26, el: 28, az: -100, sun: OFF, amb: [0.03, 0.04, 0.12], night: 0.8 },
   { t: 0.29, el: 62, az: -160, sun: OFF, amb: [0.012, 0.02, 0.07], night: 1 },
@@ -154,7 +154,7 @@ const scene: SceneDef = {
         const c = sky.sun.color;
         WATER.uShaft.value = clamp(((c.r - c.b) / (c.r + 0.01)) * 2.2, 0, 1);
         WATER.uWater.value.copy(WATER_DAY).lerp(WATER_NIGHT, sky.night);
-        WATER.uHaze.value = 0.06 + sky.night * 0.06;
+        WATER.uHaze.value = 0.1 + sky.night * 0.04;
         (three.background as THREE.Color).copy(WATER.uWater.value);
         sea.sand.setRGB(0.55, 0.62, 0.55).multiplyScalar(1 - sky.night * 0.75);
 

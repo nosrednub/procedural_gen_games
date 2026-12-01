@@ -32,7 +32,7 @@ export const clownfish: ActivityDef = {
       : { color: 0x3a5ad0, stripes: [], fin: 0xf0d040 };
     const fishes = Array.from({ length: rng.int(2, 3) }, (_, i) => {
       const { g, tail } = fish({ len: 0.42 - i * 0.06, h: 0.24, w: 0.12, ...look });
-      g.scale.setScalar(1.7);
+      g.scale.setScalar(2.3);
       w.scene.add(g);
       canFly(g);
       return { g, tail, ph: rng.range(0, 6), r: rng.range(0.6, 1.3), sp: rng.range(0.5, 0.8) * (rng.chance(0.5) ? 1 : -1) };
@@ -99,7 +99,7 @@ export const seahorses: ActivityDef = {
     }, 0.6);
     const horses = Array.from({ length: rng.int(1, 3) }, () => {
       const g = makeSeahorse(rng);
-      g.scale.setScalar(rng.range(1.2, 1.6));
+      g.scale.setScalar(rng.range(1.8, 2.2));
       const b = rng.pick(blades);
       const sw = new Swim(w, g, b.x, 0.3, b.z, 0.15, 0.8);
       canFly(g);
@@ -150,7 +150,7 @@ export const cleaning: ActivityDef = {
     // Cleaner shrimp: red and white, long white feelers.
     const shrimp = Array.from({ length: rng.int(2, 3) }, () => {
       const s = new THREE.Group();
-      s.scale.setScalar(1.4);
+      s.scale.setScalar(2.2);
       box(0.1, 0.1, 0.36, 0xd83a3a, 0, 0, 0, s);
       box(0.11, 0.11, 0.06, 0xffffff, 0, 0, 0.05, s).castShadow = false;
       box(0.02, 0.02, 0.4, 0xffffff, 0.04, 0.08, 0.3, s).castShadow = false;
@@ -224,7 +224,7 @@ const UP = new THREE.Vector3(0, 1, 0);
 export const vent: ActivityDef = {
   id: 'vent',
   radius: 1.5,
-  weight: 1,
+  weight: 0.6,
   spawn(w, x, z, rng) {
     prop(w, reefRock(rng.fork(), w.noise, 0.9), x, -0.35, z, rng.range(0, 6));
     // Tube worms: white tubes with red feathery tops that sway.

@@ -124,23 +124,30 @@ const FRAG_LIGHT = /* glsl */ `
   // on a raised fish line up with the ones beneath it.
   vec3 sp = floor(vWetPos * 8.0) / 8.0;
   vec2 p = sp.xz + sp.y * vec2(0.18, 0.32);
-  // Warp the coordinates with slow sines so the cell borders wobble like
-  // light through moving waves, then read two layers: a main net, and a
-  // finer, faster one that only adds faint glints.
-  vec2 w = p * 0.3 + 0.45 * sin(p.yx * 0.31 + uTime * vec2(0.37, 0.29));
-  float e1 = wetEdge(w, uTime * 0.32);
-  float e2 = wetEdge(mat2(0.8, -0.6, 0.6, 0.8) * p * 0.47 + 17.0, uTime * 0.45);
-  // Patches where the surface focuses more light; they drift slowly.
-  float focus = smoothstep(-0.3, 0.8, sin(p.x * 0.07 + uTime * 0.05) * sin(p.y * 0.09 - uTime * 0.04) + 0.3 * sin(p.x * 0.031 - p.y * 0.023));
-  // Three crisp levels: none, glow, bright line. Lines thin out in dim patches.
-  float q = step(e1, 0.045 * focus) * 0.6 + step(e1, 0.12 * focus) * 0.4 * focus + step(e2, 0.03) * 0.25 * focus;
-  q = min(q, 1.0);
+  // Two layers of cells that slide in different directions at different
+  // speeds, each gently warped. Where a line of one layer crosses the other
+  // the light converges; because they drift apart, the net keeps re-forming
+  // and reads as moving light rather than a fixed pattern.
+  vec2 w1 = p * 0.3 + uTime * vec2(0.11, 0.04) + 0.4 * sin(p.yx * 0.27 + uTime * vec2(0.31, 0.23));
+  vec2 w2 = mat2(0.8, -0.6, 0.6, 0.8) * p * 0.38 - uTime * vec2(0.03, 0.13) + 0.3 * sin(p.yx * 0.41 - uTime * 0.27) + 17.0;
+  float e1 = wetEdge(w1, uTime * 0.45);
+  float e2 = wetEdge(w2, uTime * 0.6);
+  // Focus: big soft patches where the surface happens to bunch the light.
+  // Large areas fall to zero and stay almost plain.
+  float f = sin(p.x * 0.06 + uTime * 0.07) * sin(p.y * 0.08 - uTime * 0.05) + 0.4 * sin(p.x * 0.029 - p.y * 0.021 + uTime * 0.03);
+  float f1 = smoothstep(0.05, 0.8, f);
+  float f2 = smoothstep(-0.2, 0.6, -f * 0.7 + 0.25);
+  // Thin (about a pixel) lines with a faint halo; brightest where the layers cross.
+  float l1 = step(e1, 0.022) + step(e1, 0.06) * 0.35;
+  float l2 = step(e2, 0.022) + step(e2, 0.06) * 0.35;
+  float q = l1 * f1 * 0.55 + l2 * f2 * 0.45 + l1 * l2 * 0.5;
   // Dawn and dusk: broad slanting shafts of warm light sweep slowly over the bottom.
   // Two steps of brightness so the shafts have soft (but still pixel-crisp)
   // edges, and their edges waver like light through a moving surface.
   float sh = sin(dot(sp.xz, vec2(0.09, 0.035)) + 0.5 * sin(sp.z * 0.13 + uTime * 0.2) + uTime * 0.05);
   float shaft = 1.0 + uShaft * ((step(0.2, sh) + step(0.65, sh)) * 0.4 - 0.3);
-  reflectedLight.directDiffuse *= (0.8 + q * 1.0) * shaft;
+  // A gentle brightening, not white lines: caustics should be felt in motion.
+  reflectedLight.directDiffuse *= (0.88 + min(q, 1.2) * 0.6) * shaft;
 }
 `;
 

@@ -43,7 +43,7 @@ export const crab: ActivityDef = {
   id: 'crab',
   radius: 0.6,
   max: 3,
-  weight: 2.2,
+  weight: 2.6,
   spawn(w, x, z, rng) {
     const fig = makeCrab(rng, rng.range(1.2, 1.7));
     const walker = new Walker(w, fig, x, z, { speed: rng.range(1.2, 2.2), stride: 0.22, prints: 0.45 });
@@ -96,7 +96,7 @@ export const hermit: ActivityDef = {
     f.legR = new THREE.Object3D();
     f.group.scale.setScalar(rng.range(1.3, 1.7));
     quietLeave(f);
-    const walker = new Walker(w, f, x, z, { speed: rng.range(0.25, 0.4), stride: 0.12, prints: 0 });
+    const walker = new Walker(w, f, x, z, { speed: rng.range(0.45, 0.65), stride: 0.14, prints: 0 });
     let rest = rng.range(2, 6);
     let hide = 0;
     let lastX = x;
@@ -158,7 +158,7 @@ export const starfish: ActivityDef = {
     }
     f.group.scale.setScalar(rng.range(1.2, 1.7));
     quietLeave(f);
-    const walker = new Walker(w, f, x, z, { speed: brittle ? 0.35 : rng.range(0.05, 0.09), stride: 1, prints: brittle ? 0 : 0.2 });
+    const walker = new Walker(w, f, x, z, { speed: brittle ? 0.45 : rng.range(0.14, 0.22), stride: 1, prints: brittle ? 0 : 0.2 });
     const ph = rng.range(0, 6);
     let rest = rng.range(0, 10);
     const self: Activity = {
@@ -407,6 +407,7 @@ const ARM = new THREE.BoxGeometry(0.12, 0.08, 0.6).translate(0, 0, 0.3);
 export const eels: ActivityDef = {
   id: 'eels',
   radius: 2.5,
+  weight: 0.7,
   spawn(w, x, z, rng) {
     return rng.chance(0.5) ? moray(w, x, z, rng) : garden(w, x, z, rng);
   },

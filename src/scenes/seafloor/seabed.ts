@@ -18,6 +18,7 @@ const DISC = new THREE.CylinderGeometry(1, 0.92, 1, 9, 1).translate(0, 0.5, 0);
 const BLADE = new THREE.BoxGeometry(1, 1, 1, 1, 3, 1).translate(0, 0.5, 0);
 const STIPE = new THREE.BoxGeometry(1, 1, 1, 1, 8, 1).translate(0, 0.5, 0);
 const BLOB = new THREE.IcosahedronGeometry(1, 0);
+const SHELL = new THREE.ConeGeometry(1, 1, 6);
 
 // Coral colours come in moods; each reef picks one so reefs differ.
 const PALETTES = [
@@ -237,8 +238,8 @@ export function buildSeabed(c: Chunk, noise: Noise2D, height: (x: number, z: num
 
   // ---- Decide the features first (painting needs to know where they are) ----
   const reefs: (Place & { pal: number[] })[] = [];
-  for (let i = rng.chance(0.8) ? rng.int(1, 3) : 0; i > 0; i--) {
-    const r = rng.range(5, 10);
+  for (let i = rng.chance(0.92) ? rng.int(1, 3) : 0; i > 0; i--) {
+    const r = rng.range(6, 11);
     const s = site(r + 2);
     if (s) reefs.push({ ...s, rx: r, rz: r * rng.range(0.6, 0.9), pal: rng.pick(PALETTES) });
   }
@@ -249,8 +250,8 @@ export function buildSeabed(c: Chunk, noise: Noise2D, height: (x: number, z: num
     if (s) kelps.push({ ...s, rx: r, rz: r * 0.7 });
   }
   const meadows: (Place & { kinds: string[] })[] = [];
-  for (let i = rng.int(0, 2); i > 0; i--) {
-    const r = rng.range(3.5, 7);
+  for (let i = rng.int(1, 3); i > 0; i--) {
+    const r = rng.range(4, 8);
     const s = site(r);
     const kinds = ['eelgrass', 'turtle', 'red', 'caulerpa'];
     if (s) meadows.push({ ...s, rx: r, rz: r * rng.range(0.5, 0.8), kinds: [rng.pick(kinds), rng.pick(kinds)] });
@@ -275,9 +276,9 @@ export function buildSeabed(c: Chunk, noise: Noise2D, height: (x: number, z: num
         if (speck < 0.004) d.set([96, 88, 80], j);
         else if (speck < 0.007) d.set([245, 238, 220], j);
         else {
-          d[j] = (222 + sh * 30) * k;
-          d[j + 1] = (204 + sh * 26) * k;
-          d[j + 2] = (158 + sh * 22) * k;
+          d[j] = (236 + sh * 18) * k;
+          d[j + 1] = (212 + sh * 18) * k;
+          d[j + 2] = (160 + sh * 18) * k;
         }
         d[j + 3] = 255;
       }
@@ -304,7 +305,7 @@ export function buildSeabed(c: Chunk, noise: Noise2D, height: (x: number, z: num
       }
     }
     // Shells and pebbles anywhere.
-    for (let i = rng.int(20, 45); i > 0; i--) {
+    for (let i = rng.int(70, 130); i > 0; i--) {
       const x = ground.tx(x0 + rng.range(0, size));
       const y = ground.ty(z0 + rng.range(0, size));
       const kind = rng.next();
@@ -426,7 +427,7 @@ export function buildSeabed(c: Chunk, noise: Noise2D, height: (x: number, z: num
   }
 
   // ---- Rocks: loose boulders and the odd formation (stack or arch) ----
-  for (let i = rng.int(1, 6); i > 0; i--) {
+  for (let i = rng.int(3, 9); i > 0; i--) {
     const r = rng.range(0.5, 1.6);
     const s = site(r + 0.5);
     if (!s) continue;
@@ -446,6 +447,33 @@ export function buildSeabed(c: Chunk, noise: Noise2D, height: (x: number, z: num
         solid.add(reefRock(rng.fork(), noise, r), null, x, height(s.x, s.z) + y - 0.2, z, 0, rng.range(0, 6), 0, 1, arch && y ? 0.8 : 1, 1);
         if (!y) world.block(x, z, r);
       }
+    }
+  }
+
+  // ---- Small things everywhere: lone coral heads, shells and pebbles ----
+  // Sand is breathing room, not the subject: sprinkle it with little islands.
+  const pal = rng.pick(PALETTES);
+  for (let i = rng.int(10, 20); i > 0; i--) {
+    const s = site(1.2);
+    if (!s) continue;
+    const col = rng.pick(pal);
+    const k = rng.next();
+    if (k < 0.3) brain(solid, rng, noise, s.x, 0, s.z, col, rng.range(0.6, 1.1));
+    else if (k < 0.5) pillars(solid, rng, s.x, 0, s.z, col, rng.range(0.6, 1));
+    else if (k < 0.65) branching(solid, rng, s.x, 0, s.z, col, rng.range(0.7, 1.1));
+    else if (k < 0.8) soft(grass, rng, s.x, 0, s.z, col, rng.range(0.7, 1.1));
+    else urchin(solid, rng, s.x, 0, s.z, rng.pick([0x2a1a3a, 0x3a1a1a, 0x1a1a2a]));
+    if (rng.chance(0.6)) solid.add(reefRock(rng.fork(), noise, rng.range(0.5, 0.9)), null, s.x + rng.range(-0.8, 0.8), -0.15, s.z + rng.range(-0.8, 0.8), 0, rng.range(0, 6), 0);
+    world.block(s.x, s.z, 0.9);
+  }
+  for (let i = rng.int(25, 50); i > 0; i--) {
+    const x = x0 + rng.range(1, size - 1);
+    const z = z0 + rng.range(1, size - 1);
+    if (rng.chance(0.5)) {
+      // A shell: a little cone lying on its side, in creams and pinks.
+      solid.add(SHELL, rng.pick([0xf4ead8, 0xf0c8b8, 0xe8d0a0, 0xd8a8c0, 0xc8b0a0]), x, 0.08, z, Math.PI / 2, rng.range(0, 6), 0, rng.range(0.14, 0.24), rng.range(0.3, 0.45), rng.range(0.14, 0.24));
+    } else {
+      solid.add(BLOB, rng.pick([0x8a8478, 0x6a6a6e, 0x9a8a7a, 0x7a7068]), x, 0.02, z, 0, rng.range(0, 6), 0, rng.range(0.12, 0.3), 0.1, rng.range(0.12, 0.25));
     }
   }
 

@@ -171,7 +171,7 @@ const DUMMY = new THREE.Object3D();
 export const turtle: ActivityDef = {
   id: 'turtle',
   radius: 1,
-  weight: 0.8,
+  weight: 1.2,
   spawn(w, x, z, rng) {
     const g = new THREE.Group();
     const shell = rng.pick([0x6a5a2a, 0x5a6a3a, 0x7a5a3a]);
@@ -247,7 +247,7 @@ export const turtle: ActivityDef = {
 export const ray: ActivityDef = {
   id: 'ray',
   radius: 1,
-  weight: 1.1,
+  weight: 1.3,
   spawn(w, x, z, rng) {
     const kind = rng.pick(['sting', 'sting', 'spotted', 'eagle']);
     const top = kind === 'eagle' ? 0x2a2e3a : kind === 'spotted' ? 0xa08a5a : rng.pick([0x8a7a62, 0x7a6a5a, 0x9a8a6a]);
@@ -342,7 +342,7 @@ export const ray: ActivityDef = {
 export const puffer: ActivityDef = {
   id: 'puffer',
   radius: 1,
-  weight: 0.8,
+  weight: 1,
   spawn(w, x, z, rng) {
     const col = rng.pick([0xd8c070, 0xe8e0d0, 0xa89a6a]);
     const spotC = rng.pick([0x3a3a2a, 0x6a5a3a, 0x2a2a3a]);
