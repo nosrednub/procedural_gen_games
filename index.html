@@ -26,11 +26,11 @@
   #ctl { left: 12px; }
   #vol { right: 12px; }
   .panel input[type=range] { width: 90px; accent-color: #eef2ff; margin: 0; vertical-align: middle; }
-  .panel select, .panel button, .panel input[type=number] {
+  .panel select, .panel button, .panel input[type=text] {
     font: inherit; color: #eef2ff; background: rgba(238, 242, 255, 0.08);
     border: 1px solid rgba(238, 242, 255, 0.25); border-radius: 3px; padding: 1px 6px; }
   .panel select option { background: #1a1c2c; }
-  .panel input[type=number] { width: 70px; }
+  .panel input[type=text] { width: 70px; }
   .panel button { cursor: pointer; }
   .panel button:hover, .panel select:hover { background: rgba(238, 242, 255, 0.18); }
   .panel label input[type=checkbox] { vertical-align: middle; margin: 0 2px 0 6px; accent-color: #eef2ff; }
@@ -42,7 +42,7 @@
 <div id="start"><h1 id="title"></h1><p>click to begin · sound on</p></div>
 <div id="ctl" class="ui panel">
   <label for="c-scene">scene</label><select id="c-scene"></select>
-  <label for="c-seed">seed</label><span><input id="c-seed" type="number" min="0" /> <button id="c-new" title="new seed (N)">new</button></span>
+  <label for="c-seed">seed</label><span><input id="c-seed" type="text" inputmode="numeric" autocomplete="off" /> <button id="c-new" title="new seed (N)">new</button></span>
   <label for="c-time">time</label><span><input id="c-time" type="range" min="0" max="1" step="0.005" /> <label><input id="c-auto" type="checkbox" /> moving</label></span>
   <label for="c-cycle">day</label><select id="c-cycle">
     <option value="90">1.5 min</option><option value="180">3 min</option><option value="360">6 min</option>

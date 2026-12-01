@@ -108,7 +108,11 @@ for (const sc of SCENES) sceneSel.add(new Option(sc.title, sc.id, false, sc === 
 sceneSel.addEventListener('change', () => go({ scene: sceneSel.value }));
 const seedIn = $('c-seed') as HTMLInputElement;
 seedIn.value = String(seed);
-seedIn.addEventListener('change', () => go({ seed: String(Math.max(0, Math.floor(+seedIn.value || 0))) }));
+seedIn.addEventListener('change', () => {
+  const v = parseInt(seedIn.value, 10);
+  if (Number.isNaN(v) || v === seed) return void (seedIn.value = String(seed));
+  go({ seed: String(Math.max(0, v)) });
+});
 const newSeed = () => go({ seed: String(Math.floor(Math.random() * 1e6)) });
 $('c-new').addEventListener('click', newSeed);
 const timeIn = $('c-time') as HTMLInputElement;
@@ -156,6 +160,10 @@ addEventListener('keydown', activity);
 activity();
 
 // ---- Input ------------------------------------------------------------------------
+// After a menu or button is used, give the keyboard back to the scene, so the
+// arrow keys pan instead of changing that control.
+for (const el of document.querySelectorAll<HTMLElement>('.panel select, .panel button, .panel input[type=checkbox], .panel input[type=range]'))
+  el.addEventListener(el instanceof HTMLButtonElement ? 'click' : 'change', () => el.blur());
 const toggleFullscreen = () =>
   (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {});
 canvas.addEventListener('dblclick', toggleFullscreen);
@@ -164,8 +172,10 @@ $('start').addEventListener('pointerdown', () => {
   audio.start().catch((e: unknown) => console.warn('audio start failed', e));
   $('start').classList.add('gone');
 });
+/** Keys typed into a control (the seed box, a menu, a slider) belong to that control. */
+const inControl = (e: Event) => e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLButtonElement;
 addEventListener('keydown', (e) => {
-  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.metaKey || e.ctrlKey || e.altKey || inControl(e)) return;
   const i = SCENES.indexOf(entry);
   switch (e.key.toLowerCase()) {
     case 'f': toggleFullscreen(); break;
@@ -185,6 +195,7 @@ const held = new Set<string>();
 let idleFor = 0;
 let drift = 0;
 addEventListener('keydown', (e) => {
+  if (inControl(e)) return;
   held.add(e.key.toLowerCase());
   idleFor = 0;
   if (e.key === '+' || e.key === '=') zoomBy(1);

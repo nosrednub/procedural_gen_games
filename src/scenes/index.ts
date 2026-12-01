@@ -11,3 +11,8 @@ export const SCENES: { id: string; title: string; load: () => Promise<{ default:
   { id: 'workshop', title: "Santa's Workshop", load: () => import('./workshop') },
   { id: 'seafloor', title: 'Shallow Reef', load: () => import('./seafloor') },
 ];
+
+// While developing: when a scene's files change, don't reload every open page.
+// Accepting the update here stops it at this module (it just re-runs, which is
+// harmless). Reload the page yourself to see edits to the scene you're on.
+if (import.meta.hot) import.meta.hot.accept();
