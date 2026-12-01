@@ -28,6 +28,21 @@
         "play"
       ],
       "port": 5200
+    },
+    {
+      "name": "package",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "vite",
+        "preview",
+        "--outDir",
+        "artifact/site",
+        "--port",
+        "5210",
+        "--strictPort",
+        "--bypass-lock"
+      ],
+      "port": 5210
     }
   ]
 }
