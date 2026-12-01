@@ -23,7 +23,7 @@ const MOOD: Mood = { scale: 'mixolydian', roots: [50, 52, 55], bpm: [88, 100], l
 /** Metres for one full day: morning at the top, sunset ~2.3 km, a moonlit night from ~2.9 km. */
 const DAY_M = 6500;
 const BEST_KEY = 'powder-run-best';
-const VOL_KEY = 'pixel-scenes-volume';
+const VOL_KEY = 'pixel-scenes-volume-v2';
 /** Trick points that fill the style meter once. */
 const STYLE_FULL = 1500;
 
@@ -682,7 +682,7 @@ function ui(dt = 0) {
   } else white.style.opacity = state === 'over' ? '0.55' : '0';
 }
 
-let vols: Volumes = { master: 0.8, music: 0.8, ambience: 0.8 };
+let vols: Volumes = { master: 0.2, music: 0.8, ambience: 0.8 }; // starts quiet until the viewer changes it
 try {
   vols = { ...vols, ...JSON.parse(localStorage.getItem(VOL_KEY) ?? '{}') };
 } catch {}

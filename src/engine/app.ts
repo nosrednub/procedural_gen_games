@@ -86,8 +86,8 @@ addEventListener('resize', resize);
 resize();
 
 // ---- Volume panel (remembered per browser) --------------------------------------
-const VOL_KEY = 'pixel-scenes-volume';
-let vols: Volumes = { master: 0.8, music: 0.8, ambience: 0.8 };
+const VOL_KEY = 'pixel-scenes-volume-v2';
+let vols: Volumes = { master: 0.2, music: 0.8, ambience: 0.8 }; // starts quiet until the viewer changes it
 try {
   vols = { ...vols, ...JSON.parse(localStorage.getItem(VOL_KEY) ?? '{}') };
 } catch {}
@@ -106,11 +106,11 @@ for (const k of ['master', 'music', 'ambience'] as const) {
 
 // ---- People: how many characters the viewer wants on screen ------------------------
 // The director moves toward this gradually: people walk in or finish up and leave.
-const PEOPLE_KEY = 'pixel-scenes-people';
+const PEOPLE_KEY = 'pixel-scenes-people-v2';
 const people = $('v-people') as HTMLInputElement;
-let wanted = 10;
+let wanted = 6; // start calm: a handful of people
 try {
-  wanted = +(localStorage.getItem(PEOPLE_KEY) ?? 10);
+  wanted = +(localStorage.getItem(PEOPLE_KEY) ?? 6);
 } catch {}
 people.value = String(wanted);
 handle.world.shared.population = wanted;
@@ -298,10 +298,10 @@ $('c-reset').addEventListener('click', () => {
   timeMoving = autoIn.checked = true;
   opts.cycle = 360;
   cycleSel.value = '360';
-  people.value = '10';
-  handle.world.shared.population = 10;
+  people.value = '6';
+  handle.world.shared.population = 6;
   try {
-    localStorage.setItem(PEOPLE_KEY, '10');
+    localStorage.setItem(PEOPLE_KEY, '6');
   } catch {}
   for (const k of ['time', 'cycle', 'px']) params.delete(k);
   setUrl();

@@ -63,7 +63,7 @@ export class Shared {
   energy = 0.3;
   motion = 0;
   /** How many people the viewer wants on screen (the "people" slider). */
-  population = 10;
+  population = 6;
   /** Set by the app: plays a sound with stereo pan -1..1. */
   onSfx: ((kind: Sfx, pan: number) => void) | null = null;
   /** Set by the app: tells the music something happened. */
