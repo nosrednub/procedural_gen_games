@@ -211,7 +211,8 @@ export class Director {
       const x = clampTo(sx, Math.max(a ? a.x0 + r : -1e9, cam.target.x - cam.hx + 3), Math.min(a ? a.x1 - r : 1e9, cam.target.x + cam.hx - 3));
       const z = clampTo(sz, Math.max(a ? a.z0 + r : -1e9, cam.target.z - cam.hz + 3), Math.min(a ? a.z1 - r : 1e9, cam.target.z + cam.hz - 3));
       const p = def.at ? def.at(w, rng) : { x, z };
-      if (!p || Number.isNaN(p.x) || Number.isNaN(p.z) || !cam.sees(p.x, p.z, -2) || !w.isFree(p.x, p.z, r)) continue;
+      // An activity that picks its own spot (`at`, e.g. on the pond) is trusted with it.
+      if (!p || Number.isNaN(p.x) || Number.isNaN(p.z) || !cam.sees(p.x, p.z, -2) || (!def.at && !w.isFree(p.x, p.z, r))) continue;
       const act = spawnAt(w, def, p.x, p.z, rng.fork());
       slot.acts.push(act);
       act.update(0.001, t); // let it place everyone where they start
