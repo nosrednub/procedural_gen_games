@@ -19,8 +19,9 @@ import { MAKE } from './make';
 import { TEST } from './test';
 import { PACK } from './pack';
 import { LIFE } from './life';
+import { MRS } from './mrs';
 
-const POOL = [...MAKE, ...TEST, ...PACK, ...LIFE];
+const POOL = [...MAKE, ...TEST, ...PACK, ...LIFE, ...MRS];
 
 // The sun always comes from behind the far walls (azimuth 145-215, so -z):
 // morning light slants in from the right, evening from the left. `amb` is the
@@ -43,7 +44,7 @@ const KEYS: LightKey[] = [
 
 const scene: SceneDef = {
   title: "Santa's Workshop",
-  mood: { scale: 'major', roots: [48, 50, 53, 55], bpm: [72, 86], lead: 'marimba', bed: 'hearth', density: 0.55, padCutoff: 1400 },
+  mood: { scale: 'major', roots: [48, 50, 53, 55], bpm: [72, 86], lead: 'marimba', bed: 'hearth', density: 0.55, padCutoff: 1400, style: 'groove' },
   create(seed, opts) {
     const rng = new RNG(seed);
     const noise = makeNoise2D(rng.fork());
@@ -77,7 +78,10 @@ const scene: SceneDef = {
       update(dt, t) {
         const p = opts.time !== undefined ? opts.time : (t / (opts.cycle ?? 420)) % 1;
         sky.apply(p);
-        sky.follow(cam.target);
+        // Fit the shadow box to the view: a caster and its shadow share light-space
+        // x/y, so only the view's footprint (plus a margin) needs covering. This keeps
+        // the shadow pass from drawing every loaded bay.
+        sky.follow(cam.target, Math.max(cam.hx, cam.hz) + 10);
         shared.night = sky.night;
         // The hearths are the scene's "weather": the hearth bed in the music swells with them.
         shared.gust = 0.4 + 0.2 * noise(t * 0.1, 4.2);

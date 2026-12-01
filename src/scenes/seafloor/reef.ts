@@ -34,7 +34,7 @@ export const clownfish: ActivityDef = {
       const { g, tail } = fish({ len: 0.42 - i * 0.06, h: 0.24, w: 0.12, ...look });
       g.scale.setScalar(2.3);
       w.scene.add(g);
-      canFly(g);
+      canFly(g, { speed: 2.5 });
       return { g, tail, ph: rng.range(0, 6), r: rng.range(0.6, 1.3), sp: rng.range(0.5, 0.8) * (rng.chance(0.5) ? 1 : -1) };
     });
     const prev = new THREE.Vector3();
@@ -102,7 +102,7 @@ export const seahorses: ActivityDef = {
       g.scale.setScalar(rng.range(1.8, 2.2));
       const b = rng.pick(blades);
       const sw = new Swim(w, g, b.x, 0.3, b.z, 0.15, 0.8);
-      canFly(g);
+      canFly(g, { speed: 1.0 });
       return { g, sw, ph: rng.range(0, 6), wait: rng.range(5, 30) };
     });
     const self: Activity = {
@@ -146,7 +146,7 @@ export const cleaning: ActivityDef = {
     const station = { x: x + Math.sin(yaw) * 2, z: z + Math.cos(yaw) * 2 };
     const away = { x: x + Math.sin(yaw) * 12, z: z + Math.cos(yaw) * 12 };
     const sw = new Swim(w, g, away.x, 1.2, away.z, 0.8, 0.6);
-    canFly(g);
+    canFly(g, { speed: 1.5 });
     // Cleaner shrimp: red and white, long white feelers.
     const shrimp = Array.from({ length: rng.int(2, 3) }, () => {
       const s = new THREE.Group();

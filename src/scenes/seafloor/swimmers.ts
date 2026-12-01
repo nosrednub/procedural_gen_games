@@ -54,7 +54,7 @@ export const school: ActivityDef = {
     // crowd manager sends the school away it swims off from the right place.
     mesh.position.set(x, 0, z);
     w.scene.add(mesh);
-    canFly(mesh);
+    canFly(mesh, { speed: 2.5 });
     const s = sea(w);
     const n = s.takeFish(rng.int(18, 45), () => !!mesh.parent?.parent?.parent);
     mesh.count = n;
@@ -191,7 +191,7 @@ export const turtle: ActivityDef = {
     box(0.2, 0.1, 0.4, skin, 0, -0.05, -1.0, g); // tail
     g.scale.setScalar(rng.range(1.3, 1.6));
     const sw = new Swim(w, g, x, 3, z, rng.range(0.9, 1.3), 0.5);
-    canFly(g);
+    canFly(g, { speed: 1.2 });
     const arrive = new Arrival();
     let rest = 0;
     let lastRest = 0;
@@ -275,7 +275,7 @@ export const ray: ActivityDef = {
     }
     box(0.08, 0.06, 2.4, top, 0, -0.03, -2.0, g); // the long tail
     const sw = new Swim(w, g, x, 1.4, z, rng.range(1.4, 2), 0.6);
-    canFly(g);
+    canFly(g, { speed: 1.6 });
     const arrive = new Arrival();
     const s = sea(w);
     let state: 'glide' | 'down' | 'rest' = 'glide';
@@ -370,7 +370,7 @@ export const puffer: ActivityDef = {
     const fins = [pivot(g, -0.4, 0, 0.1), pivot(g, 0.4, 0, 0.1)];
     fins.forEach((f, i) => box(0.2, 0.04, 0.16, col, (i ? 1 : -1) * 0.1, 0, 0, f));
     const sw = new Swim(w, g, x, 1.4, z, 0.5, 1.2);
-    canFly(g);
+    canFly(g, { speed: 1.2 });
     let puff = 0; // 0 normal .. 1 fully puffed
     let phase: 'swim' | 'up' | 'hold' | 'down' = 'swim';
     let timer = rng.range(20, 45);
@@ -464,7 +464,7 @@ export const jellies: ActivityDef = {
       g.scale.setScalar(sz);
       g.traverse((o) => ((o as THREE.Mesh).castShadow = true));
       w.scene.add(g);
-      canFly(g);
+      canFly(g, { speed: 0.8 });
       js.push({ g, bell, arms, x: x + rng.range(-3, 3), y: rng.range(3, 7), z: z + rng.range(-3, 3), ph: rng.range(0, 6), sz });
     }
     // One soft light rides with the first jelly (lit from the shared pool at night).
@@ -521,7 +521,7 @@ export const diver: ActivityDef = {
     const flash = box(0.12, 0.12, 0.06, sea(w).chunk(w).glows.add(0xffffff, 1), 0, -0.82, 0.22, fig.armR);
     flash.visible = false;
     const sw = new Swim(w, g, x, 3.2, z, 1.1, 0.5);
-    canFly(g);
+    canFly(g, { speed: 1.8 });
     const arrive = new Arrival();
     const s = sea(w);
     let hover = 0;

@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { bend, arms } from '../../engine/actors';
 import type { Activity, ActivityDef } from '../../engine/world';
 import {
-  Batch, Crew, Beat, elf, into, toyGroup, turn, TOY_COLS,
+  Batch, Crew, Beat, Hop, elf, into, toyGroup, turn, solid, stepTo, furniture, TOY_COLS,
 } from './shop';
 
 /** A wind-up car: body, cab, four wheels and a key on the back. */
@@ -22,6 +22,7 @@ function car(a: number, b: number): THREE.Group {
 
 export const windup: ActivityDef = {
   id: 'windup',
+  packUp: true, // portable test gear: taken apart and put away before they leave
   radius: 3.6,
   weight: 1.4,
   spawn(w, x, z, rng) {
@@ -81,6 +82,7 @@ export const windup: ActivityDef = {
 
 export const tops: ActivityDef = {
   id: 'tops',
+  packUp: true, // portable test gear: taken apart and put away before they leave
   radius: 2,
   weight: 1.1,
   spawn(w, x, z, rng) {
@@ -148,6 +150,7 @@ export const tops: ActivityDef = {
 
 export const balls: ActivityDef = {
   id: 'balls',
+  packUp: true, // portable test gear: taken apart and put away before they leave
   radius: 2.6,
   weight: 1,
   spawn(w, x, z, rng) {
@@ -161,12 +164,19 @@ export const balls: ActivityDef = {
     const bounce = new Beat(1);
     const self: Activity = {
       update(dt, t) {
-        if (self.ending && (pair ? u < 0.04 || u > 0.96 : true)) return void (self.done = true);
+        if (self.ending && (pair ? u <= 0 || u >= 1 : Math.abs(Math.sin(u * Math.PI)) < 0.08)) {
+          // Set the ball down on the floor before going (never leave it in mid-air).
+          const fx = pair ? x + (u >= 1 ? 1.0 : -1.0) : x;
+          w.cam.place(ball, fx, z + 0.5, 0);
+          elves.forEach((f) => arms(f, 0));
+          return void (self.done = true);
+        }
         if (crew.attend(dt, t)) return;
         if (pair) {
           // A lob: a parabola from one pair of hands to the other.
           u += (dt / 1.6) * dir;
-          if (u > 1 || u < 0) {
+          if (self.ending) u = Math.min(1, Math.max(0, u));
+          if (!self.ending && (u > 1 || u < 0)) {
             dir = -dir;
             u = Math.min(1, Math.max(0, u));
             w.sound('puff', x, z);
@@ -191,74 +201,191 @@ export const balls: ActivityDef = {
   },
 };
 
-// ---- Toy train: a little loop of track; the train goes round and round -------------
+// ---- Toy train: an elf lays a loop of track piece by piece, sets the train on it,
+// watches it go round, then takes it all up again and packs it in its box. ----------
+
+const SEGS = 12;
+const SPEED = 2.4; // the train elf's brisk little steps
 
 export const train: ActivityDef = {
   id: 'train',
   radius: 3.8,
   weight: 1.3,
+  packUp: true,
   spawn(w, x, z, rng) {
-    const rx = rng.range(2.4, 3.2);
-    const rz = rng.range(1.5, 2.0);
-    const b = new Batch();
-    const p = b.put; // drawn around the station's centre, placed below
-    // Sleepers around an oval, two rails as rows of short pieces, a little station.
-    for (let i = 0; i < 40; i++) {
-      const a = (i / 40) * Math.PI * 2;
-      const tx = Math.cos(a) * rx;
-      const tz = Math.sin(a) * rz;
-      // One angle lines up both: a sleeper's length with the normal, a rail's with the tangent.
-      const r = Math.atan2(-Math.sin(a) * rx, Math.cos(a) * rz);
-      const nl = Math.hypot(Math.cos(a) * rz, Math.sin(a) * rx);
-      const nx = (Math.cos(a) * rz) / nl;
-      const nz = (Math.sin(a) * rx) / nl;
-      p(0.7, 0.06, 0.16, 0x6a4a34, tx, 0, tz, r);
-      for (const k of [-0.25, 0.25]) p(0.08, 0.08, 0.5, 0xa8a8b0, tx + nx * k, 0.06, tz + nz * k, r);
+    const rx = rng.range(2.4, 3.0);
+    const rz = rng.range(1.5, 1.9);
+    // The toy box the track and train come out of (brought in when they arrive),
+    // a little station and a toy tree.
+    const boxAt = { x: rx + 1.0, z: -rz - 0.6 };
+    furniture(w, x, z, (p, cut) => {
+      p(1.2, 0.5, 0.8, rng.pick([0xa8302c, 0x2f6a44, 0x2c3f78]), boxAt.x, 0, boxAt.z);
+      p(1.24, 0.08, 0.84, 0xe8c040, boxAt.x, 0.5, boxAt.z);
+      p(1.2, 0.6, 0.08, rng.pick([0xa8302c, 0x2f6a44, 0x2c3f78]), boxAt.x, 0.5, boxAt.z - 0.44, 0); // the open lid
+      cut();
+      p(1.0, 0.5, 0.6, rng.pick([0xc8343a, 0x2f6a44, 0xe8c040]), 0, 0, -rz - 0.8);
+      p(1.2, 0.12, 0.8, 0x5a3a24, 0, 0.5, -rz - 0.8);
+      p(0.2, 0.2, 0.06, 0xf4f0e6, 0, 0.62, -rz - 0.38); // the station clock
+      cut();
+      p(0.7, 0.9, 0.5, rng.pick(TOY_COLS), -rx * 0.3, 0, 0.1); // a toy tree in the middle
+      p(0.4, 0.4, 0.3, 0x2f7a4a, -rx * 0.3, 0.9, 0.1);
+    });
+    // The track: SEGS pieces (3 sleepers and their rails each), each its own
+    // mesh so it can be laid and taken up one at a time. Hidden until laid.
+    const segs: THREE.Mesh[] = [];
+    const ring: { x: number; z: number; a: number }[] = [];
+    for (let k = 0; k < SEGS; k++) {
+      const b = new Batch();
+      for (let j = 0; j < 3; j++) {
+        const a = ((k * 3 + j + 0.5) / (SEGS * 3)) * Math.PI * 2;
+        const tx = Math.cos(a) * rx;
+        const tz = Math.sin(a) * rz;
+        // One angle lines up both: a sleeper's length with the normal, a rail's with the tangent.
+        const r = Math.atan2(-Math.sin(a) * rx, Math.cos(a) * rz);
+        const nl = Math.hypot(Math.cos(a) * rz, Math.sin(a) * rx);
+        const nx = (Math.cos(a) * rz) / nl;
+        const nz = (Math.sin(a) * rx) / nl;
+        b.put(0.7, 0.06, 0.16, 0x6a4a34, tx, 0, tz, r);
+        for (const q of [-0.25, 0.25]) b.put(0.08, 0.08, 0.5, 0xa8a8b0, tx + nx * q, 0.06, tz + nz * q, r);
+      }
+      const m = b.build(w.scene)!;
+      m.position.set(x, 0, z);
+      m.visible = false;
+      segs.push(m);
+      const am = ((k + 0.5) / SEGS) * Math.PI * 2;
+      ring.push({ x: x + Math.cos(am) * (rx + 0.9), z: z + Math.sin(am) * (rz + 0.9), a: am });
     }
-    p(1.0, 0.5, 0.6, rng.pick([0xc8343a, 0x2f6a44, 0xe8c040]), 0, 0, -rz - 0.8);
-    p(1.2, 0.12, 0.8, 0x5a3a24, 0, 0.5, -rz - 0.8);
-    p(0.7, 0.9, 0.5, rng.pick(TOY_COLS), -rx * 0.3, 0, 0.1); // a toy tree in the middle
-    b.build(w.scene)?.position.set(x, 0, z); // owned: the engine grows it in from its centre
     const cars: THREE.Group[] = [];
     const n = rng.int(2, 4);
     for (let i = 0; i < n; i++) {
-      const g = i === 0 ? toyGroup('train', rng.pick(TOY_COLS), rng.pick(TOY_COLS), 0.9) : new THREE.Group();
-      if (i > 0) {
-        const q = into(g);
+      const g = i === 0 ? toyGroup('train', rng.pick(TOY_COLS), rng.pick(TOY_COLS), 0.9) : solid((q) => {
         const c = rng.pick(TOY_COLS);
         q(0.7, 0.12, 0.36, 0x2a2a30, 0, 0.08, 0);
         q(0.62, 0.34, 0.34, c, 0, 0.2, 0);
+        q(0.16, 0.16, 0.4, 0x2a2a30, -0.2, 0, 0), q(0.16, 0.16, 0.4, 0x2a2a30, 0.2, 0, 0);
         if (rng.chance(0.5)) q(0.3, 0.2, 0.2, rng.pick(TOY_COLS), 0, 0.54, 0);
-      }
+      });
+      g.visible = false;
       w.scene.add(g);
       cars.push(g);
     }
     const crew = new Crew(w, x, z, 3.8);
-    const f = crew.add(elf(rng), x + rx + 1.0, z + rz * 0.6, -2.2);
-    bend(f, 0.3, 0.9);
-    let u = rng.range(0, 6);
+    const home = { x: x + rx + 1.0, z: z + rz * 0.6 };
+    const f = crew.add(elf(rng), home.x, home.z, -2.2);
+    const pos = { ...home };
+    const boxW = { x: x + boxAt.x - 0.9, z: z + boxAt.z + 0.3 };
+    const hop = new Hop(cars[0], 0.8, 0.6);
     const dir = rng.chance(0.5) ? 1 : -1;
+    // Lay from the piece nearest the box, round the loop.
+    const start = ring.reduce((bi, r, i) => (Math.hypot(r.x - boxW.x, r.z - boxW.z) < Math.hypot(ring[bi].x - boxW.x, ring[bi].z - boxW.z) ? i : bi), 0);
+    const order = segs.map((_, i) => (start + i * dir + SEGS * 4) % SEGS);
+    let phase: 'lay' | 'cars' | 'run' | 'unload' | 'lift' | 'home' = 'lay';
+    let i = 0;
+    let crouch = 0;
+    let u = ring[order[0]].a + Math.PI * 0.2 * dir;
     let lastLap = 0;
+    const carAt = (k: number) => {
+      const a = u - k * 0.36 * dir;
+      return { a, x: x + Math.cos(a) * rx, z: z + Math.sin(a) * rz };
+    };
+    const placeCar = (g: THREE.Object3D, k: number) => {
+      const c = carAt(k);
+      w.cam.place(g, c.x, c.z);
+      g.rotation.y = Math.atan2(-Math.cos(c.a) * rz * dir, -Math.sin(c.a) * rx * dir);
+    };
+    const kneel = (dt: number, k: number): boolean => {
+      // A short crouch with a tap: setting a piece down or picking it up.
+      crouch += dt;
+      bend(f, 0.5, 0.7 * Math.sin(Math.min(1, crouch / 0.35) * Math.PI));
+      arms(f, -1.0 - Math.sin(Math.min(1, crouch / 0.35) * Math.PI) * 0.4);
+      if (crouch < 0.35) return false;
+      crouch = 0;
+      bend(f, 0);
+      void k;
+      return true;
+    };
     const self: Activity = {
       update(dt, t) {
-        if (self.ending && (true)) return void (self.done = true);
+        if (self.ending && (phase === 'run' || phase === 'cars')) (phase = 'unload'), (i = cars.length - 1);
+        if (phase === 'home' && stepTo(w, f, pos, home.x, home.z, dt, SPEED)) {
+          if (self.ending) return void (self.done = true);
+          phase = 'lay';
+        }
         if (crew.attend(dt, t)) return;
-        u += dt * 0.55 * dir;
-        bend(f, 0.3, 0.9);
-        cars.forEach((g, i) => {
-          const a = u - i * 0.36 * dir;
-          const px = Math.cos(a) * rx;
-          const pz = Math.sin(a) * rz;
-          w.cam.place(g, x + px, z + pz);
-          // Face along the track: the derivative of the ellipse.
-          g.rotation.y = Math.atan2(-Math.cos(a) * rz * dir, -Math.sin(a) * rx * dir);
-        });
-        // The watching elf's head follows the engine round.
-        f.group.rotation.y += turn(f.group.rotation.y, Math.atan2(cars[0].position.x - f.group.position.x, cars[0].position.z - f.group.position.z)) * Math.min(1, dt * 2);
-        const lap = Math.floor((u * dir) / (Math.PI * 2) + 0.25);
-        if (lap !== lastLap) {
-          lastLap = lap;
-          w.sound('chime', x, z); // a little bell as it passes the station
+        switch (phase) {
+          case 'lay': {
+            // Walk to the next piece's place, kneel, lay it (tap).
+            const r = ring[order[i]];
+            if (!stepTo(w, f, pos, r.x, r.z, dt, SPEED)) return;
+            f.group.rotation.y = Math.atan2(x - pos.x, z - pos.z);
+            if (!kneel(dt, i)) return;
+            segs[order[i]].visible = true;
+            w.sound('tap', r.x, r.z);
+            if (++i >= SEGS) (phase = 'cars'), (i = 0);
+            return;
+          }
+          case 'cars': {
+            // From the toy box onto the rails, engine first.
+            if (hop.busy) {
+              if (hop.update(dt)) {
+                placeCar(cars[i], i);
+                w.sound('wood', x, z);
+                if (++i >= cars.length) phase = 'run';
+              }
+              return;
+            }
+            if (!stepTo(w, f, pos, boxW.x, boxW.z, dt, SPEED)) return;
+            f.group.rotation.y = Math.atan2(x - pos.x, z - pos.z);
+            arms(f, -1.2);
+            const c = carAt(i);
+            hop.obj = cars[i];
+            hop.start(new THREE.Vector3(x + boxAt.x, 0.5, z + boxAt.z), new THREE.Vector3(c.x, 0, c.z), 1.0);
+            return;
+          }
+          case 'run': {
+            if (Math.hypot(pos.x - home.x, pos.z - home.z) > 0.05) return void stepTo(w, f, pos, home.x, home.z, dt, SPEED);
+            u += dt * 0.55 * dir;
+            bend(f, 0.3, 0.9);
+            arms(f, -0.4);
+            cars.forEach((g, k) => placeCar(g, k));
+            // The watching elf's head follows the engine round.
+            f.group.rotation.y += turn(f.group.rotation.y, Math.atan2(cars[0].position.x - f.group.position.x, cars[0].position.z - f.group.position.z)) * Math.min(1, dt * 2);
+            // The wheels click over the joints (a gentle beat), a bell each lap.
+            const joint = Math.floor((u * dir * SEGS) / (Math.PI * 2));
+            if (joint !== lastLap) {
+              lastLap = joint;
+              w.sound(joint % SEGS === 0 ? 'chime' : 'tap', x, z);
+            }
+            return;
+          }
+          case 'unload': {
+            // Cars back into the box, last first.
+            if (hop.busy) {
+              if (hop.update(dt)) {
+                cars[i].visible = false;
+                w.sound('wood', x, z);
+                if (--i < 0) (phase = 'lift'), (i = SEGS - 1);
+              }
+              return;
+            }
+            bend(f, 0);
+            const c = cars[i].position;
+            if (!stepTo(w, f, pos, c.x + 0.6, c.z + 0.6, dt, SPEED)) return;
+            hop.obj = cars[i];
+            hop.start(cars[i].position, new THREE.Vector3(x + boxAt.x, 0.5, z + boxAt.z), 0.8);
+            return;
+          }
+          case 'lift': {
+            // Round the loop again, taking up each piece (the last laid comes up first).
+            const r = ring[order[i]];
+            if (!stepTo(w, f, pos, r.x, r.z, dt, SPEED)) return;
+            f.group.rotation.y = Math.atan2(x - pos.x, z - pos.z);
+            if (!kneel(dt, i)) return;
+            segs[order[i]].visible = false;
+            w.sound('tap', r.x, r.z);
+            if (--i < 0) phase = 'home';
+            return;
+          }
         }
       },
     };
@@ -270,6 +397,7 @@ export const train: ActivityDef = {
 
 export const rocking: ActivityDef = {
   id: 'rocking',
+  packUp: true, // portable test gear: taken apart and put away before they leave
   radius: 2.6,
   weight: 1,
   spawn(w, x, z, rng) {
@@ -301,9 +429,26 @@ export const rocking: ActivityDef = {
     board.position.set(0, -0.6, 0.35);
     judge.armL.add(board);
     let phase = rng.range(0, 6);
+    const off = new Hop(rider.group, 0.7, 0.4);
     const self: Activity = {
       update(dt, t) {
-        if (self.ending && (Math.abs(Math.sin(phase)) < 0.15)) return void (self.done = true);
+        if (self.done) return;
+        if (off.busy) {
+          // Climbing down off the horse before they go (never left in the saddle).
+          if (off.update(dt)) {
+            rider.group.rotation.set(0, face, 0);
+            bend(rider, 0);
+            arms(rider, 0);
+            horse.rotation.z = 0;
+            horse.position.x = 0;
+            self.done = true;
+          }
+          return;
+        }
+        if (self.ending && Math.abs(Math.sin(phase)) < 0.15) {
+          off.start(rider.group.position, new THREE.Vector3(x + Math.sin(face + Math.PI / 2) * 0.2, 0, z + 0.9), 0.7);
+          return;
+        }
         if (crew.attend(dt, t)) return;
         phase += dt * 2.2;
         // Rock about the rockers' contact point: a tilt plus a little roll.
@@ -331,6 +476,7 @@ const CORNERS = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
 
 export const march: ActivityDef = {
   id: 'march',
+  packUp: true, // portable test gear: taken apart and put away before they leave
   radius: 2.4,
   weight: 0.8,
   spawn(w, x, z, rng) {

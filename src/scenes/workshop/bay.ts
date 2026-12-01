@@ -18,6 +18,7 @@ import type { Chunk } from '../../engine/chunks';
 import type { Ground } from '../../engine/ground';
 import { Shop, Bay, Batch, Put, makeBay, extras, BENCH_H, frame, toy, toyGroup, present, crate, TOY_KINDS, TOY_COLS, PAPERS, RIBBONS, WOODS } from './shop';
 import { firGeometry, paintBoard } from './decor';
+import { candles, Candles, pegboard, picture, cuckooClock, chalkboard, poinsettia, letterSack, frost, cubby, kitchen, fireside, setupHands } from './fixtures';
 
 export const COURT = 5;
 export const WALL_T = 0.8;
@@ -34,7 +35,7 @@ const FRAMES = [0xf0ece0, 0xe8dcc0, 0x5a3a24, 0x3a2a20, 0x4a5a4a];
 const STONE = [0x8a8480, 0x9a948c, 0x7a7470, 0xa8a098, 0x847a76];
 export const BLINKS: [number, number][] = [[1.3, 0], [1.9, 2], [2.4, 4]];
 
-type Slot = 'window' | 'fire' | 'shelf' | 'board' | 'door';
+type Slot = 'window' | 'fire' | 'shelf' | 'board' | 'door' | 'kitchen' | 'tools';
 interface Hole {
   x0: number;
   x1: number;
@@ -58,6 +59,7 @@ export function buildBay(c: Chunk, shop: Shop, noise: Noise2D): void {
   const bay = makeBay(c, shop, wz);
   const b = new Batch();
   const p = b.put;
+  const cd = candles(bay);
   const rugs: Rug[] = [];
   // Keep stations off the courtyard and the wall strip.
   // Many small circles rather than a few big ones: walkers are pushed away from
@@ -71,20 +73,41 @@ export function buildBay(c: Chunk, shop: Shop, noise: Noise2D): void {
   const winStyle = rng.pick(['grid', 'arch', 'tall', 'round', 'wide'] as const);
   const slots: Slot[] = ['window', 'window', 'window', 'window'];
   if (rng.chance(0.55)) slots[rng.int(0, 3)] = 'fire';
-  for (const kind of ['shelf', 'board', 'door'] as const) {
+  for (const kind of ['shelf', 'board', 'door', 'kitchen', 'tools'] as const) {
     const free = slots.map((k, j) => (k === 'window' ? j : -1)).filter((j) => j >= 0);
-    if (free.length > 1 && rng.chance(kind === 'door' ? 0.2 : 0.4)) slots[rng.pick(free)] = kind;
+    const odds = { shelf: 0.4, board: 0.4, door: 0.2, kitchen: 0.4, tools: 0.45 }[kind];
+    if (free.length > 1 && rng.chance(odds)) slots[rng.pick(free)] = kind;
   }
   const holes: Hole[] = [];
   slots.forEach((kind, j) => {
     const cx = x0 + 6 + j * 12;
-    if (kind === 'window') holes.push(...windowHoles(winStyle, cx, rng));
-    if (kind === 'fire') fireplace(bay, p, rng, cx);
+    if (kind === 'window') {
+      const hs = windowHoles(winStyle, cx, rng);
+      holes.push(...hs);
+      wallBits(bay, p, rng, cx, hs, cd);
+    }
+    if (kind === 'fire') fireplace(bay, p, rng, cx, cd);
+    if (kind === 'kitchen') kitchen(bay, p, rng, cx, cd);
+    if (kind === 'tools') {
+      // A tool wall: a big pegboard over a narrow bench with a vise, a chalkboard beside it.
+      pegboard(p, rng, cx - 1.4, 2.0, wz, 6.4, 3.6);
+      chalkboard(bay, p, rng, cx + 3.6, 3.0, wz);
+      p(6.6, 0.12, 0.9, rng.pick(WOODS), cx - 1.4, 1.0, wz + 0.5), p(6.4, 1.0, 0.1, shade(rng.pick(WOODS), 0.7), cx - 1.4, 0, wz + 0.1);
+      p(0.4, 0.34, 0.4, 0x5a5a66, cx - 3.8, 1.12, wz + 0.6), p(0.1, 0.1, 0.5, 0x8a8a94, cx - 3.8, 1.36, wz + 0.8);
+      for (let i = 0; i < 4; i++) p(0.3, 0.3, 0.3, rng.pick([0x5a5a66, 0xc8a070, 0xa8302c]), cx - 2 + i * 0.7, 1.12, wz + 0.5);
+      w.block(cx - 1.4, wz + 0.6, 3.4, 0.6);
+      poinsettia(p, rng, cx + 3.6, 0, wz + 0.6);
+    }
     if (kind === 'shelf') {
       bay.spot('shelf', cx, wz + 2.4).n = shelfUnit(p, rng, cx, wz, 0, rng.int(8, 10));
       w.block(cx, wz + 0.8, 5, 1.2);
     }
-    if (kind === 'board') board(bay, p, cx);
+    if (kind === 'board') {
+      board(bay, p, cx);
+      // Sacks of letters waiting to be read, either side of the List.
+      for (const dx of [-4.6, 4.6]) if (rng.chance(0.75)) letterSack(p, rng, cx + dx, wz + 0.9);
+      w.block(cx - 4.6, wz + 1.1, 0.9), w.block(cx + 4.6, wz + 1.1, 0.9);
+    }
     if (kind === 'door') {
       // Big double doors (closed) with iron straps and a wreath above.
       for (const dx of [-1.3, 1.3]) {
@@ -93,6 +116,9 @@ export function buildBay(c: Chunk, shop: Shop, noise: Noise2D): void {
       }
       wreath(p, cx, 7.6, wz + 0.3);
       rugs.push({ x: cx, z: wz + 1.6, w: 4, d: 2, round: false });
+      for (const dx of [-3.4, 3.4]) poinsettia(p, rng, cx + dx, 0, wz + 0.6, 1.2);
+      letterSack(p, rng, cx + 4.6, wz + 1.0);
+      w.block(cx + 4.6, wz + 1.2, 0.9);
     }
   });
   // Wall boards, one unit wide, split around the window holes.
@@ -104,8 +130,9 @@ export function buildBay(c: Chunk, shop: Shop, noise: Noise2D): void {
     if (!h) p(1, WALL_H, WALL_T, col, cx, 0, zc);
     else p(1, h.lo(cx), WALL_T, col, cx, 0, zc), p(1, WALL_H - h.hi(cx), WALL_T, col, cx, h.hi(cx), zc);
   }
-  for (const h of holes) windowTrim(bay, p, h, frameCol, rng);
+  for (const h of holes) windowTrim(bay, p, h, frameCol, rng, cd);
   for (let j = 0; j < 4; j++) p(1, WALL_H + 0.3, 1.4, postWood, x0 + j * 12, 0, wz - 0.1);
+  if (rng.chance(0.75)) cuckooClock(bay, p, rng, x0 + 12 * rng.int(1, 3), 5.4, wz + 0.6);
   p(c.size, 0.7, 1.0, postWood, x0 + c.size / 2, 8.6, wz + 0.1);
   p(c.size, 0.4, 0.2, postWood, x0 + c.size / 2, 0, wz + 0.1);
   garland(bay, p, rng, x0, x1);
@@ -147,9 +174,9 @@ export function buildBay(c: Chunk, shop: Shop, noise: Noise2D): void {
 
   // ---- A tree with its present pile, then sacks and crates along the wall ----------
   if (rng.chance(0.5)) {
-    const edges = [1, 2, 3].filter((j) => slots[j - 1] !== 'fire' && slots[j] !== 'fire');
-    const tx = x0 + 12 * (edges.length ? rng.pick(edges) : rng.pick([1, 3]));
-    tree(bay, p, rng, tx, wz + 3.4);
+    const roomy = (k: Slot) => k !== 'fire' && k !== 'kitchen' && k !== 'tools';
+    const edges = [1, 2, 3].filter((j) => roomy(slots[j - 1]) && roomy(slots[j]));
+    if (edges.length) tree(bay, p, rng, x0 + 12 * rng.pick(edges), wz + 3.4);
   }
   for (let k = rng.int(2, 5); k > 0; k--) {
     const j = rng.int(0, 3);
@@ -157,6 +184,7 @@ export function buildBay(c: Chunk, shop: Shop, noise: Noise2D): void {
     const sx = x0 + 6 + j * 12 + rng.range(-4, 4);
     const sz = wz + rng.range(1.0, 1.8);
     if (!w.isFree(sx, sz, 0.2)) continue;
+    bay.stores.push({ x: sx, z: sz + 1.3 });
     if (rng.chance(0.5)) sack(p, rng, sx, sz);
     else {
       crate(p, sx, sz, rng.pick(WOODS), 1.1, rng.range(-0.3, 0.3));
@@ -165,7 +193,9 @@ export function buildBay(c: Chunk, shop: Shop, noise: Noise2D): void {
     w.block(sx, sz, 0.9);
   }
   // ---- The floor plan: rows of workbench islands, racks, stacks and open yards ----
-  const islands = hallFloor(bay, p, rng);
+  const islands = hallFloor(bay, p, rng, cd);
+  const benchesAt = islands.slice();
+  floorProps(bay, p, rng);
 
   // ---- Hanging lamps --------------------------------------------------------------------
   const lampStyle = rng.pick(['shade', 'lantern', 'star'] as const);
@@ -200,6 +230,7 @@ export function buildBay(c: Chunk, shop: Shop, noise: Noise2D): void {
   if (hearth && rng.chance(0.8)) rugs.push({ x: hearth.x, z: hearth.z + 2.5, w: rng.range(7, 10), d: rng.range(4, 5.5), round: rng.chance(0.4) });
   c.populate(); // how many: the engine's director decides, from the viewer's "people" setting
   sweeper(c, bay);
+  setupHands(bay);
   if (rng.chance(0.6)) {
     const sp = w.spot(3, rng);
     if (sp) rugs.push({ x: sp.x, z: sp.z, w: rng.range(5, 8), d: rng.range(3.5, 5), round: rng.chance(0.5) });
@@ -208,6 +239,7 @@ export function buildBay(c: Chunk, shop: Shop, noise: Noise2D): void {
 
   // ---- Floor: painted last, so it shows the sawdust stations asked for ---------------
   paintFloor(c.ground, rng, noise, c, rugs, bay.dust);
+  scatter(c.ground, rng, benchesAt);
   c.ground.freeze();
   outside(c, rng);
 }
@@ -280,9 +312,17 @@ function paintFloor(g: Ground, rng: RNG, noise: Noise2D, c: Chunk, rugs: Rug[], 
       const tone = 0.86 + hash(row, seg) * 0.22;
       // Grain: noise stretched along the board.
       const grain = 0.94 + 0.12 * noise((u + seg * 31) / 22, v / 1.7 + row * 7);
-      const edge = v % pw === 0 || Math.floor((u + off) % len) === 0 ? 0.74 : 1;
+      const end = Math.floor((u + off) % len);
+      const edge = v % pw === 0 || end === 0 ? 0.74 : 1;
       const wear = 0.94 + 0.1 * fbm(noise, gx / 90, gy / 90, 3);
-      const k = tone * grain * edge * wear;
+      // Nail heads near the board ends, and now and then a knot in the grain.
+      const vv = v % pw;
+      const nail = (end === 2 || end === len - 3) && (vv === 2 || vv === pw - 2) ? 0.5 : 1;
+      const kh = hash(row, seg * 3 + 1);
+      const ku = (u + off) % len - (0.2 + 0.6 * hash(row, seg * 7 + 2)) * len;
+      const kv = vv - pw / 2;
+      const knot = kh < 0.22 && ku * ku * 0.25 + kv * kv < 2.2 ? (ku * ku * 0.25 + kv * kv < 0.8 ? 0.62 : 0.8) : 1;
+      const k = tone * grain * edge * wear * nail * knot;
       d[j] = wood[0] * k;
       d[j + 1] = wood[1] * k;
       d[j + 2] = wood[2] * k;
@@ -317,10 +357,20 @@ function paintFloor(g: Ground, rng: RNG, noise: Noise2D, c: Chunk, rugs: Rug[], 
     shape(8);
     ctx.clip();
     ctx.fillStyle = trim;
-    const pat = rng.int(0, 2);
+    const pat = rng.int(0, 4);
     for (let k = -14; k <= 14; k++) {
       const px = Math.round(rx + k * 6);
-      if (pat === 0) ctx.fillRect(px, rz - rd / 2, 2, rd);
+      if (pat === 3) {
+        // Checks.
+        for (let q = -6; q <= 6; q++) if ((k + q) % 2 === 0) ctx.fillRect(px, Math.round(rz + q * 6), 6, 6);
+      } else if (pat === 4) {
+        // Little snowflakes (a plus and an x).
+        for (let q = -3; q <= 3; q += 2) {
+          const py = Math.round(rz + q * 7 + (k % 2) * 7);
+          ctx.fillRect(px - 2, py, 5, 1), ctx.fillRect(px, py - 2, 1, 5);
+          ctx.fillRect(px - 1, py - 1, 1, 1), ctx.fillRect(px + 1, py + 1, 1, 1), ctx.fillRect(px + 1, py - 1, 1, 1), ctx.fillRect(px - 1, py + 1, 1, 1);
+        }
+      } else if (pat === 0) ctx.fillRect(px, rz - rd / 2, 2, rd);
       else if (pat === 1) {
         ctx.beginPath();
         ctx.moveTo(px, rz - 4), ctx.lineTo(px + 3, rz), ctx.lineTo(px, rz + 4), ctx.lineTo(px - 3, rz);
@@ -380,7 +430,7 @@ function windowHoles(style: 'grid' | 'arch' | 'tall' | 'round' | 'wide', cx: num
 }
 
 /** Glazing bars and a sill. The bars are what draws the cross shadows on the floor. */
-function windowTrim(bay: Bay, p: Put, h: Hole, col: number, rng: RNG): void {
+function windowTrim(bay: Bay, p: Put, h: Hole, col: number, rng: RNG, cd: Candles): void {
   const cx = (h.x0 + h.x1) / 2;
   const w = h.x1 - h.x0;
   const lo = h.lo(cx);
@@ -389,16 +439,19 @@ function windowTrim(bay: Bay, p: Put, h: Hole, col: number, rng: RNG): void {
   p(0.16, hi - lo, 0.3, col, cx, lo, z);
   if (w >= 6) p(0.16, hi - lo, 0.3, col, cx - w / 4, lo, z), p(0.16, hi - lo, 0.3, col, cx + w / 4, lo, z);
   for (let y = lo + 1.8; y < hi - 0.6; y += 1.8) p(w, 0.16, 0.3, col, cx, y, z);
+  // Frost creeping in from the corners of the bottom panes.
+  const cols = w >= 6 ? [h.x0, cx - w / 4, cx, cx + w / 4, h.x1] : [h.x0, cx, h.x1];
+  for (let k = 0; k < cols.length - 1; k++) frost(p, cols[k] + 0.08, cols[k + 1] - 0.08, h.lo(cols[k] + 0.5), z + 0.12);
   const sy = h.lo(cx + w / 2 - 0.5);
   p(w + 0.5, 0.2, 0.9, col, cx, sy - 0.2, bay.wallZ + 0.1);
   // Something on the sill: candles, a toy, or nothing.
   const what = rng.int(0, 2);
   if (what === 0)
-    for (const dx of [-w / 3, w / 3]) {
-      p(0.22, 0.5, 0.22, 0xf4f0e6, cx + dx, sy, bay.wallZ + 0.2);
-      mesh(boxGeo(0.14, 0.2, 0.14), bay.glow(0xffc860, 0.7), cx + dx, sy + 0.6, bay.wallZ + 0.2, bay.c.group);
-    }
+    for (const dx of [-w / 3, w / 3]) cd.put(p, cx + dx, sy, bay.wallZ + 0.2);
   if (what === 1) toy(p, rng.pick(TOY_KINDS), rng.pick(TOY_COLS), rng.pick(TOY_COLS), cx + rng.range(-1, 1), sy, bay.wallZ + 0.2, 0.8);
+  if (what === 2 && w >= 4) poinsettia(p, rng, cx, sy, bay.wallZ + 0.25, 0.7);
+  // Snow banked on the outside sill.
+  p(w + 0.3, 0.14, 0.5, 0xf4f6ff, cx, sy, bay.wallZ - WALL_T - 0.2);
 }
 
 function wreath(p: Put, x: number, y: number, z: number): void {
@@ -411,7 +464,7 @@ function wreath(p: Put, x: number, y: number, z: number): void {
 
 /** Garland swags with twinkling bulbs, bunting, or paper chains along the beam. */
 function garland(bay: Bay, p: Put, rng: RNG, x0: number, x1: number): void {
-  const kind = rng.int(0, 2);
+  const kind = rng.int(0, 3);
   const hues = rng.pick([[0xff5a4a, 0xffd24a, 0x5ad07a, 0x58a8ff, 0xff8ad0], [0xc8343a, 0xf0ece0, 0x2f8a4a], [0xffd24a, 0xf0ece0]]);
   const z = bay.wallZ + 0.7;
   for (let x = x0 + 0.5; x < x1; x += 0.75) {
@@ -424,11 +477,17 @@ function garland(bay: Bay, p: Put, rng: RNG, x0: number, x1: number): void {
     } else if (kind === 1) {
       p(0.12, 0.12, 0.12, 0xe8dcc0, x, y, z);
       if (n % 2 === 0) p(0.5, 0.6, 0.06, hues[(n / 2) % hues.length], x, y - 0.6, z);
-    } else p(0.55, 0.3, 0.3, hues[n % hues.length], x, y - 0.15, z);
+    } else if (kind === 2) p(0.55, 0.3, 0.3, hues[n % hues.length], x, y - 0.15, z);
+    else {
+      // Paper chains: links alternately face-on and edge-on.
+      const chain = [0xc8343a, 0x2f8a4a, 0xf2d04a, 0xf0f0f4, 0x2f5fb0];
+      p(n % 2 ? 0.5 : 0.12, 0.3, n % 2 ? 0.1 : 0.4, chain[n % chain.length], x, y - 0.2, z);
+      if (n % 8 === 4) mesh(boxGeo(0.2, 0.2, 0.2), bay.glow(hues[n % hues.length], 0.75, BLINKS[n % 3]), x, y - 0.5, z + 0.1, bay.c.group);
+    }
   }
 }
 
-function fireplace(bay: Bay, p: Put, rng: RNG, cx: number): void {
+function fireplace(bay: Bay, p: Put, rng: RNG, cx: number, cd: Candles): void {
   const { c, wallZ: z0 } = bay;
   const bw = 7;
   const dep = 2;
@@ -459,10 +518,12 @@ function fireplace(bay: Bay, p: Put, rng: RNG, cx: number): void {
     p(0.5, 0.22, 0.22, 0xf4f4f0, sx, oh + 0.3, z0 + 2.6);
     p(0.35, 0.25, 0.4, col, sx + 0.15, oh - 0.45, z0 + 2.75);
   }
-  for (const dx of [-3, 3]) {
-    p(0.22, 0.6, 0.22, 0xf4f0e6, cx + dx, oh + 0.9, z0 + 1.2);
-    mesh(boxGeo(0.14, 0.2, 0.14), bay.glow(0xffc860, 0.7), cx + dx, oh + 1.6, z0 + 1.2, c.group);
-  }
+  for (const dx of [-3, 3]) cd.put(p, cx + dx, oh + 0.9, z0 + 1.2, 0.6);
+  // Greenery along the mantel with red berries, a mantel clock, a framed picture above.
+  for (let x = cx - 3.8; x <= cx + 3.8; x += 0.5) p(0.5, 0.22, 0.4, (Math.round(x * 2) % 2) ? 0x2f6a3a : 0x3a7a42, x, oh + 0.85, z0 + 2.4);
+  for (let x = cx - 3.6; x <= cx + 3.6; x += 1.2) p(0.12, 0.12, 0.12, 0xd8303a, x, oh + 1.05, z0 + 2.5);
+  p(0.9, 0.8, 0.4, 0x5a3a24, cx, oh + 0.9, z0 + 1.0), p(0.5, 0.5, 0.04, 0xf0ece0, cx, oh + 1.05, z0 + 1.21);
+  picture(p, rng, cx, oh + 2.6, z0 + dep - 0.4, 2.0, 1.4);
   p(1.8, 0.3, 0.4, 0x4a2e1e, cx, 0.1, z0 + 1.0, 0.2);
   p(1.8, 0.3, 0.4, 0x5a3624, cx, 0.1, z0 + 1.4, -0.2);
   // Flames: unlit glowing boxes we squash and stretch. They move, so they live in
@@ -483,6 +544,7 @@ function fireplace(bay: Bay, p: Put, rng: RNG, cx: number): void {
   c.world.block(cx, z0 + 1.6, bw / 2 + 0.6, 2.2);
   c.world.block(lx, z0 + 1.0, 0.8);
   const hearth = bay.spot('hearth', cx, z0 + dep + 2.8, 3);
+  fireside(bay, p, rng, hearth.x, hearth.z);
   bay.spot('logs', lx, z0 + 2.4);
   const light = c.lamp(cx, 1.6, z0 + 3.2, 16, 22, 0xff9440, true, 0.22);
   c.acts.push({
@@ -511,8 +573,8 @@ export function shelfUnit(p: Put, rng: RNG, cx: number, z0: number, ry: number, 
     const y = 0.3 + k * 1.3;
     f(width + 0.2, 0.14, 1.4, wood, 0, y, 0);
     if (k === tiers) break;
-    for (let x = -width / 2 + 0.7; x < width / 2 - 0.5; x += rng.range(0.9, 1.3))
-      if (rng.chance(0.85)) toy(f, rng.pick(TOY_KINDS), rng.pick(TOY_COLS), rng.pick(TOY_COLS), x, y + 0.14, rng.range(-0.15, 0.15), 0.85);
+    for (let x = -width / 2 + 0.6; x < width / 2 - 0.4; x += rng.range(0.7, 0.95))
+      if (rng.chance(0.92)) toy(f, rng.pick(TOY_KINDS), rng.pick(TOY_COLS), rng.pick(TOY_COLS), x, y + 0.14, rng.range(-0.15, 0.15), 0.85);
   }
   return top;
 }
@@ -577,18 +639,21 @@ function tree(bay: Bay, p: Put, rng: RNG, x: number, z: number): void {
 // room, and stays whether or not anyone is working.
 
 const SLOT = 3.2; // one elf's share of a workbench
-const CLUTTER = ['vise', 'pots', 'tray', 'offcuts', 'toy', 'spools', 'jar'] as const;
+/** Open yards the floor plan left (for floor stations: the train, races, the doll house). Props stay out. */
+const yards: { x: number; z: number; half: number }[] = [];
+const CLUTTER = ['vise', 'pots', 'tray', 'offcuts', 'toy', 'spools', 'jar', 'tools', 'candle', 'books', 'paper', 'globe'] as const;
 
-function hallFloor(bay: Bay, p: Put, rng: RNG): { x: number; z: number }[] {
+function hallFloor(bay: Bay, p: Put, rng: RNG, cd: Candles): { x: number; z: number }[] {
   const { c, wallZ: wz } = bay;
   const w = c.world;
   const islands: { x: number; z: number }[] = [];
   const wood = rng.pick(WOODS);
-  const beltRow = rng.chance(0.35) ? rng.int(1, 3) : -1;
+  const beltRow = rng.chance(0.35) ? rng.int(1, 4) : -1;
   const fire = w.places.hearth;
   let sleigh = rng.chance(0.4);
-  for (let r = 0; r < 5; r++) {
-    const z = wz + 8.5 + r * 7;
+  yards.length = 0;
+  for (let r = 0; r < 6; r++) {
+    const z = wz + 8.5 + r * 6.2;
     let opened = false; // at most one open yard per row
     if (r === beltRow) {
       belt(bay, p, rng, z);
@@ -603,18 +668,20 @@ function hallFloor(bay: Bay, p: Put, rng: RNG): { x: number; z: number }[] {
       const len = kind === 'bench' ? slots * SLOT : kind === 'sleigh' ? 6 : rng.range(5, 9);
       if (x + len > c.x0 + c.size - 1.5) break;
       const cx = x + len / 2;
-      x += len + rng.range(2.4, 3.6); // the aisle after it
+      x += len + rng.range(2.1, 3.2); // the aisle after it
       // Keep clear of what is already there, and leave the hearth side cosy and open.
+      if (kind === 'open') yards.push({ x: cx, z, half: len / 2 });
       if (kind === 'open' || (fire && r === 0 && Math.abs(cx - fire.x) < len / 2 + 5)) continue;
       let free = true;
       for (let u = -len / 2; u <= len / 2 + 0.01; u += 1.5) if (!w.isFree(cx + u, z, 1.2)) free = false;
       if (!free) continue;
       if (kind === 'bench') {
-        workbench(bay, p, rng, cx, z, slots, wood);
+        workbench(bay, p, rng, cx, z, slots, wood, cd);
         islands.push({ x: cx, z });
         // Often a row of storage in front: crates, sacks, wrapped presents.
         if (rng.chance(0.35)) {
           rack(p, rng, cx, z + 2.4, len - 1);
+          bay.stores.push({ x: cx, z: z + 3.6 });
           for (let u = -len / 2 + 1.2; u <= len / 2 - 1.2; u += 1.6) w.block(cx + u, z + 2.4, 0.9, 0.7);
         } else if (rng.chance(0.75)) {
           for (let u = -len / 2 + 0.7; u < len / 2 - 0.5; u += rng.range(1.2, 1.7)) {
@@ -627,9 +694,11 @@ function hallFloor(bay: Bay, p: Put, rng: RNG): { x: number; z: number }[] {
         }
       } else if (kind === 'racks') {
         rack(p, rng, cx, z, len);
+        bay.stores.push({ x: cx, z: z + 1.3 });
         for (let u = -len / 2 + 0.8; u <= len / 2 - 0.8; u += 1.6) w.block(cx + u, z, 0.9, 0.7);
       } else if (kind === 'stack') {
-        dressing(p, rng, rng.pick(['heap', 'toys', 'shelf'] as const), cx, z);
+        dressing(p, rng, rng.pick(['heap', 'toys', 'shelf', 'paper'] as const), cx, z);
+        bay.stores.push({ x: cx, z: z + 2.9 });
         for (let u = -len / 2 + 1; u <= len / 2 - 1; u += 2) crate(p, cx + u, z + 1.6, rng.pick(WOODS), rng.range(0.8, 1.1), rng.range(-0.3, 0.3));
         w.block(cx, z + 0.6, len / 2, 1.8);
       } else {
@@ -647,7 +716,7 @@ function hallFloor(bay: Bay, p: Put, rng: RNG): { x: number; z: number }[] {
  * and so do its obstacles and its clutter: the middle of each place stays free
  * for a station to come and work there (its centre is registered in bay.benches).
  */
-function workbench(bay: Bay, p: Put, rng: RNG, cx: number, z: number, slots: number, wood: number): void {
+function workbench(bay: Bay, p: Put, rng: RNG, cx: number, z: number, slots: number, wood: number, cd: Candles): void {
   const len = slots * SLOT;
   p(len, 0.14, 1.1, wood, cx, BENCH_H - 0.14, z);
   p(len - 0.2, 0.08, 0.9, shade(wood, 0.75), cx, 0.2, z); // a shelf underneath
@@ -655,7 +724,7 @@ function workbench(bay: Bay, p: Put, rng: RNG, cx: number, z: number, slots: num
     const jx = cx - len / 2 + Math.min(len - 0.1, Math.max(0.1, j * SLOT));
     p(0.14, BENCH_H - 0.14, 0.14, 0x4a2e1e, jx, 0, z - 0.45), p(0.14, BENCH_H - 0.14, 0.14, 0x4a2e1e, jx, 0, z + 0.45);
     bay.c.world.block(jx, z, 0.6, 0.7);
-    clutter(p, rng, rng.pick(CLUTTER), jx + (j === 0 ? 0.35 : j === slots ? -0.35 : 0), BENCH_H, z + rng.range(-0.25, 0.25));
+    clutter(p, rng, rng.pick(CLUTTER), jx + (j === 0 ? 0.35 : j === slots ? -0.35 : 0), BENCH_H, z + rng.range(-0.25, 0.25), cd);
     if (j < slots) {
       const sx = cx - len / 2 + (j + 0.5) * SLOT;
       bay.benches.push({ x: sx, z });
@@ -667,14 +736,25 @@ function workbench(bay: Bay, p: Put, rng: RNG, cx: number, z: number, slots: num
 }
 
 /** Small things that live on benches between the work places. */
-function clutter(p: Put, rng: RNG, kind: (typeof CLUTTER)[number], x: number, y: number, z: number): void {
+function clutter(p: Put, rng: RNG, kind: (typeof CLUTTER)[number], x: number, y: number, z: number, cd: Candles): void {
   if (kind === 'vise') p(0.34, 0.3, 0.34, 0x5a5a66, x, y, z), p(0.1, 0.1, 0.5, 0x8a8a94, x, y + 0.2, z);
   else if (kind === 'pots') for (let i = 0; i < 3; i++) p(0.24, 0.26, 0.24, rng.pick(TOY_COLS), x - 0.25 + i * 0.25, y, z + (i % 2) * 0.15);
   else if (kind === 'tray') p(0.6, 0.08, 0.4, 0x6a4a34, x, y, z), p(0.4, 0.08, 0.1, 0x8a8a94, x, y + 0.08, z), p(0.12, 0.1, 0.3, 0x7a4a2c, x + 0.15, y + 0.08, z);
   else if (kind === 'offcuts') for (let i = 0; i < 3; i++) p(0.5, 0.1, 0.18, 0xd8b07a, x, y + i * 0.1, z, rng.range(-0.6, 0.6));
   else if (kind === 'toy') toy(p, rng.pick(TOY_KINDS), rng.pick(TOY_COLS), rng.pick(TOY_COLS), x, y, z, 0.8);
   else if (kind === 'spools') for (let i = 0; i < 2; i++) p(0.22, 0.3, 0.22, rng.pick(RIBBONS), x - 0.15 + i * 0.3, y, z);
-  else p(0.26, 0.34, 0.26, 0xd8dce4, x, y, z), p(0.06, 0.3, 0.06, 0xe8d0a0, x, y + 0.3, z);
+  else if (kind === 'jar') p(0.26, 0.34, 0.26, 0xd8dce4, x, y, z), p(0.06, 0.3, 0.06, 0xe8d0a0, x, y + 0.3, z), p(0.06, 0.26, 0.06, 0xc83a3a, x + 0.06, y + 0.3, z);
+  else if (kind === 'tools') {
+    // A hammer, a screwdriver and pliers left lying about.
+    p(0.08, 0.06, 0.5, 0x7a4a2c, x - 0.15, y, z, 0.3), p(0.26, 0.1, 0.1, 0x8a8a94, x - 0.08, y, z + 0.22, 0.3);
+    p(0.05, 0.05, 0.36, 0xb8bcc4, x + 0.15, y, z - 0.05, -0.5), p(0.08, 0.07, 0.16, 0xd84a3a, x + 0.25, y, z - 0.2, -0.5);
+    p(0.05, 0.04, 0.3, 0x2c3f78, x + 0.05, y, z + 0.15, 1.2);
+  } else if (kind === 'candle') {
+    p(0.3, 0.05, 0.3, 0xc8a040, x, y, z);
+    cd.put(p, x, y + 0.05, z, 0.35, rng.pick([0xf4f0e6, 0xc8343a, 0x2f6a44]));
+  } else if (kind === 'books') for (let i = 0; i < 3; i++) p(0.44, 0.12, 0.32, rng.pick([0xa8302c, 0x2f6a44, 0x2c3f78, 0x6a4a3a]), x, y + i * 0.12, z, i * 0.25);
+  else if (kind === 'paper') for (let i = 0; i < 4; i++) p(0.4, 0.02, 0.3, rng.pick([0xf4f0e6, 0xefe2c0]), x + rng.range(-0.1, 0.1), y + i * 0.02, z, rng.range(-0.5, 0.5));
+  else toy(p, 'globe', rng.pick(TOY_COLS), rng.pick(WOODS), x, y, z, 0.7);
 }
 
 /** A low open rack: two shelves of finished toys you can see from above. */
@@ -717,19 +797,24 @@ function belt(bay: Bay, p: Put, rng: RNG, z: number): void {
     c.world.scene.add(g);
     return g;
   });
-  const L = xb - xa - 0.6;
+  // Each toy comes out of the hopper (it starts inside it), rides the belt, and
+  // tips off the far end into the sack (it is hidden once it is inside).
+  const L = xb - xa + 2.2;
   c.acts.push({
     update(_dt, t) {
       for (let i = 0; i < toys.length; i++) {
         const u = (t * 0.6 + (i * L) / toys.length) % L;
-        c.world.cam.place(toys[i], xa + 0.3 + u, z, 0.76);
+        const x = xa - 0.6 + u;
+        const over = Math.max(0, x - xb);
+        toys[i].visible = over < 1.3;
+        c.world.cam.place(toys[i], x, z + over * 0.2, 0.76 + over * 0.5 - over * over * 0.6);
       }
     },
   });
 }
 
 /** Unattended things: a sleigh in for repairs, a heap of presents, a cluttered bench... */
-function dressing(p: Put, rng: RNG, kind: 'shelf' | 'sleigh' | 'heap' | 'bench' | 'toys', x: number, z: number): void {
+function dressing(p: Put, rng: RNG, kind: 'shelf' | 'sleigh' | 'heap' | 'bench' | 'toys' | 'paper', x: number, z: number): void {
   const pick = () => rng.pick(TOY_KINDS);
   const col = () => rng.pick(TOY_COLS);
   if (kind === 'shelf') {
@@ -738,6 +823,16 @@ function dressing(p: Put, rng: RNG, kind: 'shelf' | 'sleigh' | 'heap' | 'bench' 
     p(wd, 0.12, 1.2, rng.pick(WOODS), x, 0.7, z);
     p(wd - 0.2, 0.7, 1.0, shade(rng.pick(WOODS), 0.8), x, 0, z);
     for (let tx = -wd / 2 + 0.45; tx < wd / 2 - 0.3; tx += 0.8) toy(p, pick(), col(), col(), x + tx, 0.82, z + rng.range(-0.2, 0.2), 1.1);
+    return;
+  }
+  if (kind === 'paper') {
+    // A rack of wrapping-paper rolls standing up, ribbon reels on pegs, a stack of flat boxes.
+    const wood = rng.pick(WOODS);
+    p(3.2, 0.12, 0.9, wood, x, 0, z), p(3.2, 0.1, 0.1, wood, x, 1.3, z - 0.3);
+    for (const sx of [-1.55, 1.55]) p(0.12, 1.4, 0.12, wood, x + sx, 0, z - 0.3);
+    for (let i = 0; i < 11; i++) p(0.2, rng.range(1.1, 1.4), 0.2, rng.pick(PAPERS), x - 1.3 + i * 0.26, 0.12, z + (i % 2) * 0.22 - 0.1);
+    for (let i = 0; i < 4; i++) p(0.3, 0.3, 0.12, rng.pick(RIBBONS), x - 1.0 + i * 0.66, 1.0, z - 0.4);
+    for (let i = 0; i < 3; i++) p(0.8, 0.12, 0.8, 0xc8a070, x + 2.3, i * 0.12, z + 0.2, i * 0.15);
     return;
   }
   if (kind === 'sleigh') {
@@ -798,4 +893,135 @@ function outside(c: Chunk, rng: RNG): void {
 
 export function shade(hex: number, k: number): number {
   return new THREE.Color(hex).multiplyScalar(k).getHex();
+}
+
+/**
+ * Around a window slot's panes: pictures, a small pegboard or a sconce on the
+ * free wall either side; maybe a cubby of toys under the sill and a poinsettia.
+ */
+function wallBits(bay: Bay, p: Put, rng: RNG, cx: number, hs: Hole[], cd: Candles): void {
+  const wz = bay.wallZ;
+  const w = bay.c.world;
+  const lo = Math.min(...hs.map((h) => h.x0));
+  const hi = Math.max(...hs.map((h) => h.x1));
+  const spans: [number, number][] = [[cx - 5.2, lo - 0.25], [hi + 0.25, cx + 5.2]];
+  for (let k = 0; k < hs.length - 1; k++) spans.push([hs[k].x1 + 0.25, hs[k + 1].x0 - 0.25]);
+  for (const [a, b] of spans) {
+    const span = b - a;
+    const mx = (a + b) / 2;
+    if (span >= 2.6 && rng.chance(0.4)) pegboard(p, rng, mx, 2.4, wz, span - 0.4, 2.6);
+    else if (span >= 1.4) {
+      const pw = Math.min(1.6, span - 0.3);
+      picture(p, rng, mx, rng.range(3.6, 5.2), wz, pw, pw * rng.range(0.7, 1.1));
+      if (rng.chance(0.35)) p(0.3, 0.1, 0.3, 0x5a3a24, mx, 2.6, wz + 0.15), cd.put(p, mx, 2.7, wz + 0.15, 0.4);
+    } else if (span >= 0.8 && rng.chance(0.5)) p(0.3, 0.1, 0.3, 0x5a3a24, mx, 3.4, wz + 0.15), cd.put(p, mx, 3.5, wz + 0.15, 0.4);
+    if (span >= 1.0 && rng.chance(0.35) && w.isFree(mx, wz + 0.6, 0.3)) {
+      poinsettia(p, rng, mx, 0, wz + 0.5);
+      w.block(mx, wz + 0.6, 0.5);
+    }
+  }
+  // A cubby shelf of toys under the window, if the sill is high enough.
+  const sill = Math.min(...hs.map((h) => h.lo((h.x0 + h.x1) / 2)));
+  if (sill >= 1.3 && rng.chance(0.5)) {
+    cubby(p, rng, (lo + hi) / 2, wz, hi - lo, Math.min(1.2, sill - 0.2));
+    for (let x = lo + 0.8; x <= hi - 0.8; x += 1.6) w.block(x, wz + 0.5, 0.9, 0.6);
+  }
+}
+
+/**
+ * Things left about on the floor between the rows: a barrel of candy canes, an
+ * open toy chest, a sled, a stack of planks, a basket of pine cones, a
+ * wheelbarrow of toys, a stepladder. Each claims a little circle, so walkers
+ * step round them.
+ */
+function floorProps(bay: Bay, p: Put, rng: RNG): void {
+  const { c, wallZ: wz } = bay;
+  const w = c.world;
+  let n = rng.int(5, 8);
+  for (let tries = 0; n > 0 && tries < 60; tries++) {
+    const x = c.x0 + rng.range(3, c.size - 3);
+    const z = wz + 12.1 + rng.int(0, 4) * 6.2 + rng.range(-0.3, 0.3);
+    if (!w.isFree(x, z, 1.5)) continue;
+    if (yards.some((y) => Math.abs(x - y.x) < y.half + 2 && Math.abs(z - y.z) < 5)) continue;
+    n--;
+    const kind = rng.int(0, 7);
+    const f = frame(p, x, z, rng.range(-0.4, 0.4));
+    if (kind === 0) {
+      // A barrel of candy canes.
+      f(0.9, 1.0, 0.9, 0x8a5a34, 0, 0, 0), f(0.96, 0.1, 0.96, 0x3a3434, 0, 0.2, 0), f(0.96, 0.1, 0.96, 0x3a3434, 0, 0.8, 0);
+      for (let i = 0; i < 6; i++) {
+        const cx = rng.range(-0.25, 0.25);
+        const cz = rng.range(-0.25, 0.25);
+        f(0.08, 0.5, 0.08, i % 2 ? 0xf4f0f0 : 0xd8303a, cx, 0.9, cz), f(0.08, 0.08, 0.2, 0xd8303a, cx, 1.36, cz + 0.08);
+      }
+    } else if (kind === 1) {
+      // An open toy chest, toys peeking out, the lid up.
+      const col = rng.pick([0xa8302c, 0x2f6a44, 0x2c3f78, 0x8a5a34]);
+      f(1.4, 0.7, 0.8, col, 0, 0, 0), f(1.44, 0.08, 0.84, 0xe8c040, 0, 0.62, 0);
+      f(1.4, 0.7, 0.08, col, 0, 0.7, -0.42);
+      for (let i = 0; i < 3; i++) toy(f, rng.pick(TOY_KINDS), rng.pick(TOY_COLS), rng.pick(TOY_COLS), -0.4 + i * 0.4, 0.5, rng.range(-0.1, 0.1), 0.6);
+    } else if (kind === 2) {
+      // A little sled, freshly varnished.
+      const col = rng.pick([0xa8302c, 0x8a5a34, 0x2f6a44]);
+      for (const sz of [-0.35, 0.35]) f(1.8, 0.08, 0.08, 0x3a3434, 0, 0, sz), f(0.08, 0.3, 0.08, 0x3a3434, 0.9, 0, sz);
+      f(1.6, 0.1, 0.9, col, -0.1, 0.3, 0);
+      for (let i = 0; i < 4; i++) f(0.08, 0.1, 0.9, 0xe8c040, -0.7 + i * 0.4, 0.4, 0);
+    } else if (kind === 3) {
+      // A stack of planks and offcuts.
+      for (let i = 0; i < 5; i++) f(2.2 - (i % 2) * 0.3, 0.12, 0.36, i % 2 ? 0xd8b07a : 0xc89a62, 0, i * 0.12, (i % 3) * 0.1 - 0.1);
+    } else if (kind === 4) {
+      // A basket of pine cones (for painting) and one rolled out.
+      f(0.8, 0.4, 0.8, 0x9a7a4a, 0, 0, 0), f(0.84, 0.06, 0.84, 0x7a5a34, 0, 0.4, 0);
+      for (let i = 0; i < 5; i++) f(0.22, 0.24, 0.22, i % 2 ? 0x6a4a2c : 0x7a5434, -0.24 + (i % 3) * 0.24, 0.36, -0.15 + Math.floor(i / 3) * 0.3);
+      f(0.22, 0.22, 0.22, 0x6a4a2c, 0.7, 0, 0.5);
+    } else if (kind === 5) {
+      // A wheelbarrow full of toys.
+      f(1.2, 0.5, 0.8, 0x4a6a8a, 0, 0.3, 0), f(0.24, 0.24, 0.12, 0x2a2a30, 0.7, 0, 0);
+      for (const sz of [-0.3, 0.3]) f(0.9, 0.08, 0.08, 0x7a4a2c, -0.8, 0.6, sz), f(0.08, 0.3, 0.08, 0x5a3a24, -0.3, 0, sz);
+      for (let i = 0; i < 4; i++) toy(f, rng.pick(TOY_KINDS), rng.pick(TOY_COLS), rng.pick(TOY_COLS), -0.3 + (i % 2) * 0.45, 0.7, -0.15 + Math.floor(i / 2) * 0.3, 0.55);
+    } else if (kind === 6) {
+      // A stepladder, a paint tin beside it.
+      for (const sx of [-0.35, 0.35]) f(0.08, 1.6, 0.08, 0x9a6a3e, sx, 0, -0.3), f(0.08, 1.5, 0.08, 0x9a6a3e, sx, 0, 0.3);
+      for (let y = 0.3; y < 1.5; y += 0.4) f(0.7, 0.06, 0.2, 0x9a6a3e, 0, y, 0.25 - y * 0.12);
+      f(0.3, 0.3, 0.3, 0xd8d8d0, 0.7, 0, 0.3), f(0.24, 0.04, 0.24, rng.pick(TOY_COLS), 0.7, 0.3, 0.3);
+    } else {
+      // A few finished toys set down in a row, waiting to be collected.
+      for (let i = 0; i < 4; i++) toy(f, rng.pick(TOY_KINDS), rng.pick(TOY_COLS), rng.pick(TOY_COLS), -0.9 + i * 0.6, 0, rng.range(-0.1, 0.1), 0.85);
+    }
+    w.block(x, z, kind === 3 || kind === 7 ? 1.2 : 0.8, 0.6);
+  }
+}
+
+/**
+ * Bits painted on the boards (cheap: it is the floor texture): pale shavings
+ * round the benches, paper scraps, ribbon snippets, paint spots, a few nails.
+ */
+function scatter(g: Ground, rng: RNG, benches: { x: number; z: number }[]): void {
+  const ctx = g.ctx;
+  const img = ctx.getImageData(0, 0, g.tw, g.th);
+  const dot = (x: number, z: number, w: number, h: number, col: [number, number, number], a = 1) => {
+    const px = Math.round(g.tx(x));
+    const py = Math.round(g.ty(z));
+    for (let yy = 0; yy < h; yy++)
+      for (let xx = 0; xx < w; xx++) {
+        const X = px + xx;
+        const Y = py + yy;
+        if (X < 0 || Y < 0 || X >= g.tw || Y >= g.th) continue;
+        const j = (Y * g.tw + X) * 4;
+        for (let k = 0; k < 3; k++) img.data[j + k] = img.data[j + k] * (1 - a) + col[k] * a;
+      }
+  };
+  for (const b of benches) {
+    // Shavings and sawdust trodden round each bench island.
+    for (let i = 0; i < 70; i++) {
+      const a = rng.range(0, Math.PI * 2);
+      const r = 1 + Math.sqrt(rng.next()) * 3.4;
+      dot(b.x + Math.cos(a) * r * 1.6, b.z + Math.sin(a) * r * 0.6 + 0.4, rng.int(1, 2), 1, rng.pick([[232, 207, 152], [240, 220, 174], [216, 184, 128]] as [number, number, number][]), 0.8);
+    }
+    // Paper scraps and ribbon snippets.
+    for (let i = 0; i < 6; i++) dot(b.x + rng.range(-4, 4), b.z + rng.range(1, 3), rng.int(2, 3), rng.int(1, 2), [240, 236, 226], 0.9);
+    for (let i = 0; i < 4; i++) dot(b.x + rng.range(-4, 4), b.z + rng.range(0.8, 3), rng.int(1, 4), 1, rng.pick([[216, 58, 58], [242, 208, 74], [58, 154, 90], [90, 176, 232]] as [number, number, number][]), 0.9);
+    if (rng.chance(0.4)) for (let i = 0; i < 4; i++) dot(b.x + rng.range(-2, 2), b.z + rng.range(0.8, 1.6), 1, 1, rng.pick([[216, 67, 58], [47, 143, 208], [242, 194, 58]] as [number, number, number][]), 0.85);
+  }
+  ctx.putImageData(img, 0, 0);
 }

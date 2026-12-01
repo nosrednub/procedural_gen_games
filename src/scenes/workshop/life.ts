@@ -1,11 +1,11 @@
 // Life around the stations: sweeping, the fire, a cocoa break, fetching from
 // the high shelf, the conveyor belt, and Santa doing his rounds.
 import * as THREE from 'three';
-import { lam } from '../../engine/kit';
-import { Walker, makeSanta, canLeave, stride, bend, arms } from '../../engine/actors';
+import { lam, box } from '../../engine/kit';
+import { Walker, makeSanta, makeDog, canLeave, stride, bend, arms } from '../../engine/actors';
 import type { Activity, ActivityDef, World } from '../../engine/world';
 import {
-  bayOf, spotOf, Crew, Beat, elf, hold, tool, into, toyGroup, stool, reveal, walkTo, extras, WOODS, TOY_COLS, TOY_KINDS, furniture,
+  bayOf, spotOf, Crew, Beat, Hop, elf, hold, tool, into, toyGroup, stool, reveal, walkTo, extras, WOODS, TOY_COLS, TOY_KINDS, furniture,
 } from './shop';
 
 
@@ -279,7 +279,7 @@ export const ladder: ActivityDef = {
           bend(f, 0.4 * Math.sin(u * Math.PI));
           if (u > 0.5 && held.visible) {
             held.visible = false;
-            filled = (filled + 1) % 5;
+            filled = Math.min(4, filled + 1); // a full basket stays full
             reveal(basket, filled);
             w.sound('wood', x, z);
             if (filled === 4) w.cue('finish', x, z);
@@ -338,8 +338,10 @@ export const conveyor: ActivityDef = {
       const g = toyGroup(rng.pick(TOY_KINDS), rng.pick(TOY_COLS), rng.pick(TOY_COLS), 0.9);
       g.visible = false;
       w.scene.add(g);
-      return { g, u: -1 };
+      return { g, u: -1, hop: new Hop(g, 0.9, 0.7) };
     });
+    const crateTop = new THREE.Vector3(x - L / 2 - 1.2, 0.75, z - 0.9);
+    const beltStart = new THREE.Vector3(x - L / 2 + 0.6, 0.76, z);
     const sack = new THREE.Mesh(new THREE.BoxGeometry(1.0, 1.0, 0.9).translate(0, 0.5, 0), lam(rng.pick([0xb83a32, 0xb89a6a])));
     sack.castShadow = true;
     w.cam.place(sack, x + L / 2 + 1.3, z + 0.8);
@@ -354,7 +356,7 @@ export const conveyor: ActivityDef = {
     let grab = 0;
     const self: Activity = {
       update(dt, t) {
-        if (self.ending && (toys.every((q) => q.u < 0))) return void (self.done = true);
+        if (self.ending && toys.every((q) => q.u < 0 && !q.hop.busy)) return void (self.done = true);
         if (crew.attend(dt, t)) return;
         off = (off + dt * 0.6) % 0.8;
         slats.forEach((m, i) => w.cam.place(m, x - L / 2 + ((i * 0.8 + off) % L), z, 0.76));
@@ -364,11 +366,13 @@ export const conveyor: ActivityDef = {
         loader.armR.rotation.x = loader.armL.rotation.x = -0.6 - lift * 0.8;
         taker.armR.rotation.x = taker.armL.rotation.x = -0.6 - grab * 0.8;
         if (next <= 0 && !self.ending) {
-          const free = toys.find((q) => q.u < 0);
-          if (free) (free.u = 0), (free.g.visible = true), (lift = 1);
+          // The loader lifts a new toy out of the crate onto the belt.
+          const free = toys.find((q) => q.u < 0 && !q.hop.busy);
+          if (free) free.hop.start(crateTop, beltStart, 0.9), (lift = 1);
           next = rng.range(2.5, 4.5);
         }
         for (const q of toys) {
+          if (q.hop.update(dt)) (q.u = 0), w.sound('wood', x - L / 2, z);
           if (q.u < 0) continue;
           q.u += (dt * 0.6) / L;
           w.cam.place(q.g, x - L / 2 + 0.6 + q.u * (L - 1.2), z, 0.76);
@@ -378,7 +382,8 @@ export const conveyor: ActivityDef = {
             q.g.visible = false;
             grab = 1;
             fill += 0.08;
-            if (fill > 1.2) (fill = 0.3), w.cue('finish', x, z);
+            if (fill > 1.2 && fill < 1.29) w.cue('finish', x, z);
+            fill = Math.min(1.3, fill); // a full sack stays full (it is tied off and waits)
             w.sound('puff', x + L / 2, z);
           }
         }
@@ -398,16 +403,12 @@ export const santa: ActivityDef = {
   weight: 0.7,
   // There is only one Santa: none if he is already anywhere nearby.
   at(w, rng) {
-    const p = w.spot(1, rng);
-    return p && !bayOf(w).shop.santaNear(p.x, p.z, 90) ? p : null;
+    return bayOf(w).shop.present('santa') ? null : w.spot(1, rng);
   },
   spawn(w, x, z, rng) {
     const shop = bayOf(w).shop;
-    // Forget Santas whose bays were unloaded.
-    for (let i = shop.santas.length - 1; i >= 0; i--) if (w.shared.t - shop.santas[i].t > 5) shop.santas.splice(i, 1);
-    const me = { x, z, t: w.shared.t };
-    shop.santas.push(me);
-    const s = new Walker(w, canLeave(makeSanta(rng), 'wood'), x, z, { speed: 1.05, stride: 0.6, sfx: 'wood' });
+    const me = shop.enlist({ x, z, t: w.shared.t, who: 'santa' });
+    const s = new Walker(w, canLeave(makeSanta(rng, { detail: true }), 'wood'), x, z, { speed: 1.05, stride: 0.6, sfx: 'wood' });
     let stay = rng.range(1, 3);
     let at: { x: number; z: number } | null = null;
     let first = true;
@@ -422,6 +423,7 @@ export const santa: ActivityDef = {
     };
     const self: Activity = {
       update(dt, t) {
+        me.act = self;
         if (self.ending && (stay > 0)) return void (self.done = true);
         me.x = s.x;
         me.z = s.z;
@@ -494,4 +496,60 @@ export const beltTend: ActivityDef = {
   },
 };
 
-export const LIFE: ActivityDef[] = [sweeper, fireTend, cocoa, ladder, conveyor, santa, beltTend];
+// ---- The workshop dog: trots from bench to bench, sits, wags, naps by the fire --------
+
+export const dog: ActivityDef = {
+  id: 'dog',
+  radius: 0.6,
+  weight: 0.9,
+  life: [60, 140],
+  spawn(w, x, z, rng) {
+    const fur = rng.pick([0x8a5a3a, 0xd8c8b0, 0xb0763f, 0x2e2a2e, 0xe8e0d0]);
+    const fig = makeDog(rng, fur);
+    // Floppy ears, a nose, eyes, a red collar with a bell; and a tail that can wag.
+    const ear = rng.pick([fur, 0x5a3a24, 0x2e2a2e]);
+    for (const sx of [-0.2, 0.2]) box(0.1, 0.22, 0.14, ear, sx, 0.62, 0.5, fig.torso);
+    box(0.12, 0.1, 0.08, 0x1e1a1c, 0, 0.62, 0.75, fig.torso);
+    box(0.36, 0.08, 0.38, 0xc8343a, 0, 0.5, 0.48, fig.torso);
+    box(0.08, 0.08, 0.08, 0xf2c23a, 0, 0.44, 0.68, fig.torso);
+    const tail = new THREE.Group();
+    tail.position.set(0, 0.6, -0.45);
+    box(0.08, 0.08, 0.36, fur, 0, 0, -0.18, tail);
+    tail.rotation.x = -0.5;
+    fig.torso.add(tail);
+    fig.torso.children[2].visible = false; // the stiff stub tail
+    const k = new Walker(w, fig, x, z, { speed: 1.8, stride: 0.4, sfx: 'paw', prints: 0 });
+    let sit = rng.range(1, 3);
+    const next = () => {
+      // Off to see someone: a station's front, or a warm spot by the fire.
+      const b = bayOf(w);
+      const h = spotOf(w, 'hearth');
+      const list = b.stations.map((s) => ({ x: s.x + rng.range(-1, 1), z: s.z + s.r + 0.7 }));
+      if (h && rng.chance(0.3)) list.push({ x: h.x + rng.range(-2, 2), z: h.z + 1.5 });
+      const p = list.length ? rng.pick(list) : w.spot(1, rng);
+      if (p) k.goTo(p.x, p.z);
+    };
+    next();
+    const self: Activity = {
+      update(dt, t) {
+        if (self.ending && sit > 0) {
+          fig.torso.rotation.x = 0;
+          return void (self.done = true);
+        }
+        if (sit > 0) {
+          // Sitting: back end down, head up, tail sweeping the floor.
+          sit -= dt;
+          fig.torso.rotation.x = -0.35;
+          tail.rotation.y = Math.sin(t * 9) * 0.6;
+          if (sit <= 0) (fig.torso.rotation.x = 0), next();
+          return;
+        }
+        tail.rotation.y = Math.sin(t * 6) * 0.3;
+        if (walkTo(k, dt, 1.0)) sit = rng.range(4, 10);
+      },
+    };
+    return self;
+  },
+};
+
+export const LIFE: ActivityDef[] = [sweeper, fireTend, cocoa, ladder, conveyor, santa, beltTend, dog];

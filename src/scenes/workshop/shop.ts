@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RNG, clamp, smoothstep } from '../../engine/rng';
 import { box, boxGeo, mesh, vcol } from '../../engine/kit';
-import { makeElf, canLeave, arms, stride, Figure, Walker } from '../../engine/actors';
+import { makeElf, makeMrsClaus, canLeave, arms, stride, Figure, Walker } from '../../engine/actors';
 import type { World, Place, Shared, Activity, Obstacle } from '../../engine/world';
 import type { Chunk } from '../../engine/chunks';
 
@@ -32,21 +32,51 @@ export interface Bay {
   benches: { x: number; z: number }[];
   /** Where the stations are (centre and radius), so Santa can visit them. */
   stations: { x: number; z: number; r: number }[];
+  /** Racks, stacks and sacks a carrier can take a load from (standing spots in front of them). */
+  stores: { x: number; z: number }[];
   /** Sawdust patches stations ask for; painted on the floor after they spawn. */
   dust: { x: number; z: number; r: number }[];
   /** Register a landmark in the bay's places. */
   spot(kind: string, x: number, z: number, r?: number): Spot;
 }
 
-/** Scene-wide: Santa's whereabouts, so elves in any bay can look up as he passes. */
+/** Santa or Mrs. Claus, as the hall sees them (elves look up as they pass). */
+export interface Visitor {
+  x: number;
+  z: number;
+  /** Last time it reported (scene time); stale entries belong to paused or unloaded bays. */
+  t: number;
+  who: 'santa' | 'mrs';
+  act?: Activity;
+  /** Mrs. Claus with her tray: elves may take one cookie each. */
+  tray?: { take(): boolean };
+}
+
+/** Scene-wide: where Santa and Mrs. Claus are, so elves in any bay can look up as they pass. */
 export class Shop {
-  /** Every Santa reports here each frame; stale entries (unloaded bays) are ignored. */
-  readonly santas: { x: number; z: number; t: number }[] = [];
+  /** Every Santa and Mrs. Claus reports here each frame. */
+  readonly santas: Visitor[] = [];
   constructor(readonly shared: Shared) {}
 
-  santaNear(x: number, z: number, r: number): { x: number; z: number } | null {
+  /** Santa or Mrs. Claus within r of (x, z) right now. */
+  santaNear(x: number, z: number, r: number): Visitor | null {
     for (const s of this.santas) if (this.shared.t - s.t < 0.3 && Math.hypot(s.x - x, s.z - z) < r) return s;
     return null;
+  }
+
+  /** There is only one of each: is this one already somewhere in the hall? */
+  present(who: Visitor['who']): boolean {
+    return this.santas.some((s) => s.who === who && !s.act?.retired && this.shared.t - s.t < 30);
+  }
+
+  /** Register a visitor (and forget ones that left or whose bay was unloaded). */
+  enlist(v: Visitor): Visitor {
+    for (let i = this.santas.length - 1; i >= 0; i--) {
+      const s = this.santas[i];
+      if (s.act?.retired || this.shared.t - s.t > 30) this.santas.splice(i, 1);
+    }
+    this.santas.push(v);
+    return v;
   }
 }
 
@@ -65,6 +95,7 @@ export function makeBay(c: Chunk, shop: Shop, wallZ: number): Bay {
     dust: [],
     stations: [],
     benches: [],
+    stores: [],
     glow(hex, day = 0.6, blink) {
       const k = `${hex},${day},${blink}`;
       let m = cache.get(k);
@@ -140,12 +171,28 @@ export class Batch {
  * stands at (x, z) in the bay's live group. The station owns it, so the engine
  * can grow it in from its centre when elves arrive (and we can sweep it later).
  */
-export function furniture(w: World, x: number, z: number, draw: (p: Put) => void): THREE.Mesh | null {
+export function furniture(w: World, x: number, z: number, draw: (p: Put, cut: () => void) => void): THREE.Mesh[] {
+  // `cut()` ends one piece and starts the next: arriving elves put a station
+  // together piece by piece (the director shows one mesh at a time), so each
+  // logical item (a stool, a basket, a sawhorse) is its own merged mesh.
+  const b = new Batch();
+  const out: THREE.Mesh[] = [];
+  const cut = () => {
+    const m = b.build(w.scene);
+    if (m) m.position.set(x, 0, z), out.push(m);
+  };
+  draw(b.put, cut);
+  cut();
+  return out;
+}
+
+/** Boxes drawn with a Put, merged into one mesh inside a group (cheap to move as one). */
+export function solid(draw: (p: Put) => void): THREE.Group {
+  const g = new THREE.Group();
   const b = new Batch();
   draw(b.put);
-  const m = b.build(w.scene);
-  m?.position.set(x, 0, z);
-  return m;
+  b.build(g);
+  return g;
 }
 
 /** A Put that makes real (movable) boxes inside a group. */
@@ -184,6 +231,7 @@ export function elf(rng: RNG, apron = rng.chance(0.65)): Figure {
     legs: rng.pick(LEGS),
     apron: apron ? rng.pick(APRONS) : undefined,
     scale: rng.range(0.66, 0.76), // a touch bigger than makeElf's default: they must read from above
+    detail: true, // the workshop is seen from close by: faces, buckles, curled shoes, bells
   });
   return canLeave(f, 'wood'); // when the crowd thins, they walk off with wooden footsteps
 }
@@ -213,8 +261,13 @@ export function tool(kind: 'hammer' | 'brush' | 'saw' | 'quill' | 'broom' | 'nee
 // (6 screen pixels: smaller and it turns into a single dot). `c` is a seeded
 // pair of colours; pass GREY twice for the unpainted version.
 
-export type ToyKind = 'horse' | 'train' | 'drum' | 'bear' | 'boat' | 'blocks' | 'duck' | 'doll' | 'robot' | 'ball' | 'jack';
-export const TOY_KINDS: ToyKind[] = ['horse', 'train', 'drum', 'bear', 'boat', 'blocks', 'duck', 'doll', 'robot', 'ball', 'jack'];
+export type ToyKind =
+  | 'horse' | 'train' | 'drum' | 'bear' | 'boat' | 'blocks' | 'duck' | 'doll' | 'robot' | 'ball' | 'jack'
+  | 'puppet' | 'globe' | 'kite' | 'plane' | 'soldier' | 'xylo';
+export const TOY_KINDS: ToyKind[] = [
+  'horse', 'train', 'drum', 'bear', 'boat', 'blocks', 'duck', 'doll', 'robot', 'ball', 'jack',
+  'puppet', 'globe', 'kite', 'plane', 'soldier', 'xylo',
+];
 
 export function toy(p: Put, kind: ToyKind, a: number, b: number, ox = 0, oy = 0, oz = 0, s = 1): void {
   const q: Put = (w, h, d, c, x, y, z, r) => p(w * s, h * s, d * s, c, ox + x * s, oy + y * s, oz + z * s, r);
@@ -284,11 +337,59 @@ export function toy(p: Put, kind: ToyKind, a: number, b: number, ox = 0, oy = 0,
       q(0.64, 0.06, 0.64, b, 0, 0.56, 0);
       q(0.28, 0.28, 0.28, 0xf0c8a0, 0, 0.62, 0);
       break;
+    case 'puppet':
+      // A marionette on its cross bar: strings down to a little figure.
+      q(0.7, 0.06, 0.1, 0x8a5a34, 0, 1.0, 0), q(0.1, 0.06, 0.5, 0x8a5a34, 0, 1.0, 0);
+      q(0.02, 0.3, 0.02, 0xe8e0d0, -0.2, 0.7, 0), q(0.02, 0.3, 0.02, 0xe8e0d0, 0.2, 0.7, 0);
+      q(0.3, 0.34, 0.2, a, 0, 0.16, 0);
+      q(0.22, 0.2, 0.2, 0xf0c8a0, 0, 0.5, 0);
+      q(0.26, 0.1, 0.24, b, 0, 0.68, 0);
+      q(0.1, 0.16, 0.1, a, -0.1, 0, 0), q(0.1, 0.16, 0.1, a, 0.1, 0, 0);
+      break;
+    case 'globe':
+      // A snow globe: a wooden base, a pale dome, a tiny tree and house inside.
+      q(0.56, 0.16, 0.56, b, 0, 0, 0);
+      q(0.5, 0.5, 0.5, 0xd8ecf4, 0, 0.16, 0);
+      q(0.14, 0.24, 0.14, 0x2f7a4a, -0.08, 0.2, 0);
+      q(0.14, 0.12, 0.12, a, 0.1, 0.2, 0.04);
+      q(0.36, 0.06, 0.36, 0xf8f8ff, 0, 0.62, 0);
+      break;
+    case 'kite':
+      // A diamond kite leaning on its tail.
+      q(0.5, 0.5, 0.04, a, 0, 0.3, 0, 0.0);
+      q(0.36, 0.36, 0.05, b, 0, 0.37, 0);
+      q(0.04, 0.3, 0.04, 0xe8e0d0, 0, 0, 0);
+      q(0.12, 0.08, 0.06, 0xd8433a, 0, 0.08, 0), q(0.12, 0.08, 0.06, 0xf2c23a, 0, 0.18, 0);
+      break;
+    case 'plane':
+      q(0.8, 0.22, 0.24, a, 0, 0.12, 0);
+      q(0.24, 0.06, 1.0, b, 0.05, 0.24, 0);
+      q(0.1, 0.24, 0.3, b, -0.36, 0.22, 0);
+      q(0.04, 0.3, 0.06, 0x3a3434, 0.42, 0.08, 0);
+      break;
+    case 'soldier':
+      q(0.3, 0.3, 0.24, 0x2a2a30, 0, 0, 0);
+      q(0.34, 0.36, 0.26, a, 0, 0.3, 0);
+      q(0.36, 0.05, 0.28, 0xf2d04a, 0, 0.42, 0);
+      q(0.24, 0.22, 0.22, 0xf0c8a0, 0, 0.66, 0);
+      q(0.26, 0.34, 0.24, 0x2a2a30, 0, 0.88, 0);
+      q(0.06, 0.06, 0.06, 0xf2d04a, 0, 0.96, 0.13);
+      break;
+    case 'xylo':
+      // A xylophone: bars of rainbow colours, longest to shortest.
+      q(0.9, 0.08, 0.1, 0x7a4a2c, 0, 0, -0.2), q(0.9, 0.08, 0.1, 0x7a4a2c, 0, 0, 0.2);
+      [0xd8433a, 0xf08a2a, 0xf2c23a, 0x3fa05a, 0x2f8fd0, 0x8a5ac8].forEach((c, i) => q(0.12, 0.06, 0.56 - i * 0.05, c, -0.36 + i * 0.145, 0.08, 0));
+      break;
   }
 }
 
-/** A toy as its own group (for toys that move or change). */
-export function toyGroup(kind: ToyKind, a: number, b: number, s = 1): THREE.Group {
+/**
+ * A toy as its own group (for toys that move or change). One merged mesh, so a
+ * shelf of moving toys stays cheap; `split` keeps one box per child instead,
+ * for toys that are built up piece by piece (see reveal).
+ */
+export function toyGroup(kind: ToyKind, a: number, b: number, s = 1, split = false): THREE.Group {
+  if (!split) return solid((p) => toy(p, kind, a, b, 0, 0, 0, s));
   const g = new THREE.Group();
   toy(into(g), kind, a, b, 0, 0, 0, s);
   return g;
@@ -365,24 +466,106 @@ export class Crew {
     return k;
   }
 
+  /** The visitors this crew belongs to (Santa's own crew doesn't look up at Santa). */
+  readonly own: Visitor[] = [];
+  private treat: THREE.Object3D | null = null;
+  private treated = false;
+  private eat = 0;
+
   attend(dt: number, t: number): boolean {
-    const s = bayOf(this.w).shop.santaNear(this.x, this.z, 5) ?? this.last;
-    const near = s !== this.last;
+    let v: Visitor | null = null;
+    for (const s of bayOf(this.w).shop.santas)
+      if (!this.own.includes(s) && this.w.shared.t - s.t < 0.3 && Math.hypot(s.x - this.x, s.z - this.z) < 5) v = s;
+    const near = !!v;
+    const s = v ?? this.last;
     this.last.x = s.x;
     this.last.z = s.z;
     const was = this.look;
     this.look = clamp(this.look + (near ? dt * 1.6 : -dt * 1.6), 0, 1);
-    if (this.look <= 0) return false;
+    // A cookie from Mrs. Claus's tray: the first elf reaches for it, holds it
+    // through the visit and nibbles it away afterwards.
+    if (this.treat && this.eat > 0 && (this.eat -= dt) <= 0) this.treat.visible = false;
+    if (this.look <= 0) {
+      this.treated = false;
+      return false;
+    }
     const k = smoothstep(0, 1, this.look);
+    const reach = near && v?.tray && !this.treated && this.look > 0.8;
+    if (reach && this.figs.length && v!.tray!.take()) {
+      this.treated = true;
+      const arm = this.figs[0].f.armR;
+      if (!this.treat) {
+        this.treat = new THREE.Group();
+        box(0.22, 0.06, 0.22, 0xc8904a, 0, 0, 0, this.treat);
+        box(0.08, 0.03, 0.08, 0x5a3424, 0.04, 0.06, 0.02, this.treat);
+        hold(arm, this.treat, -0.78, 0.18);
+      }
+      this.treat.visible = true;
+      this.eat = 14;
+    }
     this.figs.forEach((e, i) => {
       const g = e.f.group;
       if (was === 0) e.base = g.rotation.y; // remember the work pose to turn back to
       const to = Math.atan2(s.x - g.position.x, s.z - g.position.z);
       g.rotation.y = e.base + turn(e.base, to) * k;
-      if (near) arms(e.f, 0.1, i === 0 ? -2.5 + Math.sin(t * 7) * 0.35 : 0.1);
+      if (near) {
+        if (i === 0 && this.treat?.visible) arms(e.f, 0.1, -1.4 + Math.max(0, Math.sin(t * 2.5)) * -0.5); // nibbling
+        else arms(e.f, 0.1, i === 0 ? -2.5 + Math.sin(t * 7) * 0.35 : 0.1);
+      }
     });
     return true;
   }
+}
+
+/** Moves something along a little arc from a to b: lifted, carried, set down. Never conjured. */
+export class Hop {
+  u = -1;
+  readonly a = new THREE.Vector3();
+  readonly b = new THREE.Vector3();
+  constructor(public obj: THREE.Object3D, public dur = 0.8, public h = 0.7) {}
+  get busy(): boolean {
+    return this.u >= 0;
+  }
+  start(a: THREE.Vector3Like, b: THREE.Vector3Like, dur = this.dur): void {
+    this.a.copy(a);
+    this.b.copy(b);
+    this.dur = dur;
+    this.u = 0;
+    this.obj.visible = true;
+    this.obj.position.copy(this.a);
+  }
+  /** Advance; true on the frame it lands. */
+  update(dt: number): boolean {
+    if (this.u < 0) return false;
+    this.u = Math.min(1, this.u + dt / this.dur);
+    const e = this.u * this.u * (3 - 2 * this.u);
+    this.obj.position.lerpVectors(this.a, this.b, e);
+    this.obj.position.y += Math.sin(this.u * Math.PI) * this.h;
+    if (this.u < 1) return false;
+    this.u = -1;
+    return true;
+  }
+}
+
+/**
+ * Short straight walks for a standing station figure (to the sack behind the
+ * bench and back): no steering, just stepping and turning. Returns true on arrival.
+ */
+export function stepTo(w: World, f: Figure, pos: { x: number; z: number }, tx: number, tz: number, dt: number, speed = 1.3): boolean {
+  const dx = tx - pos.x;
+  const dz = tz - pos.z;
+  const d = Math.hypot(dx, dz);
+  if (d < 0.05) {
+    stride(f, 0);
+    return true;
+  }
+  const s = Math.min(d, speed * dt);
+  pos.x += (dx / d) * s;
+  pos.z += (dz / d) * s;
+  stride(f, Math.sin(w.shared.t * 9) * 0.5);
+  f.group.rotation.y = Math.atan2(dx, dz);
+  w.cam.place(f.group, pos.x, pos.z);
+  return false;
 }
 
 
@@ -421,4 +604,34 @@ export class Beat {
     this.last = n;
     return true;
   }
+}
+
+// ---- Bay fixtures Mrs. Claus uses (built by bay.ts, kept in world.places as Spot.data) ----
+
+/** The rocking chair by the fire. `rock` is how hard it rocks (a sitter sets it; it settles by itself). */
+export interface Rocker {
+  chair: THREE.Group;
+  x: number;
+  z: number;
+  /** Heading of someone sitting in it. */
+  face: number;
+  rock: number;
+}
+
+/** Mrs. Claus's kitchen corner. Positions are standing spots in front of each thing. */
+export interface Kitchen {
+  /** Cookies cooling on the rack: shown count is the Spot's n. */
+  rack: THREE.Group;
+  oven: { x: number; z: number };
+  cool: { x: number; z: number };
+  stove: { x: number; z: number };
+  /** 0..1: the oven door open (its mouth glows brighter). */
+  open: number;
+  /** 0..1: the cocoa pot steaming. */
+  steam: number;
+}
+
+/** Mrs. Claus, close-up and ready to walk off with wooden footsteps. */
+export function mrsClaus(rng: RNG): Figure {
+  return canLeave(makeMrsClaus(rng, { detail: true }), 'wood');
 }

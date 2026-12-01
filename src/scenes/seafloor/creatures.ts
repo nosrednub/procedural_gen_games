@@ -5,5 +5,6 @@ import type { ActivityDef } from '../../engine/world';
 import { CRAWLERS } from './crawlers';
 import { SWIMMERS } from './swimmers';
 import { REEF } from './reef';
+import { MORE } from './more';
 
-export const POOL: ActivityDef[] = [...CRAWLERS, ...SWIMMERS, ...REEF];
+export const POOL: ActivityDef[] = [...CRAWLERS, ...SWIMMERS, ...REEF, ...MORE];
