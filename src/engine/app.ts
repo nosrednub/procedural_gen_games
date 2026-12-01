@@ -333,7 +333,7 @@ addEventListener('keydown', (e) => {
   if (e.key === '-' || e.key === '_') zoomBy(0.8);
 });
 function zoomBy(f: number, sx?: number, sy?: number) {
-  zoomGoal = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, zoomGoal * f));
+  zoomGoal = Math.max(ZOOM_MIN, view?.minPpu ?? 0, Math.min(ZOOM_MAX, zoomGoal * f));
   anchor = sx === undefined ? null : { sx, sy: sy! };
   idleFor = 0;
 }
@@ -364,6 +364,7 @@ canvas.addEventListener('wheel', (e) => {
 
 /** Ease the zoom toward its goal, keeping the anchored screen point over the same ground. */
 function easeZoom(dt: number) {
+  if (view) zoomGoal = Math.max(zoomGoal, view.minPpu);
   if (!view || Math.abs(view.ppu - zoomGoal) < 0.002) return;
   const before = anchor && screenToWorld(anchor.sx, anchor.sy);
   view.setZoom(view.ppu + (zoomGoal - view.ppu) * Math.min(1, dt * 10));

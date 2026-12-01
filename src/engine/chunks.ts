@@ -58,6 +58,8 @@ export interface ChunksOpts {
   size?: number;
   /** Ground texels per unit (default 8). */
   tpu?: number;
+  /** Only build chunks overlapping this world rectangle (a single-room scene). */
+  only?: { x0: number; z0: number; x1: number; z1: number };
   /** The scene's activities: the director spawns from these as people come and go. */
   pool?: ActivityDef[];
   /** Fill one chunk: paint its ground (then call ground.freeze()), add things, then c.populate(). */
@@ -130,6 +132,12 @@ export class Chunks {
     this.live.set(`${cx},${cz}`, c);
   }
 
+  private allowed(cx: number, cz: number): boolean {
+    const r = this.o.only;
+    const S = this.size;
+    return !r || (cx * S < r.x1 && (cx + 1) * S > r.x0 && cz * S < r.z1 && (cz + 1) * S > r.z0);
+  }
+
   private drop(key: string): void {
     const c = this.live.get(key)!;
     c.lamps.forEach((s) => this.o.lamps.remove(s));
@@ -155,7 +163,7 @@ export class Chunks {
     const missing: [number, number, number][] = [];
     for (let cz = n.c; cz <= n.d; cz++)
       for (let cx = n.a; cx <= n.b; cx++)
-        if (!this.live.has(`${cx},${cz}`)) missing.push([cx, cz, ((cx + 0.5) * S - tx) ** 2 + ((cz + 0.5) * S - tz) ** 2]);
+        if (!this.live.has(`${cx},${cz}`) && this.allowed(cx, cz)) missing.push([cx, cz, ((cx + 0.5) * S - tx) ** 2 + ((cz + 0.5) * S - tz) ** 2]);
     missing.sort((p, q) => p[2] - q[2]);
     // At most one new chunk per frame (nearest first) to avoid hitches; all at once on the first frame.
     for (const [cx, cz] of this.first ? missing : missing.slice(0, 1)) this.make(cx, cz);

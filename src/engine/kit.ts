@@ -37,6 +37,7 @@ export class PixelCamera {
 
   resize(lowW: number, lowH: number): void {
     this.low = [lowW, lowH];
+    if (this.bounds && this.ppu < this.minPpu) this.ppu = this.minPpu;
     const hw = lowW / this.ppu / 2;
     const hh = lowH / this.ppu / 2;
     Object.assign(this.camera, { left: -hw, right: hw, top: hh, bottom: -hh });
@@ -45,7 +46,21 @@ export class PixelCamera {
     this.hz = hh / this.sin;
   }
 
+  /**
+   * A single-room scene sets this: the view stays inside the rectangle (world
+   * x/z) and can't zoom out past it, so the room always fills the screen.
+   */
+  bounds: { x0: number; z0: number; x1: number; z1: number } | null = null;
+
+  /** The farthest zoom allowed: with bounds, the room just fills the screen. */
+  get minPpu(): number {
+    const b = this.bounds;
+    if (!b) return 0;
+    return Math.max(this.low[0] / (b.x1 - b.x0), this.low[1] / ((b.z1 - b.z0) * this.sin));
+  }
+
   setZoom(ppu: number): void {
+    ppu = Math.max(ppu, this.minPpu);
     this.ppu = ppu;
     this.resize(this.low[0], this.low[1]);
     this.lookAt(this.target.x, this.target.z);
@@ -57,6 +72,13 @@ export class PixelCamera {
    * shimmering while panning.
    */
   lookAt(x: number, z: number): void {
+    const b = this.bounds;
+    if (b) {
+      // Keep the whole view inside the room; centre it where the room is smaller.
+      const fit = (v: number, lo: number, hi: number, half: number) => (hi - lo <= half * 2 ? (lo + hi) / 2 : Math.min(hi - half, Math.max(lo + half, v)));
+      x = fit(x, b.x0, b.x1, this.hx);
+      z = fit(z, b.z0, b.z1, this.hz);
+    }
     this.target.set(x, 0, z);
     const sx = Math.round(x * this.ppu) / this.ppu;
     const sz = Math.round(z * this.ppu * this.sin) / (this.ppu * this.sin);
