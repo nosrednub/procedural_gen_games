@@ -23,6 +23,21 @@ export interface Volumes {
   ambience: number;
 }
 
+/** One on-screen character as the music sees it (the app sends up to ~8, about once a second). */
+export interface CastMember {
+  /** Stable while the character stays in the cast. */
+  id: number;
+  /** Personality seed: the same seed always makes the same motif. */
+  seed: number;
+  /** Primary trait: picks the instrument and the shape of the motif. */
+  trait: string;
+  kind: string;
+  /** Screen x, -1..1. */
+  pan: number;
+  /** Closeness to the middle of the view (and the zoom), 0..1. */
+  near: number;
+}
+
 const mtof = (m: number) => 440 * Math.pow(2, (m - 69) / 12);
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const dispose = (...nodes: AudioNode[]) => nodes.forEach((n) => n.disconnect());
@@ -83,7 +98,7 @@ function osc(ctx: AudioContext, type: OscillatorType, freq: number, dest: AudioN
 class Pad implements Instrument {
   constructor(private ctx: AudioContext, private out: AudioNode, public cutoff: number) {}
 
-  noteOn(midi: number, when: number, dur: number, vel: number): void {
+  noteOn(midi: number, when: number, dur: number, vel: number, p?: number): void {
     const { ctx } = this;
     const f = mtof(midi);
     const lp = filter(ctx, 'lowpass', this.cutoff);
@@ -91,7 +106,8 @@ class Pad implements Instrument {
     const end = holdEnd + 2.5;
     // Envelope: slow fade in, hold, slow fade out.
     const env = sustain(ctx, when, when + 2, holdEnd, end, vel * 0.09);
-    lp.connect(env).connect(this.out);
+    if (p === undefined) lp.connect(env).connect(this.out);
+    else lp.connect(env).connect(panner(ctx, p)).connect(this.out); // (a panned pad is only used for cast motifs)
     const quiet = gain(ctx, 0.15);
     quiet.connect(lp);
     const oscs = [
@@ -234,13 +250,14 @@ class Bass implements Instrument {
 class PluckBass implements Instrument {
   constructor(private ctx: AudioContext, private out: AudioNode, private tone: { wave: OscillatorType; cutoff: number; level: number }) {}
 
-  noteOn(midi: number, when: number, _dur: number, vel: number): void {
+  noteOn(midi: number, when: number, _dur: number, vel: number, p?: number): void {
     const { ctx, tone } = this;
     const lp = filter(ctx, 'lowpass', tone.cutoff * 2.5, 1.2);
     lp.frequency.setValueAtTime(tone.cutoff * 2.5, when);
     lp.frequency.exponentialRampToValueAtTime(tone.cutoff * 0.5, when + 0.22); // the closing filter is the "pluck"
     const env = strike(ctx, when, 0.006, vel * tone.level, when + 0.45);
-    lp.connect(env).connect(this.out);
+    if (p === undefined) lp.connect(env).connect(this.out);
+    else lp.connect(env).connect(panner(ctx, p)).connect(this.out);
     const o = osc(ctx, tone.wave, mtof(midi), lp, when, when + 0.5);
     o.onended = () => dispose(o, lp, env);
   }
@@ -345,29 +362,30 @@ interface StyleSpec {
   slow: boolean; // chords change every two bars
   crackle: boolean; // vinyl crackle
   music: number; // music bus level
+  motif: number; // how readily the cast's motifs play (0..1)
   bed: number; // ambience bed level
 }
 
-const SPECS: Record<StyleId, StyleSpec> = {
+export const SPECS: Record<StyleId, StyleSpec> = {
   // `music` levels are matched by measurement so every style plays about as loud as ambient.
   // Exactly the original behaviour: every multiplier is 1 and every extra part is off.
-  ambient: { tempo: 1, pad: 1, cut: 1, melody: 1, leads: 'scene', bass: 'long', keys: false, work: false, arp: true, gestures: true, slow: false, crackle: false, music: 1, bed: 1 },
+  ambient: { tempo: 1, pad: 1, cut: 1, melody: 1, leads: 'scene', bass: 'long', keys: false, work: false, arp: true, gestures: true, slow: false, crackle: false, music: 1, bed: 1, motif: 1 },
   // A wind-up music box: slow, sparse and high, with almost no pad.
-  musicbox: { tempo: 1.15, pad: 0.3, cut: 0.8, melody: 0.55, leads: ['celesta', 'bell'], bass: 'none', keys: false, work: false, arp: false, gestures: true, slow: false, crackle: false, music: 6, bed: 1 },
+  musicbox: { tempo: 1.15, pad: 0.3, cut: 0.8, melody: 0.55, leads: ['celesta', 'bell'], bass: 'none', keys: false, work: false, arp: false, gestures: true, slow: false, crackle: false, music: 6, bed: 1, motif: 0.8 },
   // A quiet beat at the scene's tempo; the elves' work joins in as tuned percussion.
   groove: {
     tempo: 1, pad: 0.75, cut: 0.8, melody: 0.3, leads: 'solo', bass: 'pluck', bassTone: { wave: 'sawtooth', cutoff: 650, level: 0.16 },
     beat: { kick: 1, snare: 0.8, hat: 0.8, snareAt: 0.25, hatAt: 0.4, ghostAt: 0.7, swing: 0, kickExtra: 0 },
-    keys: false, work: true, arp: false, gestures: true, slow: false, crackle: false, music: 3, bed: 1,
+    keys: false, work: true, arp: false, gestures: true, slow: false, crackle: false, music: 3, bed: 1, motif: 0.6,
   },
   // Slow, swung, dusty: soft drums, warm keys on the off-beats.
   lofi: {
     tempo: 1, bpm: [60, 72], pad: 0.35, cut: 0.7, melody: 0.45, leads: 'solo', bass: 'pluck', bassTone: { wave: 'triangle', cutoff: 500, level: 0.22 },
     beat: { kick: 0.8, snare: 0.5, hat: 0.6, snareAt: 0, hatAt: 0.1, ghostAt: 0.5, swing: 0.14, kickExtra: 0.35 },
-    keys: true, work: false, arp: false, gestures: true, slow: false, crackle: true, music: 3.2, bed: 1,
+    keys: true, work: false, arp: false, gestures: true, slow: false, crackle: true, music: 3.2, bed: 1, motif: 0.7,
   },
   // No rhythm, no melody: long pad chords over a tonic pedal, with the bed brought forward.
-  drone: { tempo: 1, pad: 1.25, cut: 0.9, melody: 0, leads: 'solo', bass: 'pedal', keys: false, work: false, arp: false, gestures: false, slow: true, crackle: false, music: 2.6, bed: 1.7 },
+  drone: { tempo: 1, pad: 1.25, cut: 0.9, melody: 0, leads: 'solo', bass: 'pedal', keys: false, work: false, arp: false, gestures: false, slow: true, crackle: false, music: 2.6, bed: 1.7, motif: 0.25 },
 };
 
 /** Everything a style plays with. Each style gets its own, on its own fader, so two styles can crossfade. */
@@ -390,6 +408,8 @@ const MODES: Record<Mood['scale'], number[]> = {
   dorian: [0, 2, 3, 5, 7, 9, 10],
   aeolian: [0, 2, 3, 5, 7, 8, 10],
 };
+/** The cast's bus sits at this fraction of the style's music level: always under the existing lead. */
+const MOTIF_LEVEL = 0.55;
 const MAJOR_PENTA = [0, 2, 4, 7, 9];
 const MINOR_PENTA = [0, 3, 5, 7, 10];
 
@@ -403,15 +423,79 @@ const PROGRESSIONS: Chord[][] = [
 ].map((p) => p.split(' ').map((c) => { const [d, q = 'tri'] = c.split(':'); return { deg: +d, tones: COLOURS[q] }; }));
 const SOFT = PROGRESSIONS.slice(5);
 
+// ------------------------------------------------------------------ cast motifs
+
+type MotifVoice = 'bell' | 'celesta' | 'marimba' | 'kalimba' | 'flute' | 'keys' | 'pad' | 'pluck';
+type MotifVoices = Record<MotifVoice, Instrument>;
+interface Motif { voice: MotifVoice; notes: { d: number; s: number }[]; oct: number; vel: number; len: number; late: number }
+interface MotifTemplate { voice: MotifVoice; idx: number[]; steps: number[]; oct: number; vel: number; len: number; late?: number; fixed?: boolean }
+
+/** Motif notes are steps of a major-pentatonic-like ladder of scale degrees (0 1 2 4 5): they fit any mode and any chord. */
+const PENTA_DEG = [0, 1, 2, 4, 5];
+const ladderDeg = (i: number) => PENTA_DEG[((i % 5) + 5) % 5] + 7 * Math.floor(i / 5);
+
+/** One shape per trait: ladder steps, which 8th of a bar-of-16 each falls on, an octave, a loudness and a note length in beats. */
+const MOTIFS: Record<string, MotifTemplate> = {
+  cheerful: { voice: 'bell', idx: [0, 1, 2, 3], steps: [0, 2, 4, 7], oct: 24, vel: 0.2, len: 2 }, // bright rising figure
+  sleepy: { voice: 'pad', idx: [2, 0], steps: [0, 8], oct: 0, vel: 0.7, len: 6, fixed: true }, // two slow low notes
+  playful: { voice: 'kalimba', idx: [0, 3, 1, 4, 2], steps: [0, 1, 4, 5, 8], oct: 24, vel: 0.16, len: 1.5 }, // skipping
+  grumpy: { voice: 'pluck', idx: [0, 0, 2, 0], steps: [0, 3, 6, 10], oct: 0, vel: 0.22, len: 0.6 }, // little bass line
+  curious: { voice: 'flute', idx: [0, 2, 1, 4], steps: [0, 3, 6, 9], oct: 12, vel: 0.4, len: 2 }, // a question, ending up
+  proud: { voice: 'keys', idx: [0, 2, 3], steps: [0, 4, 8], oct: 12, vel: 0.4, len: 3 }, // slow and stately
+  shy: { voice: 'celesta', idx: [3, 2, 3], steps: [0, 5, 9], oct: 24, vel: 0.12, len: 2 }, // very soft
+  hungry: { voice: 'marimba', idx: [0, 1, 0, 2, 0], steps: [0, 2, 4, 6, 8], oct: 12, vel: 0.16, len: 1 }, // chewing
+  clumsy: { voice: 'kalimba', idx: [1, 0, 2, 1], steps: [1, 4, 7, 9], oct: 12, vel: 0.15, len: 1.2, late: 0.05, fixed: true }, // a hair late
+  polite: { voice: 'bell', idx: [3, 2, 0], steps: [0, 4, 8], oct: 24, vel: 0.14, len: 2 }, // gentle, settling
+};
+
+/** Pure: the same seed, trait and kind always make the same motif (3-5 notes). */
+function makeMotif(seed: number, trait: string, kind: string): Motif {
+  const T = MOTIFS[trait] ?? MOTIFS.polite;
+  const r = new RNG((seed ^ 0x6d6f7469) >>> 0);
+  const shift = r.pick([-1, 0, 0, 1]);
+  let last = -1;
+  const notes = T.idx.map((i, k) => {
+    let s = T.steps[k] + (!T.fixed && k > 0 && r.chance(0.3) ? r.pick([-1, 1]) : 0);
+    s = clamp(Math.max(s, last + 1), 0, 15);
+    last = s;
+    return { d: ladderDeg(i + shift), s };
+  });
+  const high = kind === 'bird' || kind === 'fish';
+  return { voice: T.voice, notes, oct: T.oct + (high && T.oct >= 12 ? 12 : 0), vel: T.vel, len: T.len, late: T.late ?? 0 };
+}
+
+interface Voice { id: number; motif: Motif; pan: number; near: number; pinned: boolean; gone: boolean }
+const MODE_ORDER: Mood['scale'][] = ['lydian', 'major', 'mixolydian', 'dorian', 'aeolian'];
+const HOME: Chord = { deg: 0, tones: COLOURS.tri };
+
 type Kind = 'sparse' | 'theme' | 'flow' | 'drone';
 interface MotifNote { i: number; s: number } // ladder index, step within the bar
 
 /** Decides which notes to play. It never touches audio nodes, only Instrument.noteOn. */
-class Composer {
+export class Composer {
   private rng: RNG;
   readonly root: number;
   /** The melody's pentatonic ladder: minor modes get the minor pentatonic. */
-  readonly ladder: number[];
+  get ladder(): number[] {
+    return this.scaleName === 'dorian' || this.scaleName === 'aeolian' ? MINOR_PENTA : MAJOR_PENTA;
+  }
+  private scaleName: Mood['scale'];
+  // Cast motifs (see setCast): a separate stream, so ambient composition is untouched without a cast.
+  private mrng: RNG;
+  private motifs: MotifVoices | null = null;
+  private cast: CastMember[] = [];
+  private voices: Voice[] = [];
+  private motifCache = new Map<string, Motif>();
+  private phraseLeft = 0;
+  private phraseLen = 2;
+  private phraseBar = 0;
+  private arrivals: number[] = [];
+  private gatherNext = false;
+  private resolveNext = false;
+  private stormS = 0; // eased copies of the weather
+  private sparkleS = 0;
+  /** For tests and the dev console: what the cast has made the music do. */
+  readonly stats = { phrases: 0, plays: 0, notes: {} as Record<string, number>, resolutions: 0, gathers: 0, arrivals: 0, drops: 0, twinkles: 0, modes: [] as string[], log: [] as string[] };
   private baseBeat: number;
   private tempo = 1;
   private phase: number; // where the tempo drift starts
@@ -452,7 +536,9 @@ class Composer {
   private bassPat = { core: [0], extra: [] as number[] };
   private comp: number[] = [];
 
-  constructor(seed: number, mood: Mood, private live: { energy: number; intensity: number }) {
+  constructor(seed: number, mood: Mood, private live: { energy: number; intensity: number; storm: number; sparkle: number; zoom: number }) {
+    this.mrng = new RNG(seed ^ 0x6d6f74);
+    this.scaleName = mood.scale;
     this.srng = new RNG(seed ^ 0x57e1e);
     this.rng = new RNG(seed ^ 0x5eed);
     this.root = this.rng.pick(mood.roots);
@@ -462,7 +548,7 @@ class Composer {
     this.voice = null!; // set by configure()
     this.phase = this.rng.range(0, 6.28);
     this.scale = MODES[mood.scale];
-    this.ladder = mood.scale === 'dorian' || mood.scale === 'aeolian' ? MINOR_PENTA : MAJOR_PENTA;
+    this.baseMood = mood.scale;
     this.density = mood.density ?? 0.5;
     this.padBase = mood.padCutoff ?? 1200;
     // A short seeded motif: 4-6 notes wandering around the middle of the ladder, evenly spaced in the bar.
@@ -539,16 +625,21 @@ class Composer {
     const { rng } = this;
     const d = this.chord.deg;
     switch (q.name) {
-      case 'finish': // a short rising arpeggio of the current chord
+      case 'finish': // the next chord is home; and a short rising arpeggio of the current chord
+        this.resolveNext = true;
         if (!this.spec.gestures) break;
         [0, 2, 4, 7].forEach((k, n) => this.leads[0].noteOn(this.degree(d + k) + 24, when + (n * this.beat) / 3, 2, 0.3, q.pan));
         break;
-      case 'arrive': // the 5th, then the root an octave up
+      case 'arrive': { // the arriving character's instrument fades in under the next phrase
+        let best: CastMember | null = null;
+        for (const c of this.cast) if (!best || Math.abs(c.pan - q.pan) < Math.abs(best.pan - q.pan)) best = c;
+        if (best && !this.arrivals.includes(best.id)) this.arrivals.push(best.id);
         if (!this.spec.gestures) break;
         this.leads[0].noteOn(this.degree(4) + 24, when, 2, 0.25, q.pan);
         this.leads[0].noteOn(this.degree(0) + 36, when + this.beat / 2, 2, 0.25, q.pan);
         break;
-      case 'gather': this.forced = 'theme'; break;
+      }
+      case 'gather': this.forced = 'theme'; this.gatherNext = true; break; // and the cast lines up on the next downbeat
       case 'dawn': // up a fourth or to the relative major, with a brighter pad
         this.forced = 'theme';
         this.forcedMod = rng.pick([5, 3]);
@@ -612,10 +703,18 @@ class Composer {
     if (this.barsLeft <= 0 || this.forced) this.nextSection(when, barLen, night);
     this.barsLeft--;
     const sp = this.spec;
+    this.stormS += (this.live.storm - this.stormS) * 0.3; // weather eases in over bars
+    this.sparkleS += (this.live.sparkle - this.sparkleS) * 0.3;
+    if (this.phraseLeft <= 0) this.newPhrase();
     const drone = this.kind === 'drone' || sp.slow;
     if (!drone || this.barInSec % 2 === 0) {
       const len = drone ? barLen * 2 : barLen; // drones hold each chord for two bars
       this.chord = this.prog[(drone ? this.barInSec >> 1 : this.barInSec) % 4];
+      if (this.resolveNext) { // something finished: the harmony comes home
+        this.resolveNext = false;
+        this.chord = HOME;
+        this.stats.resolutions++;
+      }
       const d = this.chord.deg;
       const tones = this.chord.tones.map((t) => d + t);
       if (rng.chance(0.35)) tones.push(d + 8); // colour tone: the 9th
@@ -629,7 +728,149 @@ class Composer {
     this.restBar = rng.chance(0.25); // sometimes the melody just breathes
     this.barInSec++;
     this.bright *= 0.85;
-    this.pad.cutoff = this.padBase * (1 + 0.4 * this.live.energy) * (1 + 0.5 * this.bright) * sp.cut;
+    this.pad.cutoff = this.padBase * (1 + 0.4 * this.live.energy) * (1 + 0.5 * this.bright) * sp.cut * (1 - 0.3 * this.stormS);
+    this.motifBar(when, night);
+    this.phraseBar++;
+    this.phraseLeft--;
+  }
+
+  // ---- cast motifs
+
+  /** The cast changed (about once a second). Anyone who left keeps their voice until the phrase ends. */
+  setCast(cast: CastMember[]): void {
+    this.cast = cast.slice(0, 8);
+    for (const v of this.voices) {
+      const c = this.cast.find((m) => m.id === v.id);
+      if (!c) v.gone = true;
+      else { v.pan = c.pan; v.near = c.near; }
+    }
+  }
+
+  setMotifVoices(v: MotifVoices): void {
+    this.motifs = v;
+  }
+
+  private motifFor(c: { seed: number; trait: string; kind: string }): Motif {
+    const key = `${c.seed}|${c.trait}|${c.kind}`;
+    let m = this.motifCache.get(key);
+    if (!m) { this.motifCache.set(key, (m = makeMotif(c.seed, c.trait, c.kind))); if (this.motifCache.size > 64) this.motifCache.delete(this.motifCache.keys().next().value!); }
+    return m;
+  }
+
+  /** At most 3 melodic voices at once: the lead, plus two motifs (one while the counter line or arpeggio is going). */
+  private motifLimit(): number {
+    return this.spec.arp && this.live.energy > 0.5 && this.kind !== 'sparse' ? 1 : 2;
+  }
+
+  /** A new phrase (2 or 4 bars): ease the mode toward the weather, drop voices that left, pick voices from the cast. */
+  private newPhrase(): void {
+    const m = this.mrng;
+    this.stats.phrases++;
+    for (const v of this.voices) if (v.gone) { this.stats.drops++; this.stats.log.push(`drop ${v.id}`); }
+    this.phraseLen = m.pick([2, 4]);
+    this.phraseLeft = this.phraseLen;
+    this.phraseBar = 0;
+    // Storm leans dark (dorian/aeolian), sparkle leans lydian; one step per phrase.
+    const base = MODE_ORDER.indexOf(this.baseScale);
+    const dark = this.stormS > 0.7 ? 2 : this.stormS > 0.35 ? 1 : 0;
+    const bright = this.sparkleS > 0.8 ? 2 : this.sparkleS > 0.5 ? 1 : 0;
+    const goal = clamp(base + dark - bright, 0, 4);
+    const cur = MODE_ORDER.indexOf(this.scaleName);
+    if (goal !== cur) {
+      this.scaleName = MODE_ORDER[cur + Math.sign(goal - cur)];
+      this.scale = MODES[this.scaleName];
+      this.stats.modes.push(this.scaleName);
+    }
+    // Voices: arrivals first (pinned, fading in), then the nearest, weighted.
+    this.voices = [];
+    const max = this.motifLimit();
+    while (this.arrivals.length && this.voices.length < max) {
+      const id = this.arrivals.shift()!;
+      const c = this.cast.find((x) => x.id === id);
+      if (c) { this.voices.push({ id, motif: this.motifFor(c), pan: c.pan, near: c.near, pinned: true, gone: false }); this.stats.arrivals++; }
+    }
+    this.arrivals.length = 0;
+    const pool = this.cast.filter((c) => !this.voices.some((v) => v.id === c.id));
+    while (this.voices.length < 2 && pool.length) {
+      const w = pool.map((c) => 0.05 + c.near * c.near);
+      let r = m.range(0, w.reduce((a, b) => a + b, 0));
+      let k = 0;
+      while (k < pool.length - 1 && (r -= w[k]) > 0) k++;
+      const c = pool.splice(k, 1)[0];
+      this.voices.push({ id: c.id, motif: this.motifFor(c), pan: c.pan, near: c.near, pinned: false, gone: false });
+    }
+  }
+
+  private get baseScale(): Mood['scale'] { return this.baseMood; }
+  private baseMood: Mood['scale'] = 'major';
+
+  /** Play one motif now (quantised by the caller): notes sit on the 8th-note grid from `when`. */
+  private playMotif(mo: Motif, when: number, vel: number, pan: number, align = false): void {
+    const inst = this.motifs?.[mo.voice];
+    if (!inst) return;
+    const sd = this.beat / 2;
+    const first = align ? mo.notes[0].s : 0;
+    const p = clamp(pan * 0.8, -1, 1);
+    for (const n of mo.notes) {
+      const midi = clamp(this.degree(n.d) + mo.oct, 33, 100);
+      inst.noteOn(midi, when + (n.s - first) * sd + mo.late, mo.len * this.beat, vel, p);
+    }
+    const st = this.stats;
+    st.plays++;
+    st.notes[mo.voice] = (st.notes[mo.voice] ?? 0) + mo.notes.length;
+  }
+
+  /** What a motif plays at, given distance, zoom, weather and the hour. */
+  private motifVel(mo: Motif, near: number, night: number): number {
+    return mo.vel * (0.7 + 0.5 * near) * (0.75 + 0.5 * this.live.zoom) * (1 - 0.3 * this.stormS) * (1 - 0.3 * night);
+  }
+
+  /** Once per bar: the phrase's voices take turns. Closer view = more often and a little louder; a storm thins them out. */
+  private motifBar(when: number, night: number): void {
+    if (!this.motifs) return;
+    const { mrng: m, voices } = this;
+    const sp = this.spec;
+    const b = this.phraseBar;
+    if (this.gatherNext) { // the nearest voices line up on one downbeat; the lead rests
+      this.gatherNext = false;
+      const top = [...this.cast].sort((x, y) => y.near - x.near).slice(0, this.motifLimit());
+      if (top.length) {
+        this.stats.gathers++;
+        this.restBar = true;
+        for (const c of top) { const mo = this.motifFor(c); this.playMotif(mo, when, this.motifVel(mo, c.near, night) * 1.1, c.pan, true); }
+        this.stats.log.push(`gather ${top.length}`);
+        return;
+      }
+    }
+    const zf = 0.35 + 1.1 * this.live.zoom; // zoomed in: motifs come forward; far: one wash
+    let played = 0;
+    const limit = this.motifLimit();
+    voices.slice(0, limit).forEach((v, vi) => {
+      const slot = this.phraseLen === 4 ? b === vi || b === vi + 2 : b === vi % this.phraseLen;
+      if (!v.pinned && !slot) return;
+      const p = clamp(0.5 * sp.motif * zf * (0.6 + 0.8 * v.near) * (1 - 0.5 * this.stormS) * (1 - 0.4 * night), 0, 0.95);
+      if (!v.pinned && !m.chance(p)) return;
+      let vel = this.motifVel(v.motif, v.near, night);
+      if (v.pinned) vel *= 0.35 + 0.65 * (b / Math.max(1, this.phraseLen - 1)); // fades in under the phrase
+      if (v.gone && b === this.phraseLen - 1) vel *= 0.6; // leaving: fades out
+      if (vel <= 0.01) return;
+      this.playMotif(v.motif, when, vel * (sp.melody === 0 ? 0.8 : 1), v.pan);
+      this.stats.log.push(`bar${b} ${v.motif.voice}${v.pinned ? ' (arrival)' : ''}${v.gone ? ' (leaving)' : ''}`);
+      played++;
+    });
+    // Sparkle: a rare high bell, only when the motifs leave room (never more than three melodic voices).
+    if (this.sparkleS > 0.3 && played + 1 <= limit && sp.motif > 0.3 && m.chance(this.sparkleS * 0.6)) {
+      const s = 2 * Math.floor(m.range(0, 8));
+      this.motifs.bell.noteOn(clamp(this.degree(ladderDeg(m.pick([5, 6, 7, 8]))) + 36, 60, 100), when + (s * this.beat) / 2, 2, 0.14, m.range(-0.6, 0.6));
+      this.stats.twinkles++;
+    }
+  }
+
+  /** A click: play this character's motif once, softly, on the next 8th note. */
+  motifOnce(c: { seed: number; trait: string; kind: string; pan: number }, when: number): void {
+    const mo = this.motifFor(c);
+    this.playMotif(mo, when, this.motifVel(mo, 0.7, 0) * 0.8, c.pan);
+    this.stats.log.push(`click ${mo.voice}`);
   }
 
   /** Drums, once per half-beat. Kick on beats 1 and 3, snare/brush on 2 and 4, hats on off-beats; energy brings parts in. */
@@ -698,6 +939,7 @@ class Composer {
       for (const n of this.motif) {
         if ((n.s + (v === 3 ? 2 : 0)) % 16 !== s) continue;
         if (sp.melody < 1 && !this.srng.chance(sp.melody)) continue; // sparser styles drop some motif notes
+        if (this.stormS > 0.05 && this.mrng.chance(0.5 * this.stormS)) continue; // a storm thins the theme
         const i = v === 1 ? n.i + 2 : v === 2 ? 2 * this.motif[0].i - n.i : n.i;
         this.play(this.ladderNote(clamp(i, 0, 9)), when, rng.range(0.3, 0.45));
       }
@@ -708,7 +950,7 @@ class Composer {
     this.melodyIdx = clamp(this.melodyIdx + rng.pick([-2, -1, -1, 1, 1, 2]), 0, 9);
     const base = s % 4 === 0 ? 0.55 : s % 2 === 0 ? 0.3 : 0.12; // strong beats favoured
     // Sparser at night, busier with energy (0.4x-1.6x), scaled by the scene's density (0.5 = unchanged).
-    const p = Math.min(0.9, base * (0.6 + 0.4 * (1 - night)) * (this.density / 0.5) * (0.4 + 1.2 * e) * (this.kind === 'sparse' ? 0.35 : 1) * sp.melody);
+    const p = Math.min(0.9, base * (0.6 + 0.4 * (1 - night)) * (this.density / 0.5) * (0.4 + 1.2 * e) * (this.kind === 'sparse' ? 0.35 : 1) * sp.melody * (1 - 0.5 * this.stormS));
     if (rng.chance(p)) this.play(this.ladderNote(this.melodyIdx), when, rng.range(0.25, 0.5));
   }
 
@@ -743,7 +985,10 @@ export class Ambience {
   private sfxBus!: GainNode;
   private dryBus!: GainNode;
   private noise!: AudioBuffer;
-  private live = { energy: 0.5, intensity: 0 }; // shared with the composer
+  private live = { energy: 0.5, intensity: 0, storm: 0, sparkle: 0, zoom: 0.5 }; // shared with the composer
+  private motifBus!: GainNode; // the cast's voices: one fader under the music bus, level follows the style
+  private cast: CastMember[] = [];
+  private lastMotifClick = -9;
   private bedSet: (g: number) => void = () => {};
   private composer: Composer | null = null;
   private wet!: GainNode;
@@ -810,6 +1055,10 @@ export class Ambience {
     this.rig = this.makeRig(ctx, this.activeStyle, spec.music);
     this.composer = new Composer(this.seed, this.mood, this.live);
     this.composer.configure(spec, this.rig);
+    this.motifBus = gain(ctx, spec.music * MOTIF_LEVEL);
+    this.motifBus.connect(this.musicBus);
+    this.composer.setMotifVoices(this.makeMotifVoices(ctx, this.motifBus));
+    this.composer.setCast(this.cast);
     this.bedBus.gain.value = spec.bed;
     this.nextTime = ctx.currentTime + 0.3;
     setInterval(() => this.tick(), 100);
@@ -868,11 +1117,27 @@ export class Ambience {
     this.rig.out.gain.setValueAtTime(0.25 * spec.music, when);
     this.rig.out.gain.linearRampToValueAtTime(spec.music, when + 1.2);
     this.bedBus.gain.setTargetAtTime(spec.bed, when, 0.8);
+    this.motifBus.gain.setTargetAtTime(spec.music * MOTIF_LEVEL, when, 0.8);
     if (old) {
       old.out.gain.setTargetAtTime(0, when, 0.5);
       setTimeout(() => old.out.disconnect(), (when - ctx.currentTime + 5) * 1000);
     }
     this.composer!.configure(spec, this.rig);
+  }
+
+  /** The cast's instruments, on their own bus so a style change never rebuilds them. A separate rng keeps the ambient stream as it was. */
+  private makeMotifVoices(ctx: AudioContext, out: AudioNode): MotifVoices {
+    const r = new RNG(this.seed ^ 0x6d6f76);
+    return {
+      bell: new Bell(ctx, out, r.fork()),
+      celesta: new Plucked(ctx, out, r.fork(), PLUCKS.celesta),
+      marimba: new Plucked(ctx, out, r.fork(), PLUCKS.marimba),
+      kalimba: new Plucked(ctx, out, r.fork(), PLUCKS.kalimba),
+      flute: new Flute(ctx, out, r.fork(), this.noise),
+      keys: new Keys(ctx, out, r.fork()),
+      pad: new Pad(ctx, out, 700),
+      pluck: new PluckBass(ctx, out, { wave: 'triangle', cutoff: 600, level: 0.22 }),
+    };
   }
 
   private makeLead(ctx: AudioContext, out: AudioNode, kind: Lead, from: RNG): Instrument {
@@ -1079,6 +1344,40 @@ export class Ambience {
   /** The scene did something: the music answers with a small gesture or a change of section. */
   cue(name: Cue, pan: number): void {
     this.composer?.cue(name, clamp(pan, -1, 1));
+  }
+
+  /**
+   * Who is on screen (the app sends this about once a second, at most ~8): each character's motif is
+   * made from its seed and trait. The music picks one or two per phrase, weighted by `near`.
+   */
+  setCast(cast: CastMember[]): void {
+    this.cast = cast.map((c) => ({ ...c, pan: clamp(c.pan, -1, 1), near: clamp(c.near, 0, 1) }));
+    this.composer?.setCast(this.cast);
+  }
+
+  /** 0 (far) .. 1 (close): closer views bring the nearest characters' motifs forward. */
+  setZoom(z: number): void {
+    this.live.zoom = clamp(z, 0, 1);
+  }
+
+  /** Weather mood, 0..1 each: storm leans dark and sparse, sparkle leans lydian with high bells. Eased over phrases. */
+  setWeather(storm: number, sparkle: number): void {
+    this.live.storm = clamp(storm, 0, 1);
+    this.live.sparkle = clamp(sparkle, 0, 1);
+  }
+
+  /** A character was clicked: its motif plays once, softly, in key, on the next 8th note. */
+  motif(seed: number, trait: string, kind: string, pan: number): void {
+    const ctx = this.ctx;
+    if (!this.started || !ctx || !this.composer) return;
+    if (ctx.currentTime - this.lastMotifClick < 1.2) return;
+    this.lastMotifClick = ctx.currentTime;
+    this.composer.motifOnce({ seed, trait, kind, pan: clamp(pan, -1, 1) }, this.nextOnGrid(this.stepLen));
+  }
+
+  /** Dev: what the cast has made the music do (also works to inspect from the console). */
+  motifStats() {
+    return this.composer?.stats ?? null;
   }
 
   setNight(n: number): void {

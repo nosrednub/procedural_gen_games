@@ -169,6 +169,17 @@ Keep answers in the world: a puff of powder, a soft sound, a mark that fades. No
 
 `Mood { scale, roots, bpm, lead, bed, density?, padCutoff?, style? }` per scene. The composer moves through sections, changes key, rotates instruments, follows energy (how much people move), night and weather, and answers cues. Styles apply to any scene: `ambient`, `musicbox`, `groove` (work sounds like taps and knocks are quantised into a soft beat), `lofi`, `drone`. Only one browser tab plays at a time; the dev server is silent unless `?sound`; `?silent` quiets any page.
 
+### Music from the cast
+
+Scenes get this for free. About once a second the app sends `ambience.setCast(interact.cast())`: up to 8 visible characters, each `{ id, seed, trait, kind, pan, near }`. Each character has a motif made from its seed and primary trait (3-5 scale degrees on a pentatonic ladder, so it fits any key or mode; cheerful = rising bell, sleepy = two low pad notes, playful = skipping kalimba, grumpy = plucked bass, curious = flute question, proud = keys, shy = soft celesta, hungry = marimba, clumsy = a hair-late kalimba, polite = gentle bell). Once per phrase (2-4 bars) the composer picks one or two, weighted by `near`, and plays them quantised to the bar, quietly, panned by `pan`.
+
+- **Cues as harmony**: `finish` = the next chord is home (tonic). `arrive` = the nearest cast member's instrument fades in under the next phrase. `gather` = the cast's motifs line up on one downbeat. Someone leaving drops their voice at the end of the phrase.
+- **Weather**: `world.shared.storm` and `world.shared.sparkle` (0..1; winter sets them). Storm is sparser, darker (dorian/aeolian lean); sparkle leans lydian with a rare high bell. The mode moves one step per phrase.
+- **Zoom** (`ambience.setZoom`): closer, motifs come forward and play more often; far, one wash.
+- **Clicks**: `world.shared.onMotif(seed, trait, kind, pan)` plays the clicked character's motif once, softly.
+- **Calm guards**: everything waits for a bar or phrase; at most 3 melodic voices (lead + 2 motifs, 1 while the counter line plays); the cast bus sits at 55% of the style's music level; every style honours it (drone least). Activity rhythm (skaters in 3/4, sleds as glissando) is not built: a hook would be a scene-set `shared.lilt` read by the composer.
+- **Test without sound**: `Composer` and `SPECS` are exported; drive `scheduleStep` with mock instruments, and read `composer.stats` (`ambience.motifStats()` live).
+
 ## Sharing it
 
 - `npm run package` builds the LAST COMMIT (never the working folder) into `artifact/`: the site with relative paths, `page.html` for a claude.ai artifact (content only, no html/head/body), and `pixel-scenes-skill.json` (this skill, zipped in the browser on download because artifacts can't serve .zip).

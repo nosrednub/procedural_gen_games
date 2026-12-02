@@ -791,6 +791,8 @@ interface IconInst {
 
 interface Cand {
   obj: THREE.Object3D;
+  /** Stable id for the music's cast. */
+  uid: number;
   /** Box relative to the object's world position. */
   min: THREE.Vector3;
   max: THREE.Vector3;
@@ -866,8 +868,9 @@ function measure(k: Cand): void {
   k.max.copy(tmpBox.max).sub(v1);
 }
 
+let nextUid = 1;
 function newCand(o: THREE.Object3D): Cand {
-  return { obj: o, min: new THREE.Vector3(), max: new THREE.Vector3(), px: 0, pz: 0, py: 0, still: 0, quiet: 0, moving: false, sig: 0, first: true, scan: 0, lastIdle: -1e9, fseed: 0 };
+  return { obj: o, uid: nextUid++, min: new THREE.Vector3(), max: new THREE.Vector3(), px: 0, pz: 0, py: 0, still: 0, quiet: 0, moving: false, sig: 0, first: true, scan: 0, lastIdle: -1e9, fseed: 0 };
 }
 
 /**
@@ -1037,7 +1040,40 @@ export class Interact {
     if (!k) return false;
     this.stats.clicks++;
     this.react(k.obj);
+    this.playMotif(k);
     return true;
+  }
+
+  /** Screen position of a character for the music: pan -1..1 and how near the view centre (0..1). */
+  private placeOf(k: Cand): { pan: number; near: number } {
+    const v = this.o.view;
+    if (!v) return { pan: 0, near: 0.5 };
+    const dx = (k.px - v.target.x) / v.hx;
+    const dz = (k.pz - v.target.z) / v.hz;
+    const zoom = Math.min(1, Math.max(0, Math.log2(v.ppu / 8) / 2 + 0.5));
+    return { pan: Math.min(1, Math.max(-1, dx)), near: Math.max(0, 1 - 0.8 * Math.hypot(dx, dz)) * (0.7 + 0.3 * zoom) };
+  }
+
+  /** The music hook: a clicked character plays its motif once. */
+  private playMotif(k: Cand): void {
+    const w = this.o.world;
+    if (!w?.shared.onMotif) return;
+    const p = this.personality(k);
+    w.shared.onMotif(p.seed, p.primary, p.kind, this.placeOf(k).pan);
+  }
+
+  /**
+   * Who is on screen, for the music (the app asks about once a second): at most `max`, nearest the
+   * middle of the view first. Each has a stable id, its personality seed, trait and kind.
+   */
+  cast(max = 8): { id: number; seed: number; trait: string; kind: string; pan: number; near: number }[] {
+    const out: { id: number; seed: number; trait: string; kind: string; pan: number; near: number }[] = [];
+    for (const k of this.cands) {
+      if (!k.obj.parent || !isTagged(k.obj) || k.first) continue;
+      const p = this.personality(k);
+      out.push({ id: k.uid, seed: p.seed, trait: p.primary, kind: p.kind, ...this.placeOf(k) });
+    }
+    return out.sort((a, b) => b.near - a.near).slice(0, max);
   }
 
   /**

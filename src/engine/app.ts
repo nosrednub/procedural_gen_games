@@ -85,6 +85,7 @@ const handle = def.create(seed, opts);
 const audio = new Ambience(seed, def.mood);
 handle.world.onSfx = (kind, pan) => audio.sfx(kind, pan);
 handle.world.onCue = (name, pan) => audio.cue(name, pan);
+handle.world.shared.onMotif = (seed, trait, kind, pan) => audio.motif(seed, trait, kind, pan);
 // Click a character and it reacts; standing characters do small things of their own.
 const interact = new Interact({ scene: handle.scene, camera: handle.camera, view: handle.view, world: handle.world, seed, mood: def.mood });
 
@@ -492,6 +493,7 @@ function steer(dt: number) {
 let last = performance.now();
 let t = 0;
 let wasDark = false;
+let lastCast = -9;
 function frame(now: number) {
   requestAnimationFrame(frame);
   const dt = Math.min(0.05, (now - last) / 1000); // clamp so tab switches don't jump
@@ -517,6 +519,13 @@ function frame(now: number) {
   audio.setIntensity(w.gust);
   audio.setNight(w.night);
   audio.setEnergy(w.energy);
+  // Music from the cast: who is on screen (about once a second), how close the view is, the weather's mood.
+  audio.setWeather(w.shared.storm, w.shared.sparkle);
+  if (view) audio.setZoom(Math.log2(view.ppu / 8) / 2 + 0.5);
+  if (t - lastCast > 1) {
+    lastCast = t;
+    audio.setCast(interact.cast());
+  }
   pass.render(handle.scene, handle.camera);
 }
 requestAnimationFrame(frame);

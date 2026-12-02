@@ -63,12 +63,17 @@ export class Shared {
    */
   energy = 0.3;
   motion = 0;
+  /** 0..1 weather mood for the music: storm = sparser and darker, sparkle = brighter with high bells. A scene's weather sets them. */
+  storm = 0;
+  sparkle = 0;
   /** How many people the viewer wants on screen (the "people" slider). */
   population = 6;
   /** Set by the app: plays a sound with stereo pan -1..1. */
   onSfx: ((kind: Sfx, pan: number) => void) | null = null;
   /** Set by the app: tells the music something happened. */
   onCue: ((name: Cue, pan: number) => void) | null = null;
+  /** Set by the app: a character was clicked; the music plays its motif once. */
+  onMotif: ((seed: number, trait: string, kind: string, pan: number) => void) | null = null;
 }
 
 /** A rectangle in world units: x0 < x1, z0 < z1. */
