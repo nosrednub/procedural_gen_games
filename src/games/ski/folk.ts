@@ -59,6 +59,14 @@ const leavesIntoTrees = (it: Item, ctx: Ctx): boolean => {
   }
   return false;
 };
+/** A cheap deterministic 0..1 from two numbers (so no rng draws are needed). */
+const hash01 = (a: number, b: number): number => {
+  const v = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453;
+  return v - Math.floor(v);
+};
+interface Skate {
+  ph: number; side: number; u: number; w: number; tw: number; rx: number; tr: number; rz: number; tz: number; lapU: number; lap: number; laps: number; dx: number; dz: number;
+}
 const move = (it: Item, dt: number) => {
   it.x += it.vx * dt;
   it.z += it.vz * dt;
@@ -352,6 +360,10 @@ export const FOLK: FolkType[] = [
     },
   },
   {
+    // Two skaters come out of the tree line when the player is still far up the hill, glide over to the
+    // pond, skate three to five laps that differ (size, speed, now and then the other way round), and
+    // leave into the trees on the nearer side. Nothing is drawn from the rng: the laps come from a hash
+    // of where the pond is.
     name: 'Skaters',
     rx: 0.6,
     rz: 0.6,
@@ -360,24 +372,103 @@ export const FOLK: FolkType[] = [
       const a = person(rng, g);
       const b = person(rng, g, { scale: rng.chance(0.5) ? 0.72 : 1 });
       g.userData.figs = [a, b];
+      g.userData.sk = { ph: 0, side: 1, u: 0, w: 0.5, tw: 0.5, rx: 4, tr: 4, rz: 2.4, tz: 2.4, lapU: 0, lap: 0, laps: 3, dx: 0, dz: 1 };
       return g;
     },
     start(it) {
       it.vx = it.vz = 0;
+      const sk = it.obj!.userData.sk as Skate;
+      const h = (k: number) => hash01(it.bx + k, it.bz);
+      Object.assign(sk, { ph: 0, side: h(1) < 0.5 ? 1 : -1, u: 0, w: 0.55, tw: 0.55, rx: 4, tr: 4, rz: 2.4, tz: 2.4, lapU: 0, lap: 0, laps: 3 + Math.floor(h(2) * 3), dx: 0, dz: 1 });
+      // Waiting among the trees, off screen, until the player is on the way.
+      it.x = sk.side * 46;
+      it.obj!.visible = false;
     },
-    update(it, _dt, t) {
-      // Two skaters on a loop around the pond's middle (bx, bz); the item follows the first.
-      const [a, b] = figs(it.obj!);
-      const u = t * 0.5 + it.bx;
-      const rx = 4;
-      const rz = 2.4;
-      it.x = it.bx + Math.cos(u) * rx;
-      it.z = it.bz + Math.sin(u) * rz;
+    update(it, dt, t, ctx) {
+      if (it.st === 2) return;
+      const o = it.obj!;
+      const sk = o.userData.sk as Skate;
+      const [a, b] = figs(o);
+      if (sk.ph === 0) {
+        if (ctx.pz < it.z - 130) return;
+        sk.ph = 1;
+        o.visible = true;
+        it.a = 0;
+      }
+      let dx = sk.dx;
+      let dz = sk.dz;
+      let w = 0; // skating speed, for the stride
+      if (sk.ph === 1) {
+        // Glide in from the trees to where the loop starts (at the pond's near end).
+        const ex = it.bx + sk.side * sk.rx;
+        const ez = it.bz;
+        const d = Math.hypot(ex - it.x, ez - it.z);
+        dx = (ex - it.x) / (d || 1);
+        dz = (ez - it.z) / (d || 1);
+        const sp = Math.min(4.2, 1.2 + d * 0.5);
+        it.x += dx * sp * dt;
+        it.z += dz * sp * dt;
+        w = sp;
+        if (d < 0.35) {
+          sk.ph = 2;
+          sk.u = sk.side > 0 ? 0 : Math.PI;
+        }
+      } else if (sk.ph === 2) {
+        // Laps: size, speed and (rarely) direction change from one lap to the next, and ease into it.
+        const k = Math.min(1, dt * 0.7);
+        sk.w += (sk.tw - sk.w) * k;
+        sk.rx += (sk.tr - sk.rx) * k;
+        sk.rz += (sk.tz - sk.rz) * k;
+        sk.u += sk.w * dt;
+        sk.lapU += Math.abs(sk.w) * dt;
+        if (sk.lapU > Math.PI * 2) {
+          sk.lapU = 0;
+          sk.lap++;
+          const h = (n: number) => hash01(it.bx + sk.lap * 3 + n, it.bz);
+          const flip = h(3) < 0.3 ? -1 : 1;
+          sk.tw = Math.sign(sk.w) * flip * (0.4 + h(0) * 0.45);
+          sk.tr = 2.8 + h(1) * 1.6;
+          sk.tz = 1.6 + h(2) * 1.0;
+        }
+        const c = Math.cos(sk.u);
+        const sn = Math.sin(sk.u);
+        it.x = it.bx + c * sk.rx;
+        it.z = it.bz + sn * sk.rz;
+        dx = -sn * sk.rx * Math.sign(sk.w || 1);
+        dz = c * sk.rz * Math.sign(sk.w || 1);
+        const l = Math.hypot(dx, dz) || 1;
+        dx /= l;
+        dz /= l;
+        w = Math.abs(sk.w) * 5;
+        if (sk.lap >= sk.laps) {
+          sk.ph = 3;
+          sk.side = it.x >= it.bx ? 1 : -1; // out on the nearer side
+        }
+      } else {
+        // Done: skate across to the trees on that side, and into them.
+        const ex = sk.side * 46;
+        const d = Math.hypot(ex - it.x, it.bz - it.z);
+        dx = (ex - it.x) / (d || 1);
+        dz = (it.bz - it.z) / (d || 1);
+        w = 3.4;
+        it.x += dx * w * dt;
+        it.z += dz * w * dt;
+        if (Math.abs(it.x) > 40 && !ctx.cam.sees(it.x, it.z, 8)) {
+          it.st = 2;
+          it.rx = 0;
+          o.visible = false;
+          return;
+        }
+      }
+      sk.dx = dx;
+      sk.dz = dz;
+      // Two in a line: the second a little behind the first, on the same track.
+      const yaw = Math.atan2(dx, dz);
       a.group.position.set(0, 0, 0);
-      b.group.position.set(Math.cos(u - 0.5) * rx - Math.cos(u) * rx, 0, Math.sin(u - 0.5) * rz - Math.sin(u) * rz);
+      b.group.position.set(-dx * 1.4, 0, -dz * 1.4);
       for (const f of [a, b]) {
-        f.group.rotation.y = Math.atan2(-Math.sin(u), Math.cos(u) * 0.6);
-        stride(f, Math.sin(u * 6) * 0.45);
+        f.group.rotation.y = yaw;
+        stride(f, Math.sin(t * 6 * Math.min(1, w * 0.3 + 0.2)) * 0.45);
       }
     },
   },

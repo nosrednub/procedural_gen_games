@@ -23,10 +23,9 @@ import * as THREE from 'three';
 import { clamp, lerp, smoothstep } from '../../engine/rng';
 import { Walker, makeFigure, canFly, bend } from '../../engine/actors';
 import type { Activity, ActivityDef } from '../../engine/world';
-import { box, critter, pivot, eyes, fish, Swim, Arrival, near, around, under, prop, afterBuild, quietLeave } from './bits';
+import { box, critter, pivot, eyes, fish, Swim, Arrival, near, around, under, onRock, rockAt, prop, afterBuild, quietLeave } from './bits';
 import { lam } from '../../engine/kit';
 import { sea, Parts } from './fx';
-import { reefRock } from './seabed';
 import { keep, wet, wetOwn } from './water';
 
 const TAU = Math.PI * 2;
@@ -475,7 +474,6 @@ export const lobster: ActivityDef = {
     const yaw = rng.range(0, TAU);
     const dx = Math.sin(yaw);
     const dz = Math.cos(yaw);
-    prop(w, reefRock(rng.fork(), w.noise, 1.8), x, -0.3, z, rng.range(0, 6));
     const door = { x: x + dx * 2.0, z: z + dz * 2.0 };
     const doorway = afterBuild(w, () => {
       const c = w.ground!.ctx;
@@ -588,14 +586,16 @@ export const nudibranch: ActivityDef = {
   weight: 0.8,
   life: [70, 170],
   spawn(w, x, z, rng) {
-    // A flat-topped rock for them to crawl on (top at y = 0.65).
-    const slab = new THREE.Group();
-    w.scene.add(slab);
-    w.cam.place(slab, x, z, 0);
-    slab.rotation.y = rng.range(0, TAU);
-    const stone = rng.pick([0x6a6a62, 0x7a6a5a, 0x5a6a6a]);
-    box(2.8, 0.45, 2.3, dim(stone, 0.8), 0, 0, 0, slab);
-    box(2.2, 0.2, 1.8, stone, 0, 0.45, 0, slab);
+    // The flat-topped rock (top at y = 0.65) is the chunk's own (seabed.ts); the slugs
+    // arrive over the sand, climb on, graze, and climb down and crawl off at the end.
+    const rock = rockAt(w, x, z);
+    const ry = rock?.ry ?? 0;
+    const cs = Math.cos(ry);
+    const sn = Math.sin(ry);
+    const bed = new THREE.Group(); // the algae patches, set on the rock
+    w.scene.add(bed);
+    w.cam.place(bed, x, z, 0);
+    bed.rotation.y = ry;
     // Algae patches on the rock: the slugs graze them, and a grazed patch shrinks and pales.
     const FRESH = [0x5a8a4a, 0x8a9a5a, 0xa05a6a];
     const PALE = [0x9ab088, 0xb0b890, 0xb89098];
@@ -603,10 +603,12 @@ export const nudibranch: ActivityDef = {
       const k = rng.int(0, 2);
       const px = rng.range(-0.8, 0.8);
       const pz = rng.range(-0.6, 0.6);
-      const m = box(rng.range(0.3, 0.6), 0.03, rng.range(0.3, 0.6), FRESH[k], px, 0.65, pz, slab);
+      const m = box(rng.range(0.3, 0.6), 0.03, rng.range(0.3, 0.6), FRESH[k], px, 0.65, pz, bed);
       m.castShadow = false;
       return { m, k, x: px, z: pz, food: 1, pale: false };
     });
+    // Heights along the way: sand, the rock's foot, its flat top.
+    const hAt = (lx: number, lz: number) => (Math.abs(lx) < 1.1 && Math.abs(lz) < 0.9 ? 0.7 : Math.abs(lx) < 1.4 && Math.abs(lz) < 1.15 ? 0.5 : 0.03);
 
     const slugs = Array.from({ length: rng.int(3, 5) }, (_, i) => {
       const [a, b] = SLUG[(i + rng.int(0, SLUG.length - 1)) % SLUG.length];
@@ -618,11 +620,17 @@ export const nudibranch: ActivityDef = {
       const rh = pivot(g, 0, 0.08, 0.24);
       for (const s of [-1, 1]) box(0.03, 0.13, 0.03, b, s * 0.05, 0, 0, rh);
       g.scale.setScalar(rng.range(1.3, 1.9));
-      slab.add(g);
-      const px = rng.range(-0.8, 0.8);
-      const pz = rng.range(-0.6, 0.6);
-      g.position.set(px, 0.7, pz);
-      return { g, gills, rh, x: px, z: pz, yaw: rng.range(0, TAU), target: null as (typeof patches)[number] | null, graze: 0, sp: rng.range(0.12, 0.2), k: rng.range(0, 6), meals: 0 };
+      // Each starts on the sand at the foot of the rock, on one side or the other.
+      const side = rng.chance(0.5) ? 1 : -1;
+      const px = side * rng.range(1.9, 2.4);
+      const pz = rng.range(-0.8, 0.8);
+      const wx = x + px * cs + pz * sn;
+      const wz = z - px * sn + pz * cs;
+      w.scene.add(g);
+      w.cam.place(g, wx, wz, 0.03);
+      g.rotation.y = side > 0 ? -Math.PI / 2 + ry : Math.PI / 2 + ry; // facing the rock
+      canFly(g, { speed: 1.1 }); // arrive over the sand, and crawl off the way they came
+      return { g, gills, rh, x: px, z: pz, y: 0.03, yaw: side > 0 ? -Math.PI / 2 : Math.PI / 2, side, mode: 'in' as 'in' | 'on' | 'out' | 'gone', target: null as (typeof patches)[number] | null, graze: 0, sp: rng.range(0.12, 0.2), k: rng.range(0, 6), meals: 0 };
     });
     const pick = (s: (typeof slugs)[number]) => {
       // The richest patch nobody else is heading for.
@@ -633,43 +641,61 @@ export const nudibranch: ActivityDef = {
       }
       return best;
     };
+    const crawl = (s: (typeof slugs)[number], tx: number, tz: number, sp: number, dt: number) => {
+      let want = Math.atan2(tx - s.x, tz - s.z) - s.yaw;
+      want = Math.atan2(Math.sin(want), Math.cos(want));
+      s.yaw += want * Math.min(1, dt * 1.5);
+      s.x += Math.sin(s.yaw) * sp * dt;
+      s.z += Math.cos(s.yaw) * sp * dt;
+    };
     const self: Activity = {
       update(dt, t) {
-        let hungry = false;
+        if (self.done) return;
+        let off = 0;
         for (const s of slugs) {
-          if (s.graze > 0) {
-            // Grazing: the head sweeps and the patch shrinks and pales.
-            s.graze -= dt;
-            const p = s.target!;
-            p.food = Math.max(0, p.food - dt * 0.07);
-            p.m.scale.set(0.35 + 0.65 * p.food, 1, 0.35 + 0.65 * p.food);
-            if (p.food < 0.55 && !p.pale) (p.pale = true), (p.m.material = lam(PALE[p.k]));
-            s.rh.rotation.x = 0.35 + Math.sin(t * 3 + s.k) * 0.25;
-            if (s.graze <= 0) (s.target = null), s.meals++;
-          } else {
-            if (!s.target && s.meals < 3 && !self.ending) s.target = pick(s);
-            if (s.target) {
-              hungry = true;
-              const dx = s.target.x - s.x;
-              const dz = s.target.z - s.z;
-              const d = Math.hypot(dx, dz);
-              if (d < 0.12) s.graze = rng.range(8, 16);
-              else {
-                let want = Math.atan2(dx, dz) - s.yaw;
-                want = Math.atan2(Math.sin(want), Math.cos(want));
-                s.yaw += want * Math.min(1, dt * 1.5);
-                s.x += Math.sin(s.yaw) * s.sp * dt;
-                s.z += Math.cos(s.yaw) * s.sp * dt;
-                s.rh.rotation.x = Math.sin(t * 0.9 + s.k * 2) * 0.2;
-              }
+          if (s.mode === 'in') {
+            // Up onto the rock.
+            if (self.ending) s.mode = 'out';
+            else {
+              crawl(s, Math.max(-0.8, Math.min(0.8, s.x)), Math.max(-0.6, Math.min(0.6, s.z)), s.sp * 1.8, dt);
+              s.rh.rotation.x = Math.sin(t * 0.9 + s.k * 2) * 0.2;
+              if (Math.abs(s.x) < 0.95 && Math.abs(s.z) < 0.75) s.mode = 'on';
             }
-          }
-          s.g.position.set(s.x, 0.7, s.z);
-          s.g.rotation.y = s.yaw;
+          } else if (s.mode === 'on') {
+            if (s.graze > 0) {
+              // Grazing: the head sweeps and the patch shrinks and pales.
+              s.graze -= dt;
+              const p = s.target!;
+              p.food = Math.max(0, p.food - dt * 0.07);
+              p.m.scale.set(0.35 + 0.65 * p.food, 1, 0.35 + 0.65 * p.food);
+              if (p.food < 0.55 && !p.pale) (p.pale = true), (p.m.material = lam(PALE[p.k]));
+              s.rh.rotation.x = 0.35 + Math.sin(t * 3 + s.k) * 0.25;
+              if (s.graze <= 0) (s.target = null), s.meals++;
+            } else {
+              if (!s.target && s.meals < 3 && !self.ending) s.target = pick(s);
+              if (s.target) {
+                const d = Math.hypot(s.target.x - s.x, s.target.z - s.z);
+                if (d < 0.12) s.graze = rng.range(8, 16);
+                else {
+                  crawl(s, s.target.x, s.target.z, s.sp, dt);
+                  s.rh.rotation.x = Math.sin(t * 0.9 + s.k * 2) * 0.2;
+                }
+              } else s.mode = 'out'; // nothing left worth eating (or time to wrap up): climb down
+            }
+          } else if (s.mode === 'out') {
+            // Off the rock, down onto the sand, and a little way along.
+            const sd = s.x < 0 ? -1 : 1;
+            crawl(s, sd * 2.6, Math.max(-0.9, Math.min(0.9, s.z)), s.sp * 1.8, dt);
+            s.rh.rotation.x = Math.sin(t * 0.9 + s.k * 2) * 0.2;
+            if (Math.abs(s.x) > 1.75 && s.y < 0.1) s.mode = 'gone';
+          } else off++;
+          s.y += (hAt(s.x, s.z) - s.y) * Math.min(1, dt * 5);
+          w.cam.place(s.g, x + s.x * cs + s.z * sn, z - s.x * sn + s.z * cs, s.y);
+          s.g.rotation.y = s.yaw + ry;
           s.gills.rotation.z = Math.sin(t * 1.3 + s.k) * 0.25;
         }
-        // When there's nothing left worth eating (or it's time to wrap up), the story is over.
-        if (!hungry && slugs.every((s) => s.graze <= 0) && (self.ending || slugs.every((s) => s.meals >= 3 || !pick(s)))) self.done = true;
+        // Everyone is back on the sand: the director sends them crawling off.
+        if (off === slugs.length) self.done = true;
       },
     };
     return self;
@@ -937,11 +963,18 @@ export const anchor: ActivityDef = {
     const H = 22;
     const ZB = L * 0.45; // where the anchor hangs from the hull
     const boat = new THREE.Group();
-    // The boat is only a shadow: a hull, a pointed bow and a pair of oars.
-    const p = new Parts();
-    p.add(new THREE.BoxGeometry(1, 1, 1), 0, 0, 0, 0, 0, 0, 0, L * 0.3, 0.5, L);
-    p.add(BLOB, 0, 0, 0, L * 0.5, 0, 0, 0, L * 0.15, 0.5, L * 0.12);
-    boat.add(ghost(p));
+    // A small wooden boat on the surface, seen from above: hull, keel, rim, thwarts, a cleat at the
+    // bow the chain hangs from. (Its shadow falls on the sand as before.)
+    const BW = L * 0.3;
+    const wood = rng.pick([0xa07850, 0x906c4c, 0xb08458]);
+    box(BW, 0.5, L, wood, 0, -0.25, 0, boat);
+    box(BW * 0.55, 0.5, L * 0.12, wood, 0, -0.25, L * 0.56, boat); // the bow narrows
+    box(BW * 0.3, 0.5, L * 0.1, wood, 0, -0.25, L * 0.64, boat);
+    box(0.16, 0.16, L * 1.1, dim(wood, 0.45), 0, -0.45, 0, boat); // the keel under it
+    box(BW - 0.5, 0.06, L - 0.6, dim(wood, 1.25), 0, 0.25, 0, boat); // the floor inside
+    for (const s of [-1, 1]) box(0.2, 0.16, L, dim(wood, 0.62), s * (BW / 2 - 0.1), 0.25, 0, boat); // gunwales
+    for (const tz of [-0.25, 0.05, 0.3]) box(BW - 0.3, 0.1, 0.35, dim(wood, 0.8), 0, 0.3, tz * L, boat); // thwarts
+    box(0.3, 0.2, 0.3, 0x3a3a3a, 0, 0.3, ZB, boat); // the bow cleat: the chain's top
     // The anchor hangs from the bow with its chain, and arrives with the boat.
     const iron = rng.pick([0x5a626c, 0x6a5a4a, 0x4a525c]);
     const a = new THREE.Group();
@@ -1187,7 +1220,6 @@ export const morayfeed: ActivityDef = {
   weight: 0.6,
   life: [80, 160],
   spawn(w, x, z, rng) {
-    prop(w, reefRock(rng.fork(), w.noise, 2), x, -0.3, z, rng.range(0, 6));
     const [col, spot] = rng.pick([[0x4a6a2a, 0x6a8a3a], [0x6a4a2a, 0xd8c890], [0x2a2a2a, 0xe8e0d0]]);
     const yaw = rng.range(0, TAU);
     const dx = Math.sin(yaw);
@@ -1460,4 +1492,4 @@ export const treasure: ActivityDef = {
   },
 };
 
-export const MORE: ActivityDef[] = [hermitswap, parrotfish, cuttlefish, lobster, nudibranch, dolphins, manta, snorkeler, anchor, cucumber, morayfeed, treasure];
+export const MORE: ActivityDef[] = [hermitswap, parrotfish, cuttlefish, onRock(lobster, 'den'), onRock(nudibranch, 'slab'), dolphins, manta, snorkeler, anchor, cucumber, onRock(morayfeed, 'den'), treasure];

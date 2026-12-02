@@ -561,6 +561,13 @@ export function makeCollectible(glow: THREE.Material, gold: THREE.Material, gold
     box(0.3, 0.5, 0.3, 0x7a4e2a, 0, -0.25, 0, cone);
     box(0.2, 0.18, 0.2, glow, 0, 0.2, 0, cone).castShadow = false;
     s.add(cone);
+    // A twig and a tuft of needles to hang from when it grows on a pine (the slope shows it while it hangs).
+    const hang = new THREE.Group();
+    hang.visible = false;
+    g.add(hang);
+    box(0.06, 0.9, 0.06, 0x3a5a34, 0, 0.3, 0, hang);
+    box(0.7, 0.3, 0.7, 0x2e6a3a, 0, 1.2, 0, hang);
+    g.userData.hang = hang;
   }
   g.userData.spin = s;
   return g;

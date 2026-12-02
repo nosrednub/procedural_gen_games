@@ -268,6 +268,7 @@ export function buildRoom(c: Chunk, shop: Shop, noise: Noise2D): void {
   if (hearth && rng.chance(0.8)) rugs.push({ x: hearth.x, z: hearth.z + 2.5, w: rng.range(7, 10), d: rng.range(4, 5.5), round: rng.chance(0.4) });
   c.populate(); // how many: the engine's director decides, from the viewer's "people" setting
   sweeper(c, bay);
+  dustBin(c, bay);
   setupHands(bay);
   if (rng.chance(0.6)) {
     const sp = w.spot(3, rng);
@@ -280,6 +281,46 @@ export function buildRoom(c: Chunk, shop: Shop, noise: Noise2D): void {
   scatter(c.ground, rng, benchesAt);
   c.ground.freeze();
   outside(c, rng);
+}
+
+/**
+ * The dust bin: a counted Stock ('dust') the sweeping elf tips her dustpan into.
+ * It stands on open floor a few steps in from the door (chosen from a stream of
+ * its own, so the room's layout is untouched), shows a heap that grows with the
+ * count, and when it is full an elf carries it out of the door (flow.ts).
+ */
+function dustBin(c: Chunk, bay: Bay): void {
+  const w = c.world;
+  const door = w.entrances.find((e) => e.kind === 'door');
+  const d = new RNG((c.rng.state ^ 0x2c1b3c6d) >>> 0);
+  let at: { x: number; z: number } | null = null;
+  for (let i = 0; i < 80 && !at; i++) {
+    const a = d.range(0, Math.PI * 2);
+    const r = d.range(3.5, 9);
+    const x = door ? door.x + Math.cos(a) * r : d.range(ROOM.x0 + 3, ROOM.x1 - 3);
+    const z = door ? door.z + Math.sin(a) * r : d.range(ROOM.wall + 4, ROOM.near - 4);
+    if (x > ROOM.x0 + 2 && x < ROOM.x1 - 2 && z > ROOM.wall + 3 && z < ROOM.near - 3 && w.isFree(x, z, 1.4)) at = { x, z };
+  }
+  at ??= w.spot(1.4, d);
+  if (!at) return;
+  const bin = new THREE.Group();
+  box(1.0, 0.9, 1.0, 0x4a5560, 0, 0, 0, bin);
+  box(1.14, 0.1, 1.14, 0x6a7580, 0, 0.9, 0, bin);
+  const heap = new THREE.Group();
+  for (let i = 0; i < 6; i++) {
+    const k = 1 - i * 0.12;
+    box(0.86 * k, 0.12, 0.86 * k, i % 2 ? 0xe0c27c : 0xcfae6a, (i % 3 - 1) * 0.04, 0.82 + i * 0.1, (i % 2) * 0.05, heap);
+  }
+  bin.add(heap);
+  w.cam.place(bin, at.x, at.z, 0);
+  w.scene.add(bin);
+  w.block(at.x, at.z, 0.9);
+  w.addStock(new Stock({
+    name: 'dust', x: at.x, z: at.z, y: 1.0, n: 1, cap: 6, high: 4,
+    stand: { x: at.x, z: at.z + 1.5 },
+    show: (n) => reveal(heap, n),
+  }));
+  void bay;
 }
 
 /**
@@ -795,7 +836,7 @@ function hallFloor(bay: Bay, p: Put, rng: RNG, cd: Candles, rugs: Rug[]): { x: n
   const w = c.world;
   const islands: { x: number; z: number }[] = [];
   const wood = rng.pick(WOODS);
-  const beltRow = rng.chance(0.25) ? 1 : -1;
+  const beltRow = rng.chance(0.5) ? 1 : -1; // about half the rooms have the long belt (one draw either way)
   const fire = w.places.hearth;
   let sleigh = rng.chance(0.4);
   yards.length = 0;

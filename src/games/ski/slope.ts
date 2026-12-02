@@ -372,6 +372,11 @@ export class Slope {
             break;
           case 'cone': {
             const s = o.userData.spin as THREE.Object3D;
+            if (it.st >= 5) {
+              this.hangingCone(it, o, dt, t, ctx);
+              break;
+            }
+            if (it.key === 'cone') (o.userData.hang as THREE.Object3D).visible = false;
             if (it.hit) {
               // Flies to the skier's pack, then is gone.
               if (it.wob > 0) {
@@ -425,6 +430,33 @@ export class Slope {
       }
     }
     this.rehome();
+  }
+
+  /** A cone on a pine's branch: it sways, and drops when the skier is near (st 5 hanging, 6 falling; a = height, b = fall speed). */
+  private hangingCone(it: Item, o: THREE.Object3D, dt: number, t: number, ctx: Ctx): void {
+    const hang = o.userData.hang as THREE.Object3D;
+    if (it.st === 5) {
+      hang.visible = true;
+      o.rotation.z = Math.sin(t * 1.7 + it.bx) * 0.1;
+      o.rotation.x = Math.sin(t * 1.3 + it.bx * 2) * 0.08;
+      if (it.z - ctx.pz < 22 && it.z - ctx.pz > -6) (it.st = 6), (it.b = 0);
+    } else {
+      // Shaken loose: it falls, bounces once, and lies where it will be picked up.
+      it.b += 16 * dt;
+      it.a -= it.b * dt;
+      if (it.a <= 0) {
+        it.a = 0;
+        if (it.b > 3) it.b *= -0.3;
+        else {
+          it.st = 0;
+          it.hit = false;
+          hang.visible = false;
+          o.rotation.set(0, 0, 0);
+        }
+      }
+      if (it.st === 6) hang.visible = it.a > 0.5;
+    }
+    this.cam.place(o, it.x, it.z, it.a);
   }
 
   /** Standing folk run from an avalanche front, tumble as it reaches them and are buried. Returns true if handled. */
@@ -674,8 +706,10 @@ export class Slope {
           configurePylon(it.obj, flags, M - i, M, zone, out);
           if (flags & (LIFT_TOP | LIFT_BOTTOM)) {
             // The station spans the wheel and its house on the outward side.
-            it.x = this.liftX + out * 2.8;
-            it.rx = 4.6;
+            // The exclusion circle (trees keep out of max(rx, rz) round it) covers the whole house,
+            // so the station stands in a clearing, never among the trees.
+            it.x = this.liftX + out * 4.0;
+            it.rx = 6.2;
             it.rz = 2.8;
           }
         }
@@ -981,6 +1015,23 @@ export class Slope {
         const edge = 37 + 5 * this.noise(z / 26, side * 5 + 20);
         for (let x = edge; x < edge + 6; x += rng.range(2.4, 3.4)) tree(side * (x + rng.range(-0.6, 0.6)), z + rng.range(-0.5, 0.5), 0.3);
         if (rng.chance(0.5)) for (let x = edge + 7; x < xMax; x += rng.range(4, 8)) if (rng.chance(0.6)) tree(side * x, z + rng.range(-1, 1), 0.3, false);
+      }
+    }
+
+    // 7b. A cone that lies under a pine's spreading branches began on one: it hangs there until the
+    // skier comes near. (Derived from what is already placed: no random draws.)
+    for (const it of c.items) {
+      if (it.kind !== 'cone' || it.key !== 'cone') continue;
+      for (const p of c.items) {
+        if (p.kind !== 'pine') continue;
+        const d = Math.hypot(p.x - it.x, p.z - it.z);
+        if (d < (p.rx / 0.42) * 1.5) {
+          it.st = 5;
+          it.hit = true; // not there to pick up yet
+          it.a = 2.2 + (it.bx % 3) * 0.2;
+          this.cam.place(it.obj!, it.x, it.z, it.a);
+          break;
+        }
       }
     }
 

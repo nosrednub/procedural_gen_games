@@ -5,9 +5,9 @@ import * as THREE from 'three';
 import { RNG, smoothstep } from '../../engine/rng';
 import { canFly } from '../../engine/actors';
 import type { Activity, ActivityDef } from '../../engine/world';
-import { box, pivot, eyes, fish, near, prop, propParts, afterBuild, Swim } from './bits';
+import { box, pivot, eyes, fish, near, onRock, prop, propParts, afterBuild, Swim } from './bits';
 import { sea } from './fx';
-import { anemone, reefRock } from './seabed';
+import { anemone } from './seabed';
 
 // ---- Clownfish weaving in and out of their anemone ---------------------------------------
 
@@ -135,7 +135,7 @@ export const cleaning: ActivityDef = {
   radius: 2.5,
   weight: 0.9,
   spawn(w, x, z, rng) {
-    prop(w, reefRock(rng.fork(), w.noise, 1.4), x, -0.2, z, rng.range(0, 6));
+    // Its rock is the chunk's own (bits.ts onRock).
     w.block(x, z, 1.4);
     const col = rng.pick([0x8a6a4a, 0x6a6a5a, 0xa05a3a, 0x5a4a6a]);
     const { g, tail } = fish({ len: 1.8, h: 0.7, w: 0.5, color: col, fin: new THREE.Color(col).multiplyScalar(0.7).getHex() });
@@ -236,7 +236,7 @@ export const vent: ActivityDef = {
   radius: 1.5,
   weight: 0.6,
   spawn(w, x, z, rng) {
-    prop(w, reefRock(rng.fork(), w.noise, 0.9), x, -0.35, z, rng.range(0, 6));
+    // The vent's rock is the chunk's own (bits.ts onRock).
     // Tube worms: white tubes with red feathery tops that sway.
     propParts(w, (p) => {
       const a = rng.range(0, 6.28);
@@ -351,4 +351,4 @@ export const chest: ActivityDef = {
   },
 };
 
-export const REEF: ActivityDef[] = [clownfish, seahorses, cleaning, vent, chest];
+export const REEF: ActivityDef[] = [clownfish, seahorses, onRock(cleaning, 'den'), onRock(vent, 'vrock'), chest];

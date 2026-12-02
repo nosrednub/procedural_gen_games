@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { smoothstep, clamp } from '../../engine/rng';
 import { makeFigure, canFly } from '../../engine/actors';
 import type { Activity, ActivityDef } from '../../engine/world';
-import { box, pivot, eyes, Swim, Arrival, around } from './bits';
+import { box, pivot, eyes, Swim, Arrival, around, restSpot } from './bits';
 import { sea, Parts } from './fx';
 import { wetVcol } from './water';
 
@@ -196,6 +196,7 @@ export const turtle: ActivityDef = {
     const arrive = new Arrival();
     let rest = 0;
     let lastRest = 0;
+    let bed: { x: number; z: number } | null = null;
     const R = rng.range(10, 18);
     const next = () => {
       const p = around(w, rng, x, z, R);
@@ -232,9 +233,8 @@ export const turtle: ActivityDef = {
             lastRest = t;
             sea(w).puffs.emit(sw.x, sw.z, 8, 1.2);
             w.sound('puff', sw.x, sw.z);
-          } else if (rng.chance(0.25)) {
-            const p = around(w, rng, x, z, R * 0.6);
-            sw.goTo(p.x, 0.35, p.z); // dive down to rest
+          } else if (rng.chance(0.25) && (bed = restSpot(w, rng))) {
+            sw.goTo(bed.x, 0.35, bed.z); // dive down to rest in the seagrass (or against a rock), never on bare sand
           } else next();
         }
       },

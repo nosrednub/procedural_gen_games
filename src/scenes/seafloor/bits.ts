@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { RNG } from '../../engine/rng';
 import { box } from '../../engine/kit';
-import type { World } from '../../engine/world';
+import type { World, Place, Activity, ActivityDef } from '../../engine/world';
 import type { Figure } from '../../engine/actors';
 import { Parts, sea } from './fx';
 import { wetVcol } from './water';
@@ -215,4 +215,75 @@ export function under(w: World, x: number, z: number): 'reef' | 'weed' | 'sand' 
   if (inside(p.reef)) return 'reef';
   if (inside(p.meadow) || inside(p.kelp)) return 'weed';
   return 'sand';
+}
+
+
+// ---- Permanent rocks: built with the chunk (seabed.ts), picked by activities ------------------
+
+/** A rock the chunk grew: `den*` (a boulder to hide in), `vrock*` (a small one for a vent), `slab*` (flat top). */
+export interface RockPlace extends Place {
+  ry?: number;
+  user?: Activity;
+}
+
+/** A rock of this kind that no live activity is using, or null. */
+export function freeRock(w: World, rng: RNG, kind: string): RockPlace | null {
+  const free: RockPlace[] = [];
+  for (const k in w.places) {
+    if (!k.startsWith(kind)) continue;
+    const p = w.places[k] as RockPlace;
+    if (!p.user || p.user.retired) free.push(p);
+  }
+  return free.length ? rng.pick(free) : null;
+}
+
+/** Make an activity live on one of the chunk's existing rocks instead of building its own. */
+export function onRock(def: ActivityDef, kind: string): ActivityDef {
+  return {
+    ...def,
+    needs: [...(def.needs ?? []), kind + '0'],
+    at: (w, rng) => freeRock(w, rng, kind),
+    spawn(w, x, z, rng, home) {
+      const a = def.spawn(w, x, z, rng, home);
+      claimRock(w, x, z, a);
+      return a;
+    },
+  };
+}
+
+/** The chunk's rock at (x, z), if there is one. */
+export function rockAt(w: World, x: number, z: number): RockPlace | null {
+  for (const k in w.places) {
+    if (!/^(den|vrock|slab)\d/.test(k)) continue;
+    const p = w.places[k] as RockPlace;
+    if (Math.abs(p.x - x) < 0.01 && Math.abs(p.z - z) < 0.01) return p;
+  }
+  return null;
+}
+
+/** Mark the rock at (x, z), if there is one, as used by `a`. */
+export function claimRock(w: World, x: number, z: number, a: Activity): RockPlace | null {
+  const p = rockAt(w, x, z);
+  if (p) p.user = a;
+  return p;
+}
+
+/**
+ * Where a turtle can rest: in the chunk's seagrass meadow, else against a rock
+ * ledge; null when there is neither (it keeps cruising). Rest is never on bare sand.
+ */
+export function restSpot(w: World, rng: RNG): { x: number; z: number } | null {
+  const m = w.places.meadow;
+  if (m) {
+    const a = rng.range(0, Math.PI * 2);
+    const d = Math.sqrt(rng.next()) * 0.6;
+    return { x: m.x + Math.cos(a) * m.rx * d, z: m.z + Math.sin(a) * m.rz * d };
+  }
+  for (const k in w.places) {
+    if (!k.startsWith('den') && !k.startsWith('slab')) continue;
+    const p = w.places[k];
+    const a = rng.range(0, Math.PI * 2);
+    return { x: p.x + Math.cos(a) * (p.rx + 0.9), z: p.z + Math.sin(a) * (p.rz + 0.9) };
+  }
+  return null;
 }

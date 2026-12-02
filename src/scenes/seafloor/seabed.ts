@@ -531,6 +531,46 @@ export function buildSeabed(c: Chunk, noise: Noise2D, height: (x: number, z: num
     }
   }
 
+  // ---- Permanent rocks for activities: dens (octopus, lobster, moray, cleaning), a small vent rock, a flat slab ----
+  // They come from their own stream seeded off the chunk's state, so nothing
+  // above changes. Activities pick one (bits.ts onRock) instead of building it.
+  {
+    const d = new RNG((rng.state ^ 0x7f4a7c15) >>> 0);
+    const spot = (r: number): { x: number; z: number } | null => {
+      for (let i = 0; i < 40; i++) {
+        const x = x0 + d.range(r + 1, size - r - 1);
+        const z = z0 + d.range(r + 1, size - r - 1);
+        if (taken.every((t) => Math.hypot(t.x - x, t.z - z) > t.r + r) && world.isFree(x, z, r * 0.5)) {
+          taken.push({ x, z, r });
+          return { x, z };
+        }
+      }
+      return null;
+    };
+    const rock = (name: string, r: number, y: number) => {
+      const s = spot(r + 1.6);
+      if (!s) return;
+      const ry = d.range(0, 6);
+      solid.add(reefRock(d.fork(), noise, r), null, s.x, height(s.x, s.z) + y, s.z, 0, ry, 0);
+      world.block(s.x, s.z, r * 1.1);
+      world.places[name] = { x: s.x, z: s.z, rx: r, rz: r };
+    };
+    for (let i = d.chance(0.5) ? 3 : 2; i > 0; i--) rock('den' + (world.places.den0 ? (world.places.den1 ? 2 : 1) : 0), 1.9, -0.3);
+    if (d.chance(0.7)) rock('vrock0', 0.9, -0.35);
+    if (d.chance(0.8)) {
+      const s = spot(3.4);
+      if (s) {
+        const ry = d.range(0, Math.PI);
+        const stone = d.pick([0x6a6a62, 0x7a6a5a, 0x5a6a6a]);
+        const y = height(s.x, s.z);
+        solid.box(2.8, 0.45, 2.3, new THREE.Color(stone).multiplyScalar(0.8), s.x, y, s.z, ry);
+        solid.box(2.2, 0.2, 1.8, stone, s.x, y + 0.45, s.z, ry);
+        world.block(s.x, s.z, 1.5);
+        world.places.slab0 = { x: s.x, z: s.z, rx: 1.5, rz: 1.5, ry } as Place;
+      }
+    }
+  }
+
   // ---- Turn the parts into (at most) three meshes ----
   const add = (g: THREE.BufferGeometry | null, mat: THREE.Material, cast: boolean) => {
     if (!g) return null;

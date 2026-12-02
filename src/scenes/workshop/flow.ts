@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import { haul, DOOR, reveal } from '../../engine/stock';
 import type { Walker, Figure } from '../../engine/actors';
-import type { World, ActivityDef } from '../../engine/world';
+import type { World, Activity, ActivityDef } from '../../engine/world';
 import type { RNG } from '../../engine/rng';
 import { Crew, elf, solid, toy, present, crate, TOY_KINDS, TOY_COLS, PAPERS, RIBBONS, WOODS } from './shop';
 
@@ -95,4 +95,49 @@ export const logsIn = haul({
   pause: lookUp,
 });
 
-export const FLOW: ActivityDef[] = [toysIn, sackOut, presentsOut, logsIn];
+/** The dust bin by the door fills up with the sweeper's sawdust: an elf carries a bucketful out. */
+export const dustOut = haul({
+  id: 'dustOut', from: 'dust', to: DOOR, batch: [3, 4], pace: 0.7,
+  who: (rng) => elf(rng),
+  load: () => {
+    const g = new THREE.Group();
+    g.add(solid((p) => p(0.8, 0.7, 0.8, 0x4a5560, 0, 0, 0)));
+    const top = solid((p) => p(0.66, 0.2, 0.66, 0xcfae6a, 0, 0.7, 0));
+    g.add(top);
+    g.position.set(0, 0.35, 0.55);
+    return { obj: g, show: (n) => void (top.visible = n > 0) };
+  },
+  pause: lookUp,
+});
+
+// ---- The door: one in, one out ----------------------------------------------------------
+// Everyone passes the door one at a time, so haulers must not pile up in a
+// queue there. At most one carrier is bringing something in and one taking
+// something out at any moment (a hauler counts until it is well clear of it).
+const busy = new WeakMap<World, { dir: 'in' | 'out'; a: Activity }[]>();
+function atDoor(def: ActivityDef, dir: 'in' | 'out'): ActivityDef {
+  const taken = (w: World) => {
+    const l = busy.get(w);
+    if (!l) return false;
+    let any = false;
+    for (let i = l.length - 1; i >= 0; i--) {
+      const a = l[i].a;
+      if (a.retired && w.t - (a.retiredAt ?? 0) > 12) l.splice(i, 1);
+      else if (l[i].dir === dir) any = true;
+    }
+    return any;
+  };
+  return {
+    ...def,
+    at: (w, rng) => (taken(w) ? null : def.at!(w, rng)),
+    spawn(w, x, z, rng, home) {
+      const a = def.spawn(w, x, z, rng, home);
+      let l = busy.get(w);
+      if (!l) busy.set(w, (l = []));
+      l.push({ dir, a });
+      return a;
+    },
+  };
+}
+
+export const FLOW: ActivityDef[] = [atDoor(toysIn, 'in'), atDoor(logsIn, 'in'), atDoor(sackOut, 'out'), atDoor(presentsOut, 'out'), atDoor(dustOut, 'out')];

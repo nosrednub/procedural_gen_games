@@ -23,7 +23,8 @@ function nearSpot(w: World, kind: string, dx: number, dz: number, r: number, rng
   return null;
 }
 
-// ---- Sweeper: slow loops with a broom, leaving swept marks in the sawdust ---------
+// ---- Sweeper: sweeps the sawdust into a heap, scoops it into a dustpan, tips it in the bin ----
+// The bin is a counted Stock ('dust', built by bay.ts); when it fills, an elf carries it out of the door (flow.ts).
 
 export const sweeper: ActivityDef = {
   id: 'sweeper',
@@ -39,42 +40,137 @@ export const sweeper: ActivityDef = {
     crew.walker(k);
     const broom = hold(k.fig.armR, tool('broom'), -0.5, 0.1);
     broom.rotation.x = 0.5;
+    // The heap it makes where it stands (sized by scale, never shown or hidden).
+    const mound = new THREE.Group();
+    box(0.9, 0.12, 0.8, 0xcfae6a, 0, 0, 0, mound);
+    box(0.6, 0.12, 0.5, 0xdcbc78, 0, 0.12, 0, mound);
+    box(0.3, 0.1, 0.3, 0xe6c985, 0, 0.24, 0, mound);
+    mound.scale.setScalar(0.001);
+    w.scene.add(mound);
+    w.cam.place(mound, x, z, 0);
+    // The dustpan in its left hand, and what it holds.
+    const pan = new THREE.Group();
+    box(0.6, 0.08, 0.5, 0x8a9098, 0, 0, 0, pan);
+    const fill = box(0.46, 0.1, 0.38, 0xcfae6a, 0, 0.08, 0, pan);
+    hold(k.fig.armL, pan, -0.75, 0.35);
+    pan.visible = false;
+    let st: 'sweep' | 'scoop' | 'carry' | 'tip' | 'back' = 'sweep';
     let pause = 1;
     let a = rng.range(0, 6);
+    let heap = 0; // target size of the heap, 0..1
+    let shown = 0;
+    let home = false; // pulling the dust in to the heap
+    let loads = rng.int(2, 3); // sweeps per heap
+    let clock = 0;
+    let waited = 0;
+    let bin: Stock | null = null;
     const swish = new Beat(Math.PI);
-    // The engine sets `ending` when it wants a wrap-up; stop at a calm moment.
     const self: Activity = {
       update(dt, t) {
-        if (self.ending && (pause > 0)) return void (self.done = true);
+        if (self.done) return; // wrapped up (the director walks it off on its next pass)
         crew.x = k.x;
         crew.z = k.z;
         if (crew.attend(dt, t)) return;
-        // The broom swings side to side whether walking or standing still.
-        const s = Math.sin(t * 2.2);
-        k.fig.armR.rotation.x = -0.5;
-        k.fig.armR.rotation.z = s * 0.5;
-        k.fig.armL.rotation.x = -0.7;
-        bend(k.fig, 0.25);
-        if (swish.hit(t * 2.2)) {
-          w.sound('swish', k.x, k.z);
-          const bx = k.x + k.hx * 0.9 + k.hz * s * 0.5;
-          const bz = k.z + k.hz * 0.9 - k.hx * s * 0.5;
-          w.stamp(bx, bz, 0.9, 2); // swept: the sawdust parts
-        }
-        if (pause > 0) {
-          pause -= dt;
-          if (pause <= 0) {
-            // Next leg of a slow loop around where it started.
-            a += rng.range(0.6, 1.4);
-            const r = rng.range(1.5, 3.5);
-            const tx = x + Math.cos(a) * r;
-            const tz = z + Math.sin(a) * r * 0.7;
-            if (w.isFree(tx, tz, 0.4)) k.goTo(tx, tz);
+        shown += (heap - shown) * Math.min(1, dt * 3);
+        mound.scale.setScalar(Math.max(0.001, shown));
+        if (st === 'sweep') {
+          // The engine asks to wrap up: pull in what is out, scoop the heap, then go.
+          if (self.ending) {
+            if (heap < 0.05 && pause > 0) return void (self.done = true);
+            if (heap >= 0.05 && pause > 0 && !home) (home = true), (pause = 0), (loads = 0), k.goTo(x, z);
           }
+          // The broom swings side to side whether walking or standing still.
+          const s = Math.sin(t * 2.2);
+          k.fig.armR.rotation.x = -0.5;
+          k.fig.armR.rotation.z = s * 0.5;
+          k.fig.armL.rotation.x = -0.7;
+          bend(k.fig, 0.25);
+          if (swish.hit(t * 2.2)) {
+            w.sound('swish', k.x, k.z);
+            const bx = k.x + k.hx * 0.9 + k.hz * s * 0.5;
+            const bz = k.z + k.hz * 0.9 - k.hx * s * 0.5;
+            w.stamp(bx, bz, 0.9, 2); // swept: the sawdust parts
+          }
+          if (pause > 0) {
+            pause -= dt;
+            if (pause <= 0) {
+              if (home) k.goTo(x, z);
+              else {
+                // Out to a patch of sawdust round the heap, then sweep it back in.
+                a += rng.range(0.6, 1.4);
+                const r = rng.range(1.5, 3.5);
+                const tx = x + Math.cos(a) * r;
+                const tz = z + Math.sin(a) * r * 0.7;
+                if (w.isFree(tx, tz, 0.4)) k.goTo(tx, tz);
+                else pause = 0.2;
+              }
+            }
+            return;
+          }
+          if (!k.update(dt)) {
+            stride(k.fig, 0);
+            if (home) {
+              home = false;
+              heap = Math.min(1, heap + 0.4);
+              if (--loads <= 0) (st = 'scoop'), (clock = 0);
+              else pause = rng.range(0.6, 1.4);
+            } else {
+              home = true;
+              pause = rng.range(0.3, 0.8);
+            }
+          } else stride(k.fig, Math.sin(t * 6) * 0.25);
           return;
         }
-        if (!k.update(dt)) pause = rng.range(1, 4);
-        stride(k.fig, k.arrived ? 0 : Math.sin(t * 6) * 0.25);
+        k.fig.armR.rotation.set(-0.3, 0, 0);
+        if (st === 'scoop') {
+          // Crouch with the pan flat on the floor; the heap goes into it.
+          clock += dt;
+          pan.visible = true;
+          fill.visible = false;
+          k.face(x, z);
+          bend(k.fig, 0.5, 0.5 * Math.sin(Math.min(1, clock / 1.8) * Math.PI));
+          k.fig.armL.rotation.x = -1.1;
+          heap = Math.max(0, heap - dt / 1.8);
+          if (clock > 1.8) {
+            heap = shown = 0;
+            fill.visible = true;
+            bin = w.stocksOf('dust')[0] ?? null;
+            bend(k.fig, 0);
+            if (bin) (st = 'carry'), k.goTo(bin.stand.x, bin.stand.z);
+            else (st = 'sweep'), (pause = 1), (pan.visible = false); // (every room has a bin)
+          }
+        } else if (st === 'carry') {
+          arms(k.fig, -1.2, -0.3);
+          stride(k.fig, k.arrived ? 0 : Math.sin(t * 6) * 0.25);
+          if (walkTo(k, dt, 0.9)) (st = 'tip'), (clock = 0), stride(k.fig, 0);
+        } else if (st === 'tip') {
+          // Tip the pan into the bin; if it is full, wait holding it until it is emptied.
+          const b = bin!;
+          k.face(b.x, b.z);
+          if (b.n >= b.cap) {
+            clock = 0;
+            waited += dt;
+            if (self.ending || waited > 90) self.done = true; // it goes off carrying the pan
+            return;
+          }
+          clock += dt;
+          bend(k.fig, 0.35 * Math.sin(Math.min(1, clock / 1.2) * Math.PI), 0.2);
+          k.fig.armL.rotation.x = -1.2 - Math.min(1, clock / 1.2) * 0.9;
+          if (clock > 1.2) {
+            b.put(1);
+            w.sound('puff', b.x, b.z);
+            fill.visible = false;
+            bend(k.fig, 0);
+            if (self.ending) return void (self.done = true);
+            (st = 'back'), k.goTo(x, z);
+          }
+        } else {
+          // Back to the bench with the empty pan.
+          pan.visible = false;
+          arms(k.fig, 0);
+          stride(k.fig, k.arrived ? 0 : Math.sin(t * 6) * 0.25);
+          if (walkTo(k, dt, 0.9)) (st = 'sweep'), (pause = rng.range(1, 2)), (loads = rng.int(2, 3)), stride(k.fig, 0);
+        }
       },
     };
     return self;
@@ -423,16 +519,27 @@ export const conveyor: ActivityDef = {
 
 // ---- Santa on his rounds: walks from station to station; elves look up ----------------
 
+/** When Santa is next due, per hall. */
+const visits = new WeakMap<object, number>();
+
 export const santa: ActivityDef = {
   id: 'santa',
   radius: 0.8,
   weight: 0.7,
+  // He also drops in on his own every few minutes (an urgent job: the director brings
+  // him down the chimney as soon as it is time and he is not already here).
+  urgent: true,
   // There is only one Santa: none if he is already anywhere nearby.
   at(w, rng) {
-    return bayOf(w).shop.present('santa') ? null : w.spot(1, rng);
+    const shop = bayOf(w).shop;
+    if (shop.present('santa')) return null;
+    let next = visits.get(shop);
+    if (next === undefined) visits.set(shop, (next = w.t + rng.range(40, 120)));
+    return w.t < next ? null : w.spot(1, rng);
   },
   spawn(w, x, z, rng) {
     const shop = bayOf(w).shop;
+    visits.set(shop, w.t + rng.range(150, 260));
     const me = shop.enlist({ x, z, t: w.shared.t, who: 'santa' });
     const s = new Walker(w, canLeave(makeSanta(rng, { detail: true }), 'wood'), x, z, { speed: 1.05, stride: 0.6, sfx: 'wood' });
     let stay = rng.range(1, 3);

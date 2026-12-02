@@ -7,9 +7,8 @@ import * as THREE from 'three';
 import { RNG, lerp, smoothstep } from '../../engine/rng';
 import { Walker, canFly } from '../../engine/actors';
 import type { Activity, ActivityDef, World } from '../../engine/world';
-import { box, critter, pivot, eyes, near, around, prop, propParts, afterBuild, quietLeave } from './bits';
+import { box, critter, pivot, eyes, near, around, onRock, freeRock, rockAt, prop, propParts, afterBuild, quietLeave } from './bits';
 import { sea } from './fx';
-import { reefRock } from './seabed';
 import { wetOwn } from './water';
 
 // ---- Crab: scuttles sideways, stops to pick at the sand -----------------------------------
@@ -275,11 +274,10 @@ export const octopus: ActivityDef = {
   id: 'octopus',
   radius: 3,
   weight: 0.9,
-  at: (w, rng) => near(w, rng, 'reef', 3) ?? w.spot(3, rng),
   spawn(w, x, z, rng) {
     // Its rock, with a dark crevice painted under the overhang.
     const rockC = new THREE.Color().setHSL(rng.range(0.05, 0.1), 0.15, 0.32);
-    prop(w, reefRock(rng.fork(), w.noise, 1.8), x, -0.3, z, rng.range(0, 6));
+    // Its rock is already there: the chunk grew it (bits.ts onRock).
     const den = { x: x + 1.2, z: z + 1.3 };
     const crevice = afterBuild(w, () => {
       const c = w.ground!.ctx;
@@ -412,13 +410,17 @@ export const eels: ActivityDef = {
   id: 'eels',
   radius: 2.5,
   weight: 0.7,
+  // A moray needs a den rock the chunk grew; with none free (or half the time) it is garden eels on open sand.
+  at: (w, rng) => (rng.chance(0.5) ? freeRock(w, rng, 'den') : null) ?? w.spot(2.5, rng),
   spawn(w, x, z, rng) {
-    return rng.chance(0.5) ? moray(w, x, z, rng) : garden(w, x, z, rng);
+    const rk = rockAt(w, x, z);
+    const a = rk ? moray(w, x, z, rng) : garden(w, x, z, rng);
+    if (rk) rk.user = a;
+    return a;
   },
 };
 
 function moray(w: World, x: number, z: number, rng: RNG) {
-  prop(w, reefRock(rng.fork(), w.noise, 2), x, -0.3, z, rng.range(0, 6));
   const [col, spot] = rng.pick([[0x4a6a2a, 0x6a8a3a], [0x6a4a2a, 0xd8c890], [0x2a2a2a, 0xe8e0d0]]);
   const yaw = rng.range(0, Math.PI * 2);
   const hole = { x: x + Math.sin(yaw) * 1.5, z: z + Math.cos(yaw) * 1.5 };
@@ -538,4 +540,4 @@ function garden(w: World, x: number, z: number, rng: RNG) {
   return self;
 }
 
-export const CRAWLERS: ActivityDef[] = [crab, hermit, starfish, flatfish, octopus, eels];
+export const CRAWLERS: ActivityDef[] = [crab, hermit, starfish, flatfish, onRock(octopus, 'den'), eels];
