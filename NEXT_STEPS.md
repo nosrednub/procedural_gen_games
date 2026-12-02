@@ -71,40 +71,21 @@ Fill these in from the last reports of the helpers (see the end of this file).
 - **Instruments:** Web MIDI output to locally hosted virtual instruments.
 - **Play-through:** a pass across every scene looking for pop-in, stuck characters and audio balance.
 
-## Flow audit: what's left (see docs/flow-audit.md)
+## Where it stands (2026-12-02)
 
-Fixed across every scene (2026-12-01): engine stocks, haulers and entrances; the workshop belt and stations; autumn; gallery; winter items 1–10; the village; the reef; Powder Run. Most fixes were checked through logs and counters, not watched on screen, so a play-through is the first job.
+All the flow-audit leftovers are fixed. Music from the characters is in, and so is the trees slider. Most of it was checked through logs and stepped runs on a slow machine, not watched at normal speed.
 
-- **Workshop:**
-  - The sweeper's dust goes nowhere.
-  - The long belt appears in only about 1 room in 4.
-  - Santa is rare unless forced.
-  - The door can queue several haulers.
-- **Winter:**
-  - Fox and owl have no prey.
-  - Fort blocks and tree bulbs have no source.
-  - Hockey has no score.
-  - The hauled tree is never seen again.
-  - The campfire's sticks and logs are never restocked.
-  - Trips cross the clearing rather than going to real landmarks.
-- **Village:**
-  - Pond and fountain skating still loop.
-  - A stall whose bakery is in another chunk never restocks.
-  - The hay stack is rebuilt for each run instead of persisting.
-- **Autumn:** the squirrel disappears into the treetop at the end.
-- **Reef:**
-  - The turtle rests on bare sand.
-  - Nudibranchs freeze when their activity ends.
-  - Rocks are built per activity instead of being permanent scenery.
-  - The anchor boat isn't visible overhead.
-- **Powder Run:**
-  - No glade lights.
-  - Cones don't drop from branches.
-  - Skaters still loop.
-  - Station houses sit among the trees.
-- **Music driven by characters (queued):**
-  - Each character's personality gives them a short tune.
-  - Events change the harmony: a finished task resolves the chord, an arrival brings in an instrument, a gathering lines the tunes up.
-  - Activities set the rhythm.
-  - Weather shifts the mode.
-  - Zooming in brings the nearest characters' tunes forward.
+- **Play-through first.** Watch each scene at normal speed. Look for anything that pops in or out, people who get stuck, and how the music sounds:
+  - Character tunes, a chord resolving when something is finished, darker music in a winter storm.
+  - Clicking a character plays its tune once. No one has heard this yet.
+- **Trees slider in the other scenes.** Only Winter Clearing reads it so far. The autumn park, the village and the reef should follow, or the slider should hide in scenes that ignore it.
+- **Rhythm from activities.** Only documented so far (a scene sets `shared.lilt`): skaters sway the music into a waltz, sleds glide.
+- **Winter trips between landmarks.** They only pair landmarks inside the same chunk, so they may be rare. Widen the search if the play-through shows that.
+- **Small things:**
+  - Skaters (game and village) pause briefly when they reverse.
+  - Exits after an activity ends can look a little quick.
+  - One ski station still has a tree overlapping it.
+- **Later:**
+  - New scenes: a summer park (with hopscotch), a harbour, a night market.
+  - Screensaver packaging for macOS.
+  - Web MIDI output to virtual instruments.
