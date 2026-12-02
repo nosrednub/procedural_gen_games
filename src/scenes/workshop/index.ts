@@ -22,8 +22,9 @@ import { PACK } from './pack';
 import { LIFE } from './life';
 import { MRS } from './mrs';
 import { MORE } from './more';
+import { FLOW } from './flow';
 
-const POOL = [...MAKE, ...TEST, ...PACK, ...LIFE, ...MRS, ...MORE];
+const POOL = [...MAKE, ...TEST, ...PACK, ...LIFE, ...MRS, ...MORE, ...FLOW];
 
 // The sun always comes from behind the far walls (azimuth 145-215, so -z):
 // morning light slants in from the right, evening from the left. `amb` is the

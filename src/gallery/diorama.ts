@@ -38,7 +38,7 @@ export interface Spec {
   opening?: number;
   /** How long things people made stay after they leave, before they melt away (s). */
   linger?: number;
-  /** How leftovers go: snow melts down (default); other things go a piece at a time. */
+  /** How leftovers go: snow melts down (default); 'pieces': everything is packed up by the director (never hidden). */
   tidy?: 'melt' | 'pieces';
   /** Snowfall density (0 = none). */
   snow?: number;
@@ -193,7 +193,9 @@ export class Diorama {
   }
 
   private static pool(spec: Spec): ActivityDef[] {
-    const list = spec.pool();
+    // Not snow: nothing is left standing with nobody there. Everything is taken apart piece by piece
+    // by the director while its people are still on screen (see ActivityDef.packUp).
+    const list = spec.pool().map((d) => (spec.tidy === 'pieces' && d.packUp === undefined ? { ...d, packUp: true } : d));
     const hero = list.map((d) => HEROES.get(d)).find((h) => h);
     return hero ? list.map((d) => (HEROES.has(d) || d.at ? d : aside(d, hero))) : list;
   }
@@ -245,22 +247,6 @@ export class Diorama {
       update: (dt) => {
         for (let i = this.melts.length - 1; i >= 0; i--) {
           const m = this.melts[i];
-          if (this.spec.tidy === 'pieces') {
-            // Not snow: the props go quietly a piece at a time (the way the director packs things up).
-            const every = Math.min(0.3, 5 / m.objs.length);
-            m.u += dt;
-            while (m.u >= every && m.objs.length) {
-              m.u -= every;
-              const o = m.objs.pop()!;
-              o.visible = false;
-            }
-            if (!m.objs.length) {
-              m.base.length = 0;
-              this.melts.splice(i, 1);
-              this.clear(w, m.a);
-            }
-            continue;
-          }
           m.u = Math.min(1, m.u + dt / 4);
           const e = m.u * m.u * (3 - 2 * m.u);
           // Sinks as it shrinks (parts set up high, like a snowman's head, come down with it).
@@ -282,19 +268,16 @@ export class Diorama {
             since.set(a, 0);
             continue;
           }
-          let objs = (a.owned ?? []).filter((o) => o.visible && !o.userData.leave);
-          if (this.spec.tidy === 'pieces') {
-            // Every visible mesh, parents first; taken away from the last one.
-            const list: THREE.Object3D[] = [];
-            for (const o of objs) o.traverseVisible((q) => void ((q as THREE.Mesh).geometry && list.push(q)));
-            objs = list;
-          }
+          const objs = (a.owned ?? []).filter((o) => o.visible && !o.userData.leave);
           // Nothing left behind (it packed up): the spot is free at once.
           if (!objs.length) {
             since.delete(a);
             this.clear(w, a);
             continue;
           }
+          // Hard props are never hidden with nobody there: the director packed them up already.
+          // (Anything it could not, e.g. dropped off screen, stays and keeps its spot.)
+          if (this.spec.tidy === 'pieces') continue;
           const s = (since.get(a) ?? 0) + 0.5;
           since.set(a, s);
           if (s < linger) continue;

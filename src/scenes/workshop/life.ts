@@ -4,8 +4,9 @@ import * as THREE from 'three';
 import { lam, box } from '../../engine/kit';
 import { Walker, makeSanta, makeDog, canLeave, stride, bend, arms } from '../../engine/actors';
 import type { Activity, ActivityDef, World } from '../../engine/world';
+import { Stock } from '../../engine/stock';
 import {
-  bayOf, spotOf, Crew, Beat, Hop, elf, hold, tool, into, toyGroup, stool, reveal, walkTo, extras, WOODS, TOY_COLS, TOY_KINDS, furniture,
+  bayOf, spotOf, Crew, Beat, Hop, BeltInfo, elf, hold, tool, into, toyGroup, stool, reveal, walkTo, extras, WOODS, TOY_COLS, TOY_KINDS, furniture,
 } from './shop';
 
 
@@ -346,19 +347,42 @@ export const conveyor: ActivityDef = {
     sack.castShadow = true;
     w.cam.place(sack, x + L / 2 + 1.3, z + 0.8);
     w.scene.add(sack);
+    // The crate of new toys and the sack are counted stocks: the loader takes toys from the crate
+    // (a hauler brings more through the door), the sack fills and is swapped and carried out.
+    const heap = new THREE.Group();
+    const heapToys = [0, 1, 2, 3, 4, 5].map((i) => {
+      const g = toyGroup(rng.pick(TOY_KINDS), rng.pick(TOY_COLS), rng.pick(TOY_COLS), 0.8);
+      g.position.set(x - L / 2 - 1.2 - 0.3 + (i % 3) * 0.3, 0.75 + Math.floor(i / 3) * 0.3, z - 0.9 + (i % 2) * 0.3 - 0.15);
+      heap.add(g);
+      return g;
+    });
+    w.scene.add(heap);
+    const SACK = 8;
+    const crate = w.addStock(new Stock({
+      name: 'toyFeed', x: crateTop.x, z: crateTop.z, y: 0.75, n: 4, cap: 6, low: 1,
+      stand: { x: crateTop.x, z: z - 2.4 },
+      slot: (i, out) => out.set(crateTop.x, 0.75 + Math.floor(i / 3) * 0.3, crateTop.z),
+      show: (n) => reveal(heap, n),
+    }));
+    const sackStock = w.addStock(new Stock({
+      name: 'toySack', x: x + L / 2 + 1.3, z: z + 0.8, y: 1.0, n: 2, cap: SACK,
+      stand: { x: x + L / 2 + 1.3, z: z + 2.4 },
+      show: (n) => sack.scale.set(0.8 + (n / SACK) * 0.2, 0.25 + (n / SACK) * 1.05, 0.8 + (n / SACK) * 0.2),
+    }));
     const crew = new Crew(w, x, z, 2);
     const loader = crew.add(elf(rng), x - L / 2 + 0.6, z - 1.0, 0);
     const taker = crew.add(elf(rng), x + L / 2 - 0.4, z - 1.0, 0);
     let off = 0;
     let next = 1;
-    let fill = 0.3;
     let lift = 0;
     let grab = 0;
     const self: Activity = {
       update(dt, t) {
         if (self.ending && toys.every((q) => q.u < 0 && !q.hop.busy)) return void (self.done = true);
         if (crew.attend(dt, t)) return;
-        off = (off + dt * 0.6) % 0.8;
+        // The belt runs only while something is riding it and can move on.
+        const moving = toys.some((q) => q.hop.busy || (q.u >= 0 && (q.u < 1 || !sackStock.full)));
+        if (moving) off = (off + dt * 0.6) % 0.8;
         slats.forEach((m, i) => w.cam.place(m, x - L / 2 + ((i * 0.8 + off) % L), z, 0.76));
         next -= dt;
         lift = Math.max(0, lift - dt * 2);
@@ -366,30 +390,32 @@ export const conveyor: ActivityDef = {
         loader.armR.rotation.x = loader.armL.rotation.x = -0.6 - lift * 0.8;
         taker.armR.rotation.x = taker.armL.rotation.x = -0.6 - grab * 0.8;
         if (next <= 0 && !self.ending) {
-          // The loader lifts a new toy out of the crate onto the belt.
+          // The loader lifts a toy out of the crate onto the belt, if there is one and the start is clear.
           const free = toys.find((q) => q.u < 0 && !q.hop.busy);
-          if (free) free.hop.start(crateTop, beltStart, 0.9), (lift = 1);
+          const clear = toys.every((q) => q.u < 0 || q.u > 0.14);
+          if (free && clear && crate.avail > 0 && crate.take(1)) free.hop.start(crateTop, beltStart, 0.9), (lift = 1);
           next = rng.range(2.5, 4.5);
         }
         for (const q of toys) {
           if (q.hop.update(dt)) (q.u = 0), w.sound('wood', x - L / 2, z);
           if (q.u < 0) continue;
-          q.u += (dt * 0.6) / L;
+          // Toys never pass each other: they bunch up behind the one in front.
+          let lim = 1;
+          for (const o of toys) if (o !== q && o.u > q.u) lim = Math.min(lim, o.u - 0.12);
+          q.u = Math.min(lim, q.u + (dt * 0.6) / L);
           w.cam.place(q.g, x - L / 2 + 0.6 + q.u * (L - 1.2), z, 0.76);
-          if (q.u >= 1) {
-            // Lifted off the end and dropped in the sack, which fills up.
+          if (q.u >= 1 && sackStock.put(1)) {
+            // Lifted off the end and dropped in the sack, which fills up (a full sack holds the line).
             q.u = -1;
             q.g.visible = false;
             grab = 1;
-            fill += 0.08;
-            if (fill > 1.2 && fill < 1.29) w.cue('finish', x, z);
-            fill = Math.min(1.3, fill); // a full sack stays full (it is tied off and waits)
+            if (sackStock.full) w.cue('finish', x, z);
             w.sound('puff', x + L / 2, z);
           }
         }
-        sack.scale.set(0.8 + fill * 0.2, fill, 0.8 + fill * 0.2);
       },
     };
+    crate.owner = sackStock.owner = self;
     extras.set(self, ends);
     return self;
   },
@@ -465,7 +491,7 @@ export const beltTend: ActivityDef = {
   needs: ['belt'],
   at(w, rng) {
     const b = spotOf(w, 'belt')!;
-    const xs = b.data as number[];
+    const xs = (b.data as BeltInfo).spots;
     const k = rng.int(0, xs.length - 1);
     for (let i = 0; i < xs.length; i++) if (w.isFree(xs[(k + i) % xs.length], b.z, 1)) return { x: xs[(k + i) % xs.length], z: b.z };
     return null;
@@ -476,20 +502,31 @@ export const beltTend: ActivityDef = {
     const stamp = hold(elves[0].armR, tool('hammer'));
     stamp.visible = rng.chance(0.5); // some stamp a mark on each toy, some just check
     const ph = elves.map(() => rng.range(0, 6));
-    const tap = new Beat(1.6);
+    const info = spotOf(w, 'belt')!.data as BeltInfo;
+    const passed = elves.map(() => Infinity);
     const self: Activity = {
       update(dt, t) {
         if (self.ending) return void (self.done = true);
         if (crew.attend(dt, t)) return;
         elves.forEach((f, i) => {
-          // Eyes follow a toy along the belt, then snap back for the next one.
-          const u = ((t * 0.6 + ph[i]) % 1.6) / 1.6;
-          f.group.rotation.y = -0.6 + u * 1.2;
-          bend(f, 0.3);
-          f.armR.rotation.x = -1.1 - Math.max(0, Math.sin(u * Math.PI * 2)) * (stamp.visible && i === 0 ? 0.9 : 0.3);
-          f.armL.rotation.x = -0.9;
+          // Eyes follow the nearest real toy on the belt; when one passes right
+          // in front, a check (or a stamp). With the belt stopped they wait.
+          const ex = x + (elves.length > 1 ? (i ? 0.8 : -0.8) : 0);
+          let near = Infinity;
+          for (const tx of info.xs) if (Math.abs(tx - ex) < Math.abs(near - ex)) near = tx;
+          const dx = near - ex;
+          const look = Math.abs(dx) < 4 ? Math.max(-0.9, Math.min(0.9, dx * 0.35)) : Math.sin(t * 0.4 + ph[i]) * 0.2;
+          f.group.rotation.y += (look - f.group.rotation.y) * Math.min(1, dt * 4);
+          bend(f, info.running ? 0.3 : 0.15);
+          const hit = Math.abs(dx) < 0.35 && info.running;
+          f.armR.rotation.x = -1.1 - (hit ? (stamp.visible && i === 0 ? 0.9 : 0.3) : 0);
+          f.armL.rotation.x = info.running ? -0.9 : -0.3;
+          if (hit && passed[i] !== near) {
+            passed[i] = near;
+            if (stamp.visible && i === 0) w.sound('tap', x, z);
+          }
+          if (Math.abs(dx) > 1) passed[i] = Infinity;
         });
-        if (stamp.visible && tap.hit(t * 0.6 + ph[0])) w.sound('tap', x, z);
       },
     };
     return self;

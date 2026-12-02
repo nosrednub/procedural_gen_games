@@ -23,7 +23,7 @@ import { fireTend, dog, cocoa } from '../scenes/workshop/life';
 import { train, tops, balls, march } from '../scenes/workshop/test';
 import { C, Spec, Kit, Diorama, pin, byId, tune } from './diorama';
 import { snowGround, path, plaza, floor, village, border, post, backWall, workshop, workbench, presentTree, hearth, fort, mailbox, fir } from './parts';
-import { letterDrop } from './acts';
+import { letterDrop, postie, mailStock } from './acts';
 
 const play = (id: string) => byId(PLAY, id);
 
@@ -277,14 +277,15 @@ export function specs(): Spec[] {
       time: 0.95,
       people: 3,
       tidy: 'pieces',
-      pool: () => [tune(mailSort, { weight: 3, packUp: true }), letterDrop({ x: C + 5.2, z: C + 2.4 }), tune(mailCarrier, { weight: 1 }), stroller],
+      pool: () => [tune(mailSort, { weight: 3, packUp: true }), letterDrop({ x: C + 5.2, z: C + 2.4 }), postie({ x: C + 5.2, z: C + 2.4 }), tune(mailCarrier, { weight: 1 }), stroller],
       build(k) {
         const { c, noise, rng } = k;
         snowGround(c, noise);
         const { b, P } = village(c);
         smoke11 = smokeFor(c);
         house(k, b, P, C - 1.5, C - 6.5, 'post', smoke11);
-        mailbox(c, b, C + 5.2, C + 1.45);
+        const stand = mailbox(c, b, C + 5.2, C + 1.45);
+        mailStock(c, C + 5.2, C + 1.45, stand, rng.int(0, 2));
         post(c, b, P, C + 3.6, C - 3.2);
         border(c, b, rng, 5, [{ x: C, z: C - 5, r: 7 }, { x: C, z: C + 2, r: 7 }]);
         b.build(c.group);

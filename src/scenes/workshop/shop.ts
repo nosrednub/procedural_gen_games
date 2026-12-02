@@ -10,6 +10,7 @@ import { box, boxGeo, mesh, vcol } from '../../engine/kit';
 import { makeElf, makeMrsClaus, canLeave, arms, stride, Figure, Walker } from '../../engine/actors';
 import type { World, Place, Shared, Activity, Obstacle } from '../../engine/world';
 import type { Chunk } from '../../engine/chunks';
+import { Hop } from '../../engine/stock';
 
 // ---- Shop and Bay: what the hall shares, and what one bay holds -----------------------
 
@@ -137,6 +138,16 @@ export type Dept = 'wood' | 'paint' | 'sew' | 'wrap' | 'mail' | 'toy';
 export const DEPTS: Dept[] = ['wood', 'paint', 'sew', 'wrap', 'mail', 'toy'];
 /** A bench finder for stations of one department. */
 export const benchFor = (dept: Dept) => (w: World, rng: RNG) => benchAt(w, rng, dept);
+
+/** The long belt across the bay, as its tenders see it (places.belt.data). */
+export interface BeltInfo {
+  /** Where tenders can stand (between the legs). */
+  spots: number[];
+  /** x of every toy riding the belt right now (its length is how many). */
+  xs: number[];
+  /** Is the belt moving? (It stops when the hopper is empty or the sack is full.) */
+  running: boolean;
+}
 
 /** A landmark of this bay, typed. */
 export const spotOf = (w: World, kind: string): Spot | undefined => w.places[kind] as Spot | undefined;
@@ -545,35 +556,8 @@ export class Crew {
   }
 }
 
-/** Moves something along a little arc from a to b: lifted, carried, set down. Never conjured. */
-export class Hop {
-  u = -1;
-  readonly a = new THREE.Vector3();
-  readonly b = new THREE.Vector3();
-  constructor(public obj: THREE.Object3D, public dur = 0.8, public h = 0.7) {}
-  get busy(): boolean {
-    return this.u >= 0;
-  }
-  start(a: THREE.Vector3Like, b: THREE.Vector3Like, dur = this.dur): void {
-    this.a.copy(a);
-    this.b.copy(b);
-    this.dur = dur;
-    this.u = 0;
-    this.obj.visible = true;
-    this.obj.position.copy(this.a);
-  }
-  /** Advance; true on the frame it lands. */
-  update(dt: number): boolean {
-    if (this.u < 0) return false;
-    this.u = Math.min(1, this.u + dt / this.dur);
-    const e = this.u * this.u * (3 - 2 * this.u);
-    this.obj.position.lerpVectors(this.a, this.b, e);
-    this.obj.position.y += Math.sin(this.u * Math.PI) * this.h;
-    if (this.u < 1) return false;
-    this.u = -1;
-    return true;
-  }
-}
+// Hop and reveal live in the engine now (engine/stock.ts); stations import them from here.
+export { Hop, reveal } from '../../engine/stock';
 
 /**
  * Short straight walks for a standing station figure (to the sack behind the
@@ -615,11 +599,6 @@ export function walkTo(k: Walker, dt: number, near = 1.2): boolean {
   stride(k.fig, 0);
   k.goTo(k.x, k.z);
   return true;
-}
-
-/** Show the first n children of a group (progress you can see: pieces appear one by one). */
-export function reveal(g: THREE.Object3D, n: number): void {
-  g.children.forEach((ch, i) => (ch.visible = i < n));
 }
 
 /** Calls `fn` each time `phase` passes a whole number of `every` (beats of a working loop). */

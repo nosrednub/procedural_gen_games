@@ -9,8 +9,8 @@
 import * as THREE from 'three';
 import { RNG } from './rng';
 import { PixelCamera } from './kit';
-import { Walker, Figure, bend, arms } from './actors';
-import { Activity, ActivityDef, Shared, Sfx, World, pickDef, spawnAt } from './world';
+import { Walker, Figure, bend, arms, stride } from './actors';
+import { Activity, ActivityDef, Entrance, Shared, Sfx, World, pickDef, spawnAt } from './world';
 
 type Leave = { fig?: Figure; sfx?: Sfx; fly?: boolean; yaw?: number; speed?: number };
 const leaveOf = (o: THREE.Object3D) => o.userData.leave as Leave | undefined;
@@ -35,6 +35,12 @@ interface Mover {
   fly?: { vel: THREE.Vector3; goal: THREE.Vector3; speed: number; yaw: number; ph: number; y: number };
   act?: Activity;
   away: boolean;
+  /**
+   * Passing through an entrance: waiting for it to be free, then a straight walk
+   * along `path` (x, z pairs). In: outside -> inside, then the walker takes over.
+   * Out: the walker brings them to the queue point first, then out and gone.
+   */
+  gate?: { e: Entrance; phase: 'queue' | 'wait' | 'pass'; path: number[]; u: number; len: number; tries: number; ph: number };
 }
 
 export class Director {
@@ -48,6 +54,7 @@ export class Director {
   private pops: { obj: THREE.Object3D; s: THREE.Vector3; u: number }[] = [];
   private clock = 0;
   private lastChange = -99;
+  private lastUrgent = -99;
   private started = false;
 
   constructor(
@@ -113,6 +120,12 @@ export class Director {
       if (!a.ending && t - (a.born ?? t) > (a.life ?? 1e9)) this.end(a, t);
       const grace = a.ending ? t - (a.endAt ?? t) : 0;
       if (a.done || grace > 25 || (a.ending && !inView(a))) this.retire(a, shown(a) > 0 && this.started);
+    }
+
+    // Jobs (haulers) come in as soon as there is work, a little over the setting if need be.
+    if (this.pool && this.started && t - this.lastUrgent > 3) {
+      this.lastUrgent = t;
+      if (this.onScreen() <= this.shared.population + 2) this.urgent(t);
     }
 
     // Population: compare people on screen with what the viewer asked for.
@@ -222,6 +235,98 @@ export class Director {
     return false;
   }
 
+  /** Bring in one job (an `urgent` def whose at() finds work), if any. */
+  private urgent(t: number): boolean {
+    const slot = this.stage.worldAt(this.cam.target.x, this.cam.target.z);
+    if (!slot) return false;
+    const w = slot.world;
+    const used = new Map<string, number>();
+    for (const a of slot.acts) if (a.def && !a.retired) used.set(a.def.id, (used.get(a.def.id) ?? 0) + 1);
+    for (const def of this.pool!) {
+      if (!def.urgent || (used.get(def.id) ?? 0) >= (def.max ?? 1) || !(def.needs ?? []).every((k) => w.places[k])) continue;
+      const p = def.at?.(w, this.rng);
+      if (!p) continue;
+      const act = spawnAt(w, def, p.x, p.z, this.rng.fork());
+      slot.acts.push(act);
+      act.update(0.001, t);
+      this.walkIn(act);
+      return true;
+    }
+    return false;
+  }
+
+  /** A path through an entrance, as flat x, z pairs. */
+  private gatePath(e: Entrance, inward: boolean, x: number, z: number): number[] {
+    const pts = [e.ox, e.oz];
+    if (e.mx !== undefined && e.mz !== undefined) pts.push(e.mx, e.mz);
+    pts.push(e.x, e.z);
+    if (!inward) {
+      // Out: from where they stand, to the apron, then the way in, reversed.
+      const back: number[] = [x, z];
+      for (let i = pts.length - 2; i >= 0; i -= 2) back.push(pts[i], pts[i + 1]);
+      return back;
+    }
+    return pts;
+  }
+
+  private pathLen(p: number[]): number {
+    let l = 0;
+    for (let i = 2; i < p.length; i += 2) l += Math.hypot(p[i] - p[i - 2], p[i + 1] - p[i - 1]);
+    return l || 1e-3;
+  }
+
+  /** Where someone waits for an entrance to be free: a step inside the apron. */
+  private queuePoint(e: Entrance): { x: number; z: number } {
+    const dx = e.x - (e.mx ?? e.ox);
+    const dz = e.z - (e.mz ?? e.oz);
+    const l = Math.hypot(dx, dz) || 1;
+    return { x: e.x + (dx / l) * 1.2, z: e.z + (dz / l) * 1.2 };
+  }
+
+  /** Move a mover along its gate path; true when it has reached the end. */
+  private passGate(m: Mover, dt: number): boolean {
+    const g = m.gate!;
+    const e = g.e;
+    const sp = e.speed ?? 1.4;
+    g.u = Math.min(1, g.u + (dt * sp) / g.len);
+    // Walk the polyline to distance u * len.
+    let d = g.u * g.len;
+    const p = g.path;
+    let x = p[p.length - 2];
+    let z = p[p.length - 1];
+    let hx = 0;
+    let hz = 1;
+    for (let i = 2; i < p.length; i += 2) {
+      const sx = p[i] - p[i - 2];
+      const sz = p[i + 1] - p[i - 1];
+      const l = Math.hypot(sx, sz);
+      if (l < 1e-6) continue;
+      hx = sx / l;
+      hz = sz / l;
+      if (d <= l) {
+        x = p[i - 2] + hx * d;
+        z = p[i - 1] + hz * d;
+        break;
+      }
+      d -= l;
+    }
+    const inward = !m.away;
+    this.cam.place(m.obj, x, z);
+    m.obj.rotation.y = Math.atan2(hx, hz);
+    const f = leaveOf(m.obj)?.fig;
+    g.ph += dt * sp * 6;
+    if (f) {
+      stride(f, Math.sin(g.ph) * 0.6);
+      if (m.obj.userData.carry) arms(f, -1.2);
+    }
+    e.pass?.(m.obj, g.u, inward);
+    if (g.u < 1) return false;
+    if (f) stride(f, 0);
+    e.user = null;
+    e.end?.(m.obj, inward);
+    return true;
+  }
+
   /** Move people to the edge of the view and walk them to where the activity placed them. */
   private walkIn(act: Activity): void {
     let n = 0;
@@ -237,7 +342,16 @@ export class Director {
       const to = o.position.clone();
       const rot = o.rotation.y;
       const from = this.edgePoint(to);
-      if (leave.fly) {
+      const gate = !leave.fly && leave.fig && act.w ? act.w.pickEntrance(o, this.rng) : null;
+      if (gate && leave.fig && act.w) {
+        // In through a door (or down the chimney): wait outside, unseen, for it to be free.
+        const wk = new Walker(act.w, leave.fig, gate.x, gate.z, { speed: 2.2, sfx: leave.sfx, home: act.home });
+        wk.goTo(to.x, to.z);
+        o.userData.arriveRot = rot;
+        o.visible = false;
+        const path = this.gatePath(gate, true, 0, 0);
+        this.movers.push({ obj: o, act, away: false, walker: wk, gate: { e: gate, phase: 'wait', path, u: 0, len: this.pathLen(path), tries: 0, ph: 0 } });
+      } else if (leave.fly) {
         from.y = to.y;
         o.position.copy(from);
         this.movers.push({ obj: o, act, away: false, fly: this.swim(o, leave, to, to.clone().sub(from)) });
@@ -344,6 +458,19 @@ export class Director {
       }
       const to = this.edgePoint(o.position);
       o.userData.leaving = true;
+      const gate = !leave.fly && leave.fig && a.w ? a.w.pickEntrance(o, this.rng) : null;
+      if (gate && leave.fig && a.w) {
+        // Out through a door: walk to a step inside it, wait for it to be free, go through.
+        const f = leave.fig;
+        f.group.rotation.set(0, f.group.rotation.y, 0);
+        bend(f, 0);
+        arms(f, o.userData.carry ? -1.2 : 0);
+        const wk = new Walker(a.w, f, o.position.x, o.position.z, { speed: 2, sfx: leave.sfx });
+        const q = this.queuePoint(gate);
+        wk.goTo(q.x, q.z);
+        this.movers.push({ obj: o, away: true, walker: wk, gate: { e: gate, phase: 'queue', path: [], u: 0, len: 1, tries: 0, ph: 0 } });
+        continue;
+      }
       if (leave.fly) {
         // Carry on the way it was heading first, then curve off toward the edge.
         const yaw = leave.yaw ?? 0;
@@ -367,7 +494,48 @@ export class Director {
     for (let i = this.movers.length - 1; i >= 0; i--) {
       const m = this.movers[i];
       let there = false;
-      if (m.walker) there = !m.walker.update(dt);
+      if (m.gate) {
+        const g = m.gate;
+        if (g.phase === 'queue') {
+          // Leaving: walk to the queue point (retry a little if steering stopped short).
+          if (m.walker!.update(dt)) {
+            if (m.obj.userData.carry) arms(leaveOf(m.obj)!.fig!, -1.2);
+            continue;
+          }
+          const q = this.queuePoint(g.e);
+          if (Math.hypot(m.walker!.x - q.x, m.walker!.z - q.z) > 1.5 && g.tries++ < 3) {
+            m.walker!.goTo(q.x + this.rng.range(-0.3, 0.3), q.z + this.rng.range(-0.3, 0.3));
+            continue;
+          }
+          g.phase = 'wait';
+        }
+        if (g.phase === 'wait') {
+          if (g.e.user) continue; // someone else is coming through: wait a step back
+          g.e.user = m.obj;
+          if (m.away) {
+            g.path = this.gatePath(g.e, false, m.walker!.x, m.walker!.z);
+            g.len = this.pathLen(g.path);
+          }
+          m.obj.visible = true;
+          g.phase = 'pass';
+          g.e.begin?.(m.obj, !m.away);
+        }
+        if (!this.passGate(m, dt)) continue;
+        m.gate = undefined;
+        if (m.away) {
+          m.obj.visible = false;
+          this.movers.splice(i, 1);
+          continue;
+        }
+        // Inside: steering takes over from the apron.
+        m.walker!.x = g.e.x;
+        m.walker!.z = g.e.z;
+        continue;
+      }
+      if (m.walker) {
+        there = !m.walker.update(dt);
+        if (m.obj.userData.carry && leaveOf(m.obj)?.fig) arms(leaveOf(m.obj)!.fig!, -1.2);
+      }
       else if (m.fly) {
         const f = m.fly;
         const p = m.obj.position;

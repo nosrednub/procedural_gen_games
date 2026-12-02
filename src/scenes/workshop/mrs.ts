@@ -8,8 +8,17 @@
 //   list:    checks the Big List with Santa;
 //   stroll:  walks round the hall with Santa, arm in arm.
 // (She also helps with the wrapping: see mrsWrap in pack.ts.)
+//
+// Everything has a source and an outcome: the cookies on the cooling rack are a
+// counted Stock (baking adds to it, the tray takes from it, leftovers go back on
+// it); a full rack means no more baking until there is room. Trays and baking
+// sheets are set down on the counter, never hidden; with no kitchen she walks in
+// carrying the tray and walks out with whatever is left on it. The scarf is
+// knitted from a ball of yarn that gets smaller.
 import * as THREE from 'three';
 import { Walker, bend, arms, makeSanta, canLeave } from '../../engine/actors';
+import type { Figure } from '../../engine/actors';
+import { Stock } from '../../engine/stock';
 import type { Activity, ActivityDef, World } from '../../engine/world';
 import {
   bayOf, spotOf, Crew, Hop, hold, tool, reveal, walkTo, stepTo, solid, mrsClaus, Visitor, Rocker, Kitchen,
@@ -35,6 +44,41 @@ function tray(): { g: THREE.Group; cookies: THREE.Group } {
   }
   g.add(cookies);
   return { g, cookies };
+}
+
+/** The cooling rack as a counted stock (its count is the kitchen Spot's n). */
+const racks = new WeakMap<World, Stock>();
+function rackOf(w: World): Stock | null {
+  const spot = spotOf(w, 'kitchen');
+  if (!spot) return null;
+  let s = racks.get(w);
+  if (!s) {
+    const kit = spot.data as Kitchen;
+    s = w.addStock(new Stock({
+      name: 'cookieRack', x: spot.x, z: spot.z, n: spot.n, cap: kit.rack.children.length,
+      show: (n) => ((spot.n = n), reveal(kit.rack, n)),
+    }));
+    racks.set(w, s);
+  }
+  return s;
+}
+
+/** Where things are set down on the counter beside the cooling rack (dz: which place). */
+function counterSpot(kit: Kitchen, dz: number, lift = 0): THREE.Vector3 {
+  return new THREE.Vector3(kit.rack.position.x + 1.4, 1.05 + lift, kit.rack.position.z + dz);
+}
+
+/** Take something out of her hands, keeping it exactly where it is in the world, ready to be set down. */
+function release(w: World, fig: Figure, obj: THREE.Object3D): void {
+  const p = new THREE.Vector3();
+  const sc = new THREE.Vector3();
+  obj.getWorldPosition(p);
+  obj.getWorldScale(sc);
+  fig.torso.remove(obj);
+  w.scene.add(obj);
+  obj.position.copy(p);
+  obj.scale.copy(sc);
+  obj.rotation.set(0, fig.group.rotation.y, 0);
 }
 
 /** Report a walker's position to the hall so elves look up as it passes. */
@@ -66,8 +110,12 @@ export const cookies: ActivityDef = {
     const t = tray();
     t.g.position.set(0, 0.5, 0.55);
     fig.torso.add(t.g);
-    // From the kitchen she loads the tray off the cooling rack; otherwise she arrives with it full.
-    let left = kit ? 0 : 6;
+    const rack = kit ? rackOf(w) : null;
+    const trayHop = new Hop(t.g, 0.9, 0.6);
+    let down = 0; // 0 in her hands, 1 set down on the counter (in flight), 2 landed
+    // From the kitchen she loads the tray off the cooling rack; otherwise she walks in with it
+    // already loaded, and walks out again with whatever is left on it.
+    let left = kit ? 0 : rng.int(3, 5);
     reveal(t.cookies, left);
     const v = bayOf(w).shop.enlist({ x, z, t: w.shared.t, who: 'mrs', tray: { take: () => (left > 0 ? (reveal(t.cookies, --left), true) : false) } });
     let state: 'load' | 'go' | 'stay' | 'back' | 'set' = kit ? 'load' : 'go';
@@ -76,9 +124,10 @@ export const cookies: ActivityDef = {
     const seen = new Set<{ x: number; z: number }>();
     const go = () => {
       const list = bayOf(w).stations.filter((s) => !seen.has(s));
-      if (!list.length || visits >= 3 || left === 0) {
+      if (!list.length || visits >= (kit ? 3 : 5) || left === 0) {
         state = kit ? 'back' : 'set';
-        if (kit) k.goTo(kit.x, kit.z + 0.6);
+        clock = 0;
+        if (kit) k.goTo(kit.x, kit.z);
         return;
       }
       // The nearest bench she hasn't been to yet.
@@ -93,7 +142,8 @@ export const cookies: ActivityDef = {
         report(v, k, w, self);
         if (self.ending && (state === 'go' || state === 'stay')) {
           state = kit ? 'back' : 'set';
-          if (kit) k.goTo(kit.x, kit.z + 0.6);
+          clock = 0;
+          if (kit) k.goTo(kit.x, kit.z);
         }
         clock += dt;
         switch (state) {
@@ -104,12 +154,10 @@ export const cookies: ActivityDef = {
             arms(fig, -1.2, -1.2 + Math.sin(clock * 5) * 0.3);
             if (clock < 0.6) return;
             clock = 0;
-            const rack = kit!;
-            if (left < 6 && rack.n > 0) {
-              reveal((rack.data as Kitchen).rack, --rack.n);
+            if (left < 6 && rack!.take(1)) {
               reveal(t.cookies, ++left);
               w.sound('tap', k.x, k.z);
-            } else (bend(fig, 0), left > 0 ? go() : (state = 'set'));
+            } else (bend(fig, 0), left > 0 ? go() : ((state = 'set'), (clock = 0)));
             return;
           }
           case 'go':
@@ -126,13 +174,35 @@ export const cookies: ActivityDef = {
             arms(fig, -1.2);
             if (walkTo(k, dt, 0.9)) (state = 'set'), (clock = 0);
             return;
-          case 'set':
-            // The tray goes down on the counter (or she keeps it, out on the floor), and that's that.
+          case 'set': {
+            // No kitchen: she keeps the tray and walks out with it (empty by now, or nearly).
+            if (!kit) {
+              k.face(k.x, k.z - 2);
+              if (clock > 0.8) (bend(fig, 0), arms(fig, -1.2), (self.done = true));
+              return;
+            }
+            // Kitchen: what is left on the tray goes back on the rack, then the tray is set down on the counter.
             k.face(k.x, k.z - 2);
-            bend(fig, 0.4 * Math.sin(Math.min(1, clock / 1.2) * Math.PI));
-            if (clock > 0.6 && kit) t.g.visible = false;
-            if (clock > 1.2) (bend(fig, 0), arms(fig, kit ? 0 : -1.2), (self.done = true));
+            if (trayHop.busy) {
+              bend(fig, 0.4);
+              if (trayHop.update(dt)) (down = 2), w.sound('wood', k.x, k.z);
+              return;
+            }
+            if (down === 2) (bend(fig, 0), arms(fig, 0), (self.done = true));
+            else if (left > 0 && rack!.room > 0) {
+              bend(fig, 0.3);
+              arms(fig, -1.2, -1.2 + Math.sin(clock * 5) * 0.3);
+              if (clock > 0.5) (clock = 0), rack!.put(1), reveal(t.cookies, --left), w.sound('tap', k.x, k.z);
+            } else {
+              bend(fig, 0.4 * Math.sin(Math.min(1, clock / 0.8) * Math.PI));
+              if (clock > 0.6) {
+                release(w, fig, t.g);
+                down = 1;
+                trayHop.start(t.g.position, counterSpot(kit.data as Kitchen, -0.25), 0.9);
+              }
+            }
             return;
+          }
         }
       },
     };
@@ -171,8 +241,13 @@ export const knit: ActivityDef = {
     scarf.add(strip);
     scarf.position.set(0, 0.55, 0.62);
     fig.torso.add(scarf);
-    let len = rng.range(0.15, 0.3);
+    const len0 = rng.range(0.15, 0.3);
+    let len = len0;
     let clicks = 0;
+    // The scarf is knitted from a ball of yarn by the chair: it gets smaller as the scarf grows.
+    const ball = solid((p) => p(0.34, 0.3, 0.34, yarn, 0, 0, 0));
+    w.cam.place(ball, r.x - 0.8, r.z + 0.5);
+    w.scene.add(ball);
     const up = new Hop(fig.group, 0.7, 0.3);
     const self: Activity = {
       update(dt, t) {
@@ -193,7 +268,7 @@ export const knit: ActivityDef = {
           }
           return;
         }
-        if (self.ending && Math.sin(t * 6) > 0.9) {
+        if ((self.ending || len >= 1.6) && Math.sin(t * 6) > 0.9) {
           fig.group.rotation.set(0, r.face, 0);
           return void up.start(fig.group.position, new THREE.Vector3(r.x + 0.9, 0, r.z + 0.7), 0.7);
         }
@@ -208,9 +283,10 @@ export const knit: ActivityDef = {
         // Click, click: needles on a steady beat; the scarf grows a little at a time.
         if (Math.floor(t * 6 / Math.PI) !== Math.floor((t - dt) * 6 / Math.PI)) {
           w.sound('tap', x, z);
-          if (++clicks % 4 === 0) len = Math.min(1.6, len + 0.02);
+          if (++clicks % 4 === 0) len = Math.min(1.6, len + 0.02); // a finished scarf: she gets up and takes it with her
         }
         strip.scale.y = len;
+        ball.scale.setScalar(1 - 0.65 * ((len - len0) / (1.6 - len0)));
       },
     };
     return self;
@@ -239,14 +315,25 @@ export const bake: ActivityDef = {
     fig.group.rotation.y = Math.PI;
     const v = bayOf(w).shop.enlist({ x, z, t: w.shared.t, who: 'mrs' });
     const pos = { x, z };
-    // A baking sheet of cookies (fresh from the oven) and a wooden spoon for the cocoa.
-    const sheet = solid((p) => {
-      p(0.8, 0.04, 0.5, 0x8a8a94, 0, 0, 0);
-      for (let i = 0; i < 6; i++) p(0.14, 0.05, 0.14, COOKIE, -0.26 + (i % 3) * 0.26, 0.04, -0.12 + Math.floor(i / 3) * 0.24);
+    // Two baking sheets of cookies (each comes out of the oven in turn; once emptied it is set down on
+    // the counter), the cooling rack (a counted stock) and a wooden spoon for the cocoa.
+    const rack = rackOf(w)!;
+    const sheets = [0, 1].map(() => {
+      const g = solid((p) => p(0.8, 0.04, 0.5, 0x8a8a94, 0, 0, 0));
+      const dough = new THREE.Group();
+      for (let i = 0; i < 6; i++) {
+        const c = solid((p) => p(0.14, 0.05, 0.14, COOKIE, 0, 0, 0));
+        c.position.set(-0.26 + (i % 3) * 0.26, 0.04, -0.12 + Math.floor(i / 3) * 0.24);
+        dough.add(c);
+      }
+      g.add(dough);
+      g.position.set(0, 0.5, 0.5);
+      g.visible = false;
+      fig.torso.add(g);
+      return { g, dough };
     });
-    sheet.position.set(0, 0.5, 0.5);
-    sheet.visible = false;
-    fig.torso.add(sheet);
+    const sheetHop = new Hop(sheets[0].g, 0.9, 0.6);
+    let sheet = sheets[0];
     const spoon = hold(fig.armR, tool('brush', 0xa87a48));
     let step = 0; // 0 stir, 1 to oven, 2 open & take out, 3 to rack, 4 cookies onto the rack
     let clock = 0;
@@ -269,11 +356,27 @@ export const bake: ActivityDef = {
           fig.armR.rotation.z = Math.sin(t * 4 + 1) * 0.3;
           if (Math.floor(t * 4 / Math.PI) !== Math.floor((t - dt) * 4 / Math.PI)) w.sound('tap', x, z);
           if (self.ending && clock > 1) return void (fig.armR.rotation.z = 0, arms(fig, 0), (self.done = true));
-          if (clock > 9) (step = 1), (clock = 0), (fig.armR.rotation.z = 0), (spoon.visible = false);
+          if (clock > 9) {
+            // No room on the rack for another batch: no baking now (the cookies wait in the oven).
+            if (kit.rack.children.length - rack.n < 6) return void ((fig.armR.rotation.z = 0), arms(fig, 0), (self.done = true));
+            (step = 1), (clock = 0), (fig.armR.rotation.z = 0), (spoon.visible = false);
+            sheet = sheets[batches];
+          }
+          return;
+        }
+        if (step === 6) {
+          // The empty sheet goes down on the counter beside the rack.
+          arms(fig, -1.2);
+          if (!sheetHop.update(dt)) return;
+          w.sound('wood', pos.x, pos.z);
+          batches++;
+          w.cue('finish', pos.x, pos.z);
+          if (batches >= 2 || self.ending) return void ((arms(fig, 0), (self.done = true)));
+          step = 5;
           return;
         }
         if (step === 1 || step === 3) {
-          arms(fig, sheet.visible ? -1.2 : 0);
+          arms(fig, sheet.g.visible ? -1.2 : 0);
           if (at(step === 1 ? kit.oven : kit.cool)) (step++, (clock = 0), (fig.group.rotation.y = Math.PI));
           return;
         }
@@ -282,7 +385,7 @@ export const bake: ActivityDef = {
           kit.open = Math.min(1, kit.open + dt * 3);
           bend(fig, 0.5 * Math.sin(Math.min(1, clock / 2) * Math.PI), 0.3 * Math.sin(Math.min(1, clock / 2) * Math.PI));
           arms(fig, -1.2);
-          if (clock > 1) sheet.visible = true;
+          if (clock > 1 && !sheet.g.visible) (sheet.g.visible = true), reveal(sheet.dough, 6);
           if (clock > 2) (step = 3), (clock = 0), bend(fig, 0), w.sound('wood', pos.x, pos.z);
           return;
         }
@@ -292,20 +395,20 @@ export const bake: ActivityDef = {
           if (at({ x, z })) (step = 0), (clock = 0);
           return;
         }
-        // Cookies off the sheet onto the cooling rack, one by one (a full rack takes no more).
+        // Cookies off the sheet onto the cooling rack, one by one (a full rack: she waits holding the sheet).
         arms(fig, -1.2, -1.2 + Math.sin(clock * 6) * 0.3);
         if (clock < 0.5) return;
+        if (!rack.put(1)) return;
         clock = 0;
-        if (spot.n < kit.rack.children.length) reveal(kit.rack, ++spot.n);
+        reveal(sheet.dough, 6 - ++moved);
         w.sound('tap', pos.x, pos.z);
-        if (++moved < 6) return;
+        if (moved < 6) return;
         // The empty sheet goes down on the counter.
         moved = 0;
-        sheet.visible = false;
-        batches++;
-        w.cue('finish', pos.x, pos.z);
-        if (batches >= 2 || self.ending) return void (self.done = true);
-        step = 5;
+        release(w, fig, sheet.g);
+        sheetHop.obj = sheet.g;
+        sheetHop.start(sheet.g.position, counterSpot(kit, 0.3, batches * 0.06), 0.9);
+        step = 6;
       },
     };
     return self;

@@ -179,14 +179,6 @@ export const kite: ActivityDef = {
           // Reeling in: hand over hand, the kite comes down to the kid.
           lift = Math.max(0, lift - dt * 0.12);
           f.armL.rotation.x = -1.2 + Math.sin(t * 6) * 0.3;
-          if (lift <= 0.02) {
-            k.visible = false;
-            string.line.visible = false;
-            tail.forEach((m) => (m.visible = false));
-            arms(f, 0);
-            self.done = true;
-            return;
-          }
         }
         // Where the kite wants to be: downwind and high, bobbing on slow sines.
         const hx = f.group.position.x;
@@ -215,6 +207,21 @@ export const kite: ActivityDef = {
         }
         f.armR.rotation.x = -2.2;
         string.set(hx + 0.4, f.handY + 0.9, hz, pos.x, pos.y - 0.35, pos.z);
+        // Reeled all the way in: the string is wound up, and the kite (tail folded) goes under the arm.
+        if (state === 'reel' && lift <= 0.02 && Math.hypot(pos.x - hx - 0.5, pos.y - 1.4, pos.z - hz) < 0.5) {
+          string.line.visible = false; // no string left out
+          f.torso.attach(k);
+          k.position.set(0.42, 0.45, 0);
+          k.rotation.set(0, 0, 0.5);
+          tail.forEach((m, i) => {
+            k.attach(m);
+            m.position.set((i % 2) * 0.1 - 0.05, -0.55 - i * 0.05, 0.04);
+            m.rotation.set(0, 0, 0);
+          });
+          arms(f, 0);
+          f.group.userData.carry = true;
+          self.done = true;
+        }
       },
     };
     return self;
@@ -254,8 +261,12 @@ export const catchBall: ActivityDef = {
         if (u < 0) {
           // Holding the ball: if that was the last throw, the game's over.
           if (throws <= 0 || self.ending) {
-            b.visible = false; // into a pocket
+            // The ball stays in hand as they go.
+            th.f.armR.attach(b);
+            b.position.set(0, -0.85, 0.1);
             arms(th.f, 0);
+            arms(to.f, 0);
+            th.f.group.userData.carry = false;
             self.done = true;
             return;
           }

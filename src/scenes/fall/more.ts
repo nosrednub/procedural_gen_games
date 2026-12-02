@@ -194,6 +194,8 @@ interface Bike {
   riders: Figure[];
   r: number;
   bottle: THREE.Mesh;
+  /** The same bottle in its cage on the frame, while nobody is drinking from it. */
+  cage: THREE.Mesh;
 }
 
 /** A bike with wheels that turn and pedals that go round. `kind`: plain, tandem (two riders) or kid (smaller, training wheels). */
@@ -226,11 +228,13 @@ function makeBike(rng: RNG, riders: Figure[], kind: 'plain' | 'tandem' | 'kid'):
     arms(f, -1.1);
     inner.add(f.group);
   });
-  const bottle = box(0.08, 0.2, 0.08, rng.pick([0x3a8ac0, 0xe0e0e8, 0xc2453f]), 0, -0.82, 0.12, riders[0].armR);
+  const bcol = rng.pick([0x3a8ac0, 0xe0e0e8, 0xc2453f]);
+  const bottle = box(0.08, 0.2, 0.08, bcol, 0, -0.82, 0.12, riders[0].armR);
   bottle.visible = false;
+  const cage = box(0.08, 0.2, 0.08, bcol, 0.07, r + 0.28, zs[0] + 0.3, inner);
   if (kind === 'kid') inner.scale.setScalar(0.82);
   vehicle(g);
-  return { g, wheels, crank, riders, r, bottle };
+  return { g, wheels, crank, riders, r, bottle, cage };
 }
 
 /**
@@ -318,6 +322,7 @@ export const cycling: ActivityDef = {
           const f = b.riders[0];
           const drinking = state === 'stop' && timer < 9.5 && (drinkAt[i] -= dt) < 0 && drinkAt[i] > -2.4;
           b.bottle.visible = drinking;
+          b.cage.visible = !drinking; // it comes out of its cage and goes back
           f.armR.rotation.x = drinking ? -2.5 : -1.1;
           f.torso.rotation.x = drinking ? -0.12 : lerp(0.05, 0.3, sd);
         });

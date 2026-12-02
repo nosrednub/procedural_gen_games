@@ -12,9 +12,10 @@
 // (`self.ending`), it finishes at the next calm moment instead.
 import * as THREE from 'three';
 import { RNG, lerp, smoothstep } from '../../engine/rng';
-import { box, mesh, vcol } from '../../engine/kit';
+import { box, mesh, vcol, lam } from '../../engine/kit';
 import { makeDog, Walker, stride, arms, bend, arc, ball, Figure } from '../../engine/actors';
 import type { ActivityDef, World } from '../../engine/world';
+import { Stock, Hop, reveal } from '../../engine/stock';
 import { plotOf, spotOff, stepSound, sit, PathWalker, Seat, Act } from './park';
 import { person, rake, umbrella, bicycle, leafPile, duck, squirrel, bird, line, LEAVES } from './folk';
 import { Batch } from './props';
@@ -53,7 +54,18 @@ export const raking: ActivityDef = {
     w.cam.place(pile, x, z);
     let size = rng.range(0.15, 0.5);
     const walker = new Walker(w, f, x + 2.5, z + 1, { speed: 1.1, sfx: 'leaf', home });
-    let state: 'walk' | 'rake' | 'rest' = 'walk';
+    let state: 'walk' | 'rake' | 'rest' | 'bag' = 'walk';
+    // A paper sack for the finished pile: it stands by the pile and fills as the pile is stuffed into it.
+    const bagX = x + 2.0;
+    const bagZ = z + 0.9;
+    const sack = new THREE.Group();
+    box(0.55, 0.7, 0.4, 0x8a6a42, 0, 0, 0, sack);
+    const fill = box(0.46, 0.2, 0.32, rng.pick(LEAVES), 0, 0.7, 0, sack);
+    fill.scale.y = 0.2;
+    fill.visible = false;
+    w.scene.add(sack);
+    w.cam.place(sack, bagX, bagZ);
+    let bagged = 0;
     let timer = 0;
     let strokes = 0;
     let rounds = rng.int(1, 2);
@@ -82,12 +94,45 @@ export const raking: ActivityDef = {
           }
           return;
         }
+        if (state === 'bag') {
+          if (walker.update(dt)) return void arms(f, -0.7, -0.5);
+          walker.face(x, z);
+          rk.rotation.x = 0.1;
+          timer += dt;
+          bend(f, Math.sin(Math.min(1, timer / 1.3) * Math.PI) * 0.5);
+          arms(f, -0.9, -0.9);
+          if (timer >= 1.3) {
+            timer = 0;
+            size = Math.max(0.05, size - 0.17);
+            bagged++;
+            fill.visible = true;
+            fill.scale.y = Math.min(1.4, 0.2 + bagged * 0.2);
+            fill.position.y = 0.7 + (fill.scale.y * 0.2) / 2;
+            w.sound('leaf', x, z);
+            if (size <= 0.06) {
+              // The sack is tied, lifted and carried off with the rake.
+              bend(f, 0);
+              f.torso.attach(sack);
+              sack.position.set(0, 0.3, 0.5);
+              sack.rotation.set(0, 0, 0);
+              leaves?.fling(x, 0.3, z, 4, 0.4, LEAVES); // the last few scatter
+              f.group.userData.carry = true;
+              arms(f, -1.1, -0.9);
+              self.done = true;
+            }
+          }
+          return;
+        }
         if (state === 'rest') {
           // Leaning on the rake: upright, rake standing in front.
           rk.rotation.x = 0.1;
           bend(f, 0.05);
-          if ((timer -= dt) <= 0 && (--rounds <= 0 || self.ending)) self.done = true; // done for the day
-          else if (timer <= 0 && size < 0.75) {
+          if ((timer -= dt) <= 0 && (--rounds <= 0 || self.ending)) {
+            // Done for the day: the pile is stuffed into the sack, and the sack goes home.
+            state = 'bag';
+            timer = 0;
+            walker.goTo(x + 1.4, z + 0.6);
+          } else if (timer <= 0 && size < 0.75) {
             state = 'walk';
             pickStand();
           } else if (timer <= 0) timer = 5;
@@ -159,9 +204,10 @@ export const reader: ActivityDef = {
     const book = box(0.46, 0.06, 0.34, rng.pick([0x7a2a2a, 0x2f4a6a, 0x3f5a3a, 0xd9a23a, 0xe8e0d0]), 0, 0.42, 0.42, f.torso);
     book.rotation.x = -0.6;
     arms(f, -1.1);
+    let cup: THREE.Mesh | null = null;
     if (rng.chance(0.5)) {
       // A flask on the bench beside them.
-      const cup = box(0.14, 0.3, 0.14, rng.pick([0xc2453f, 0x3a6a7a, 0xd8d0c0]), 0, 0, 0);
+      cup = box(0.14, 0.3, 0.14, rng.pick([0xc2453f, 0x3a6a7a, 0xd8d0c0]), 0, 0, 0);
       w.scene.add(cup);
       const side = local(s.x, s.z, s.rot, rng.chance(0.5) ? 0.55 : -0.55, -0.1);
       w.cam.place(cup, side.x, side.z, 0.58);
@@ -173,8 +219,16 @@ export const reader: ActivityDef = {
       update(dt) {
         pose();
         if ((stay -= dt) <= 0 || self.ending) {
-          // Close the book, tuck it away, free the seat.
-          book.visible = false;
+          // Close the book and keep it in hand, pick up the flask: both go with them when they stand.
+          f.armR.attach(book);
+          book.position.set(0, -0.78, 0.12);
+          book.rotation.set(0, 0, 0);
+          if (cup) {
+            f.armL.attach(cup);
+            cup.position.set(0, -0.75, 0.1);
+            cup.rotation.set(0, 0, 0);
+          }
+          f.group.userData.carry = true;
           self.done = true;
           return;
         }
@@ -340,11 +394,29 @@ export const dogLeaf: ActivityDef = {
     let pounce = 0;
     let ownerPause = 3;
     let left = rng.range(40, 90);
+    let fetch = false;
     const self: Act = {
       update(dt, t) {
+        if (fetch) {
+          // Time to go home: the dog picks the leaf up in its mouth and takes it along.
+          w.cam.place(leaf, lx, lz, 0.03);
+          dog.goTo(lx, lz);
+          dog.update(dt);
+          if (Math.hypot(dog.x - lx, dog.z - lz) < 0.6) {
+            dog.fig.torso.attach(leaf);
+            leaf.position.set(0, 0.38, 0.8); // low: the director hides small loose things held up high
+            leaf.rotation.set(0.3, 0, 0);
+            w.sound('leaf', lx, lz);
+            self.done = true;
+          }
+          if (!owner.update(dt)) owner.face(dog.x, dog.z);
+          return;
+        }
         if (((left -= dt) <= 0 || self.ending) && pounce <= 0) {
-          leaf.visible = false; // it blew away for good
-          self.done = true;
+          fetch = true;
+          rest = 99;
+          vy = 0;
+          ly = 0;
           return;
         }
         // The leaf skitters downwind in little hops; it wraps back if it gets far.
@@ -399,15 +471,24 @@ export const dogLeaf: ActivityDef = {
 export const picnic: ActivityDef = {
   id: 'picnic',
   radius: 2.6,
+  // Packed up piece by piece (food, basket, blanket) while the picnickers are still there.
+  packUp: true,
   at: (w, rng) => spotOff(w, 2.6, rng),
   spawn(w, x, z, rng) {
     const rot = rng.range(-0.5, 0.5);
     const [ca, cb] = rng.pick([[0xc2453f, 0xeee8d8], [0x2f4a6a, 0xd8d0c0], [0x3f7a4a, 0xe8d070], [0x7a2a5a, 0xe8c8a0]]);
     const b = new Batch().frame(x, 0, z, rot);
     for (let i = 0; i < 5; i++) for (let j = 0; j < 4; j++) b.box(0.5, 0.03, 0.5, (i + j) % 2 ? ca : cb, -1 + i * 0.5, 0, -0.75 + j * 0.5);
-    b.box(0.6, 0.4, 0.4, 0x9a6a3a, 0.5, 0, -0.3).box(0.6, 0.06, 0.06, 0x6a4a2a, 0.5, 0.55, -0.3);
-    for (let n = rng.int(2, 3); n > 0; n--) b.box(0.3, 0.05, 0.3, rng.pick([0xe8e8e8, 0xe0a040, 0xc2453f]), rng.range(-0.8, 0.2), 0.03, rng.range(-0.4, 0.4));
-    const blanket = b.build(w.scene)!;
+    b.build(w.scene);
+    // The basket and each dish are their own pieces, so they come off one at a time.
+    const bk = new Batch().frame(x, 0, z, rot);
+    bk.box(0.6, 0.4, 0.4, 0x9a6a3a, 0.5, 0.03, -0.3).box(0.6, 0.06, 0.06, 0x6a4a2a, 0.5, 0.58, -0.3);
+    bk.build(w.scene);
+    for (let n = rng.int(2, 3); n > 0; n--) {
+      const d = new Batch().frame(x, 0, z, rot);
+      d.box(0.3, 0.05, 0.3, rng.pick([0xe8e8e8, 0xe0a040, 0xc2453f]), rng.range(-0.8, 0.2), 0.03, rng.range(-0.4, 0.4));
+      d.build(w.scene);
+    }
     // People sit around the edge, facing the middle.
     const spots: [number, number][] = rng.pick([[[-1.4, 0], [0.2, 1.1]], [[-1.4, 0.1], [0.2, 1.1], [1.5, 0.3]], [[0, 1.1], [-1.4, -0.1]]]);
     const folk = spots.map(([lx, lz], i) => {
@@ -419,14 +500,27 @@ export const picnic: ActivityDef = {
       return { f, p, mode: 0, timer: rng.range(1, 6) };
     });
     let left = rng.range(60, 140);
+    let rise = -1; // standing up, once it is time to go
     const self: Act = {
       update(dt, t) {
+        if (rise >= 0) {
+          // Everyone gets up; the director then takes the picnic apart around them and they walk off.
+          rise += dt;
+          for (const p of folk) {
+            const f = p.f;
+            f.legL.rotation.x = f.legR.rotation.x = 0;
+            f.torso.rotation.set(0, 0, 0);
+            arms(f, 0);
+            w.cam.place(f.group, p.p.x, p.p.z, 0);
+          }
+          if (rise > 1.2) {
+            w.cue('finish', x, z);
+            self.done = true;
+          }
+          return;
+        }
         if ((left -= dt) <= 0 || self.ending) {
-          // Pack up: the blanket is folded into the basket, and off they go.
-          blanket.visible = false;
-          for (const p of folk) p.f.torso.rotation.set(0, 0, 0);
-          w.cue('finish', x, z);
-          self.done = true;
+          rise = 0;
           return;
         }
         for (const p of folk) {
@@ -627,8 +721,9 @@ export const painter: ActivityDef = {
           f.armR.rotation.x = lerp(f.armR.rotation.x, 0, Math.min(1, dt * 3));
           f.torso.rotation.x = -0.08;
           if (admire <= 0) {
-            easel.visible = false; // folded up and carried home under an arm
+            // The painter leaves the finished painting on its easel (it stays until it has long been out of sight).
             arms(f, 0);
+            f.torso.rotation.x = 0;
             self.done = true;
           }
           return;
@@ -653,33 +748,89 @@ export const painter: ActivityDef = {
 
 // ---- A wheelbarrow of pumpkins -------------------------------------------------------------------------
 
-/** Someone wheels pumpkins from a patch to a little stall and sets them out one by one. */
+/** Where each stall's pumpkins can be bought: the stall group, so buyers can tell it is still standing. */
+const stalls = new WeakMap<Stock, THREE.Object3D>();
+
+/**
+ * Someone picks pumpkins from a patch (a pile that shrinks), wheels them to a little
+ * stall and sets them out one by one (a pile that grows); shoppers then buy them
+ * from it (see `pumpkinBuyer`). Nothing is conjured: each pumpkin hops hand to tray to shelf.
+ */
 export const barrow: ActivityDef = {
   id: 'barrow',
-  radius: 1.2,
-  at: (w, rng) => spotOff(w, 1.5, rng),
+  radius: 3,
+  at: (w, rng) => spotOff(w, 3, rng),
   spawn(w, x, z, rng, home) {
-    let dst = spotOff(w, 1.2, rng) ?? { x: x + 8, z };
-    if (Math.hypot(dst.x - x, dst.z - z) < 6) dst = { x: x + (dst.x > x ? 8 : -8), z: dst.z };
+    // The stall is a short barrow-ride from the patch (so both are in view together).
+    let dst: { x: number; z: number } | null = null;
+    for (let i = 0; i < 40 && !dst; i++) {
+      const p = spotOff(w, 1.2, rng);
+      const d = p ? Math.hypot(p.x - x, p.z - z) : 0;
+      if (p && d > 6 && d < 12) dst = p;
+    }
+    dst ??= { x: x + 8, z };
     w.block(dst.x, dst.z, 1.1, 0.6);
-    // The stall: a low crate table with room for five pumpkins.
+    const col = () => rng.pick([0xe0772a, 0xd8652a, 0xeb8a30]);
+    const pumpkin = (s: number) => {
+      const m = box(0.42 * s, 0.32 * s, 0.42 * s, col(), 0, 0, 0);
+      box(0.06, 0.12, 0.06, 0x4a6a2a, 0, 0.32 * s, 0, m).position.y = 0.16 * s + 0.04;
+      return m;
+    };
+    // The patch: pumpkins on the vines, where the picker stands to the south of them.
+    const px = x;
+    const pz = z - 1.4;
+    const patch = new THREE.Group();
+    const PATCH = rng.int(6, 9);
+    const spots: THREE.Vector3[] = [];
+    for (let i = 0; i < PATCH; i++) {
+      const a = (i / PATCH) * TAU + rng.range(-0.3, 0.3);
+      const r = i < 3 ? rng.range(0, 0.3) : rng.range(0.55, 0.95);
+      const m = pumpkin(rng.range(0.9, 1.25));
+      m.position.set(Math.cos(a) * r, 0, Math.sin(a) * r * 0.8);
+      m.rotation.y = rng.range(0, TAU);
+      patch.add(m);
+      spots.push(new THREE.Vector3(px + m.position.x, 0.2, pz + m.position.z));
+    }
+    w.scene.add(patch);
+    w.cam.place(patch, px, pz);
+    // The stall: a low crate table with room for six pumpkins on the shelf.
     const stall = new THREE.Group();
     box(2.2, 0.5, 0.8, rng.pick([0x9a7a52, 0x8a6a4a]), 0, 0, 0, stall);
     w.scene.add(stall);
     w.cam.place(stall, dst.x, dst.z);
-    const pumpkin = (s: number) => {
-      const m = box(0.42 * s, 0.32 * s, 0.42 * s, rng.pick([0xe0772a, 0xd8652a, 0xeb8a30]), 0, 0, 0);
-      box(0.06, 0.12, 0.06, 0x4a6a2a, 0, 0.32 * s, 0, m).position.y = 0.16 * s + 0.04;
-      return m;
-    };
-    const shelf = Array.from({ length: 5 }, (_, i) => {
+    const shelf = new THREE.Group();
+    const SHELF = 6;
+    for (let i = 0; i < SHELF; i++) {
       const m = pumpkin(rng.range(0.9, 1.15));
-      m.position.set(-0.8 + i * 0.4, 0.66, 0);
-      m.visible = false;
-      stall.add(m);
-      return m;
-    });
-    // The barrow: tray, wheel at the front, two handles back to the hands.
+      m.position.set(-1.0 + i * 0.4, 0.5, 0);
+      shelf.add(m);
+    }
+    stall.add(shelf);
+    const pile = w.addStock(
+      new Stock({
+        name: 'pumpkin-patch',
+        x: px,
+        z: pz,
+        n: PATCH,
+        cap: PATCH,
+        show: (n) => reveal(patch, n),
+        slot: (i, out) => out.copy(spots[Math.max(0, Math.min(PATCH - 1, i))]),
+      }),
+    );
+    const sold = w.addStock(
+      new Stock({
+        name: 'pumpkin-stall',
+        x: dst.x,
+        z: dst.z,
+        stand: { x: dst.x, z: dst.z + 1.6 },
+        n: rng.int(0, 1),
+        cap: SHELF,
+        show: (n) => reveal(shelf, n),
+        slot: (i, out) => out.set(dst.x - 1.0 + Math.min(SHELF - 1, i) * 0.4, 0.7, dst.z),
+      }),
+    );
+    stalls.set(sold, stall);
+    // The barrow: tray, wheel at the front, two handles back to the hands. It starts empty.
     const bw = new THREE.Group();
     const tray = rng.pick([0x3f7a4a, 0xc2453f, 0x3a6a8a]);
     box(0.8, 0.32, 1.0, tray, 0, 0.32, 0.1, bw);
@@ -689,59 +840,91 @@ export const barrow: ActivityDef = {
     const load = Array.from({ length: 5 }, (_, i) => {
       const m = pumpkin(0.8);
       m.position.set((i % 2) * 0.34 - 0.17, 0.62 + Math.floor(i / 2) * 0.1, -0.2 + Math.floor(i / 2) * 0.28);
+      m.visible = false;
       bw.add(m);
       return m;
     });
     w.scene.add(bw);
+    const token = pumpkin(0.9); // the one in flight between hands, tray, patch and shelf
+    token.visible = false;
+    w.scene.add(token);
+    const hop = new Hop(token, 0.6, 0.6);
     const f = person(rng, { hatStyle: rng.pick(['cap', 'hair', 'beanie']) });
-    const walker = new Walker(w, f, x, z, { speed: 1.0, stride: 0.5, sfx: 'leaf', home });
-    let state: 'go' | 'unload' | 'back' | 'load' = 'go';
+    const sx = x;
+    const sz = z + 1.2; // where the picker stands at the patch
+    const walker = new Walker(w, f, sx, sz, { speed: 1.0, stride: 0.5, sfx: 'leaf', home });
+    walker.face(px, pz);
+    let state: 'load' | 'go' | 'unload' | 'back' = 'load';
     let timer = 0;
-    let n = 0;
-    walker.goTo(dst.x, dst.z + 1.6);
+    let on = 0; // pumpkins on the tray
+    let want = Math.min(5, pile.n);
+    let trips = rng.int(1, 2);
+    let landing: 'tray' | 'shelf' | null = null;
+    let again = false;
     const self: Act = {
       update(dt) {
+        if (hop.busy) {
+          if (!hop.update(dt)) return;
+          token.visible = false;
+          if (landing === 'tray') {
+            load[on++].visible = true;
+          } else sold.put(1);
+          landing = null;
+          w.sound('wood', walker.x, walker.z);
+          return;
+        }
         if (state === 'go' || state === 'back') {
           stepSound(w, walker);
           arms(f, -0.45);
-          if (self.ending) self.done = true;
+          if (self.ending && state === 'go' && on === 0) self.done = true;
           if (!walker.update(dt)) {
             if (state === 'back') {
+              if (again) {
+                // Another load from the patch.
+                want = Math.min(5, pile.n, sold.room);
+                walker.face(px, pz);
+                state = 'load';
+                timer = 0;
+                return;
+              }
               // The barrow parked back at the patch: that's the day's delivery done.
               arms(f, 0);
               self.done = true;
               return;
             }
-            if (state === 'go') {
-              walker.face(dst.x, dst.z);
-              state = 'unload';
-              shelf.forEach((m) => (m.visible = false)); // yesterday's all sold
-            } else state = 'load';
+            walker.face(dst.x, dst.z);
+            state = 'unload';
             timer = 0;
-            n = 0;
           }
         } else {
-          // Lift one pumpkin every 1.4 s: a bend down, a straighten up.
+          // One pumpkin every 1.4 s: a bend down, a straighten up, and it hops across.
           timer += dt;
           bend(f, Math.sin(Math.min(1, timer / 1.4) * Math.PI) * 0.5);
           arms(f, -0.8);
           if (timer >= 1.4) {
             timer = 0;
-            if (state === 'unload') {
-              load[n].visible = false;
-              shelf[n].visible = true;
-              w.sound('wood', dst.x, dst.z);
-            } else load[n].visible = true;
-            if (++n === 5) {
-              if (state === 'unload') {
-                w.cue('finish', dst.x, dst.z);
-                walker.goTo(x, z);
-                state = 'back';
+            if (state === 'load') {
+              if (on < want && pile.take(1)) {
+                landing = 'tray';
+                load[on].getWorldPosition(tmpA);
+                hop.start(pile.slot(pile.n, tmpB), tmpA, 0.6);
               } else {
                 walker.goTo(dst.x, dst.z + 1.6);
                 state = 'go';
+                bend(f, 0);
               }
+            } else if (on > 0 && !sold.full) {
+              load[--on].visible = false;
+              landing = 'shelf';
+              load[on].getWorldPosition(tmpA);
+              hop.start(tmpA, sold.slot(sold.n, tmpB), 0.6);
+            } else {
+              // Emptied (or the shelf is full: the rest stays on the tray). More from the patch, or home.
               bend(f, 0);
+              w.cue('finish', dst.x, dst.z);
+              again = --trips > 0 && on === 0 && pile.n > 0 && sold.room > 0 && !self.ending;
+              walker.goTo(sx, sz);
+              state = 'back';
             }
           }
         }
@@ -754,9 +937,65 @@ export const barrow: ActivityDef = {
   },
 };
 
+/** A shopper walks to a pumpkin stall, takes one from the shelf and carries it away. */
+export const pumpkinBuyer: ActivityDef = {
+  id: 'pumpkin-buyer',
+  radius: 0.8,
+  weight: 6,
+  max: 2,
+  life: [20, 40],
+  at(w) {
+    for (const s of w.stocksOf('pumpkin-stall')) {
+      const g = stalls.get(s);
+      if (g?.visible && s.avail > 0 && s.n >= 2) return s.stand;
+    }
+    return null;
+  },
+  spawn(w, x, z, rng, home) {
+    const S = w.stocksOf('pumpkin-stall').sort((a, b) => Math.hypot(a.stand.x - x, a.stand.z - z) - Math.hypot(b.stand.x - x, b.stand.z - z))[0];
+    const f = person(rng, { kid: rng.chance(0.25) });
+    const walker = new Walker(w, f, x, z, { speed: 1.2, sfx: 'leaf', home });
+    if (S) walker.face(S.x, S.z);
+    const held = box(0.4, 0.3, 0.4, rng.pick([0xe0772a, 0xd8652a, 0xeb8a30]), 0, 0.5, 0.45, f.torso);
+    box(0.06, 0.12, 0.06, 0x4a6a2a, 0, 0.3, 0, held);
+    held.visible = false;
+    let clock = -rng.range(1, 3);
+    let got = false;
+    const self: Act = {
+      update(dt) {
+        clock += dt;
+        if (clock < 0) return void arms(f, 0); // looking them over
+        if (!got) {
+          const k = Math.sin(Math.min(1, clock / 1.2) * Math.PI);
+          bend(f, 0.4 * k);
+          arms(f, -0.9);
+          if (clock >= 1.2) {
+            got = !!S && S.take(1);
+            if (got) {
+              held.visible = true;
+              w.sound('wood', S.x, S.z);
+            } else self.done = true; // someone else got the last one
+            bend(f, 0);
+            arms(f, -1.2);
+            f.group.userData.carry = got;
+            clock = 0;
+          }
+          return;
+        }
+        if (clock > 1) self.done = true; // off home with it
+      },
+    };
+    return self;
+  },
+};
+
 // ---- Apple picking ------------------------------------------------------------------------------
 
-/** An apple tree with a ladder: someone climbs, picks, fills a basket; the tree slowly fruits again. */
+/**
+ * An apple tree with a ladder: someone climbs, picks, fills a basket. Picked spots grow
+ * a new apple (a small green one that swells and reddens). When the basket is full they
+ * pick it up, shoulder the ladder and carry both off.
+ */
 export const apples: ActivityDef = {
   id: 'apples',
   radius: 2.6,
@@ -766,14 +1005,16 @@ export const apples: ActivityDef = {
     const tree = mesh(leafyTreeGeometry(rng, w.noise, { height: h, shape: 'round', palette: rng.chance(0.5) ? PALETTES.green : PALETTES.gold, accent: PALETTES.gold, fullness: 0.95, bark: 0x5a4032 }), vcol);
     w.scene.add(tree);
     w.cam.place(tree, x, z);
-    // Apples on the near side of the crown, where we can see them.
+    // Apples on the near side of the crown, where we can see them. ripe: 1 = ready, 0..1 = growing, -1 = picked.
+    const REDS = [0xd8302a, 0xe8402a, 0xc82a2a];
     const fruit = Array.from({ length: 12 }, () => {
       const a = rng.range(0.2, Math.PI - 0.2);
       const y = h * rng.range(0.5, 0.85);
-      const m = box(0.3, 0.3, 0.3, rng.pick([0xd8302a, 0xe8402a, 0xc82a2a]), x + Math.cos(a) * h * 0.32, y, z + Math.sin(a) * h * 0.3);
-      w.scene.add(m);
-      return m;
+      // Hung on the tree itself (the tree is placed at x, z), so they stay on it when the picker leaves.
+      const m = box(0.3, 0.3, 0.3, rng.pick(REDS), Math.cos(a) * h * 0.32, y, Math.sin(a) * h * 0.3, tree);
+      return { m, red: m.material as THREE.Material, ripe: 1 };
     });
+    const green = lam(0x7a9a3a);
     const ladder = new THREE.Group();
     for (const s of [-0.3, 0.3]) box(0.08, 3.0, 0.08, 0x9a7a52, s, 0, 0, ladder);
     for (let i = 0; i < 6; i++) box(0.6, 0.06, 0.06, 0x9a7a52, 0, 0.3 + i * 0.48, 0, ladder);
@@ -791,29 +1032,58 @@ export const apples: ActivityDef = {
       return m;
     });
     const f = person(rng, { hatStyle: rng.pick(['cap', 'hair']) });
+    // The apples in the hand, picked and not yet in the basket.
+    const inHand = Array.from({ length: 3 }, (_, i) => {
+      const m = box(0.16, 0.16, 0.16, 0xc8302a, (i - 1) * 0.12, -0.86, 0.1, f.armL);
+      m.visible = false;
+      return m;
+    });
     const walker = new Walker(w, f, lx + 2, lz + 1.4, { speed: 1.1, sfx: 'leaf', home });
-    let state: 'walk' | 'up' | 'pick' | 'down' | 'tip' = 'walk';
+    let state: 'walk' | 'up' | 'pick' | 'down' | 'tip' | 'lift' = 'walk';
     let y = 0;
     let held = 0;
     let timer = 0;
     let picked = 0;
-    let regrow = 20;
-    let trips = rng.int(2, 4);
+    let trips = rng.int(3, 5);
     walker.goTo(lx, lz + 0.6);
     const self: Act = {
       update(dt) {
-        // Fruit slowly comes back while nobody is up the ladder.
-        if (state === 'walk' && (regrow -= dt) <= 0) {
-          regrow = 20;
-          const m = fruit.find((a) => !a.visible);
-          if (m) m.visible = true;
+        // Fruit grows back where one was picked: a small green apple that swells and reddens (never pops in).
+        for (const a of fruit) {
+          if (a.ripe < 0 || a.ripe >= 1) continue;
+          a.ripe = Math.min(1, a.ripe + dt / 45);
+          a.m.scale.setScalar(0.35 + 0.65 * a.ripe);
+          a.m.material = a.ripe > 0.75 ? a.red : green;
+        }
+        if (state === 'walk' || state === 'tip') {
+          const bud = fruit.find((a) => a.ripe < 0);
+          if (bud && rng.chance(dt / 18)) (bud.ripe = 0), (bud.m.visible = true), bud.m.scale.setScalar(0.35), (bud.m.material = green);
         }
         if (state === 'walk') {
           if (self.ending) self.done = true;
           if (!walker.update(dt)) {
             walker.face(lx, lz - 1);
-            state = fruit.some((a) => a.visible) ? 'up' : 'tip';
+            state = fruit.some((a) => a.ripe === 1) ? 'up' : 'tip';
             timer = 4;
+          }
+          return;
+        }
+        if (state === 'lift') {
+          // Basket in the hands, ladder on the shoulder: off they go.
+          timer -= dt;
+          bend(f, 0.35 * Math.sin(Math.min(1, (1.4 - timer) / 1.4) * Math.PI));
+          if (timer <= 0) {
+            bend(f, 0);
+            f.group.attach(basket);
+            basket.position.set(0, 0.45, 0.5);
+            basket.rotation.set(0, 0, 0);
+            f.group.attach(ladder);
+            ladder.position.set(0.55, 1.15, -1.0);
+            ladder.rotation.set(Math.PI / 2, 0, 0);
+            f.group.userData.carry = true;
+            arms(f, -1.1, -1.5);
+            w.sound('wood', lx, lz);
+            self.done = true;
           }
           return;
         }
@@ -841,13 +1111,15 @@ export const apples: ActivityDef = {
           f.armL.rotation.x = -2.2;
           if (timer > 2) {
             timer = 0;
-            const m = fruit.find((a) => a.visible);
-            if (m) {
-              m.visible = false;
+            const a = fruit.find((q) => q.ripe === 1);
+            if (a) {
+              a.ripe = -1;
+              a.m.visible = false;
               held++;
+              inHand.forEach((m, i) => (m.visible = i < held));
               w.sound('leaf', lx, lz);
             }
-            if (!m || held >= 3) state = 'down';
+            if (!a || held >= 3 || picked + held >= 6) state = 'down';
           }
           return;
         }
@@ -858,13 +1130,14 @@ export const apples: ActivityDef = {
           bend(f, 0);
           picked = Math.min(6, picked + held);
           held = 0;
+          inHand.forEach((m) => (m.visible = false));
           inBasket.forEach((m, i) => (m.visible = i < picked));
-          if (!fruit.some((a) => a.visible) || --trips <= 0 || self.ending) {
-            // Basket full (or the tree bare): carry it home.
+          if (picked >= 6 || --trips <= 0 || self.ending) {
+            // Basket full (or enough for today): pick it up, shoulder the ladder, carry both home.
             w.cue('finish', x, z);
-            basket.visible = false;
-            ladder.visible = false; // carried home with the basket
-            self.done = true;
+            walker.face(lx + 1.1, lz + 0.4);
+            state = 'lift';
+            timer = 1.4;
             return;
           }
           walker.goTo(lx, lz + 0.6);
@@ -980,8 +1253,30 @@ export const squirrelAct: ActivityDef = {
     let found = 0;
     let y = 0;
     let climbs = rng.int(2, 3);
+    let stash = 0; // acorns carried up the tree, dropped one by one from the branches
+    let drop = 0;
+    const falling: { m: THREE.Mesh; vy: number }[] = [];
     const self: Act = {
       update(dt) {
+        for (let i = falling.length - 1; i >= 0; i--) {
+          const q = falling[i];
+          q.vy -= 9 * dt;
+          q.m.position.y = Math.max(0, q.m.position.y + q.vy * dt);
+          if (q.m.position.y <= 0) {
+            w.sound('leaf', q.m.position.x, q.m.position.z);
+            falling.splice(i, 1);
+          }
+        }
+        if (state === 'up' && stash > 0 && (drop -= dt) <= 0) {
+          // An acorn drops from the branches where the squirrel sits (the ones it took up).
+          drop = rng.range(1.5, 3);
+          const m = acorns.find((a) => !a.visible)!;
+          const a = rng.range(0, TAU);
+          m.position.set(x + Math.cos(a) * rng.range(0.8, 2.2), 3.2, z + Math.abs(Math.sin(a)) * rng.range(0.8, 2));
+          m.visible = true;
+          falling.push({ m, vy: 0 });
+          stash--;
+        }
         if (state === 'hop') {
           const dx = tx - sx;
           const dz = tz - sz;
@@ -1010,6 +1305,7 @@ export const squirrelAct: ActivityDef = {
               found++;
             }
             if (found >= 3) {
+              stash += found;
               found = 0;
               tx = x;
               tz = z + 0.35;
@@ -1054,7 +1350,6 @@ export const squirrelAct: ActivityDef = {
             s.visible = true;
             s.rotation.set(Math.PI / 2, 0, 0);
             state = 'down';
-            acorns.forEach((m) => (m.visible = m.visible || rng.chance(0.5))); // more fell meanwhile
           }
           return;
         }
@@ -1167,5 +1462,5 @@ export const flock: ActivityDef = {
   },
 };
 
-export const LIFE: ActivityDef[] = [raking, reader, pathWalk, jogger, cyclist, dogLeaf, picnic, ducks, painter, barrow, apples, tea, squirrelAct, flock];
+export const LIFE: ActivityDef[] = [raking, reader, pathWalk, jogger, cyclist, dogLeaf, picnic, ducks, painter, barrow, pumpkinBuyer, apples, tea, squirrelAct, flock];
 

@@ -2,9 +2,10 @@
 // liveliest corners of the room: things scoot, spin, bounce and circle.
 import * as THREE from 'three';
 import { bend, arms } from '../../engine/actors';
+import { Stock } from '../../engine/stock';
 import type { Activity, ActivityDef } from '../../engine/world';
 import {
-  Batch, Crew, Beat, Hop, elf, into, toyGroup, turn, solid, stepTo, furniture, TOY_COLS,
+  Batch, Crew, Beat, Hop, elf, into, toyGroup, turn, solid, stepTo, furniture, reveal, TOY_COLS,
 } from './shop';
 
 /** A wind-up car: body, cab, four wheels and a key on the back. */
@@ -105,18 +106,22 @@ export const tops: ActivityDef = {
     w.scene.add(pivot);
     let spin = 0;
     let fall = 0;
-    let wait = rng.range(0.5, 2);
+    let wait = rng.range(1.5, 2.5);
+    pivot.rotation.z = 1.35; // it starts lying on the floor, waiting to be stood up
     let ang = 0;
     const self: Activity = {
       update(dt, t) {
         if (self.ending && (wait > 0)) return void (self.done = true);
         if (crew.attend(dt, t)) return;
         if (wait > 0) {
-          // Pick it up and set it spinning with a flick of the wrist.
+          // It lies where it fell; the elf reaches over, stands it up and sets it spinning with a flick of the wrist.
           wait -= dt;
           f.armR.rotation.x = -1.0 - Math.max(0, Math.sin(wait * 6)) * 0.5;
-          pivot.rotation.set(0, 0, 0);
+          const up = Math.min(1, Math.max(0, 1 - wait / 0.6));
+          pivot.rotation.set(0, 0, 1.35 * (1 - up));
+          w.cam.place(pivot, x + 0.4, z, Math.sin(up * Math.PI) * 0.35);
           if (wait <= 0) {
+            pivot.rotation.set(0, 0, 0);
             spin = rng.range(14, 20);
             fall = 0;
             w.sound('tap', x, z);
@@ -201,10 +206,12 @@ export const balls: ActivityDef = {
   },
 };
 
-// ---- Toy train: an elf lays a loop of track piece by piece, sets the train on it,
-// watches it go round, then takes it all up again and packs it in its box. ----------
+// ---- Toy train: an elf carries the track pieces out of the box and lays a loop of
+// them, sets the train on it, watches it go a few laps and run down, then takes the
+// train and every piece up again, carries them back and packs them in the box. -------
 
 const SEGS = 12;
+const CARRY = 3; // pieces carried at a time
 const SPEED = 2.4; // the train elf's brisk little steps
 
 export const train: ActivityDef = {
@@ -231,7 +238,8 @@ export const train: ActivityDef = {
       p(0.4, 0.4, 0.3, 0x2f7a4a, -rx * 0.3, 0.9, 0.1);
     });
     // The track: SEGS pieces (3 sleepers and their rails each), each its own
-    // mesh so it can be laid and taken up one at a time. Hidden until laid.
+    // mesh so it can be laid and taken up one at a time. A piece not yet laid is in the
+    // box (a counted Stock) or in the elf's arms: it shows on the ground only once laid.
     const segs: THREE.Mesh[] = [];
     const ring: { x: number; z: number; a: number }[] = [];
     for (let k = 0; k < SEGS; k++) {
@@ -275,6 +283,28 @@ export const train: ActivityDef = {
     const pos = { ...home };
     const boxW = { x: x + boxAt.x - 0.9, z: z + boxAt.z + 0.3 };
     const hop = new Hop(cars[0], 0.8, 0.6);
+    // The pieces in the box: a counted stock (the pile in the box shows a few of them).
+    const heap = Array.from({ length: 4 }, () => solid((p) => (p(0.9, 0.07, 0.5, 0x6a4a34, 0, 0, 0), p(0.08, 0.08, 0.5, 0xa8a8b0, -0.25, 0.07, 0), p(0.08, 0.08, 0.5, 0xa8a8b0, 0.25, 0.07, 0))));
+    const pile = new THREE.Group();
+    heap.forEach((g, k) => ((g.position.y = k * 0.09), pile.add(g)));
+    w.cam.place(pile, x + boxAt.x, z + boxAt.z, 0.1);
+    w.scene.add(pile);
+    const box = w.addStock(new Stock({
+      name: 'track', x: x + boxAt.x, z: z + boxAt.z, y: 0.5, n: SEGS, cap: SEGS,
+      stand: { x: x + boxAt.x - 0.9, z: z + boxAt.z + 0.3 },
+      show: (n) => reveal(pile, Math.ceil(n / 3)),
+    }));
+    // The pieces in her arms.
+    const armful = new THREE.Group();
+    for (let k = 0; k < CARRY; k++) {
+      const g = solid((p) => (p(0.9, 0.07, 0.5, 0x6a4a34, 0, 0, 0), p(0.08, 0.08, 0.5, 0xa8a8b0, -0.25, 0.07, 0), p(0.08, 0.08, 0.5, 0xa8a8b0, 0.25, 0.07, 0)));
+      g.position.y = k * 0.1;
+      armful.add(g);
+    }
+    armful.position.set(0, 0.45, 0.5);
+    f.torso.add(armful);
+    let held = 0;
+    reveal(armful, 0);
     const dir = rng.chance(0.5) ? 1 : -1;
     // Lay from the piece nearest the box, round the loop.
     const start = ring.reduce((bi, r, i) => (Math.hypot(r.x - boxW.x, r.z - boxW.z) < Math.hypot(ring[bi].x - boxW.x, ring[bi].z - boxW.z) ? i : bi), 0);
@@ -283,6 +313,8 @@ export const train: ActivityDef = {
     let i = 0;
     let crouch = 0;
     let u = ring[order[0]].a + Math.PI * 0.2 * dir;
+    let u0 = u; // where the train started: it runs `laps` times round from here
+    let laps = 2;
     let lastLap = 0;
     const carAt = (k: number) => {
       const a = u - k * 0.36 * dir;
@@ -304,22 +336,42 @@ export const train: ActivityDef = {
       void k;
       return true;
     };
+    // To the box: true once she stands there (facing it).
+    const atBox = (dt: number): boolean => {
+      if (!stepTo(w, f, pos, boxW.x, boxW.z, dt, SPEED)) return false;
+      f.group.rotation.y = Math.atan2(x + boxAt.x - pos.x, z + boxAt.z - pos.z);
+      return true;
+    };
     const self: Activity = {
       update(dt, t) {
-        if (self.ending && (phase === 'run' || phase === 'cars')) (phase = 'unload'), (i = cars.length - 1);
-        if (phase === 'home' && stepTo(w, f, pos, home.x, home.z, dt, SPEED)) {
-          if (self.ending) return void (self.done = true);
-          phase = 'lay';
-        }
+        if (self.ending && phase === 'run') (phase = 'unload'), (i = cars.length - 1);
+        // Told to wrap up with only some of the cars out: take back the ones on the rails.
+        if (self.ending && phase === 'cars' && !hop.busy) (phase = i > 0 ? 'unload' : 'lift'), (i = i > 0 ? i - 1 : SEGS - 1);
+        // The story ends here: everything is back in the box and she goes.
+        if (phase === 'home' && stepTo(w, f, pos, home.x, home.z, dt, SPEED)) return void (self.done = true);
         if (crew.attend(dt, t)) return;
         switch (phase) {
           case 'lay': {
+            // Out of the box with up to three pieces, round the loop laying them one by one.
+            if (held === 0) {
+              if (!atBox(dt)) return;
+              arms(f, -1.0);
+              if (!kneel(dt, i)) return;
+              const n = Math.min(CARRY, SEGS - i);
+              if (!box.take(n)) return;
+              held = n;
+              reveal(armful, held);
+              w.sound('wood', x, z);
+              return;
+            }
             // Walk to the next piece's place, kneel, lay it (tap).
             const r = ring[order[i]];
+            arms(f, -1.2);
             if (!stepTo(w, f, pos, r.x, r.z, dt, SPEED)) return;
             f.group.rotation.y = Math.atan2(x - pos.x, z - pos.z);
             if (!kneel(dt, i)) return;
             segs[order[i]].visible = true;
+            reveal(armful, --held);
             w.sound('tap', r.x, r.z);
             if (++i >= SEGS) (phase = 'cars'), (i = 0);
             return;
@@ -330,7 +382,7 @@ export const train: ActivityDef = {
               if (hop.update(dt)) {
                 placeCar(cars[i], i);
                 w.sound('wood', x, z);
-                if (++i >= cars.length) phase = 'run';
+                if (++i >= cars.length) (phase = 'run'), (u0 = u), (laps = rng.int(2, 3));
               }
               return;
             }
@@ -344,7 +396,10 @@ export const train: ActivityDef = {
           }
           case 'run': {
             if (Math.hypot(pos.x - home.x, pos.z - home.z) > 0.05) return void stepTo(w, f, pos, home.x, home.z, dt, SPEED);
-            u += dt * 0.55 * dir;
+            // A few laps, easing to a stop as the spring runs down.
+            const togo = laps * Math.PI * 2 - Math.abs(u - u0);
+            if (togo <= 0) return void ((phase = 'unload'), (i = cars.length - 1));
+            u += dt * 0.55 * dir * Math.min(1, 0.2 + togo / 1.5);
             bend(f, 0.3, 0.9);
             arms(f, -0.4);
             cars.forEach((g, k) => placeCar(g, k));
@@ -364,7 +419,7 @@ export const train: ActivityDef = {
               if (hop.update(dt)) {
                 cars[i].visible = false;
                 w.sound('wood', x, z);
-                if (--i < 0) (phase = 'lift'), (i = SEGS - 1);
+                if (--i < 0) (phase = 'lift'), (i = SEGS - 1), (held = 0);
               }
               return;
             }
@@ -376,19 +431,33 @@ export const train: ActivityDef = {
             return;
           }
           case 'lift': {
-            // Round the loop again, taking up each piece (the last laid comes up first).
+            // Round the loop again, taking up each piece (the last laid comes up first), three
+            // at a time, and carrying them back to the box.
+            if (held >= CARRY || (i < 0 && held > 0)) {
+              arms(f, -1.2);
+              if (!atBox(dt)) return;
+              if (!kneel(dt, i)) return;
+              box.put(1);
+              reveal(armful, --held);
+              w.sound('wood', x, z);
+              return;
+            }
+            if (i < 0) return void (phase = 'home');
             const r = ring[order[i]];
+            arms(f, held > 0 ? -1.2 : 0);
             if (!stepTo(w, f, pos, r.x, r.z, dt, SPEED)) return;
             f.group.rotation.y = Math.atan2(x - pos.x, z - pos.z);
             if (!kneel(dt, i)) return;
             segs[order[i]].visible = false;
+            reveal(armful, ++held);
             w.sound('tap', r.x, r.z);
-            if (--i < 0) phase = 'home';
+            i--;
             return;
           }
         }
       },
     };
+    box.owner = self;
     return self;
   },
 };
@@ -500,16 +569,31 @@ export const march: ActivityDef = {
     const f = crew.add(elf(rng), x, z + 1.8, Math.PI);
     bend(f, 0.35, 0.6);
     const side = rng.range(1.6, 2.2);
-    let u = rng.range(0, 4);
+    let u = rng.range(0, 4); // distance marched, in sides of the square (never wrapped: it just keeps going on)
+    let spring = rng.range(8, 14); // seconds of marching left in the spring
+    let winding = 0; // the elf is winding the key
     const step = new Beat(0.25);
     const self: Activity = {
       update(dt, t) {
-        if (self.ending && (true)) return void (self.done = true);
+        // Wrap up only once it has run down (never snatch a marching soldier).
+        if (self.ending && spring <= 0 && winding <= 0) return void (self.done = true);
         if (crew.attend(dt, t)) return;
+        if (spring <= 0) {
+          // Run down: it stands still; the elf steps up, crouches and winds the key, then lets it go.
+          winding += dt;
+          legL.rotation.x = legR.rotation.x = 0;
+          bend(f, 0.5, 0.5);
+          f.armR.rotation.x = -1.2 + Math.sin(t * 14) * 0.3;
+          if (Math.sin(t * 14) > 0.95) w.sound('tap', x, z);
+          if (winding > 2.2 && !self.ending) (spring = rng.range(8, 14)), (winding = 0);
+          else if (self.ending && winding > 0.1) return void (self.done = true);
+          return;
+        }
         // Round a square: straight legs, a crisp 90 degree turn at each corner.
-        u = (u + dt * 0.35) % 4;
-        const leg = Math.floor(u);
-        const k = u - leg;
+        spring -= dt;
+        u += dt * 0.35 * Math.min(1, 0.15 + spring / 1.5);
+        const leg = Math.floor(u) % 4;
+        const k = u - Math.floor(u);
         const [ax, az] = CORNERS[leg];
         const [bx, bz] = CORNERS[(leg + 1) % 4];
         w.cam.place(sol, x + (ax + (bx - ax) * k) * side * 0.5, z - 0.4 + (az + (bz - az) * k) * side * 0.4);

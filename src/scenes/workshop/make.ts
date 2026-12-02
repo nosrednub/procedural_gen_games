@@ -3,18 +3,24 @@
 // so that progress is visible from across the room, and pauses whenever Santa
 // or Mrs. Claus visits.
 //
-// Nothing is conjured: a finished toy is lifted (a Hop) to the row on the floor
-// or into a crate; fresh material is fetched from a supply that is already
-// there. Rows and crates fill up and stay full (things go in, never vanish out).
+// Everything has a source and an outcome: each toy takes its material from a
+// counted stock at the bench (planks, blanks, bolts: a hauler brings more in
+// through the door when it runs low) and a finished toy is lifted (a Hop) onto
+// a counted output stock (a row, a rack, a crate). When that is full the maker
+// WAITS holding the finished toy until a hauler has carried a load out through
+// the door. Nothing is conjured, nothing is discarded.
 // Tool sounds ('tap', 'wood') come on a steady beat: the workshop groove picks
 // them up as part of the music.
 import * as THREE from 'three';
 import { lam } from '../../engine/kit';
 import { bend, arms } from '../../engine/actors';
+import { Stock, haul, DOOR } from '../../engine/stock';
+import type { HaulOpts } from '../../engine/stock';
 import type { Activity, ActivityDef, World } from '../../engine/world';
 import {
-  bayOf, Crew, Beat, Hop, ShowOff, elf, hold, tool, toyGroup, reveal, bench, stool, crate, into, WOODS, TOY_COLS, GREY, ToyKind, furniture, benchFor, blow, BENCH_H, RIBBONS, Put,
+  bayOf, Crew, Beat, Hop, ShowOff, elf, hold, tool, toyGroup, reveal, bench, stool, crate, into, solid, toy, WOODS, TOY_COLS, TOY_KINDS, GREY, ToyKind, furniture, benchFor, blow, BENCH_H, RIBBONS, Put,
 } from './shop';
+import { lookUp, pieces as heap, toyCrate } from './flow';
 
 const RAW = [0xd8b07a, 0xc89a62]; // fresh-cut wood, before paint
 const WOODEN: ToyKind[] = ['horse', 'train', 'boat', 'duck', 'blocks', 'plane', 'soldier', 'xylo'];
@@ -30,12 +36,12 @@ function pieces(w: World, kind: ToyKind, a: number, b: number, x: number, y: num
 }
 
 /** A row of finished toys beside a station: shown one more each time one is set down. */
-function shelfRow(w: World, kind: () => ToyKind, colours: () => [number, number], x: number, y: number, z: number, n: number, dx = 0.9): THREE.Group {
+function shelfRow(w: World, kind: () => ToyKind, colours: () => [number, number], x: number, y: number, z: number, n: number, dx = 0.9, cols = n, dz = 0.3): THREE.Group {
   const row = new THREE.Group();
   for (let i = 0; i < n; i++) {
     const [a, b] = colours();
     const g = toyGroup(kind(), a, b, 1);
-    g.position.set(i * dx, 0, 0);
+    g.position.set((i % cols) * dx, 0, Math.floor(i / cols) * dz);
     row.add(g);
   }
   w.cam.place(row, x, z, y);
@@ -45,7 +51,7 @@ function shelfRow(w: World, kind: () => ToyKind, colours: () => [number, number]
 }
 
 /** World position of a row's i-th slot. */
-const slotOf = (row: THREE.Object3D, i: number) => row.children[Math.min(i, row.children.length - 1)].position.clone().add(row.position);
+const slotOf = (row: THREE.Object3D, i: number) => row.children[Math.min(i, row.children.length - 1)].position.clone().multiplyScalar(row.scale.x).add(row.position);
 
 /** Curly wood shavings and a little sawdust heap (pale, around a cut). */
 function shavings(p: Put, rng: { range(a: number, b: number): number }, x: number, z: number, n: number, r: number): void {
@@ -74,8 +80,6 @@ export const carpentry: ActivityDef = {
       p(0.4, 0.14, 0.16, 0x9a6a3e, 0.6, 0.8, -0.4), p(0.06, 0.04, 0.4, 0xb8bcc4, 2.2, 0.8, -0.4, 0.4);
       p(0.18, 0.2, 0.18, 0xf0ece0, 2.2, 0.8, 0.25), p(0.1, 0.04, 0.1, 0xd8c890, 2.2, 1.0, 0.25);
       cut();
-      for (let i = 0; i < 4; i++) p(2.2, 0.1, 0.4, i % 2 ? RAW[0] : RAW[1], -1.0, i * 0.1, -1.4 + (i % 2) * 0.05);
-      cut();
       crate(p, 2.9, 1.2, wood, 0.9);
       cut();
       shavings(p, rng, -1.0, 0.3, 14, 1.1);
@@ -91,16 +95,38 @@ export const carpentry: ActivityDef = {
     const work = pieces(w, kind, RAW[0], RAW[1], x + 1.3, BENCH_H, z - 0.05, 1.9);
     const bench0 = work.position.clone();
     const done = shelfRow(w, () => kind, () => [RAW[0], RAW[1]], x + 0.1, 0, z + 1.3, 3, 0.9);
+    const inCrate = shelfRow(w, () => kind, () => [RAW[0], RAW[1]], x + 2.65, 0.3, z + 1.05, 2, 0.4);
+    inCrate.scale.setScalar(0.7);
+    // The boards behind the sawyer: a counted stack (a hauler brings more when it runs low).
+    const pile = heap(4, (p, i) => p(2.2, 0.1, 0.4, i % 2 ? RAW[0] : RAW[1], 0, i * 0.1, (i % 2) * 0.05));
+    w.cam.place(pile, x - 1.0, z - 1.4);
+    w.scene.add(pile);
+    const planks = w.addStock(new Stock({
+      name: 'planks', x: x - 1.0, z: z - 1.4, n: 3, cap: 4, low: 1, stand: { x: x - 1.0, z: z - 2.6 },
+      show: (n) => reveal(pile, n),
+      slot: (i, out) => out.set(x - 1.0, 0.1 + i * 0.1, z - 1.4),
+    }));
+    // Finished toys: the row on the floor, then the crate; a hauler carries them out when it fills.
+    const shelved = w.addStock(new Stock({
+      name: 'woodToys', x: x + 1.5, z: z + 1.3, n: rng.int(0, 2), cap: 5, high: 4, stand: { x: x + 1.4, z: z + 2.7 },
+      show: (n) => (reveal(done, Math.min(n, 3)), reveal(inCrate, Math.max(0, n - 3))),
+      slot: (i, out) => out.copy(i < 3 ? slotOf(done, i) : slotOf(inCrate, i - 3)),
+    }));
+    const blank = solid((p) => p(1.6, 0.1, 0.4, RAW[0], 0, 0, 0));
+    blank.visible = false;
+    w.scene.add(blank);
+    const fetch = new Hop(blank, 0.9, 0.8);
+    const tmp = new THREE.Vector3();
+    let have = false; // a board taken for the toy being built
     const show = new ShowOff(joiner, work);
     let saw = rng.range(0, 6);
     let ham = rng.range(0, 1);
-    let made = 0;
     let shown = 0;
     let rest = 0;
     const stroke = new Beat(Math.PI);
     const self: Activity = {
       update(dt, t) {
-        if (self.ending && shown === 0 && !show.busy) return void (self.done = true);
+        if (self.ending && shown === 0 && !have && !fetch.busy && !show.busy) return void (self.done = true);
         if (crew.attend(dt, t)) return;
         // Sawing: the whole arm drives the saw back and forth, the body rocks with it.
         saw += dt * 3.0;
@@ -109,9 +135,34 @@ export const carpentry: ActivityDef = {
         bend(sawyer, 0.35 + Math.sin(saw) * 0.1);
         if (stroke.hit(saw)) w.sound('wood', x - 1, z);
         if (show.busy) return void show.update(dt, t);
+        if (fetch.busy) {
+          arms(joiner, -1.2, -1.2);
+          if (fetch.update(dt)) (blank.visible = false), (have = true), (rest = 0.4), w.sound('wood', x, z);
+          return;
+        }
         if (rest > 0) {
           rest -= dt;
           arms(joiner, -0.4, -0.6);
+          return;
+        }
+        if (!have) {
+          // A board from the stack behind (none left: wait for the hauler).
+          arms(joiner, -0.4, -0.6);
+          if (planks.take()) fetch.start(planks.slot(planks.n, tmp), bench0, 0.9);
+          return;
+        }
+        if (shown >= work.children.length) {
+          // Finished: held up, then onto the shelf; if that is full, wait holding it.
+          if (shelved.full) return void arms(joiner, -1.0, -1.1);
+          w.cue('finish', x, z);
+          show.start(work, shelved.slot(shelved.n, tmp), () => {
+            w.sound('wood', x, z);
+            shelved.put(1);
+            work.position.copy(bench0);
+            reveal(work, (shown = 0));
+            have = false;
+            rest = 1.2;
+          });
           return;
         }
         // The joiner: a full overhead swing, down fast; a piece goes on with each blow.
@@ -124,20 +175,10 @@ export const carpentry: ActivityDef = {
           w.sound('tap', x + 1.3, z);
           reveal(work, ++shown);
           rest = 0.35; // a beat between blows
-          if (shown >= work.children.length) {
-            w.cue('finish', x, z);
-            const to = made < 3 ? slotOf(done, made) : V(x + 2.9, 0.3, z + 1.2);
-            show.start(work, to, () => {
-              w.sound('wood', x, z);
-              if (made < 3) reveal(done, ++made);
-              work.position.copy(bench0);
-              reveal(work, (shown = 0));
-              rest = 1.2;
-            });
-          }
         }
       },
     };
+    planks.owner = shelved.owner = self;
     return self;
   },
 };
@@ -169,18 +210,62 @@ export const tinker: ActivityDef = {
     const [a, b] = [rng.pick(TOY_COLS), rng.pick(TOY_COLS)];
     const work = pieces(w, kind, a, b, x, BENCH_H, z, 1.7);
     const bench0 = work.position.clone();
-    const box = shelfRow(w, () => kind, () => [rng.pick(TOY_COLS), rng.pick(TOY_COLS)], x + 0.65, 0.3, z + 1.3, 3, 0.25);
+    const box = shelfRow(w, () => kind, () => [rng.pick(TOY_COLS), rng.pick(TOY_COLS)], x + 0.55, 0.3, z + 1.3, 4, 0.25);
+    // Blanks (cut wood to build from) in a stack on the floor; finished toys in the box.
+    const pile = heap(4, (p, i) => p(0.8, 0.12, 0.5, RAW[i % 2], 0, i * 0.13, 0));
+    w.cam.place(pile, x - 0.9, z + 1.3);
+    w.scene.add(pile);
+    const blanks = w.addStock(new Stock({
+      name: 'blanks', x: x - 0.9, z: z + 1.3, n: 3, cap: 4, low: 1, stand: { x: x - 0.9, z: z + 2.5 },
+      show: (n) => reveal(pile, n),
+      slot: (i, out) => out.set(x - 0.9, 0.12 + i * 0.13, z + 1.3),
+    }));
+    const boxed = w.addStock(new Stock({
+      name: 'tinkered', x: x + 0.9, z: z + 1.3, n: rng.int(0, 1), cap: 4, high: 3, stand: { x: x + 0.9, z: z + 2.5 },
+      show: (n) => reveal(box, n),
+      slot: (i, out) => out.copy(slotOf(box, i)).setY(0.3 + 0.1),
+    }));
+    const blank = solid((p) => p(0.8, 0.12, 0.5, RAW[0], 0, 0, 0));
+    blank.visible = false;
+    w.scene.add(blank);
+    const fetch = new Hop(blank, 0.9, 0.9);
+    const tmp = new THREE.Vector3();
+    let have = false;
     const show = new ShowOff(f, work);
     let ham = rng.range(0, 1);
     let shown = 0;
-    let inBox = 0;
     let rest = 0;
     const self: Activity = {
       update(dt, t) {
-        if (self.ending && !show.busy && shown === 0) return void (self.done = true);
+        if (self.ending && !show.busy && !fetch.busy && !have && shown === 0) return void (self.done = true);
         if (crew.attend(dt, t)) return;
         if (show.busy) return void show.update(dt, t);
+        if (fetch.busy) {
+          arms(f, -1.2, -1.2);
+          if (fetch.update(dt)) (blank.visible = false), (have = true), (rest = 0.4), w.sound('wood', x, z);
+          return;
+        }
         if (rest > 0) return void ((rest -= dt), arms(f, -0.5, -0.7));
+        if (!have) {
+          // A blank from the stack in front (none left: wait for the hauler).
+          arms(f, -0.5, -0.7);
+          if (blanks.take()) fetch.start(blanks.slot(blanks.n, tmp), bench0, 0.9);
+          return;
+        }
+        if (shown >= work.children.length) {
+          // Finished: held up, then into the box; if the box is full, wait holding it.
+          if (boxed.full) return void arms(f, -1.0, -1.1);
+          w.cue('finish', x, z);
+          show.start(work, boxed.slot(boxed.n, tmp), () => {
+            boxed.put(1);
+            work.position.copy(bench0);
+            reveal(work, (shown = 0));
+            have = false;
+            w.sound('wood', x, z);
+            rest = 1;
+          });
+          return;
+        }
         const was = ham;
         ham += dt / 1.2;
         f.armR.rotation.x = blow(ham % 1);
@@ -190,19 +275,9 @@ export const tinker: ActivityDef = {
         w.sound('tap', x, z);
         reveal(work, ++shown);
         rest = 0.3;
-        if (shown >= work.children.length) {
-          w.cue('finish', x, z);
-          show.start(work, V(x + 0.9, 0.2, z + 1.3), () => {
-            inBox = Math.min(3, inBox + 1);
-            reveal(box, inBox);
-            work.position.copy(bench0);
-            reveal(work, (shown = 0));
-            w.sound('wood', x, z);
-            rest = 1;
-          });
-        }
       },
     };
+    blanks.owner = boxed.owner = self;
     return self;
   },
 };
@@ -230,7 +305,6 @@ export const painting: ActivityDef = {
       });
       cut();
       crate(p, -1.0, 1.25, rng.pick(WOODS), 0.85);
-      for (let i = 0; i < 3; i++) p(0.4, 0.3, 0.4, GREY, -1.15 + i * 0.15, 0.2, 1.25 + (i % 2) * 0.1);
       cut();
       crate(p, 1.0, 1.25, rng.pick(WOODS), 0.85);
       cut();
@@ -254,11 +328,24 @@ export const painting: ActivityDef = {
       }
       spots.push(bare[i].position.clone());
     }
-    const dry = shelfRow(w, () => kind, () => [rng.pick(pots), rng.pick(TOY_COLS)], x + 0.75, 0.3, z + 1.25, 3, 0.2);
+    // The crate of bare toys (a counted stock, restocked by a hauler) and the drying crate
+    // (also counted: a hauler carries painted toys out when it fills, the painter waits if it is full).
+    const bareRow = shelfRow(w, () => kind, () => [GREY, 0xa8a49c], x - 1.3, 0.2, z + 1.1, 6, 0.2, 3, 0.25);
+    const dry = shelfRow(w, () => kind, () => [rng.pick(pots), rng.pick(TOY_COLS)], x + 0.55, 0.3, z + 1.1, 6, 0.2, 3, 0.25);
+    const greys = w.addStock(new Stock({
+      name: 'greyToys', x: x - 1.0, z: z + 1.25, n: 3, cap: 6, low: 2, stand: { x: x - 1.0, z: z + 2.5 },
+      show: (n) => reveal(bareRow, n),
+      slot: (i, out) => out.copy(slotOf(bareRow, i)),
+    }));
+    const dried = w.addStock(new Stock({
+      name: 'dryRack', x: x + 1.0, z: z + 1.25, n: 0, cap: 6, high: 3, stand: { x: x + 1.0, z: z + 2.5 },
+      show: (n) => reveal(dry, n),
+      slot: (i, out) => out.copy(slotOf(dry, i)),
+    }));
+    const tmp = new THREE.Vector3();
     let cur = 0;
     let rest = 0;
     let swap = -1; // the tray change: 0..2 painted toys out, 3..5 bare toys in
-    let dried = 0;
     let coat = 0; // 0..1 progress on the current toy (three long strokes)
     const hop = new Hop(done[0], 0.9, 0.9);
     const set = (k: number) => bare.forEach((g, i) => ((g.visible = i >= k), (done[i].visible = i < k)));
@@ -275,12 +362,19 @@ export const painting: ActivityDef = {
           bend(painters[0], 0.4);
           if (!hop.busy) {
             const i = swap % 3;
-            if (swap < 3) (hop.obj = done[i]), hop.start(spots[i], V(x + 1.0, 0.2, z + 1.25), 0.9);
-            else (hop.obj = bare[i]), hop.start(V(x - 1.0, 0.3, z + 1.25), spots[i], 0.9);
+            if (swap < 3) {
+              // A full rack: wait with the painted toy in hand (it stays on the bench) until it is hauled off.
+              if (dried.full) return void arms(painters[0], -1.0, -1.0);
+              (hop.obj = done[i]), hop.start(spots[i], dried.slot(dried.n, tmp), 0.9);
+            } else {
+              // The crate of bare toys is empty: wait for the hauler to bring more.
+              if (!greys.take()) return void arms(painters[0], -0.6, -0.6);
+              (hop.obj = bare[i]), hop.start(greys.slot(greys.n, tmp), spots[i], 0.9);
+            }
           }
           if (hop.update(dt)) {
             w.sound('wood', x, z);
-            if (swap < 3) (done[swap].visible = false), reveal(dry, (dried = Math.min(3, dried + 1)));
+            if (swap < 3) (done[swap].visible = false), dried.put(1);
             done[swap % 3].position.copy(spots[swap % 3]);
             if (++swap >= 6) (swap = -1), (cur = 0), set(0);
           }
@@ -315,6 +409,7 @@ export const painting: ActivityDef = {
         }
       },
     };
+    greys.owner = dried.owner = self;
     return self;
   },
 };
@@ -338,7 +433,6 @@ export const sewing: ActivityDef = {
       p(0.9, 0.45, 0.7, 0x9a7a4a, -0.7, 0, 1.25), p(0.94, 0.06, 0.74, 0x7a5a34, -0.7, 0.45, 1.25);
       for (let i = 0; i < 4; i++) p(0.3, 0.26, 0.3, 0xf8f8f4, -0.9 + (i % 2) * 0.32, 0.42 + Math.floor(i / 2) * 0.12, 1.2 + (i % 2) * 0.1);
       cut();
-      for (let i = 0; i < 3; i++) p(1.0, 0.32, 0.32, rng.pick([0xc8343a, 0x2f6a44, 0xe8dcc0, 0x2c3f78, 0xd8a0b0, 0xc89a2c]), 0.75, i * 0.32, 1.15 + (i % 2) * 0.1, 0.1);
       cut();
       for (let i = 0; i < 3; i++) p(0.16, 0.24, 0.16, rng.pick(RIBBONS), 0.6 + i * 0.2, BENCH_H, 0.38), p(0.2, 0.03, 0.2, 0xd8b07a, 0.6 + i * 0.2, BENCH_H + 0.24, 0.38);
       p(0.26, 0.16, 0.26, 0xc8343a, -1.1, BENCH_H, 0.3);
@@ -349,20 +443,68 @@ export const sewing: ActivityDef = {
     hold(f.armR, tool('needle', 0xd83a3a));
     const bear = pieces(w, kind, fur, 0x3a2a24, x - 0.2, BENCH_H, z, 2.1);
     const bench0 = bear.position.clone();
-    const row = shelfRow(w, () => kind, () => [rng.pick([0xa8763a, 0xc89a5a, 0x8a5a34, 0xe8d8c0, 0xd8a0b0]), 0x3a2a24], x + 0.7, BENCH_H, z + 0.15, 3, 0.45);
+    const furs = [0xa8763a, 0xc89a5a, 0x8a5a34, 0xe8d8c0, 0xd8a0b0];
+    const row = shelfRow(w, () => kind, () => [rng.pick(furs), 0x3a2a24], x + 0.7, BENCH_H, z + 0.15, 3, 0.45);
+    const inBasket = shelfRow(w, () => kind, () => [rng.pick(furs), 0x3a2a24], x - 0.95, 0.5, z + 1.25, 2, 0.4);
+    inBasket.scale.setScalar(0.7);
+    // Bolts of cloth in a counted stack (a hauler brings more); finished toys on the bench, then in the basket.
+    const cloth = Array.from({ length: 3 }, () => rng.pick([0xc8343a, 0x2f6a44, 0xe8dcc0, 0x2c3f78, 0xd8a0b0, 0xc89a2c]));
+    const pile = heap(3, (p, i) => p(1.0, 0.32, 0.32, cloth[i], 0, i * 0.32, (i % 2) * 0.1));
+    w.cam.place(pile, x + 0.75, z + 1.15);
+    w.scene.add(pile);
+    const bolts = w.addStock(new Stock({
+      name: 'bolts', x: x + 0.75, z: z + 1.15, n: 2, cap: 3, low: 0, stand: { x: x + 0.8, z: z + 2.4 },
+      show: (n) => reveal(pile, n),
+      slot: (i, out) => out.set(x + 0.75, 0.32 * i + 0.16, z + 1.15),
+    }));
+    const shelved = w.addStock(new Stock({
+      name: 'bears', x: x + 1.0, z: z + 0.15, n: rng.int(0, 2), cap: 5, high: 4, stand: { x: x + 1.0, z: z + 2.0 },
+      show: (n) => (reveal(row, Math.min(n, 3)), reveal(inBasket, Math.max(0, n - 3))),
+      slot: (i, out) => out.copy(i < 3 ? slotOf(row, i) : slotOf(inBasket, i - 3)),
+    }));
+    const swatch = solid((p) => p(1.0, 0.32, 0.32, cloth[0], 0, 0, 0));
+    swatch.visible = false;
+    w.scene.add(swatch);
+    const fetch = new Hop(swatch, 0.9, 0.8);
+    const tmp = new THREE.Vector3();
+    let have = false;
     const show = new ShowOff(f, bear, 1.6);
     let phase = rng.range(0, 6);
     let shown = 0;
-    let sat = 0;
     let stitches = 0;
     let rest = 0;
     const st = new Beat(Math.PI * 2);
     const self: Activity = {
       update(dt, t) {
-        if (self.ending && !show.busy && shown === 0) return void (self.done = true);
+        if (self.ending && !show.busy && !fetch.busy && !have && shown === 0) return void (self.done = true);
         if (crew.attend(dt, t)) return;
         if (show.busy) return void show.update(dt, t);
+        if (fetch.busy) {
+          arms(f, -1.2, -1.2);
+          if (fetch.update(dt)) (swatch.visible = false), (have = true), (rest = 0.4), w.sound('wood', x, z);
+          return;
+        }
         if (rest > 0) return void ((rest -= dt), arms(f, -0.5, -0.8));
+        if (!have) {
+          // Cloth from the bolts (none left: wait for the hauler).
+          arms(f, -0.5, -0.8);
+          if (bolts.take()) fetch.start(bolts.slot(bolts.n, tmp), bench0, 0.9);
+          return;
+        }
+        if (shown >= bear.children.length) {
+          // Finished: held up, then sat on the shelf; if that is full, wait holding it.
+          if (shelved.full) return void arms(f, -1.0, -1.1);
+          w.cue('finish', x, z);
+          show.start(bear, shelved.slot(shelved.n, tmp), () => {
+            shelved.put(1);
+            bear.position.copy(bench0);
+            reveal(bear, (shown = 0));
+            have = false;
+            w.sound('wood', x, z);
+            rest = 1;
+          });
+          return;
+        }
         bend(f, 0.25, 0.7);
         // Big stitches: the needle hand pulls the thread right up over the shoulder.
         phase += dt * 2.4;
@@ -373,18 +515,9 @@ export const sewing: ActivityDef = {
         if (++stitches % 2) return;
         reveal(bear, ++shown); // another part stitched on (or stuffed)
         rest = 0.4;
-        if (shown >= bear.children.length) {
-          w.cue('finish', x, z);
-          show.start(bear, sat < 3 ? slotOf(row, sat) : V(x - 0.7, 0.45, z + 1.25), () => {
-            if (sat < 3) reveal(row, ++sat);
-            bear.position.copy(bench0);
-            reveal(bear, (shown = 0));
-            w.sound('wood', x, z);
-            rest = 1;
-          });
-        }
       },
     };
+    bolts.owner = shelved.owner = self;
     return self;
   },
 };
@@ -503,7 +636,6 @@ export const ribbons: ActivityDef = {
       cut();
       // Empty spools waiting on a peg (the supply), and loose ribbon curls.
       p(0.1, 0.8, 0.1, 0x5a3a24, -1.7, 0, -0.5);
-      for (let i = 0; i < 3; i++) p(0.36, 0.14, 0.36, 0xd8b07a, -1.7, 0.1 + i * 0.16, -0.5);
       for (let i = 0; i < 4; i++) p(0.3, 0.02, 0.08, cols[i % 3], rng.range(-1, 1.5), 0, rng.range(0.7, 1.3), rng.range(0, 3));
     });
     // Spools spin (as boxes turning about their axle, the spin reads as a flicker of corners).
@@ -525,15 +657,31 @@ export const ribbons: ActivityDef = {
     w.cam.place(reel, x + 0.6, z + 0.45, 0.9);
     axle.copy(reel.position);
     w.scene.add(reel);
-    const basket = shelfRow(w, () => 'drum', () => [cols[1], cols[0]], x + 1.45, 0.3, z + 0.6, 3, 0.25);
+    const basket = shelfRow(w, () => 'drum', () => [cols[1], cols[0]], x + 1.45, 0.3, z + 0.6, 4, 0.25);
     basket.scale.setScalar(0.6);
+    // Empty spools wait on the peg (a counted stack a hauler tops up); full reels go in the basket
+    // (counted too: a hauler carries them out when it fills, and the machine waits if it is full).
+    const peg = heap(3, (p, i) => p(0.36, 0.14, 0.36, 0xd8b07a, 0, i * 0.16, 0));
+    w.cam.place(peg, x - 1.7, z - 0.5, 0.1);
+    w.scene.add(peg);
+    const spares = w.addStock(new Stock({
+      name: 'spools', x: x - 1.7, z: z - 0.5, n: 2, cap: 3, low: 0, stand: { x: x - 2.7, z: z - 0.5 },
+      show: (n) => reveal(peg, n),
+      slot: (i, out) => out.set(x - 1.7, 0.3 + i * 0.16, z - 0.5),
+    }));
+    const reels = w.addStock(new Stock({
+      name: 'reels', x: x + 1.7, z: z + 0.6, n: 0, cap: 4, high: 3, stand: { x: x + 2.8, z: z + 0.7 },
+      show: (n) => reveal(basket, n),
+      slot: (i, out) => out.set(basket.position.x + basket.children[Math.min(i, 3)].position.x * 0.6, basket.position.y + 0.1, basket.position.z),
+    }));
+    const tmp = new THREE.Vector3();
     const crew = new Crew(w, x, z, 1.6);
     const f = crew.add(elf(rng), x - 1.6, z + 0.3, Math.PI / 2);
     const hop = new Hop(reel, 0.9, 0.8);
     let phase = rng.range(0, 6);
     let full = 0;
-    let reels = 0;
     let fresh = false; // the hop brings an empty spool from the peg
+    let bare = false; // the machine has no spool on it: waiting for one from the peg
     const turn = new Beat(Math.PI * 2);
     const self: Activity = {
       update(dt, t) {
@@ -544,17 +692,26 @@ export const ribbons: ActivityDef = {
           if (!hop.update(dt)) return;
           w.sound('wood', x, z);
           if (!fresh) {
-            // The full reel went into the basket; fetch an empty spool from the peg.
-            reels = Math.min(3, reels + 1);
-            reveal(basket, reels);
+            // The full reel went into the basket; the machine is bare until a spool comes from the peg.
+            reels.put(1);
+            reel.visible = false;
             full = 0;
-            reel.scale.set(1, 0.4, 0.4);
-            reel.rotation.set(0, 0, 0);
-            fresh = true;
-            hop.start(V(x - 1.7, 0.6, z - 0.5), axle, 1.2);
+            bare = true;
           } else fresh = false;
           return;
         }
+        if (bare) {
+          arms(f, -0.4, -0.6);
+          if (!spares.take()) return; // none left on the peg: wait for the hauler
+          bare = false;
+          fresh = true;
+          reel.scale.set(1, 0.4, 0.4);
+          reel.rotation.set(0, 0, 0);
+          hop.start(spares.slot(spares.n, tmp), axle, 1.2);
+          return;
+        }
+        // A full reel and a full basket: wait (the crank stops) until a hauler has carried reels out.
+        if (full >= 1 && reels.full) return void arms(f, -0.4, -0.6);
         phase += dt * 2.2;
         crank.rotation.x = phase;
         // The hand follows the crank handle round and round.
@@ -569,13 +726,88 @@ export const ribbons: ActivityDef = {
           if (full >= 1) {
             w.sound('chime', x, z);
             reel.rotation.set(0, 0, 0);
-            hop.start(axle, basket.position.clone().add(new THREE.Vector3(0.25 * 0.6 * Math.min(2, reels), 0.1, 0)), 1.0);
+            hop.start(axle, reels.slot(reels.n, tmp), 1.0);
           }
         }
       },
     };
+    spares.owner = reels.owner = self;
     return self;
   },
 };
 
-export const MAKE: ActivityDef[] = [carpentry, tinker, painting, sewing, dollhouse, ribbons];
+// ---- Haulers: material in through the door, finished work out through it -----------------
+
+type Load = ReturnType<HaulOpts['load']>;
+type Make = Pick<HaulOpts, 'load' | 'item'>;
+
+/** A stack of pieces carried in the arms (shown n at a time). */
+const armful = (g: THREE.Group, ry = 0): Load => {
+  g.position.set(0, 0.4, 0.5);
+  g.rotation.y = ry;
+  return { obj: g, show: (n) => reveal(g, n) };
+};
+/** A crate in the arms with up to n pieces standing in it. */
+const crated = (rng: { pick<T>(a: readonly T[]): T }, n: number, draw: (p: Put, i: number) => void): Load => {
+  const g = new THREE.Group();
+  g.add(solid((p) => crate(p, 0, 0, rng.pick(WOODS), 0.8)));
+  const items = heap(n, (p, i) => draw(p, i));
+  g.add(items);
+  g.position.set(0, 0.35, 0.55);
+  return { obj: g, show: (k) => reveal(items, k) };
+};
+const toyTok = (kind: ToyKind[] = TOY_KINDS) => (rng: { pick<T>(a: readonly T[]): T }) =>
+  solid((p) => toy(p, rng.pick(kind), rng.pick(TOY_COLS), rng.pick(TOY_COLS), 0, 0, 0, 0.6));
+const slab = (len: number, d: number, col: number) => () => solid((p) => p(len, 0.1, d, col, 0, 0, 0));
+
+const inFlow = (id: string, to: string, batch: [number, number], m: Make): ActivityDef =>
+  haul({ id, from: DOOR, to, batch, pace: 0.6, who: (rng) => elf(rng), pause: lookUp, ...m });
+const outFlow = (id: string, from: string, batch: [number, number], m: Make): ActivityDef =>
+  haul({ id, from, to: DOOR, batch, pace: 0.7, who: (rng) => elf(rng), pause: lookUp, ...m });
+
+/** Boards for the carpenter's stack. */
+export const planksIn = inFlow('planksIn', 'planks', [2, 3], {
+  load: () => armful(heap(3, (p, i) => p(1.8, 0.1, 0.36, RAW[i % 2], 0, i * 0.11, 0)), Math.PI / 2),
+  item: slab(1.6, 0.4, RAW[0]),
+});
+/** Finished wooden toys out of the carpenter's shelf. */
+export const woodToysOut = outFlow('woodToysOut', 'woodToys', [3, 4], { load: (rng) => toyCrate(rng), item: toyTok(WOODEN) });
+/** Cut blanks to the tinker's stack. */
+export const blanksIn = inFlow('blanksIn', 'blanks', [2, 3], {
+  load: () => armful(heap(3, (p, i) => p(0.8, 0.12, 0.5, RAW[i % 2], 0, i * 0.13, 0))),
+  item: slab(0.8, 0.5, RAW[1]),
+});
+/** Tinkered toys out of the box. */
+export const tinkeredOut = outFlow('tinkeredOut', 'tinkered', [3, 3], { load: (rng) => toyCrate(rng), item: toyTok() });
+/** A crate of bare toys for the painter. */
+export const greyIn = inFlow('greyIn', 'greyToys', [3, 3], {
+  load: (rng) => crated(rng, 3, (p, i) => toy(p, 'duck', GREY, 0xa8a49c, -0.25 + i * 0.25, 0.12, 0, 0.5)),
+  item: (rng) => solid((p) => toy(p, rng.pick(['horse', 'duck', 'doll', 'robot', 'boat', 'drum']), GREY, 0xa8a49c, 0, 0, 0, 0.6)),
+});
+/** Painted toys out of the drying crate. */
+export const dryOut = outFlow('dryOut', 'dryRack', [3, 3], { load: (rng) => toyCrate(rng), item: toyTok() });
+/** Bolts of cloth for the sewing bench. */
+export const clothIn = inFlow('clothIn', 'bolts', [1, 2], {
+  load: () => armful(heap(2, (p, i) => p(0.9, 0.32, 0.32, [0xc8343a, 0x2f6a44, 0x2c3f78][i], 0, i * 0.33, 0)), Math.PI / 2),
+  item: () => solid((p) => p(0.9, 0.32, 0.32, 0x2c3f78, 0, 0, 0)),
+});
+/** Finished bears and dolls out of the shelf. */
+export const bearsOut = outFlow('bearsOut', 'bears', [3, 4], {
+  load: (rng) => crated(rng, 4, (p, i) => toy(p, 'bear', rng.pick(TOY_COLS), 0x3a2a24, -0.22 + (i % 2) * 0.44, 0.12, -0.2 + Math.floor(i / 2) * 0.4, 0.5)),
+  item: toyTok(['bear', 'doll']),
+});
+/** Empty spools for the ribbon machine's peg. */
+export const spoolsIn = inFlow('spoolsIn', 'spools', [2, 2], {
+  load: () => armful(heap(2, (p, i) => p(0.36, 0.14, 0.36, 0xd8b07a, 0, i * 0.16, 0))),
+  item: () => solid((p) => p(0.36, 0.14, 0.36, 0xd8b07a, 0, 0, 0)),
+});
+/** Full reels of ribbon out of the basket. */
+export const reelsOut = outFlow('reelsOut', 'reels', [3, 3], {
+  load: (rng) => crated(rng, 3, (p, i) => p(0.36, 0.36, 0.36, rng.pick(RIBBONS), -0.28 + i * 0.28, 0.12, 0)),
+  item: (rng) => solid((p) => p(0.3, 0.3, 0.3, rng.pick(RIBBONS), 0, 0, 0)),
+});
+
+export const MAKE: ActivityDef[] = [
+  carpentry, tinker, painting, sewing, dollhouse, ribbons,
+  planksIn, woodToysOut, blanksIn, tinkeredOut, greyIn, dryOut, clothIn, bearsOut, spoolsIn, reelsOut,
+];

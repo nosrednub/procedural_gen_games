@@ -78,6 +78,32 @@ Scenes are interesting because of the characters doing things. An activity is `A
 - **Seeded.** Every choice from the passed `rng`, never `Math.random`.
 - **Music cues.** `w.cue('finish'|'arrive'|'gather', x, z)` for moments worth a small musical gesture.
 
+## Flows: stocks and haulers
+
+Every moving thing has a source and an outcome: made from stock, delivered, carried in; piled, carried away, used up. Nothing appears from nowhere, vanishes on screen, or loops like a stage prop. `engine/stock.ts` gives the pieces:
+
+- **`Stock`**: a counted, visible pile (`name`, `x`, `z`, `n`, `cap`, `low`, `high`, `show(n)`, optional `slot(i, out)` and `stand`). `take()` and `put()` refuse instead of cheating, so a feeder facing a full stock waits holding its item. Register with `w.addStock(...)`, find with `w.stocksOf(name)`; set `owner` to the station so the stock closes when it packs up. Show it with `reveal(group, n)` (pre-built pieces appear bottom-up). `Hop` carries one item along an arc between hands and stock.
+- **`haul({ id, from, to, batch, who, load, item?, swap? })`**: an `urgent` activity that exists only while there is work (`at()` finds a stock that `wantsMore` or `wantsHaul`). `from`/`to` are a stock name or `DOOR`: a hauler from `DOOR` walks in through an entrance already carrying the load and fills the stock; one to `DOOR` takes things and walks out through it. `swap` makes it trade a full container for an empty one (a full sack out, a fresh sack set down).
+
+```ts
+const hopper = w.addStock(new Stock({ name: 'toyFeed', x, z, cap: 6, low: 1, show: (n) => reveal(heap, n) }));
+export const toysIn = haul({ id: 'toysIn', from: DOOR, to: 'toyFeed', batch: [4, 6], who: (rng) => elf(rng, true), load: (rng) => toyCrate(rng) });
+// In the machine's update: only run while hopper.n > 0 and the sack is not full.
+```
+
+Add the haul defs to the scene's pool. A station that consumes or makes from a stock only starts when its inputs exist, and gives up (`done`) if a world has no entrances to restock it.
+
+## Entrances
+
+A scene with a fixed room registers ways in with `w.entrance({ kind: 'door' | 'chimney' | 'hatch' | 'window', x, z, ox, oz, mx?, mz?, who?, begin?, pass?, end?, speed? })`. `x, z` is the clear floor just inside, `ox, oz` is outside (unseen), `mx, mz` the opening in between. When a world has entrances the Director walks arrivals in THROUGH one and sends leavers out through one, never through a wall; with none (the open-world scenes) it keeps the edge behaviour. One character at a time passes (others wait a step back); `who(obj)` gives per-character odds (0 = never). Callbacks animate the scene: swing the door in `pass`, twinkle in `begin`.
+
+```ts
+w.entrance({ kind: 'chimney', x: cx, z: z0 + 5.4, ox: cx, oz: z0 + 1, speed: 1.1,
+  who: (o) => (o.userData.kind === 'santa' ? 8 : 0.01),
+  begin: (_o, inward) => inward && twinkle(),             // sparkle points + 'chime', no pop
+  pass: (o, u, inward) => { o.position.y = fall(u, inward); } });  // down or up the flue, hidden by the hearth
+```
+
 ## Interaction and personality
 
 Every tagged character (anything with `userData.leave`: `makeFigure`/`makeElf`/`makeSanta`/`makeMrsClaus`/`makeDog`, and creatures tagged with `canLeave`/`canFly`) can be clicked or tapped, and has a personality. Scenes get this for free; nothing to call.

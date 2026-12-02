@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import { RNG, Noise2D, clamp } from './rng';
 import type { PixelCamera } from './kit';
 import type { Ground } from './ground';
+import type { Stock } from './stock';
 
 /** Calm, soft sounds a scene can trigger. Never voices, laughter or alarms. */
 export type Sfx =
@@ -78,9 +79,76 @@ export interface Rect {
   z1: number;
 }
 
+/**
+ * A way into and out of a world: a door, a hatch, a chimney, a window. When a
+ * world has entrances, the Director walks arriving people in THROUGH one (and
+ * leaving people out through one) instead of from the edge of the view.
+ * The engine moves the character in a straight line along the path
+ * outside (ox, oz) -> opening (mx, mz) -> inside apron (x, z), one character at a
+ * time (others wait a step back); the scene animates the door, sparkles, etc.
+ * in the callbacks.
+ */
+export interface Entrance {
+  kind: 'door' | 'hatch' | 'chimney' | 'window';
+  /** Inside apron: clear floor where walkers hand over to normal steering. */
+  x: number;
+  z: number;
+  /** Outside: where people start and finally vanish (off screen, or hidden in the opening). */
+  ox: number;
+  oz: number;
+  /** Optional way-point in the opening itself (the doorway). */
+  mx?: number;
+  mz?: number;
+  /** Relative odds of this entrance (default 1). */
+  weight?: number;
+  /** Odds multiplier for one character (0 = never uses it). Default 1. */
+  who?(obj: THREE.Object3D): number;
+  /** Someone starts / finishes passing through (inward: entering the world). */
+  begin?(obj: THREE.Object3D, inward: boolean): void;
+  end?(obj: THREE.Object3D, inward: boolean): void;
+  /** Every frame while passing; u runs 0..1 along the path in the direction of travel. */
+  pass?(obj: THREE.Object3D, u: number, inward: boolean): void;
+  /** Walking speed through it (default 1.4). */
+  speed?: number;
+  /** Set by the engine: who is passing through right now. */
+  user?: THREE.Object3D | null;
+}
+
 export class World {
   readonly obstacles: Obstacle[] = [];
   readonly places: Record<string, Place> = {};
+  /** Ways in and out (see Entrance). Empty: people come and go at the edge of the view. */
+  readonly entrances: Entrance[] = [];
+  /** Counted piles of things (see engine/stock.ts): sources and outcomes of every flow. */
+  readonly stocks: Stock[] = [];
+
+  /** Register a way in and out. */
+  entrance(e: Entrance): Entrance {
+    e.user = null;
+    this.entrances.push(e);
+    return e;
+  }
+
+  /** Pick an entrance for a character (weighted, `who`-aware); null if none fits. */
+  pickEntrance(obj: THREE.Object3D, rng: RNG): Entrance | null {
+    let sum = 0;
+    for (const e of this.entrances) sum += (e.weight ?? 1) * (e.who ? e.who(obj) : 1);
+    if (sum <= 0) return null;
+    let r = rng.next() * sum;
+    for (const e of this.entrances) if ((r -= (e.weight ?? 1) * (e.who ? e.who(obj) : 1)) < 0) return e;
+    return this.entrances[this.entrances.length - 1];
+  }
+
+  /** Register a stock (a pile that is counted). */
+  addStock<T extends Stock>(s: T): T {
+    this.stocks.push(s);
+    return s;
+  }
+
+  /** The live stocks of a kind (two wrapping benches each have a 'gifts' stock). */
+  stocksOf(name: string): Stock[] {
+    return this.stocks.filter((s) => s.name === name && s.live);
+  }
 
   constructor(
     /** Where this world's objects live: the scene, or one chunk's group. */
@@ -247,6 +315,12 @@ export interface ActivityDef {
   packUp?: boolean;
   /** How long one run lasts, in seconds [min, max] (default 70–200). */
   life?: [number, number];
+  /**
+   * A job rather than a vignette (a hauler): the Director checks it every few
+   * seconds and brings someone in as soon as `at()` finds work, even when the
+   * room is a little over the people setting. `at()` returns null when there is none.
+   */
+  urgent?: boolean;
   /** Choose its own centre (e.g. on the pond) instead of a random free spot. */
   at?(w: World, rng: RNG): { x: number; z: number } | null;
   /**

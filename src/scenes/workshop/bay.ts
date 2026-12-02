@@ -14,10 +14,11 @@ import * as THREE from 'three';
 import { RNG, Noise2D, fbm } from '../../engine/rng';
 import { box, boxGeo, mesh, vcol } from '../../engine/kit';
 import type { Activity } from '../../engine/world';
+import { Stock, Hop } from '../../engine/stock';
 import { coniferGeometry } from '../../engine/flora';
 import type { Chunk } from '../../engine/chunks';
 import type { Ground } from '../../engine/ground';
-import { Shop, Bay, Batch, Put, Dept, DEPTS, makeBay, extras, BENCH_H, frame, toy, toyGroup, present, crate, TOY_KINDS, TOY_COLS, PAPERS, RIBBONS, WOODS } from './shop';
+import { reveal, Shop, Bay, Batch, Put, Dept, DEPTS, makeBay, extras, BENCH_H, frame, toy, toyGroup, present, crate, solid, BeltInfo, TOY_KINDS, TOY_COLS, PAPERS, RIBBONS, WOODS } from './shop';
 import { firGeometry, paintBoard } from './decor';
 import { candles, Candles, pegboard, picture, cuckooClock, chalkboard, poinsettia, letterSack, frost, cubby, kitchen, fireside, setupHands } from './fixtures';
 
@@ -158,7 +159,12 @@ export function buildRoom(c: Chunk, shop: Shop, noise: Noise2D): void {
   p(x1 - x0 + 1, 0.7, 1.0, postWood, (x0 + x1) / 2, 8.6, wz + 0.1);
   p(x1 - x0, 0.4, 0.2, postWood, (x0 + x1) / 2, 0, wz + 0.1);
   garland(bay, p, rng, x0, x1);
-  sideWalls(bay, p, rng, wallWood, postWood);
+  // Every room has a way in and out: a door at the end of the middle aisle, in
+  // one of the side walls (chosen from the rng's state without drawing from it,
+  // so the rest of the room is laid out exactly as before).
+  const door = { side: ((rng.state >>> 7) & 1) as 0 | 1, z: wz + 11.3 };
+  sideWalls(bay, p, rng, wallWood, postWood, door);
+  sideDoor(bay, p, door, postWood);
 
   // ---- Roof: shadow-only, with an optional skylight crossed by rafters -------------
   // Daylight only gets in through the back windows (the sun is always behind the
@@ -587,12 +593,26 @@ function fireplace(bay: Bay, p: Put, rng: RNG, cx: number, cd: Candles): void {
   // A log basket beside the fire; the fire-tending elf fetches from it.
   const lx = cx + bw / 2 + 0.5;
   p(1.2, 0.5, 0.9, 0x7a5a34, lx, 0, z0 + 1.0);
-  for (let k = 0; k < 4; k++) p(0.3, 0.3, 1.0, 0x5a3624, lx - 0.35 + (k % 2) * 0.5, 0.5 + Math.floor(k / 2) * 0.28, z0 + 1.0);
   c.world.block(cx, z0 + 1.6, bw / 2 + 0.6, 2.2);
   c.world.block(lx, z0 + 1.0, 0.8);
   const hearth = bay.spot('hearth', cx, z0 + dep + 2.8, 3);
   fireside(bay, p, rng, hearth.x, hearth.z);
   bay.spot('logs', lx, z0 + 2.4);
+  // The logs in the basket are counted: the fire-tender takes them one at a
+  // time, and a hauler brings an armful in through the door when it runs low.
+  const logs = new THREE.Group();
+  for (let k = 0; k < 6; k++) {
+    const m = mesh(boxGeo(0.3, 0.3, 1.0), k % 3 === 1 ? 0x6a4228 : 0x5a3624, lx - 0.4 + (k % 3) * 0.4, 0.5 + Math.floor(k / 3) * 0.28 + 0.15, z0 + 1.0, logs);
+    m.rotation.y = (k % 2 ? 0.08 : -0.06);
+  }
+  c.world.scene.add(logs);
+  c.world.addStock(new Stock({
+    name: 'logs', x: lx, z: z0 + 1.0, y: 0.8, n: 4, cap: 6, low: 1,
+    stand: { x: lx, z: z0 + 2.6 },
+    show: (n) => reveal(logs, n),
+    slot: (i, out) => out.set(lx - 0.4 + (i % 3) * 0.4, 0.6 + Math.floor(i / 3) * 0.28, z0 + 1.0),
+  }));
+  chimney(bay, cx, z0);
   const light = c.lamp(cx, 1.6, z0 + 3.2, 16, 22, 0xff9440, true, 0.22);
   c.acts.push({
     update(dt, t) {
@@ -604,6 +624,76 @@ function fireplace(bay: Bay, p: Put, rng: RNG, cx: number, cd: Candles): void {
         f.scale.y = (0.8 + 0.45 * Math.sin(t * 8.3 + k * 1.9) * Math.sin(t * 5.1 + k)) * (1 + hearth.n * 0.7) * (k % 2 ? 1.1 : 0.8);
         f.scale.x = 0.9 + 0.2 * Math.sin(t * 6.7 + k * 2.3);
       }
+    },
+  });
+}
+
+/**
+ * Santa's way in: down the chimney. He steps out of the hearth (or back into
+ * it, rising out of sight) behind a brief swirl of golden twinkles and a soft
+ * chime. Anyone else uses it only very rarely.
+ */
+function chimney(bay: Bay, cx: number, z0: number): void {
+  const { c } = bay;
+  const w = c.world;
+  const N = 28;
+  const pos = new Float32Array(N * 3);
+  const col = new Float32Array(N * 3);
+  const hues = [new THREE.Color(0xfff2a0), new THREE.Color(0xffd040), new THREE.Color(0xffffff), new THREE.Color(0xa8e0ff)];
+  for (let i = 0; i < N; i++) hues[i % hues.length].toArray(col, i * 3);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  const pts = new THREE.Points(g, new THREE.PointsMaterial({ size: 1, sizeAttenuation: false, vertexColors: true, transparent: true }));
+  pts.frustumCulled = false;
+  pts.visible = false;
+  w.scene.add(pts);
+  const hz = z0 + 1.0;
+  let life = -1;
+  const twinkle = () => {
+    life = 0;
+    pts.visible = true;
+    w.sound('chime', cx, hz);
+  };
+  w.entrance({
+    kind: 'chimney',
+    ox: cx,
+    oz: hz,
+    x: cx,
+    z: z0 + 5.4,
+    speed: 1.1,
+    // Santa nearly always; Mrs. Claus now and then; an elf once in a blue moon.
+    who: (o) => (o.userData.kind === 'santa' ? 8 : o.userData.kind === 'mrs' ? 0.15 : 0.01),
+    begin: (_o, inward) => void (inward && twinkle()),
+    end: (_o, inward) => void (!inward && twinkle()),
+    pass(o, u, inward) {
+      // Down the flue at the start (in), up it at the end (out): hidden by the chimney breast.
+      const k = inward ? Math.max(0, 0.22 - u) / 0.22 : Math.max(0, u - 0.8) / 0.2;
+      o.position.y = k * k * 5;
+    },
+  });
+  const mat = pts.material as THREE.PointsMaterial;
+  c.acts.push({
+    update(dt, t) {
+      if (life < 0) return;
+      life += dt;
+      const L = 2.2;
+      if (life > L) {
+        life = -1;
+        pts.visible = false;
+        return;
+      }
+      // A swirl of twinkles rising round the hearth mouth, fading out.
+      for (let i = 0; i < N; i++) {
+        const a = i * 2.4 + life * (2 + (i % 3));
+        const r = 0.5 + 0.9 * ((i * 0.37) % 1) * (0.6 + life * 0.3);
+        const y = ((i * 0.61) % 1) * 2.6 + life * 0.7;
+        pos[i * 3] = cx + Math.cos(a) * r;
+        pos[i * 3 + 1] = y;
+        pos[i * 3 + 2] = hz + 0.6 + Math.sin(a) * r * 0.5;
+      }
+      g.attributes.position.needsUpdate = true;
+      mat.opacity = Math.min(1, life * 4, (L - life) * 1.5) * (0.75 + 0.25 * Math.sin(t * 30));
     },
   });
 }
@@ -665,14 +755,24 @@ function tree(bay: Bay, p: Put, rng: RNG, x: number, z: number): void {
     };
     present(put, s, s * rng.range(0.6, 1), s, rng.pick(PAPERS), rng.pick(RIBBONS), 0, 0, 0, rng.range(-0.4, 0.4));
     c.world.cam.place(g, x + Math.cos(a) * r, z + Math.sin(a) * r * 0.8);
-    g.visible = k < 6;
     pile.add(g);
   }
-  c.world.scene.add(pile); // live: presents appear one by one
+  c.world.scene.add(pile); // live: presents are put here one by one, and carried off
   c.world.block(x, z, radius + 0.6);
   const s = bay.spot('pile', x, z + radius + 1.8);
-  s.n = 6;
   s.data = pile;
+  // The pile is counted: wrapping elves put presents on it; when it is big, a
+  // hauler loads a sack and carries them out of the door (off to the sleigh).
+  const stock = c.world.addStock(new Stock({
+    name: 'presents', x, z, n: 6, cap: 14, high: 9,
+    stand: { x: s.x, z: s.z },
+    show: (n) => {
+      s.n = n;
+      reveal(pile, n);
+    },
+    slot: (i, out) => out.copy(pile.children[Math.min(i, 13)].position).setY(0.3),
+  }));
+  void stock;
   c.lamp(x, 3, z + 2.5, 5, 10, 0xffd0a0, true);
   void p;
 }
@@ -827,12 +927,17 @@ function rack(p: Put, rng: RNG, cx: number, z: number, len: number): void {
 }
 
 /**
- * A long belt right across the bay, always running: toys drop from a hopper at
- * one end, glide along and tip into a sack at the other. (A bay job, not a
- * station: it runs whether or not elves are tending it.)
+ * A long belt right across the bay. Toys come out of the hopper at one end one
+ * at a time, ride along and tip into the sack at the other. Both ends are
+ * counted Stocks: the belt runs only while there is something to carry and
+ * somewhere to put it. A full sack holds the toys at the end, the rest bunch
+ * up behind and the belt stops, until a hauler swaps the sack for an empty one
+ * and carries the full one out of the door; when the hopper runs low a hauler
+ * brings a crate of toys in and tips it in.
  */
 function belt(bay: Bay, p: Put, rng: RNG, z: number): void {
   const { c } = bay;
+  const w = c.world;
   const xa = ROOM.x0 + 4;
   const xb = ROOM.x1 - 4;
   const col = rng.pick([0x5a3a24, 0x3a4a5a, 0xa8302c, 0x2f6a44]);
@@ -840,33 +945,139 @@ function belt(bay: Bay, p: Put, rng: RNG, z: number): void {
   p(xb - xa, 0.04, 0.9, 0x3a3434, (xa + xb) / 2, 0.74, z);
   for (let x = xa; x <= xb + 0.01; x += 6) {
     p(0.16, 0.6, 0.9, col, x, 0, z);
-    c.world.block(x, z, 0.6, 0.7);
+    w.block(x, z, 0.6, 0.7);
   }
-  p(1.4, 1.6, 1.4, col, xa - 0.6, 0, z - 0.2); // hopper
-  p(1.6, 0.3, 1.6, shade(col, 1.2), xa - 0.6, 1.6, z - 0.2);
-  sack(p, rng, xb + 1.0, z + 0.3);
-  c.world.block(xa - 0.6, z, 1.0), c.world.block(xb + 1, z, 1.0);
+  const hx = xa - 0.6;
+  const hz = z - 0.2;
+  p(1.4, 1.6, 1.4, col, hx, 0, hz); // hopper
+  p(1.6, 0.3, 1.6, shade(col, 1.2), hx, 1.6, hz);
+  // The sack is live (it fills and gets swapped), so only its colour comes from here;
+  // the rng is drawn exactly as the old static sack drew it.
+  let sackCol = 0;
+  sack((_w, _h, _d, cc) => void (sackCol ||= cc), rng, xb + 1.0, z + 0.3);
+  w.block(hx, z, 1.0), w.block(xb + 1, z, 1.0);
   // Places to tend the belt: between its legs (the legs carry the obstacles).
   const spots: number[] = [];
   for (let x = xa + 3; x < xb - 1; x += 6) spots.push(x);
-  bay.spot('belt', spots[0], z).data = spots;
-  const toys = [0, 1, 2, 3, 4, 5, 6, 7].map(() => {
-    const g = toyGroup(rng.pick(TOY_KINDS), rng.pick(TOY_COLS), rng.pick(TOY_COLS), 0.9);
-    c.world.scene.add(g);
+  const info: BeltInfo = { spots, xs: [], running: false };
+  bay.spot('belt', spots[0], z).data = info;
+  // The toys: the same eight draws as before, then more from a stream that
+  // doesn't touch the room's rng. Hidden toys are inside the hopper's depths,
+  // a sack, or a crate on its way; nothing is shown that isn't somewhere.
+  const kinds = [0, 1, 2, 3, 4, 5, 6, 7].map(() => [rng.pick(TOY_KINDS), rng.pick(TOY_COLS), rng.pick(TOY_COLS)] as const);
+  const r2 = new RNG((rng.state ^ 0x5bd1e995) >>> 0);
+  while (kinds.length < 24) kinds.push([r2.pick(TOY_KINDS), r2.pick(TOY_COLS), r2.pick(TOY_COLS)]);
+  const pool: THREE.Object3D[] = kinds.map(([k, a, b]) => {
+    const g = toyGroup(k, a, b, 0.9);
+    g.visible = false;
+    w.scene.add(g);
     return g;
   });
-  // Each toy comes out of the hopper (it starts inside it), rides the belt, and
-  // tips off the far end into the sack (it is hidden once it is inside).
-  const L = xb - xa + 2.2;
-  c.acts.push({
-    update(_dt, t) {
-      for (let i = 0; i < toys.length; i++) {
-        const u = (t * 0.6 + (i * L) / toys.length) % L;
-        const x = xa - 0.6 + u;
-        const over = Math.max(0, x - xb);
-        toys[i].visible = over < 1.3;
-        c.world.cam.place(toys[i], x, z + over * 0.2, 0.76 + over * 0.5 - over * over * 0.6);
+  const free = pool.slice();
+  const grab = () => free.pop() ?? null;
+  const drop = (g: THREE.Object3D) => ((g.visible = false), free.push(g));
+  // Hopper: toys heaped on top (the stock counts them; up to 6 show).
+  const heap: THREE.Object3D[] = [];
+  const heapAt = (i: number, out: THREE.Vector3) => out.set(hx - 0.35 + (i % 3) * 0.35, 1.9 + Math.floor(i / 3) * 0.35, hz - 0.2 + (i % 2) * 0.4);
+  const hopper = w.addStock(new Stock({
+    name: 'toyFeed', x: hx, z: hz, y: 1.9, n: 0, cap: 6, low: 1,
+    stand: { x: hx, z: z - 2.0 },
+    slot: heapAt,
+    show: (n) => {
+      while (heap.length < n) {
+        const g = grab();
+        if (!g) break;
+        heapAt(heap.length, g.position);
+        g.rotation.y = heap.length * 1.3;
+        g.visible = true;
+        heap.push(g);
       }
+      while (heap.length > n) drop(heap.pop()!);
+    },
+  }));
+  // Sack: it grows as toys tip in; at 0 it is a fresh empty sack lying flat.
+  const sackG = new THREE.Group();
+  const body = box(1.2, 1.0, 1.0, sackCol, 0, 0, 0, sackG);
+  const neck = box(0.7, 0.35, 0.6, shade(sackCol, 0.85), 0, 1.0, 0, sackG);
+  w.cam.place(sackG, xb + 1.0, z + 0.3);
+  w.scene.add(sackG);
+  const sackStock = w.addStock(new Stock({
+    name: 'toySack', x: xb + 1.0, z: z + 0.3, y: 1.0, n: 0, cap: 10,
+    stand: { x: xb + 1.0, z: z - 1.9 },
+    show: (n) => {
+      const k = n / 10;
+      body.scale.set(0.85 + k * 0.15, 0.2 + k * 0.8, 0.85 + k * 0.15);
+      neck.visible = n > 0;
+      neck.position.y = body.scale.y;
+    },
+  }));
+  // On the belt: each toy has its own distance along it; none passes another.
+  const L = xb - xa - 0.4;
+  const ride: { g: THREE.Object3D; u: number }[] = [];
+  const toBelt = new Hop(pool[0], 0.9, 0.6);
+  const toSack = new Hop(pool[0], 0.7, 0.7);
+  const SPEED = 0.6;
+  const GAP = 1.0; // toys bunch up this close when the end is blocked
+  const SPACE = 3.2; // how far apart the hopper lets them out
+  const tmp = new THREE.Vector3();
+  // The opening shot: a few toys in the hopper, a few on the way, a sack part full.
+  hopper.n = 4;
+  hopper.show();
+  sackStock.n = 4;
+  sackStock.show();
+  for (const u of [L * 0.78, L * 0.45, L * 0.15]) {
+    const g = grab()!;
+    g.visible = true;
+    ride.push({ g, u });
+  }
+  let wait = 1;
+  c.acts.push({
+    update(dt) {
+      let moved = false;
+      // The lead toy is the last in the list (they are pushed in at the start).
+      for (let i = 0; i < ride.length; i++) {
+        const r = ride[i];
+        const limit = i === 0 ? L : ride[i - 1].u - GAP;
+        const nu = Math.min(r.u + SPEED * dt, limit);
+        if (nu > r.u + 1e-5) moved = true;
+        r.u = Math.max(r.u, nu);
+      }
+      // The lead toy reaches the end: it tips into the sack if there is room.
+      const lead = ride[0];
+      if (lead && lead.u >= L - 1e-3 && !toSack.busy && sackStock.live && sackStock.n < sackStock.cap) {
+        ride.shift();
+        toSack.obj = lead.g;
+        toSack.start(lead.g.position, tmp.set(xb + 1.0, 0.25 + sackStock.n * 0.08, z + 0.3), 0.7);
+      }
+      if (toSack.busy && toSack.update(dt)) {
+        if (sackStock.put(1)) {
+          drop(toSack.obj);
+          w.sound('puff', xb + 1, z);
+          if (sackStock.full) w.cue('finish', xb + 1, z);
+        } else {
+          // Swapped or filled meanwhile: it waits on the sack's mouth until there's room.
+          toSack.start(toSack.obj.position, toSack.obj.position, 0.5);
+        }
+      }
+      // The hopper lets the next toy out when there's space behind the last one.
+      const last = ride[ride.length - 1];
+      wait -= dt;
+      if (!toBelt.busy && wait <= 0 && heap.length && hopper.n > 0 && (!last || last.u >= SPACE)) {
+        const g = heap[heap.length - 1];
+        heap.pop();
+        hopper.take(1); // its look already matches (the top toy left the heap)
+        toBelt.obj = g;
+        toBelt.start(g.position, tmp.set(xa + 0.2, 0.76, z), 0.9);
+        wait = 1.5;
+      }
+      if (toBelt.busy && toBelt.update(dt)) {
+        ride.push({ g: toBelt.obj, u: 0 });
+        w.sound('wood', xa, z);
+      }
+      for (const r of ride) w.cam.place(r.g, xa + 0.2 + r.u, z, 0.76);
+      info.running = moved || toBelt.busy;
+      info.xs.length = 0;
+      for (const r of ride) info.xs.push(xa + 0.2 + r.u);
     },
   });
 }
@@ -1091,17 +1302,37 @@ function scatter(g: Ground, rng: RNG, benches: { x: number; z: number }[]): void
  * posts, a row of coat pegs with elves' hats and scarves, little shelves and
  * plants along the inside, a lantern on a post or two.
  */
-function sideWalls(bay: Bay, p: Put, rng: RNG, wood: number, post: number): void {
+function sideWalls(bay: Bay, p0: Put, rng: RNG, wood: number, post: number, door: { side: 0 | 1; z: number }): void {
   const { wallZ: wz } = bay;
   const len = ROOM.near - wz + 0.8;
   const zc = wz - 0.8 + len / 2;
+  const z0 = wz - 0.8;
+  const z1 = ROOM.near;
   for (const [sx, dir] of [[ROOM.x0, 1], [ROOM.x1, -1]] as const) {
     const xc = sx - dir * 0.3;
-    for (let z = wz - 0.8; z < ROOM.near - 0.01; z++) p(0.6, SIDE_H, 1, shade(wood, rng.range(0.88, 1.08)), xc, 0, z + 0.5);
-    p(0.9, 0.16, len, post, xc, SIDE_H, zc);
-    p(0.7, 0.3, len, post, xc + dir * 0.05, 0, zc); // skirting
-    for (let z = wz + 4; z < ROOM.near; z += 6) p(0.9, SIDE_H + 0.5, 0.9, post, xc, 0, z);
-    p(1.0, SIDE_H + 0.7, 1.0, post, xc, 0, ROOM.near - 0.5); // the corner post at the cut-away edge
+    // The doorway: nothing is drawn or claimed there (the rng is still drawn
+    // exactly as before, so the rest of the room doesn't change).
+    const has = (dir === 1 ? 0 : 1) === door.side;
+    const gap = (z: number, r = 1.3) => has && Math.abs(z - door.z) < r;
+    const p: Put = (w, h, d, c, x, y, z, r) => {
+      if (gap(z, 1.7) && Math.abs(x - sx) < 2.6) return;
+      p0(w, h, d, c, x, y, z, r);
+    };
+    for (let z = wz - 0.8; z < ROOM.near - 0.01; z++) {
+      const col = shade(wood, rng.range(0.88, 1.08));
+      if (!gap(z + 0.5, 1.2)) p0(0.6, SIDE_H, 1, col, xc, 0, z + 0.5);
+    }
+    // The top rail and skirting run either side of the doorway.
+    const runs = has ? [[z0, door.z - 1.15], [door.z + 1.15, z1]] : [[z0, z1]];
+    for (const [a, b] of runs) {
+      p0(0.9, 0.16, b - a, post, xc, SIDE_H, (a + b) / 2);
+      p0(0.7, 0.3, b - a, post, xc + dir * 0.05, 0, (a + b) / 2); // skirting
+    }
+    void zc;
+    void len;
+    for (let z = wz + 4; z < ROOM.near; z += 6) if (!gap(z, 1.8)) p0(0.9, SIDE_H + 0.5, 0.9, post, xc, 0, z);
+    p0(1.0, SIDE_H + 0.7, 1.0, post, xc, 0, ROOM.near - 0.5); // the corner post at the cut-away edge
+    const blockAt = (x: number, z: number, r: number) => void (gap(z, 2.2) || bay.c.world.block(x, z, r));
     // Things along the inside of the wall, kept clear of the corners.
     const ix = sx + dir * 0.6; // just inside
     for (let z = wz + 6; z < ROOM.near - 3; z += rng.range(4, 6.5)) {
@@ -1121,16 +1352,82 @@ function sideWalls(bay: Bay, p: Put, rng: RNG, wood: number, post: number): void
         for (let i = 0; i < 3; i++) toy(p, rng.pick(TOY_KINDS), rng.pick(TOY_COLS), rng.pick(TOY_COLS), ix - dir * 0.1, 1.58, z - 0.6 + i * 0.6, 0.55);
       } else if (k === 2) {
         poinsettia(p, rng, ix + dir * 0.2, 0, z, 0.9);
-        bay.c.world.block(ix + dir * 0.2, z, 0.5);
+        blockAt(ix + dir * 0.2, z, 0.5);
       } else {
         // A stack of crates against the wall.
         crate(p, ix + dir * 0.4, z, rng.pick(WOODS), 0.9);
         for (let i = 0; i < 2; i++) toy(p, rng.pick(TOY_KINDS), rng.pick(TOY_COLS), rng.pick(TOY_COLS), ix + dir * 0.4, 0.3, z - 0.2 + i * 0.4, 0.7);
-        bay.stores.push({ x: ix + dir * 1.6, z });
-        bay.c.world.block(ix + dir * 0.4, z, 0.7);
+        if (!gap(z, 2.2)) bay.stores.push({ x: ix + dir * 1.6, z });
+        blockAt(ix + dir * 0.4, z, 0.7);
       }
     }
   }
+}
+
+/**
+ * The way in and out: a plank door in a side wall at the end of the middle
+ * aisle, taller than the low wall, with a lantern and a mat. It is the room's
+ * DOOR for the Director (people walk in and out through it, one at a time) and
+ * for the haulers' deliveries. The leaf swings open as someone passes.
+ */
+function sideDoor(bay: Bay, p: Put, door: { side: 0 | 1; z: number }, post: number): void {
+  const { c } = bay;
+  const w = c.world;
+  const sx = door.side === 0 ? ROOM.x0 : ROOM.x1;
+  const dir = door.side === 0 ? 1 : -1; // toward the room
+  const xc = sx - dir * 0.3;
+  const dz = door.z;
+  const H = 3.4;
+  // Frame: two tall posts and a lintel, a step outside, a mat inside.
+  for (const e of [-1.2, 1.2]) p(0.8, H + 0.3, 0.3, post, xc, 0, dz + e);
+  p(0.8, 0.4, 2.7, post, xc, H, dz);
+  p(0.2, 0.3, 0.2, 0x3a3434, xc + dir * 0.45, H - 0.6, dz + 1.45), p(0.3, 0.4, 0.3, 0xf2c860, xc + dir * 0.45, H - 1.0, dz + 1.45); // a lantern
+  p(1.6, 0.12, 2.2, 0x9a9490, sx - dir * 1.4, 0, dz); // a stone step out in the snow
+  p(1.2, 0.03, 1.8, 0x7a3a2c, sx + dir * 1.0, 0, dz); // the door mat
+  p(0.3, 0.5, 0.3, 0xf4f6ff, xc - dir * 0.6, H + 0.4, dz); // snow on the lintel
+  // The leaf, hinged at one jamb, swinging into the room.
+  const hinge = new THREE.Group();
+  const leaf = solid((q) => {
+  // A painted door (it has to read from above: its top edge and, open, its face).
+  const paint = [0xa8302c, 0x2f6a44, 0x2c4f78][Math.abs(Math.round(dz * 7)) % 3];
+  for (let k = 0; k < 4; k++) q(0.2, H - 0.1, 0.52, k % 2 ? paint : shade(paint, 1.15), 0, 0, 0.27 + k * 0.52);
+  for (const y of [0.6, H - 0.8]) q(0.22, 0.18, 2.0, 0x3a3434, 0, y, 1.05);
+  q(0.3, 0.12, 0.12, 0xe8c040, dir * 0.12, 1.5, 1.85); // the handle
+  // A small wreath on its inside face.
+  for (let a = 0; a < 8; a++) q(0.1, 0.22, 0.22, a % 2 ? 0x2f6a3a : 0x3f7f46, dir * 0.12, 2.3 + Math.sin((a / 8) * Math.PI * 2) * 0.32, 1.05 + Math.cos((a / 8) * Math.PI * 2) * 0.32);
+  });
+  hinge.add(leaf);
+  hinge.position.set(xc, 0, dz - 1.05);
+  w.scene.add(hinge);
+  const gate = w.entrance({
+    kind: 'door',
+    x: sx + dir * 3.0,
+    z: dz,
+    mx: xc,
+    mz: dz,
+    ox: sx - dir * 6,
+    oz: dz,
+    speed: 2.2,
+    // Santa and Mrs. Claus use the hearth, not the door.
+    who: (o) => (o.userData.kind === 'santa' || o.userData.kind === 'mrs' ? 0.02 : 1),
+  });
+  let open = 0;
+  let was = false;
+  const tmp = new THREE.Vector3();
+  c.acts.push({
+    update(dt) {
+      // Open while someone is within a couple of steps of the doorway.
+      let want = false;
+      const u = gate.user;
+      if (u) {
+        u.getWorldPosition(tmp);
+        want = Math.abs(tmp.x - xc) < 2.6 && Math.abs(tmp.z - dz) < 2;
+      }
+      if (want !== was) w.sound('wood', xc, dz), (was = want);
+      open += ((want ? 1 : 0) - open) * Math.min(1, dt * (want ? 5 : 2.5));
+      hinge.rotation.y = dir * open * 1.35;
+    },
+  });
 }
 
 /**
