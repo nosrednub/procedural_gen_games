@@ -78,13 +78,17 @@ All the flow-audit leftovers are fixed. Music from the characters is in, and so 
 - **Play-through first.** Watch each scene at normal speed. Look for anything that pops in or out, people who get stuck, and how the music sounds:
   - Character tunes, a chord resolving when something is finished, darker music in a winter storm.
   - Clicking a character plays its tune once. No one has heard this yet.
-- **Trees slider in the other scenes.** Only Winter Clearing reads it so far. The autumn park, the village and the reef should follow, or the slider should hide in scenes that ignore it.
-- **Rhythm from activities.** Only documented so far (a scene sets `shared.lilt`): skaters sway the music into a waltz, sleds glide.
-- **Winter trips between landmarks.** They only pair landmarks inside the same chunk, so they may be rare. Widen the search if the play-through shows that.
-- **Small things:**
-  - Skaters (game and village) pause briefly when they reverse.
-  - Exits after an activity ends can look a little quick.
-  - One ski station still has a tree overlapping it.
+- **Done since:**
+  - The trees slider works in every outdoor scene and is hidden in the workshop and gallery.
+  - Rhythm from activities: skaters sway the music, sleds add a glide.
+  - Winter trips can pair landmarks in neighbouring chunks.
+  - Skaters turn in arcs, and characters leaving ease into their pace.
+  - Lift stations are clear of trees.
+- **Check by eye:**
+  - Village skating sets the lilt (not seen yet).
+  - How often winter trips form now.
+  - Glides while sledding.
+  - The new exit pace looks natural.
 - **Later:**
   - New scenes: a summer park (with hopscotch), a harbour, a night market.
   - Screensaver packaging for macOS.
