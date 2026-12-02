@@ -7,6 +7,7 @@ import { Ambience, Volumes, STYLES, StyleId } from './audio';
 import { PixelPass } from './pixel';
 import { zip } from './zip';
 import { Interact } from './interact';
+import { saverMode, rotate } from './saver';
 
 // ---- Where we start: what the viewer was looking at, never the start screen ----------
 // Two things can reload the page under the viewer: a new version of the
@@ -42,6 +43,7 @@ const num = (k: string) => {
   const v = parseFloat(params.get(k) ?? '');
   return Number.isNaN(v) ? undefined : v;
 };
+const saver = saverMode(params, SCENES.map((s) => s.id), boot.scene);
 const entry = SCENES.find((s) => s.id === (boot.scene ?? params.get('scene'))) ?? SCENES[0];
 params.set('scene', entry.id);
 setUrl();
@@ -345,13 +347,14 @@ const ZOOM_MIN = 3;
 const ZOOM_MAX = 20;
 const view = handle.view;
 const held = new Set<string>();
-let idleFor = 0;
+let idleFor = saver.on ? 45 : 0; // as a screensaver, drift from the first frame
 let drift = 0;
 // Idle drift can be switched off to watch one spot; remembered per browser.
 const DRIFT_KEY = 'pixel-scenes-drift';
 const driftIn = $('c-drift') as HTMLInputElement;
 let drifting = !params.has('still');
 try { drifting = drifting && localStorage.getItem(DRIFT_KEY) !== 'off'; } catch { /* no storage */ }
+drifting ||= saver.on;
 driftIn.checked = drifting;
 function setDrift(on: boolean) {
   drifting = driftIn.checked = on;
@@ -530,5 +533,6 @@ function frame(now: number) {
   pass.render(handle.scene, handle.camera);
 }
 requestAnimationFrame(frame);
+rotate(saver, canvas, SCENES.map((s) => s.id), entry.id, (scene, seed) => go({ scene, seed: String(seed) }));
 
 Object.assign(window, { __dbg: { renderer, handle, audio, interact, get low() { return { lowW, lowH, scale }; } } });

@@ -4,3 +4,7 @@ dist
 .play
 artifact
 .package-src
+.saver-build
+.saver-build.lock
+.saver-build.again
+.saver-build.log

@@ -5,23 +5,19 @@
 // Run: npm run package
 // It packages the last COMMIT, never the working folder, so half-finished
 // edits in progress can't leak into what gets shared.
-import { execSync } from 'node:child_process';
-import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync, symlinkSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { repo, checkoutHead, buildSite } from './head.mjs';
 
-const repo = new URL('..', import.meta.url).pathname;
 const out = join(repo, 'artifact');
 const root = join(repo, '.package-src');
-rmSync(root, { recursive: true, force: true });
-mkdirSync(root, { recursive: true });
-execSync(`git archive HEAD | tar -x -C ${root}`, { cwd: repo });
-symlinkSync(join(repo, 'node_modules'), join(root, 'node_modules'));
+const hash = checkoutHead(root);
 const site = join(out, 'site');
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 
 // 1. The app, built with relative asset paths so it runs from any folder.
-execSync(`npx vite build --base ./ --outDir ${site} --emptyOutDir`, { cwd: root, stdio: 'inherit' });
+buildSite(root, site);
 
 // 2. The skill: the guide plus a complete, runnable copy of this project as the template.
 const skill = join(out, 'skill', 'pixel-scenes');
@@ -55,4 +51,4 @@ const keep = head
   .replace(/<title>[^<]*<\/title>\s*/i, '');
 writeFileSync(join(out, 'page.html'), `<title>Seeded Pixel Worlds</title>\n${keep.trim()}\n${body.trim()}\n`);
 rmSync(root, { recursive: true, force: true });
-console.log('packaged', execSync('git rev-parse --short HEAD', { cwd: repo }).toString().trim(), '->', out);
+console.log('packaged', hash, '->', out);
