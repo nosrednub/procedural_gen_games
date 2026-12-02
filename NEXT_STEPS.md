@@ -70,3 +70,41 @@ Fill these in from the last reports of the helpers (see the end of this file).
 - **Screensaver mode:** fullscreen with drift on, and macOS screensaver packaging.
 - **Instruments:** Web MIDI output to locally hosted virtual instruments.
 - **Play-through:** a pass across every scene looking for pop-in, stuck characters and audio balance.
+
+## Flow audit: what's left (see docs/flow-audit.md)
+
+Fixed across every scene (2026-12-01): engine stocks, haulers and entrances; the workshop belt and stations; autumn; gallery; winter items 1–10; the village; the reef; Powder Run. Most fixes were checked through logs and counters, not watched on screen, so a play-through is the first job.
+
+- **Workshop:**
+  - The sweeper's dust goes nowhere.
+  - The long belt appears in only about 1 room in 4.
+  - Santa is rare unless forced.
+  - The door can queue several haulers.
+- **Winter:**
+  - Fox and owl have no prey.
+  - Fort blocks and tree bulbs have no source.
+  - Hockey has no score.
+  - The hauled tree is never seen again.
+  - The campfire's sticks and logs are never restocked.
+  - Trips cross the clearing rather than going to real landmarks.
+- **Village:**
+  - Pond and fountain skating still loop.
+  - A stall whose bakery is in another chunk never restocks.
+  - The hay stack is rebuilt for each run instead of persisting.
+- **Autumn:** the squirrel disappears into the treetop at the end.
+- **Reef:**
+  - The turtle rests on bare sand.
+  - Nudibranchs freeze when their activity ends.
+  - Rocks are built per activity instead of being permanent scenery.
+  - The anchor boat isn't visible overhead.
+- **Powder Run:**
+  - No glade lights.
+  - Cones don't drop from branches.
+  - Skaters still loop.
+  - Station houses sit among the trees.
+- **Music driven by characters (queued):**
+  - Each character's personality gives them a short tune.
+  - Events change the harmony: a finished task resolves the chord, an arrival brings in an instrument, a gathering lines the tunes up.
+  - Activities set the rhythm.
+  - Weather shifts the mode.
+  - Zooming in brings the nearest characters' tunes forward.
