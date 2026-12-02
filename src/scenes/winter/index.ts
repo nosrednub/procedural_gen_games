@@ -320,7 +320,7 @@ const scene: SceneDef = {
         puffs.emit(x, rng.range(0.05, 0.25), z, Math.cos(a) * v, rng.range(0.6, 1.6), Math.sin(a) * v * 0.7, rng.range(0.6, 1.4));
       }
     };
-    const draw = trace(press, { depth: 5, radius: 1, onStep: (x, z) => (kick(x, z, 2), world.sound('swish', x, z)) });
+    const draw = trace(press, { depth: 1.2, radius: 1, onStep: (x, z) => (kick(x, z, 2), world.sound('swish', x, z)) });
 
     return {
       scene: three,

@@ -136,7 +136,7 @@ const scene: SceneDef = {
       resize: (w, h) => cam.resize(w, h),
       // The viewer can trace lines in the ground (draw mode); they heal like footprints.
       touch: (() => {
-        const draw = trace((x, z, amt, r) => chunks.at(x, z)?.ground.stamp(x, z, amt, r, true), { depth: 3, onStep: (x, z) => world.sound('bubble', x, z) });
+        const draw = trace((x, z, amt, r) => chunks.at(x, z)?.ground.stamp(x, z, amt, r, true), { depth: 1.2, onStep: (x, z) => world.sound('bubble', x, z) });
         return (t: Touch) => (t.phase === 'tap' ? world.sound('bubble', t.x, t.z) : draw(t));
       })(),
       update(dt, t) {

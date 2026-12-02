@@ -25,7 +25,7 @@ export interface TraceOpts {
 
 /** Returns a function that presses draw-mode strokes into the ground. */
 export function trace(stamp: Stamp, o: TraceOpts = {}): (t: Touch) => void {
-  const depth = o.depth ?? 4;
+  const depth = o.depth ?? 1.2;
   const r = o.radius ?? 1;
   const step = o.step ?? 0.15;
   const every = o.every ?? 1.6;
