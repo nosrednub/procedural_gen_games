@@ -2562,12 +2562,12 @@ const toboggan: ActivityDef = {
     const hop = riders.map(() => ({ sx: 0, sy: 0, sz: 0, ex: 0, ez: 0, yaw: 0 }));
     let phase = 0; // 0 running, 1 stopped (still seated), 2 hopping off, 3 standing about
     let pt = 0;
-    const lead = new Walker(w, makeFigure(rng), x + 3, z, { speed: rng.range(1.3, 1.7), sfx: 'snow', home });
-    const tow = new Tow(w, sled, x + 3 - 2.4 - L / 2, z, L / 2 + 1.3);
-    const rx = rng.range(3.2, 3.9);
-    const rz = rng.range(2.2, 2.8);
+    // A one-way trip: the parent sets off from one side and pulls the train across to the other, where the kids climb off.
     const dir = rng.chance(0.5) ? 1 : -1;
-    let u = 0;
+    const sx = x - 4.2 * dir;
+    const lead = new Walker(w, makeFigure(rng), sx, z, { speed: rng.range(1.3, 1.7), sfx: 'snow', home });
+    const tow = new Tow(w, sled, sx - dir * (2.4 + L / 2), z, L / 2 + 1.3);
+    let leg = 0;
     let pause = 0;
     let swish = 0;
     const self: Activity = {
@@ -2634,9 +2634,15 @@ const toboggan: ActivityDef = {
             pt = 0;
             return;
           }
-          u += 0.35 * dir;
-          lead.goTo(x + Math.cos(u) * rx, z + Math.sin(u) * rz);
-          if (rng.chance(0.04)) pause = rng.range(2, 4);
+          if (++leg > 5) {
+            // Arrived at the far side: the ride is over.
+            stride(lead.fig, 0);
+            phase = 1;
+            pt = 0;
+            return;
+          }
+          lead.goTo(sx + dir * leg * 1.5, z + Math.sin(leg * 1.3) * 0.6);
+          if (rng.chance(0.1)) pause = rng.range(1.5, 3);
         }
         tow.follow(lead, L / 2);
         swish -= dt;
@@ -2815,19 +2821,25 @@ const skier: ActivityDef = {
     // Poles are children of the arm pivots, so they swing with the arms.
     box(0.04, 1.4, 0.04, 0x3a3a44, 0, -1.55, 0.05, fig.armL);
     box(0.04, 1.4, 0.04, 0x3a3a44, 0, -1.55, 0.05, fig.armR);
-    const rx = rng.range(3.4, 4.0);
-    const rz = rng.range(2.0, 2.6);
-    const eight = rng.chance(0.4);
-    const path = (u: number): Pt => (eight ? { x: Math.sin(u) * rx, z: Math.sin(2 * u) * rz * 0.8 } : { x: Math.cos(u) * rx, z: Math.sin(u) * rz });
-    const spd = rng.range(0.42, 0.55) * (rng.chance(0.5) ? 1 : -1);
-    let u = rng.range(0, TAU);
+    // A one-way glide across the clearing: from one side to the other, then a stop.
+    const half = rng.range(4.6, 5.2);
+    const yaw = rng.range(-0.5, 0.5) + (rng.chance(0.5) ? 0 : Math.PI);
+    const cy = Math.cos(yaw);
+    const sy = Math.sin(yaw);
+    const path = (u: number): Pt => {
+      const a = (u / TAU) * 2 * half - half;
+      const b = Math.sin((u / TAU) * 2 * PI) * 0.8;
+      return { x: cy * a - sy * b, z: sy * a + cy * b };
+    };
+    const spd = rng.range(0.42, 0.55);
+    let u = 0;
     let phase = 0;
     let swish = 0;
     let slow = 1; // 1 = full stride; eased to 0 when wrapping up so the skier glides to a stop
     const self: Activity = {
       update(dt) {
         if (self.done) return;
-        if (self.ending) slow = Math.max(0, slow - dt / 3);
+        if (self.ending || u > TAU * 0.78) slow = Math.max(0, slow - dt / 3);
         const cur = path(u);
         const nxt = path(u + 0.02 * Math.sign(spd));
         const gl = 0.75 + 0.25 * Math.sin(phase); // speed pulses with each stride

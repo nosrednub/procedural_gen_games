@@ -252,17 +252,20 @@ class Track {
   private hx = new Float32Array(96);
   private hz = new Float32Array(96);
   private cum = new Float32Array(97);
-  constructor(fn: (u: number) => { x: number; z: number }) {
+  /** An open one-way route (a trip from one place to another): no wrapping, clamped at both ends. */
+  private open: boolean;
+  constructor(fn: (u: number) => { x: number; z: number }, open = false) {
+    this.open = open;
     const n = this.n;
     for (let i = 0; i < n; i++) {
-      const p = fn((i / n) * TAU);
+      const p = fn(open ? (i / (n - 1)) * TAU : (i / n) * TAU);
       this.px[i] = p.x;
       this.pz[i] = p.z;
     }
     for (let i = 0; i < n; i++) {
-      const j = (i + 1) % n;
+      const j = open ? Math.min(n - 1, i + 1) : (i + 1) % n;
       this.cum[i + 1] = this.cum[i] + Math.hypot(this.px[j] - this.px[i], this.pz[j] - this.pz[i]);
-      const a = (i + n - 1) % n;
+      const a = open ? Math.max(0, i - 1) : (i + n - 1) % n;
       const dx = this.px[j] - this.px[a];
       const dz = this.pz[j] - this.pz[a];
       const l = Math.hypot(dx, dz) || 1;
@@ -274,11 +277,11 @@ class Track {
   /** Position and heading at distance s along the loop (wraps). */
   at(s: number, out: { x: number; z: number; hx: number; hz: number }): void {
     const n = this.n;
-    s = ((s % this.len) + this.len) % this.len;
+    s = this.open ? Math.max(0, Math.min(this.len, s)) : ((s % this.len) + this.len) % this.len;
     let i = Math.min(n - 1, Math.floor((s / this.len) * n));
     while (i > 0 && this.cum[i] > s) i--;
     while (i < n - 1 && this.cum[i + 1] < s) i++;
-    const j = (i + 1) % n;
+    const j = this.open ? Math.min(n - 1, i + 1) : (i + 1) % n;
     const f = (s - this.cum[i]) / Math.max(1e-6, this.cum[i + 1] - this.cum[i]);
     out.x = lerp(this.px[i], this.px[j], f);
     out.z = lerp(this.pz[i], this.pz[j], f);
@@ -288,6 +291,18 @@ class Track {
     out.hx = hx / l;
     out.hz = hz / l;
   }
+}
+/** An open route across the clearing (a one-way trip): a long, gently winding line through the centre, at a random angle. */
+function crossing(rng: RNG, half: number, wiggle: number): Track {
+  const yaw = rng.range(0, TAU);
+  const cy = Math.cos(yaw);
+  const sy = Math.sin(yaw);
+  const ph = rng.range(0, TAU);
+  return new Track((u) => {
+    const a = (u / TAU) * 2 * half - half;
+    const b = Math.sin((u / TAU) * 2 * Math.PI + ph) * wiggle;
+    return { x: cy * a - sy * b, z: sy * a + cy * b };
+  }, true);
 }
 type Pose = { x: number; z: number; hx: number; hz: number };
 const newPose = (): Pose => ({ x: 0, z: 0, hx: 0, hz: 1 });
@@ -683,11 +698,8 @@ export const dogSled: ActivityDef = {
   packUp: true,
   life: [70, 150],
   spawn(w, cx, cz, rng) {
-    const rx = rng.range(5.6, 6.4);
-    const rz = rng.range(3.8, 4.4);
-    const wob = rng.range(0, TAU);
-    const dirn = rng.chance(0.5) ? 1 : -1;
-    const track = new Track((u) => ({ x: Math.cos(dirn * u) * rx, z: Math.sin(dirn * u) * rz + Math.sin(2 * dirn * u + wob) * 0.6 }));
+    // A one-way run across the clearing: the team sets off at one end and pulls up at the other.
+    const track = crossing(rng, rng.range(8, 8.6), 1.2);
     const L = track.len;
     const pairs = rng.int(2, 3);
     const harness = rng.pick([0xc2453f, 0x2f7f86, 0xd9a23a]);
@@ -732,7 +744,7 @@ export const dogSled: ActivityDef = {
       w.cam.place(g, b.x, b.z, y);
       g.rotation.y = Math.atan2(b.hx, b.hz);
     };
-    let s = rng.range(0, L);
+    let s = 1.4; // the musher stands at the start line
     let travelled = 0;
     let v = 0;
     let braking = false;
@@ -741,17 +753,17 @@ export const dogSled: ActivityDef = {
     let lastRun = 0;
     let lastPaw = 0;
     let snd = 0;
-    const laps = rng.int(2, 3);
     const vmax = rng.range(2.4, 2.9);
+    const tripLen = L - s - 3 - (pairs - 1) * 1.4 - 0.4; // the lead dogs stop just short of the end
     const pos = newPose();
     const pos2 = newPose();
     const self: Activity = {
       update(dt) {
         if (self.done) return;
         const d = Math.min(dt, 0.1);
-        if (!braking && (self.ending || travelled > laps * L)) {
+        if (!braking && (self.ending || travelled > tripLen - 5)) {
           braking = true;
-          stopAt = travelled + 6;
+          stopAt = Math.min(travelled + 5, tripLen);
         }
         const left = stopAt - travelled;
         const want = braking ? (left > 0.08 ? vmax * clamp(left / 5, 0.12, 1) : 0) : vmax;
@@ -1125,14 +1137,8 @@ export const snowshoeHike: ActivityDef = {
   weight: 1,
   life: [60, 140],
   spawn(w, cx, cz, rng) {
-    const rx = rng.range(5.2, 6);
-    const rz = rng.range(3.6, 4.4);
-    const ph = rng.range(0, TAU);
-    const dirn = rng.chance(0.5) ? 1 : -1;
-    const track = new Track((u) => {
-      const k = 1 + 0.16 * Math.sin(3 * u + ph);
-      return { x: Math.cos(dirn * u) * rx * k, z: Math.sin(dirn * u) * rz * k };
-    });
+    // A one-way hike across the clearing: they set off from one side and end on the other, looking out at the view.
+    const track = crossing(rng, rng.range(7, 7.6), 1.6);
     const L = track.len;
     const n = rng.int(3, 4);
     const hikers: Figure[] = [];
@@ -1153,7 +1159,7 @@ export const snowshoeHike: ActivityDef = {
     const dog = rng.chance(0.35) ? mkDog(rng) : null;
     if (dog) w.scene.add(dog.group);
     const gap = 1.9;
-    let s = rng.range(0, L);
+    let s = (n - 1) * gap + 0.1; // the last hiker starts at the start of the route
     let travelled = 0;
     let v = 0;
     let vt = 0;
@@ -1161,7 +1167,7 @@ export const snowshoeHike: ActivityDef = {
     let lastPrint = 0;
     let flip = 1;
     const viewYaw = Math.atan2(rng.range(-0.6, 0.6), -1);
-    const total = L * rng.range(1.3, 2.0);
+    const total = L - s - 0.3;
     const p = newPose();
     const tick = (dt: number) => {
       v += (vt - v) * Math.min(1, dt * 1.5);
@@ -1748,14 +1754,8 @@ export const horseRide: ActivityDef = {
   weight: 0.8,
   life: [70, 150],
   spawn(w, cx, cz, rng) {
-    const rx = rng.range(5.0, 5.8);
-    const rz = rng.range(3.4, 4.0);
-    const wob = rng.range(0, TAU);
-    const dirn = rng.chance(0.5) ? 1 : -1;
-    const track = new Track((u) => {
-      const k = 1 + 0.1 * Math.sin(2 * u + wob);
-      return { x: Math.cos(dirn * u) * rx * k, z: Math.sin(dirn * u) * rz * k };
-    });
+    // A one-way ride across the clearing, ending in a halt at the far side where the horse grazes.
+    const track = crossing(rng, rng.range(7.4, 8), 1.3);
     const L = track.len;
     const coat = rng.pick([0x8a4a2a, 0x2e2a2e, 0xb8b0a0, 0x6a4a34]);
     const horse = makeQuad({ fur: coat, leg: coat, len: 2.0, wid: 0.72, bodyH: 0.85, legH: 1.2, legT: 0.17, neckLen: 0.95, headW: 0.34, headLen: 0.72, tailLen: 0.95, tailColor: rng.pick([coat, 0x1a1a1e, 0xe8e0d0]), ears: 0.18 });
@@ -1770,7 +1770,7 @@ export const horseRide: ActivityDef = {
     arms(rider, -0.8, -0.8);
     horse.body.add(rider.group);
     w.scene.add(horse.group);
-    let s = rng.range(0, L);
+    let s = 1.2;
     let travelled = 0;
     let v = 0;
     let braking = false;
@@ -1779,7 +1779,7 @@ export const horseRide: ActivityDef = {
     let snd = 0;
     let graze = 0;
     let stillT = 0;
-    const total = L * rng.range(1.4, 2.2);
+    const total = L - s - 3.7;
     const vmax = rng.range(1.0, 1.25);
     const p = newPose();
     const self: Activity = {

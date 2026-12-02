@@ -11,6 +11,7 @@ import { RNG } from '../../engine/rng';
 import { mesh, vcol, box } from '../../engine/kit';
 import type { Chunk } from '../../engine/chunks';
 import type { Obstacle } from '../../engine/world';
+import { Stock, reveal } from '../../engine/stock';
 import { bareTreeGeometry, coniferGeometry, rockGeometry } from '../../engine/flora';
 import { Land, Site, PathPt, paintPond, ICE, BANK, PAINTED } from './land';
 import { VB, SNOW_HEX, BushKind, bushGeometry, reedGeometry, birdGeometry, spruceGeometry, pineGeometry, firGeometry, snagGeometry, saplingGeometry } from './flora';
@@ -611,19 +612,45 @@ function buildVignette(c: Chunk, land: Land, p: Plan, B: Builders) {
         return m;
       };
       const flames = [flame(hot, 0.36, 0.5, 0, 0), flame(hot, 0.24, 0.36, 0.18, -0.08), flame(core, 0.18, 0.3, -0.04, 0.04)];
+      // The fire burns down unless somebody feeds it (campfire-gather adds logs and spent sticks).
+      const fuel = { v: 1 };
       c.acts.push({
-        update(_dt, t) {
+        update(dt, t) {
+          fuel.v = Math.max(0.3, fuel.v - dt / 100);
+          const f0 = 0.5 + 0.55 * Math.min(1.3, fuel.v);
           flames.forEach((f, i) => {
-            const k = 0.75 + 0.35 * Math.sin(t * 9 + i * 2.1) * Math.sin(t * 5.3 + i);
+            const k = (0.75 + 0.35 * Math.sin(t * 9 + i * 2.1) * Math.sin(t * 5.3 + i)) * f0;
             f.scale.set(1, k, 1);
           });
         },
       });
+      // A kindling rack (roasting sticks with a marshmallow on the tip) and a small log pile, both counted stocks.
+      const rack = { x: fx - 1.0, z: fz - 1.8 };
+      const pile = { x: fx + 0.9, z: fz - 1.8 };
+      const rackG = new THREE.Group();
+      rackG.position.set(rack.x, 0, rack.z);
+      w.scene.add(rackG);
+      box(0.9, 0.18, 0.18, 0x3a2a24, 0, 0, 0.12, w.scene).position.set(rack.x, 0.09, rack.z + 0.12);
+      const nSticks = 4;
+      for (let i = 0; i < nSticks; i++) {
+        const st = new THREE.Group();
+        st.position.set(-0.3 + i * 0.2, 0, 0);
+        st.rotation.z = 0.16;
+        box(0.05, 1.3, 0.05, 0x5a4030, 0, 0.1, 0, st);
+        box(0.12, 0.12, 0.12, 0xf8f4ec, 0, 1.4, 0, st);
+        rackG.add(st);
+      }
+      const sticks = w.addStock(new Stock({ name: 'sticks', x: rack.x, z: rack.z, cap: nSticks, n: r.int(3, 4), stand: { x: rack.x, z: rack.z + 1.0 }, show: (n) => reveal(rackG, n), slot: (_i, o) => o.set(rack.x, 1.2, rack.z) }));
+      const pileG = new THREE.Group();
+      pileG.position.set(pile.x, 0, pile.z);
+      w.scene.add(pileG);
+      for (let i = 0; i < 6; i++) box(0.5, 0.16, 0.18, i % 2 ? 0x8a6038 : 0x6a4426, ((i % 3) - 1) * 0.2, Math.floor(i / 3) * 0.16, 0, pileG);
+      const campWood = w.addStock(new Stock({ name: 'campwood', x: pile.x, z: pile.z, cap: 6, n: r.int(3, 5), stand: { x: pile.x, z: pile.z + 0.9 }, show: (n) => reveal(pileG, n), slot: (i, o) => o.set(pile.x + ((i % 3) - 1) * 0.2, 0.1 + Math.floor(i / 3) * 0.16, pile.z) }));
       c.lamp(fx, 1.0, fz + 0.4, 16, 16, 0xff9040, false, 0.35);
       B.smoke(c, new THREE.Vector3(fx, 1.0, fz));
       w.block(fx, fz, 0.7, 0.6);
       w.block(tx, tz, 1.4, 1.4);
-      place('campfire', fx, fz + 2.9, { fire: { x: fx, z: fz }, seats });
+      place('campfire', fx, fz + 2.9, { fire: { x: fx, z: fz }, seats, fuel, sticks, campWood });
       bushesAround(c, land, r, x, z, 4, r.int(1, 2));
       break;
     }
@@ -743,7 +770,12 @@ function buildVignette(c: Chunk, land: Land, p: Plan, B: Builders) {
       vb.box(0.08, 0.4, 0.08, 0x3a3a40, 1.12, 1.4, 0.0); // crank
       put(c, vb, x, z);
       w.block(x, z, 1.15);
-      place('well', x + 0.3, z + 1.8, { centre: { x, z }, axle: 1.75 });
+      // The bucket and rope stay hanging from the axle (well-water winds them up and down).
+      const hang = { by: 1.2, bucket: box(0.32, 0.32, 0.32, 0x6a5040, 0, 0, 0, w.scene), rope: new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(x, 1.75, z), new THREE.Vector3(x, 1.52, z)]), new THREE.LineBasicMaterial({ color: 0x8a7a60 })) };
+      hang.bucket.position.set(x, hang.by, z);
+      hang.rope.frustumCulled = false;
+      w.scene.add(hang.rope);
+      place('well', x + 0.3, z + 1.8, { centre: { x, z }, axle: 1.75, hang });
       bushesAround(c, land, r, x, z, 1.5, r.int(0, 2));
       break;
     }

@@ -10,6 +10,8 @@ import { box, lam } from '../../engine/kit';
 import { makeFigure, stride, arms, bend, Figure, FigureOpts } from '../../engine/actors';
 import type { Activity, ActivityDef, World, Place, Sfx } from '../../engine/world';
 import type { PathPt } from './land';
+import { Hop, type Stock } from '../../engine/stock';
+import { Bird, BIRD_COLORS } from './life';
 
 type Pt = { x: number; z: number };
 const place = <T>(w: World, name: string) => w.places[name] as Place & T;
@@ -180,60 +182,128 @@ export const campfire: ActivityDef = {
   life: [100, 220],
   at: (w) => place(w, 'campfire'),
   spawn(w, x, z, rng) {
-    const camp = place<{ fire: Pt; seats: { x: number; z: number; rot: number }[] }>(w, 'campfire');
+    const camp = place<{ fire: Pt; seats: { x: number; z: number; rot: number }[]; fuel: { v: number }; sticks: Stock; campWood: Stock }>(w, 'campfire');
     const self: Activity = { update() {} };
     const n = Math.min(camp.seats.length, rng.int(2, 3));
     const seats = [...camp.seats].sort(() => rng.next() - 0.5).slice(0, n);
+    const V = new THREE.Vector3();
     const stories = seats.map((seat, i) => {
       const p = new Person(w, i === 2 && rng.chance(0.6) ? kid(rng) : adult(rng), x + (i - 1) * 0.7, z + 0.2 * i, rng.range(1.3, 1.7));
       const f = p.fig;
-      // The roasting stick, with something white on the end, hidden until used.
+      // A roasting stick (a marshmallow on the tip) taken from the rack; its stick ends up in the fire.
       const stick = new THREE.Group();
       box(0.05, 1.5, 0.05, 0x5a4030, 0, -2.1, 0, stick);
       const mallow = box(0.14, 0.14, 0.14, 0xf8f4ec, 0, -2.2, 0, stick);
       stick.visible = false;
       f.armR.add(stick);
-      const steps: Step[] = [
-        hold(self, i * 1.2, undefined, true),
+      // A log for the fire, carried in both arms.
+      const logHeld = box(0.5, 0.16, 0.16, 0x7a5230, 0, 0.1, 0.5, f.torso);
+      logHeld.visible = false;
+      const tok = box(0.4, 0.14, 0.14, 0x7a5230);
+      tok.visible = false;
+      w.scene.add(tok);
+      const hop = new Hop(tok, 0.5, 0.9);
+      let skip = false;
+      const g = (st: Step): Step => (dt, t) => skip || st(dt, t);
+      const rackAt = camp.sticks;
+      const pileAt = camp.campWood;
+      const toSeat: Step[] = [
         walk(p, seat.x, seat.z),
         once(() => {
           p.face(camp.fire.x, camp.fire.z);
           p.sit(0.45);
         }),
       ];
+      const toss = (what: 'stick' | 'log', gain: number): Step[] => [
+        walk(p, camp.fire.x + (seat.x - camp.fire.x) * 0.42, camp.fire.z + (seat.z - camp.fire.z) * 0.42),
+        once(() => {
+          p.face(camp.fire.x, camp.fire.z);
+          arms(f, -1.6);
+          if (what === 'stick') (stick.visible = false), hop.start(f.armR.getWorldPosition(V), V.set(camp.fire.x, 0.4, camp.fire.z), 0.5);
+          else (logHeld.visible = false), hop.start(logHeld.getWorldPosition(V), V.set(camp.fire.x, 0.4, camp.fire.z), 0.5);
+        }),
+        (dt) => {
+          if (!hop.update(dt)) return false;
+          tok.visible = false;
+          camp.fuel.v = Math.min(1.3, camp.fuel.v + gain);
+          w.sound('puff', camp.fire.x, camp.fire.z);
+          arms(f, 0);
+          return true;
+        },
+      ];
+      const steps: Step[] = [hold(self, i * 1.2, undefined, true), ...toSeat];
       for (let k = rng.int(3, 6); k > 0; k--) {
-        const what = rng.pick(['warm', 'warm', 'roast', 'roast', 'rest']);
+        const what = rng.pick(['warm', 'warm', 'roast', 'roast', 'rest', 'feed']);
         if (what === 'warm') {
           steps.push(hold(self, rng.range(6, 10), (_u, t) => {
             arms(f, -1.25 + Math.sin(t * 3 + i) * 0.08, -1.25 - Math.sin(t * 3 + i) * 0.08);
             bend(f, 0.18);
             p.sit(0.45);
           }));
+        } else if (what === 'feed') {
+          // Get up, take a log from the pile, carry it to the fire and toss it on.
+          steps.push(
+            once(() => {
+              skip = pileAt.avail < 1;
+              if (!skip) p.stand();
+            }),
+            g(walk(p, pileAt.stand.x, pileAt.stand.z)),
+            g(once(() => p.face(pileAt.x, pileAt.z))),
+            g(hold(self, 0.8, (u) => bend(f, Math.sin(u * Math.PI) * 0.7), true)),
+            g(once(() => {
+              if (pileAt.take(1)) (logHeld.visible = true), arms(f, -1.1), w.sound('wood', p.x, p.z);
+              else skip = true;
+            })),
+            ...toss('log', 0.55).map(g),
+            once(() => ((skip = false), p.stand())),
+            ...toSeat,
+          );
         } else if (what === 'roast') {
           steps.push(
             once(() => {
-              stick.visible = true;
-              mallow.material = lam(0xf8f4ec);
+              skip = rackAt.avail < 1;
+              if (!skip) p.stand();
             }),
-            hold(self, rng.range(8, 14), (u, t) => {
+            g(walk(p, rackAt.stand.x, rackAt.stand.z)),
+            g(once(() => p.face(rackAt.x, rackAt.z))),
+            g(hold(self, 0.8, (u) => bend(f, Math.sin(u * Math.PI) * 0.7), true)),
+            g(once(() => {
+              if (rackAt.take(1)) {
+                stick.visible = true;
+                mallow.visible = true;
+                mallow.material = lam(0xf8f4ec);
+                arms(f, 0, -1.0);
+                w.sound('wood', p.x, p.z);
+              } else skip = true;
+            })),
+            g(walk(p, seat.x, seat.z)),
+            g(once(() => (p.face(camp.fire.x, camp.fire.z), p.sit(0.45)))),
+            g(hold(self, rng.range(8, 14), (u, t) => {
               arms(f, -0.25, -1.0 + Math.sin(t * 1.4) * 0.06);
               stick.rotation.x = 0.3;
               if (u > 0.7) mallow.material = lam(0xc89058); // nicely toasted
-            }),
-            hold(self, 1.6, () => {
+            })),
+            g(hold(self, 1.6, (u) => {
               arms(f, 0, -2.4);
               stick.rotation.x = 1.2;
-            }, true),
-            once(() => {
-              stick.visible = false;
-              arms(f, 0);
-              w.sound('puff', p.x, p.z);
-            }),
+              if (u > 0.5) mallow.visible = false; // eaten
+            }, true)),
+            g(once(() => ((mallow.visible = false), p.stand()))),
+            ...toss('stick', 0.2).map(g),
+            once(() => ((skip = false), p.stand())),
+            ...toSeat,
           );
         } else steps.push(hold(self, rng.range(4, 8), (_u, t) => (arms(f, -0.3), bend(f, Math.sin(t * 0.7 + i) * 0.08), p.sit(0.45))));
       }
       if (i === 0) steps.push(once(() => w.cue('gather', camp.fire.x, camp.fire.z)));
-      const wrap: Step[] = [once(() => ((stick.visible = false), p.stand())), hold(self, 0.8, undefined, true), walk(p, seat.x + (seat.x - camp.fire.x) * 0.4, seat.z + (seat.z - camp.fire.z) * 0.4)];
+      const wrap: Step[] = [
+        once(() => {
+          // Asked to stop part-way through a fetch: whatever is in hand goes along with them.
+          p.stand();
+        }),
+        hold(self, 0.8, undefined, true),
+        walk(p, seat.x + (seat.x - camp.fire.x) * 0.4, seat.z + (seat.z - camp.fire.z) * 0.4),
+      ];
       return new Story(self, steps, wrap);
     });
     return together(self, stories);
@@ -436,32 +506,45 @@ export const birdWatch: ActivityDef = {
         return u >= 1;
       };
     };
-    // Now and then a few birds cross the sky in front of the hide.
-    const flock: THREE.Mesh[] = [];
+    // Now and then a few birds cross the sky in front of the hide: real birds that fly in from beyond one edge
+    // of the view and out past the other (never popping up mid-screen).
+    const far = () => Math.max(w.cam.hx, w.cam.hz) + 8;
+    const flock: Bird[] = [];
     for (let i = 0; i < 4; i++) {
-      const b = box(0.4, 0.1, 0.22, 0x2a2a34);
-      b.visible = false;
-      w.scene.add(b);
+      const b = new Bird(w, rng, rng.pick(BIRD_COLORS), 0, 0);
+      b.g.visible = false;
       flock.push(b);
     }
-    let fu = -1;
     const fz = h.seat.z + rng.range(4, 8);
+    let launched = 0; // birds sent so far on this crossing
+    let ft = -1;
+    let fdir = 1;
+    const flockBusy = () => flock.some((b) => b.busy);
     const watch = hold(self, rng.range(30, 60), (_u, t, dt) => {
       bino.visible = true;
       arms(f, -1.45);
       bend(f, -0.05);
       f.group.rotation.y = Math.sin(t * 0.25) * 0.6;
-      if (fu < 0 && rng.chance(dt * 0.08)) fu = 0;
-      if (fu >= 0) {
-        fu += dt / 7;
-        flock.forEach((b, i) => {
-          b.visible = fu < 1;
-          w.cam.place(b, h.seat.x - 14 + fu * 28 - i * 0.7, fz + (i % 2) * 0.6, 6 + Math.sin(fu * 9 + i) * 0.3);
-          b.scale.x = Math.sin(fu * 60 + i) > 0 ? 1 : 0.5; // wing beats
-        });
-        if (fu >= 1) fu = -1;
+      if (ft < 0 && !flockBusy() && rng.chance(dt * 0.08)) (ft = 0), (launched = 0), (fdir = rng.chance(0.5) ? 1 : -1);
+      if (ft >= 0) {
+        ft += dt;
+        while (launched < flock.length && ft > launched * 0.45) {
+          const b = flock[launched];
+          b.x = w.cam.target.x - fdir * far();
+          b.z = fz + (launched % 2) * 0.8;
+          b.g.visible = true;
+          b.flyTo(w.cam.target.x + fdir * far(), fz + (launched % 2) * 0.8 + rng.range(-1, 1), 3);
+          launched++;
+        }
+        if (launched >= flock.length) ft = -1;
       }
     });
+    const tickFlock = (dt: number, t: number) => {
+      for (const b of flock) {
+        b.update(dt, t);
+        if (b.g.visible && !b.busy) b.g.visible = false; // landed beyond the far edge: gone
+      }
+    };
     const steps: Step[] = [
       walk(p, h.foot.x, h.foot.z + 0.2),
       climb(true),
@@ -472,6 +555,7 @@ export const birdWatch: ActivityDef = {
       walk(p, h.seat.x, h.seat.z, 1),
       once(() => p.face(p.x, p.z + 1)),
       watch,
+      (_dt) => !flockBusy(),
       once(() => {
         bino.visible = false;
         arms(f, 0);
@@ -486,16 +570,22 @@ export const birdWatch: ActivityDef = {
     let up = false;
     const down = climb(false);
     const wrap: Step[] = [
+      (_dt) => !flockBusy(),
       once(() => {
         bino.visible = false;
-        flock.forEach((b) => (b.visible = false));
         up = p.y > 0.5;
       }),
       (dt) => !up || p.go(h.top.x, h.top.z, dt, 1),
       (dt, t) => !up || down(dt, t),
       once(() => p.stand()),
     ];
-    return together(self, [new Story(self, steps, wrap)]);
+    const act = together(self, [new Story(self, steps, wrap)]);
+    const base = act.update;
+    act.update = (dt, t) => {
+      base(dt, t);
+      tickFlock(dt, t);
+    };
+    return act;
   },
 };
 
@@ -511,45 +601,36 @@ export const wellWater: ActivityDef = {
   life: [50, 110],
   at: (w) => place(w, 'well'),
   spawn(w, x, z, rng) {
-    const wl = place<{ centre: Pt; axle: number }>(w, 'well');
+    const wl = place<{ centre: Pt; axle: number; hang: { by: number; bucket: THREE.Mesh; rope: THREE.Line } }>(w, 'well');
     const self: Activity = { update() {} };
     const p = new Person(w, adult(rng), x, z, 1.4);
     const f = p.fig;
     const c = wl.centre;
-    const bucket = box(0.32, 0.32, 0.32, 0x6a5040, 0, 0, 0);
-    bucket.visible = false;
-    w.scene.add(bucket);
-    const rope = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]), new THREE.LineBasicMaterial({ color: 0x8a7a60 }));
-    rope.frustumCulled = false;
-    rope.visible = false;
-    w.scene.add(rope);
+    const { bucket, rope } = wl.hang;
     const pail = box(0.34, 0.36, 0.34, rng.pick([0x5a6a7a, 0x8a3a2a, 0x6a6a6a]), 0, 0, 0);
     w.cam.place(pail, c.x + 1.0, c.z + 1.1);
     w.scene.add(pail);
-    let by = 1.2;
+    let by = wl.hang.by;
     const setRope = () => {
+      wl.hang.by = by;
       w.cam.place(bucket, c.x, c.z, by);
       const a = rope.geometry.getAttribute('position') as THREE.BufferAttribute;
       a.setXYZ(0, c.x, wl.axle, c.z);
       a.setXYZ(1, c.x, by + 0.32, c.z);
       a.needsUpdate = true;
     };
-    const crank = (to: number, sec: number): Step =>
-      hold(self, sec, (u, t) => {
-        by += (to - by) * Math.min(1, u * 1.5);
+    const crank = (to: number, sec: number): Step => {
+      let from = by;
+      let first = true;
+      return hold(self, sec, (u, t) => {
+        if (first) (first = false), (from = by);
+        by = from + (to - from) * Math.min(1, u * 1.2);
         armsCrank(f, t);
         setRope();
         if (Math.sin(t * 5) > 0.97) w.sound('wood', c.x, c.z);
       }, true);
-    const steps: Step[] = [
-      walk(p, c.x + 1.45, c.z + 0.35),
-      once(() => {
-        p.face(c.x, c.z);
-        bucket.visible = rope.visible = true;
-        by = 1.2;
-        setRope();
-      }),
-    ];
+    };
+    const steps: Step[] = [walk(p, c.x + 1.45, c.z + 0.35), once(() => p.face(c.x, c.z))];
     for (let k = rng.int(1, 2); k > 0; k--)
       steps.push(
         crank(-0.4, 3),
@@ -557,22 +638,24 @@ export const wellWater: ActivityDef = {
         once(() => w.sound('bubble', c.x, c.z)),
         crank(1.2, 5),
         once(() => arms(f, -1.2)),
-        // Tip it into the pail by the well.
+        // Tip it into the pail by the well, then let it swing back to hang where it was.
         hold(self, 1.6, (u) => {
           w.cam.place(bucket, c.x + 0.7 * u, c.z + 0.8 * u, 1.2 - 0.3 * u);
           bucket.rotation.z = -u * 1.4;
         }, true),
+        once(() => w.sound('bubble', c.x + 1, c.z + 1)),
+        hold(self, 1.0, (u) => {
+          w.cam.place(bucket, c.x + 0.7 * (1 - u), c.z + 0.8 * (1 - u), 0.9 + 0.3 * u);
+          bucket.rotation.z = -(1 - u) * 1.4;
+        }, true),
         once(() => {
-          w.sound('bubble', c.x + 1, c.z + 1);
           bucket.rotation.z = 0;
+          by = 1.2;
           setRope();
         }),
       );
     steps.push(
-      once(() => {
-        bucket.visible = rope.visible = false;
-        arms(f, 0);
-      }),
+      once(() => arms(f, 0)),
       walk(p, c.x + 1.3, c.z + 1.5),
       hold(self, 0.8, (u) => bend(f, Math.sin(u * Math.PI) * 0.7), true),
       once(() => {
@@ -582,7 +665,8 @@ export const wellWater: ActivityDef = {
       }),
       walk(p, p.x + rng.range(-3, 3), p.z + rng.range(2, 3.5)),
     );
-    return together(self, [new Story(self, steps, [once(() => ((bucket.visible = rope.visible = false), p.stand()))])]);
+    // Asked to stop mid-task: the bucket goes back to hanging at rest.
+    return together(self, [new Story(self, steps, [once(() => ((bucket.rotation.z = 0), (by = 1.2), setRope(), p.stand()))])]);
   },
 };
 
@@ -873,6 +957,41 @@ export const feeder: ActivityDef = {
     const p = new Person(w, rng.chance(0.3) ? kid(rng) : adult(rng), x, z, 1.4);
     const f = p.fig;
     const bag = box(0.26, 0.3, 0.2, 0xd8c8a0, 0, -0.95, 0.05, f.armL);
+    // Songbirds fly in from beyond the view when the seed is out, peck at it, and fly off when the person leaves.
+    const nb = rng.int(3, 5);
+    const side = rng.chance(0.5) ? 1 : -1;
+    const far = Math.max(w.cam.hx, w.cam.hz) + 8;
+    const birds: Bird[] = [];
+    for (let i = 0; i < nb; i++) birds.push(new Bird(w, rng, rng.pick(BIRD_COLORS), bh.post.x + side * far, bh.post.z - 3 + rng.range(-3, 3)));
+    const sent = birds.map(() => false);
+    let clock = 0;
+    const birdsCome: Step = (dt) => {
+      clock += dt;
+      birds.forEach((b, i) => {
+        if (!sent[i] && clock > 0.6 + i * 0.8) {
+          sent[i] = true;
+          b.flyTo(bh.post.x + rng.range(-1.2, 1.2), bh.post.z + rng.range(0.5, 1.5), 2.6);
+        }
+      });
+      return sent.every(Boolean);
+    };
+    const departed = birds.map(() => false);
+    const birdsLeave: Step = () => {
+      let all = true;
+      birds.forEach((b, i) => {
+        if (!departed[i]) {
+          if (!sent[i]) (departed[i] = true), (b.g.visible = false); // never came: still far off
+          else if (!b.busy) {
+            departed[i] = true;
+            b.peck = 0;
+            b.flyTo(bh.post.x - side * far, bh.post.z - 4 + rng.range(-3, 3), 3.5);
+            all = false;
+          } else all = false;
+        } else if (b.busy) all = false;
+        else b.g.visible = false;
+      });
+      return all;
+    };
     const steps: Step[] = [
       walk(p, bh.post.x + 0.1, bh.post.z + 0.75),
       once(() => p.face(bh.post.x, bh.post.z)),
@@ -886,10 +1005,29 @@ export const feeder: ActivityDef = {
       }),
       walk(p, bh.post.x + rng.range(-1, 1), bh.post.z + 3.2),
       once(() => p.face(bh.post.x, bh.post.z)),
-      hold(self, rng.range(15, 30), (_u, t) => (bend(f, Math.sin(t * 0.5) * 0.04), arms(f, -0.2))),
-      once(() => ((bag.visible = false), w.cue('finish', p.x, p.z))),
+      birdsCome,
+      hold(self, rng.range(15, 30), (_u, t) => {
+        bend(f, Math.sin(t * 0.5) * 0.04);
+        arms(f, -0.2);
+        for (const b of birds) b.think(rng, bh.post.x, bh.post.z + 1.0, 1.6, 0.9);
+      }),
+      // The bag goes into a coat pocket (hip), not away into thin air.
+      hold(self, 0.7, (u) => arms(f, 0, -0.2 - 0.8 * Math.sin(u * Math.PI)), true),
+      once(() => {
+        f.torso.add(bag);
+        bag.position.set(0.4, -0.3, 0.12);
+        arms(f, 0);
+        w.cue('finish', p.x, p.z);
+      }),
+      birdsLeave,
     ];
-    return together(self, [new Story(self, steps, [once(() => p.stand())])]);
+    const act = together(self, [new Story(self, steps, [once(() => p.stand()), birdsLeave])]);
+    const base = act.update;
+    act.update = (dt, t) => {
+      base(dt, t);
+      for (const b of birds) b.update(dt, t);
+    };
+    return act;
   },
 };
 
@@ -1155,6 +1293,6 @@ export const SPOTS: ActivityDef[] = [campfire, chopping, bridgeWalk, birdWatch, 
 // Dev aid: `&spot=<id prefix>` makes matching activities near-certain wherever
 // their place exists, to watch one through its whole arc.
 if (import.meta.env.DEV && typeof location !== 'undefined') {
-  const want = new URLSearchParams(location.search).get('spot');
-  if (want) for (const d of SPOTS) if (d.id.startsWith(want)) (d.weight = 1e4), (d.max = 3);
+  const want = (new URLSearchParams(location.search).get('spot') ?? '').split(',').filter(Boolean);
+  if (want.length) for (const d of SPOTS) if (want.some((p) => d.id.startsWith(p))) (d.weight = 1e4), (d.max = 3);
 }

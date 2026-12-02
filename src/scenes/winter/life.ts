@@ -16,6 +16,7 @@ import { box, lam, mesh, vcol } from '../../engine/kit';
 import { coniferGeometry } from '../../engine/flora';
 import { makeFigure, Walker, stride, arms, bend, arc, ball, Figure, HatStyle, COATS, canLeave, canFly } from '../../engine/actors';
 import type { Activity, ActivityDef, World, Sfx } from '../../engine/world';
+import { Stock, Hop, reveal } from '../../engine/stock';
 
 const TAU = Math.PI * 2;
 const SNOW = 0xf4f6ff;
@@ -215,10 +216,10 @@ function makeQuad(o: QuadOpts): Quad {
 
 // ---- Small birds ------------------------------------------------------------------------
 
-const BIRD_COLORS = [0xc2302e, 0x8a6a4a, 0x7a5c40, 0x6a7a8a, 0xd8b84a, 0x8a6a4a];
+export const BIRD_COLORS = [0xc2302e, 0x8a6a4a, 0x7a5c40, 0x6a7a8a, 0xd8b84a, 0x8a6a4a];
 
 /** A tiny bird: hops, pecks, or flies in a low arc. Wings flap by rotating thin boxes. */
-class Bird {
+export class Bird {
   readonly g = new THREE.Group();
   x: number;
   z: number;
@@ -418,6 +419,79 @@ function woodPile(parent: THREE.Object3D, x: number, z: number): THREE.Mesh[] {
 
 function showLogs(logs: THREE.Mesh[], n: number): void {
   logs.forEach((l, i) => (l.visible = i < n));
+}
+
+
+/**
+ * The cabin's mailbox: a post and a box with a red flag. The mail carrier puts
+ * letters in (flag goes up), the resident comes out and collects them (flag down).
+ */
+export function mailbox(w: World, x: number, z: number, rng: RNG): Stock {
+  const g = new THREE.Group();
+  w.cam.place(g, x, z);
+  w.scene.add(g);
+  box(0.12, 1.0, 0.12, WOOD, 0, 0, 0, g);
+  box(0.5, 0.34, 0.8, rng.pick([0x35477d, 0x3f7a4a, 0x6a4a5a]), 0, 1.0, 0, g);
+  const flag = new THREE.Group();
+  flag.position.set(0.27, 1.2, 0.2);
+  g.add(flag);
+  box(0.04, 0.4, 0.04, 0x4a4a52, 0, 0, 0, flag);
+  box(0.04, 0.16, 0.22, 0xd0402a, 0, 0.3, 0.1, flag);
+  const letters = new THREE.Group(); // envelopes sticking out of the front
+  g.add(letters);
+  for (let i = 0; i < 3; i++) box(0.3, 0.03, 0.18, 0xffffff, 0, 1.34 + i * 0.03, 0.2 - i * 0.04, letters).castShadow = false;
+  const st = w.addStock(
+    new Stock({
+      name: 'mail',
+      x,
+      z,
+      cap: 3,
+      n: rng.chance(0.4) ? 1 : 0,
+      stand: { x, z: z + 1.1 },
+      show: (n) => {
+        reveal(letters, n);
+        flag.rotation.z = n > 0 ? 0 : -1.5; // up while there is mail, folded down once collected
+      },
+      slot: (_i, out) => out.set(x, 1.3, z + 0.2),
+    }),
+  );
+  w.places.mailbox = Object.assign({ x, z, rx: 0.5, rz: 0.5 }, { stock: st });
+  return st;
+}
+const LOG_ROWS = [5, 4, 3, 2];
+
+/**
+ * The cabin's woodpile: one shared 'wood' stock. The woodcutter puts split logs
+ * on it, firewood-carry takes them indoors, and the pile shows exactly what is
+ * in it. Built in the live group (not the batched static one) so logs can come and go.
+ */
+export function woodStock(w: World, x: number, z: number, rng: RNG): Stock {
+  const g = new THREE.Group();
+  w.cam.place(g, x, z);
+  w.scene.add(g);
+  const tones = [WOOD, 0x8a6038, 0x6a4426];
+  const spots: THREE.Vector3[] = [];
+  LOG_ROWS.forEach((c, row) => {
+    for (let i = 0; i < c; i++) {
+      box(0.22, 0.2, 0.85, tones[(i + row) % 3], (i - (c - 1) / 2) * 0.24, row * 0.2, 0, g);
+      spots.push(new THREE.Vector3(x + (i - (c - 1) / 2) * 0.24, row * 0.2 + 0.1, z));
+    }
+  });
+  const st = w.addStock(
+    new Stock({
+      name: 'wood',
+      x,
+      z,
+      cap: spots.length,
+      n: rng.int(5, 10),
+      low: 4,
+      stand: { x, z: z + 1.5 },
+      show: (n) => reveal(g, n),
+      slot: (i, out) => out.copy(spots[Math.min(i, spots.length - 1)]),
+    }),
+  );
+  w.places.woodpile = Object.assign({ x, z, rx: 1.2, rz: 0.8 }, { stock: st });
+  return st;
 }
 
 /** A seated pose: knees forward, hips low. Caller lifts the group by ~0.2 onto the seat. */
@@ -642,15 +716,23 @@ export const shovelPath: ActivityDef = {
 // =====================================================================================
 
 /**
- * Stump, standing log, an axe that rises slowly and falls fast ('wood'). The log
- * splits in two, and the halves join a woodpile that grows until someone hauls it off.
+ * A stack of rounds waits by the chopping block. One is lifted onto the block,
+ * split, and the two halves are tossed onto the cabin's woodpile (a shared
+ * stock: the firewood carrier takes from it). A full pile makes him wait; he
+ * stops when the rounds are used up.
  */
 export const woodcutter: ActivityDef = {
   id: 'woodcutter',
-  radius: 3.2,
+  radius: 2.2,
   weight: 1,
+  needs: ['woodpile'],
+  at(w) {
+    const p = w.places.woodpile as unknown as { x: number; z: number };
+    return { x: p.x + 2.8, z: p.z - 0.2 };
+  },
   spawn(w, x, z, rng) {
-    const rig = rigAt(w, x, z, rng.range(-0.7, 0.7));
+    const S = (w.places.woodpile as unknown as { stock: Stock }).stock;
+    const rig = rigAt(w, x, z, 0);
     const fig = makeFigure(rng, { hatStyle: rng.pick<HatStyle>(['beanie', 'cap', 'hood']), coat: rng.pick([0xc2453f, 0x3f7a4a, 0x35477d, 0x8a5a3a]) });
     fig.group.position.set(0, 0, -0.6);
     rig.add(fig.group);
@@ -659,80 +741,110 @@ export const woodcutter: ActivityDef = {
     box(0.07, 0.2, 0.32, 0x9aa0b0, 0, -1.55, 0.13, fig.armR);
     box(0.7, 0.55, 0.7, 0x8a5a3a, 0, 0, 0.9, rig);
     const log = box(0.34, 0.6, 0.34, 0xa07040, 0, 0.55, 0.9, rig);
-    const hl = box(0.17, 0.6, 0.34, 0xa07040, 0, 0.55, 0.9, rig);
-    const hr = box(0.17, 0.6, 0.34, 0xa07040, 0, 0.55, 0.9, rig);
-    hl.visible = hr.visible = false;
-    const pile = woodPile(rig, 2.4, -0.2);
-    let count = rng.int(0, 4);
-    showLogs(pile, count);
-    let s = 0; // seconds into the swing cycle
-    let wait = 0;
-    let lower = -1; // >= 0 while lowering the axe at the end
+    log.visible = false;
+    // The rounds still to split, stacked by the block.
+    let left = rng.int(5, 8);
+    const heap = new THREE.Group();
+    heap.position.set(1.5, 0, 0.5);
+    for (let i = 0; i < 8; i++) box(0.34, 0.6, 0.34, 0xa07040, (i % 3) * 0.4 - 0.2, 0, Math.floor(i / 3) * 0.4, heap);
+    rig.add(heap);
+    reveal(heap, left);
+    // Two halves, flying from the block to the pile (scene level, world coordinates).
+    const halves = [box(0.17, 0.4, 0.34, 0xc8a070), box(0.17, 0.4, 0.34, 0xc8a070)];
+    halves.forEach((h) => ((h.visible = false), w.scene.add(h)));
+    const hops = halves.map((h) => new Hop(h, 0.9, 0.9));
+    const lift = new Hop(log, 0.5, 0.6); // a round from the heap to the block (rig-local)
+    const V = new THREE.Vector3();
+    const V2 = new THREE.Vector3();
+    let st: 'idle' | 'fetch' | 'swing' | 'toss' | 'lower' = 'idle';
+    let s = 0;
+    let wait = rng.range(0.5, 2);
+    let landed = 0;
+    let started = [false, false];
     const self: Activity = {
       update(dt) {
         if (self.done) return;
-        if (lower >= 0) {
-          // Wrapping up, swing finished: let the axe down and stand easy.
-          lower += dt;
-          const u = ease(Math.min(1, lower / 0.7));
+        if (lift.update(dt)) {
+          st = 'swing';
+          s = 0;
+        }
+        hops.forEach((h, i) => {
+          if (h.update(dt)) {
+            halves[i].visible = false;
+            S.put(1);
+            landed++;
+            w.sound('wood', S.x, S.z);
+          }
+        });
+        if (st === 'lower') {
+          s += dt;
+          const u = ease(Math.min(1, s / 0.7));
           bend(fig, 0.05 * (1 - u));
           arms(fig, -0.9 * (1 - u));
-          if (lower >= 0.7) self.done = true;
+          if (s >= 0.7) self.done = true;
           return;
         }
-        if (wait > 0) {
-          if (self.ending) {
-            lower = 0;
-            return;
-          }
-          wait -= dt;
-          if (wait <= 0) {
-            count = 0;
-            showLogs(pile, 0);
-          }
-          return;
-        }
-        const was = s;
-        s += dt;
-        // 0..1.8 raise, 1.8..2.1 hold, 2.1..2.32 fall, then the halves drop away.
-        if (s < 1.8) {
-          const u = ease(s / 1.8);
-          bend(fig, lerp(0.15, -0.1, u));
-          arms(fig, lerp(-0.9, -3.0, u));
-        } else if (s < 2.1) {
-          arms(fig, -3.0);
-        } else if (s < 2.32) {
-          const u = (s - 2.1) / 0.22;
-          bend(fig, lerp(-0.1, 0.35, u));
-          arms(fig, lerp(-3.0, -1.35, u * u));
-        } else {
-          if (was < 2.32) {
-            w.sound('wood', x);
-            log.visible = false;
-            hl.visible = hr.visible = true;
-          }
-          const u = clamp((s - 2.32) / 0.9, 0, 1);
-          hl.position.x = -0.1 - u * 0.25;
-          hr.position.x = 0.1 + u * 0.25;
-          hl.rotation.z = u * 0.5;
-          hr.rotation.z = -u * 0.5;
-          bend(fig, lerp(0.35, 0.1, u));
-          arms(fig, lerp(-1.35, -0.7, u));
-          if (s > 3.6) {
-            hl.visible = hr.visible = false;
-            hl.rotation.z = hr.rotation.z = 0;
-            hl.position.x = hr.position.x = 0;
-            log.visible = true;
-            count += 2;
-            showLogs(pile, count);
-            s = -rng.range(0.4, 1.6);
-            if (count >= pile.length - 1) wait = rng.range(8, 14);
-            if (self.ending) lower = 0; // finished this chop: wrap up
-          }
-        }
-        if (s < 0) {
+        if (st === 'idle') {
+          // Stand easy until there is room on the pile for two more logs.
           bend(fig, 0.05);
           arms(fig, -0.9);
+          if (wait > 0) return void (wait -= dt);
+          if (left <= 0 || self.ending) return void ((st = 'lower'), (s = 0));
+          if (S.cap - S.n < 2 || hops.some((h) => h.busy)) return;
+          st = 'fetch';
+          s = 0;
+          return;
+        }
+        if (st === 'fetch') {
+          s += dt;
+          const u = Math.min(1, s / 0.8);
+          bend(fig, 0.5 * Math.sin(u * Math.PI));
+          arms(fig, -1.0);
+          if (s >= 0.4 && !lift.busy && !log.visible) {
+            left--;
+            reveal(heap, left);
+            lift.start(V.set(heap.position.x + ((left % 3) * 0.4 - 0.2), 0.6, heap.position.z + Math.floor(left / 3) * 0.4), V2.set(0, 0.85, 0.9));
+            w.sound('wood', x);
+          }
+          return;
+        }
+        s += dt;
+        // 0..1.8 raise, 1.8..2.1 hold, 2.1..2.32 fall, then the halves go to the pile.
+        if (st === 'swing') {
+          if (s < 1.8) {
+            const u = ease(s / 1.8);
+            bend(fig, lerp(0.15, -0.1, u));
+            arms(fig, lerp(-0.9, -3.0, u));
+          } else if (s < 2.1) {
+            arms(fig, -3.0);
+          } else if (s < 2.32) {
+            const u = (s - 2.1) / 0.22;
+            bend(fig, lerp(-0.1, 0.35, u));
+            arms(fig, lerp(-3.0, -1.35, u * u));
+          } else {
+            w.sound('wood', x);
+            log.visible = false;
+            landed = 0;
+            started = [false, false];
+            st = 'toss';
+            s = 0;
+          }
+          return;
+        }
+        // toss: the halves fly off one after the other; he rests until both have landed.
+        const u = Math.min(1, s / 0.6);
+        bend(fig, lerp(0.35, 0.1, u));
+        arms(fig, lerp(-1.35, -0.7, u));
+        for (let i = 0; i < 2; i++) {
+          if (!started[i] && s >= i * 0.3) {
+            started[i] = true;
+            halves[i].rotation.z = 0;
+            hops[i].start(V.set(rig.position.x + (i ? 0.12 : -0.12), 0.7, rig.position.z + 0.9), S.slot(Math.min(S.n + i, S.cap - 1), V2), 0.9);
+          }
+        }
+        if (landed >= 2) {
+          st = 'idle';
+          wait = rng.range(0.4, 1.4);
         }
       },
     };
@@ -744,35 +856,36 @@ export const woodcutter: ActivityDef = {
 // 4. Carrying firewood into the cabin
 // =====================================================================================
 
-/** Woodpile to door with logs in both arms; steps inside (group hidden), returns later. */
+/** Takes an armful from the cabin's woodpile (the shared 'wood' stock) to the door, steps inside, comes back for more while there are logs. */
 export const firewoodCarry: ActivityDef = {
   id: 'firewood-carry',
-  radius: 4.2,
-  needs: ['door'],
+  radius: 2,
+  needs: ['door', 'woodpile'],
   weight: 1,
-  at: (w, rng) => ({ x: w.places.door.x + (rng.chance(0.5) ? 1 : -1) * 3.6, z: w.places.door.z + 3.6 }),
+  at(w) {
+    const wp = w.places.woodpile as unknown as { x: number; z: number; stock: Stock };
+    return wp.stock.avail >= 2 ? { x: wp.x, z: wp.z } : null;
+  },
   spawn(w, x, z, rng) {
     const door = w.places.door;
-    const rig = rigAt(w, x, z);
-    const pile = woodPile(rig, 0, 0);
-    let left = pile.length;
+    const S = (w.places.woodpile as unknown as { stock: Stock }).stock;
     const fig = makeFigure(rng, { hatStyle: rng.pick<HatStyle>(['beanie', 'cap', 'bobble']) });
     const p = new Pacer(w, fig, x, z + 1.4, { speed: rng.range(1.4, 1.8), stride: 0.55 });
-    // The armful: three logs held in front of the chest.
+    // The armful: up to three logs held in front of the chest.
     const load = new THREE.Group();
     load.position.set(0, 0.05, 0.5);
     for (let i = 0; i < 3; i++) box(0.62, 0.17, 0.17, WOOD, 0, i * 0.15, (i - 1) * 0.1, load);
     load.visible = false;
     fig.torso.add(load);
     let st = 0; // 0 load up, 1 to door, 2 inside, 3 back
-    let timer = rng.range(1, 6);
+    let timer = rng.range(1, 3);
     p.face(x, z);
     const self: Activity = {
       update(dt) {
         if (self.done) return;
         if (st === 0) {
-          if (self.ending) {
-            // At the pile with empty hands: that's it.
+          if (self.ending || S.empty) {
+            // At the pile with empty hands (or nothing left to carry): that's it.
             bend(fig, 0);
             arms(fig, 0);
             self.done = true;
@@ -781,8 +894,9 @@ export const firewoodCarry: ActivityDef = {
           if (timer > 0) {
             timer -= dt;
             if (timer <= 0) {
-              left -= 2;
-              showLogs(pile, Math.max(0, left));
+              const k = Math.min(3, S.n);
+              S.take(k);
+              reveal(load, k);
               load.visible = true;
               arms(fig, -1.2);
               bend(fig, 0.05);
@@ -807,18 +921,15 @@ export const firewoodCarry: ActivityDef = {
             fig.group.visible = true;
             load.visible = false;
             bend(fig, 0);
+            arms(fig, 0);
             w.sound('wood', door.x);
             p.goTo(x, z + 1.4);
             st = 3;
           }
         } else if (!p.update(dt)) {
-          // Back at the pile; if it ran out, someone restocks it while he is away.
+          // Back at the pile: another armful if the woodcutter has added some.
           st = 0;
-          timer = rng.range(2, 6);
-          if (left <= 0) {
-            left = pile.length;
-            showLogs(pile, left);
-          }
+          timer = rng.range(2, 4);
           p.face(x, z);
         }
       },
@@ -851,8 +962,10 @@ export const birdFeeder: ActivityDef = {
     const zoneX = b.x;
     const zoneZ = b.z + 2.6;
     for (let i = 0; i < n; i++) {
-      const bd = new Bird(w, rng, rng.pick(BIRD_COLORS), zoneX + rng.range(-2, 2), zoneZ + rng.range(-1, 1));
-      bd.rest = rng.range(0, 2);
+      // The birds start beyond the edge of the view and fly in to the crumbs (think() brings them in once rested).
+      const bd = new Bird(w, rng, rng.pick(BIRD_COLORS), w.cam.target.x + side * (away + rng.range(0, 3)), zoneZ - 4 + rng.range(-2, 2));
+      bd.out = true;
+      bd.rest = rng.range(0.5, 5);
       birds.push(bd);
     }
     const crumb = ball(0xe8c88a, 0.14);
@@ -922,7 +1035,7 @@ export const birdFeeder: ActivityDef = {
         flush -= dt;
         if (flush <= 0) {
           flush = rng.range(30, 70);
-          for (const bd of birds) if (!bd.out) bd.leave(rng, side * away, zoneZ - 4, 3, 8);
+          for (const bd of birds) if (!bd.out) bd.leave(rng, w.cam.target.x + side * away, zoneZ - 4, 3, 8);
         }
         for (const bd of birds) {
           bd.think(rng, zoneX, zoneZ, 2.4, 1.2);
@@ -1284,11 +1397,13 @@ export const birdFlock: ActivityDef = {
     const birds: Bird[] = [];
     const delay = new Float32Array(n);
     const flown = new Uint8Array(n);
-    const away = w.cam.hx + 6;
+    const reach = () => Math.max(w.cam.hx, w.cam.hz) + 6; // beyond the edge of the view, wherever the camera is now
+    const edgeX = (s: number, extra: number) => w.cam.target.x + s * (reach() + extra);
     let side = rng.chance(0.5) ? 1 : -1;
     const col = rng.pick([0x8a6a4a, 0x6a7a8a, 0x3a3a44, 0xd8b84a]);
     for (let i = 0; i < n; i++) {
-      const b = new Bird(w, rng, rng.chance(0.2) ? 0xc2302e : col, side * (away + rng.range(0, 4)), z + rng.range(-6, 2));
+      const b = new Bird(w, rng, rng.chance(0.2) ? 0xc2302e : col, edgeX(side, rng.range(0, 4)), z + rng.range(-6, 2));
+      b.g.visible = false; // away, out of sight, until it flies in
       birds.push(b);
     }
     let st = 0; // 0 away, 1 landing, 2 feeding, 3 leaving
@@ -1308,9 +1423,10 @@ export const birdFlock: ActivityDef = {
             for (let i = 0; i < n; i++) {
               delay[i] = rng.range(0, 1.5);
               flown[i] = 0;
-              birds[i].x = side * (away + rng.range(0, 4));
+              birds[i].x = edgeX(side, rng.range(0, 4));
               birds[i].z = z + rng.range(-8, 2);
               birds[i].rest = 0;
+              birds[i].g.visible = true;
             }
           }
         } else if (st === 1) {
@@ -1350,13 +1466,14 @@ export const birdFlock: ActivityDef = {
                 flown[i] = 1;
                 birds[i].peck = 0;
                 birds[i].out = false;
-                birds[i].flyTo(side * (away + rng.range(0, 4)), z - rng.range(2, 8), 5);
+                birds[i].flyTo(edgeX(side, rng.range(0, 4)), z - rng.range(2, 8), 5);
               }
             } else if (birds[i].busy) done = false;
           }
           if (done) {
             st = 0;
             timer = rng.range(20, 60);
+            for (const b of birds) b.g.visible = false;
             // Wrapping up: the flock has flown off, everyone is gone.
             if (self.ending) self.done = true;
           }
@@ -1456,18 +1573,25 @@ export const lanternWalker: ActivityDef = {
   radius: 6,
   weight: 1,
   spawn(w, x, z, rng) {
-    const rx = rng.range(4, 5.4);
-    const rz = rng.range(2.6, 3.4);
-    const dirn = rng.chance(0.5) ? 1 : -1;
+    // A slow one-way walk across the clearing, the lantern swinging, ending with it set down at the far side.
+    const half = rng.range(4.6, 5.4);
+    const yaw = rng.range(0, TAU);
+    const cy = Math.cos(yaw);
+    const sy = Math.sin(yaw);
+    const N = 6;
     const glow = new Glow(0xffc060, 0.3);
     const fig = makeFigure(rng, { hatStyle: rng.pick<HatStyle>(['beanie', 'bobble', 'hood']) });
     const lan = lantern(fig.armR, glow.mat, 0, -0.78, 0.05);
-    const N = 18;
-    let i = rng.int(0, N - 1);
-    const pt = (k: number) => ({ x: x + Math.cos((k / N) * TAU) * rx, z: z + Math.sin((k / N) * TAU) * rz });
-    const start = pt(i);
+    let i = 0;
+    const pt = (k: number) => {
+      const f = k / N;
+      const a = (2 * f - 1) * half;
+      const b = Math.sin(f * TAU) * 0.7;
+      return { x: x + cy * a - sy * b, z: z + sy * a + cy * b };
+    };
+    const start = pt(0);
     const p = new Pacer(w, fig, start.x, start.z, { speed: rng.range(1.2, 1.5), stride: 0.55 });
-    const nx = pt(i + dirn);
+    const nx = pt(1);
     p.goTo(nx.x, nx.z);
     let lowerT = -1; // >= 0 while lowering the lantern at the end
     let a0 = 0;
@@ -1485,15 +1609,15 @@ export const lanternWalker: ActivityDef = {
           if (lowerT >= 0.7) self.done = true;
           return;
         }
-        if (p.arrived && self.ending) {
+        if (p.arrived && (self.ending || i >= N - 1)) {
           lowerT = 0;
           a0 = fig.armR.rotation.x;
           l0 = lan.rotation.z;
           return;
         }
         if (p.arrived) {
-          i = (i + dirn + N) % N;
-          const q = pt(i + dirn);
+          i++;
+          const q = pt(i + 1);
           p.goTo(q.x, q.z);
         }
         p.update(dt);
@@ -1647,6 +1771,7 @@ export const photographer: ActivityDef = {
     const fig = makeFigure(rng, { hatStyle: rng.pick<HatStyle>(['beanie', 'cap', 'hood']) });
     const wk = new Walker(w, fig, x, z, { speed: rng.range(1.5, 2), sfx: 'snow', home });
     const tri = new THREE.Group();
+    const legs: THREE.Group[] = [];
     for (let i = 0; i < 3; i++) {
       const pv = new THREE.Group();
       pv.position.y = 1.15;
@@ -1654,6 +1779,7 @@ export const photographer: ActivityDef = {
       const inner = new THREE.Group();
       inner.rotation.x = 0.28;
       pv.add(inner);
+      legs.push(inner);
       box(0.05, 1.15, 0.05, 0x3a3a44, 0, -1.15, 0, inner);
       tri.add(pv);
     }
@@ -1663,21 +1789,47 @@ export const photographer: ActivityDef = {
     const flash = box(0.22, 0.22, 0.22, flashMat, 0, 1.45, 0.05, tri);
     flash.castShadow = false;
     flash.visible = false;
-    tri.visible = false;
-    w.scene.add(tri);
-    let st = 0; // 0 walk, 1 shooting
+    // The tripod is carried folded on the back; at a spot it is lifted off and
+    // its legs open out, and before moving on it folds up and goes back on the shoulder.
+    const spread = (u: number) => legs.forEach((l) => (l.rotation.x = lerp(0.03, 0.28, u)));
+    const carryIt = () => {
+      tri.parent?.remove(tri);
+      fig.torso.add(tri);
+      tri.position.set(0.22, -0.55, -0.42);
+      tri.rotation.set(0.12, 0, 0);
+      tri.scale.setScalar(0.75);
+      spread(0);
+    };
+    const setDown = () => {
+      tri.parent?.remove(tri);
+      w.scene.add(tri);
+      tri.rotation.set(0.12, Math.atan2(wk.hx, wk.hz), 0);
+      lay(0);
+    };
+    // open 0: slung at the photographer's back; open 1: standing on the snow in front.
+    const lay = (open: number) => {
+      tri.scale.setScalar(lerp(0.75, 1, open));
+      tri.rotation.x = 0.12 * (1 - open);
+      w.cam.place(tri, wk.x - wk.hx * 0.4 * (1 - open) + wk.hx * open, wk.z - wk.hz * 0.4 * (1 - open) + wk.hz * open, (1 - open) * 0.5);
+    };
+    carryIt();
+    let st = 0; // 0 walk, 1 shooting, 2 opening the tripod, 3 folding it
     let timer = rng.range(0, 3);
     let nextShot = 2;
     let flashT = 0;
+    let anim = 0;
     const go = () => {
       let p = w.spot(2, rng);
       for (let i = 0; i < 6 && p && Math.hypot(p.x - wk.x, p.z - wk.z) > 14; i++) p = w.spot(2, rng);
       if (p) wk.goTo(p.x, p.z);
       st = 0;
-      tri.visible = false;
       bend(fig, 0);
+      arms(fig, 0);
     };
-    let packT = -1; // >= 0 while packing up the tripod
+    const fold = () => {
+      st = 3;
+      anim = 0;
+    };
     const self: Activity = {
       update(dt) {
         if (self.done) return;
@@ -1685,15 +1837,29 @@ export const photographer: ActivityDef = {
           flashT -= dt;
           if (flashT <= 0) flash.visible = false;
         }
-        if (packT >= 0) {
-          // Wrapping up: lower the camera, stand straight, tripod folded away.
-          packT += dt;
-          const u = ease(Math.min(1, packT / 0.7));
-          bend(fig, 0.2 * (1 - u));
-          arms(fig, -1.1 * (1 - u));
-          if (packT >= 0.7) {
-            tri.visible = false;
-            self.done = true;
+        if (st === 2 || st === 3) {
+          // Unfolding at the spot / folding before leaving (or when asked to wrap up).
+          anim += dt;
+          const u = ease(Math.min(1, anim / 0.9));
+          const open = st === 2 ? u : 1 - u;
+          spread(open);
+          lay(open);
+          bend(fig, 0.2 * open + 0.25 * Math.sin(u * Math.PI), 0.0);
+          arms(fig, -1.1 * open - 0.5 * Math.sin(u * Math.PI) * (1 - open));
+          if (anim >= 0.9) {
+            if (st === 2) {
+              st = 1;
+              timer = rng.range(10, 22);
+              nextShot = rng.range(1.5, 3.5);
+              bend(fig, 0.2);
+              arms(fig, -1.1);
+            } else {
+              carryIt();
+              bend(fig, 0);
+              arms(fig, 0);
+              if (self.ending) self.done = true;
+              else go();
+            }
           }
           return;
         }
@@ -1721,20 +1887,13 @@ export const photographer: ActivityDef = {
               const a = rng.range(0, TAU);
               wk.face(wk.x + Math.cos(a), wk.z + Math.sin(a));
             }
-            st = 1;
-            timer = rng.range(10, 22);
-            nextShot = rng.range(1.5, 3.5);
-            w.cam.place(tri, wk.x + wk.hx * 1.0, wk.z + wk.hz * 1.0);
-            tri.rotation.y = Math.atan2(wk.hx, wk.hz);
-            tri.visible = true;
-            bend(fig, 0.2);
-            arms(fig, -1.1);
+            setDown();
+            spread(0);
+            st = 2;
+            anim = 0;
           }
         } else {
-          if (self.ending && flashT <= 0) {
-            packT = 0;
-            return;
-          }
+          if (self.ending && flashT <= 0) return fold();
           timer -= dt;
           nextShot -= dt;
           if (nextShot <= 0) {
@@ -1743,10 +1902,7 @@ export const photographer: ActivityDef = {
             flashT = 0.12;
             w.sound('tap', wk.x);
           }
-          if (timer <= 0) {
-            timer = 0.5;
-            go();
-          }
+          if (timer <= 0) fold();
         }
       },
     };
@@ -1876,8 +2032,9 @@ export const painter: ActivityDef = {
 interface Customer {
   wk: Walker;
   cup: THREE.Mesh;
-  st: number; // 0 wander, 1 to stand, 2 served/drinking
+  st: number; // 0 wander, 1 to stand, 2 drinking, 3 at the counter waiting for a cup, 4 settled, 5 walking back with the empty cup, 6 setting it down
   timer: number;
+  given: boolean;
 }
 
 /** A striped-awning stall with a vendor and steaming pot; customers walk up, take a cup, wander off. */
@@ -1901,7 +2058,35 @@ export const cocoaStand: ActivityDef = {
     for (let i = 0; i < 8; i++) box(0.36, 0.08, 1.9, i % 2 ? 0xf2f2f8 : stripe, (i - 3.5) * 0.36, 0, 0, awn);
     box(2.9, 0.12, 0.08, stripe, 0, 2.72, 0.95, rig); // valance
     box(0.5, 0.35, 0.5, 0x3a3a44, 0.7, 1.05, -0.05, rig); // the pot
-    for (let i = 0; i < 3; i++) box(0.14, 0.18, 0.14, 0xf2f2f8, -0.5 + i * 0.22, 1.05, 0.1, rig);
+    // Clean cups stand on the counter; used ones come back to a stack and are rinsed, one at a time, to the clean rack.
+    const cl: THREE.Vector3[] = [];
+    const us: THREE.Vector3[] = [];
+    const cleanG = new THREE.Group();
+    const usedG = new THREE.Group();
+    rig.add(cleanG, usedG);
+    for (let i = 0; i < 6; i++) {
+      cl.push(new THREE.Vector3(-1.0 + (i % 3) * 0.22, 1.05 + Math.floor(i / 3) * 0.18, 0.1));
+      box(0.14, 0.18, 0.14, 0xf2f2f8, cl[i].x, cl[i].y, cl[i].z, cleanG);
+      us.push(new THREE.Vector3(0.12, 1.05 + i * 0.12, 0.2));
+      box(0.14, 0.12, 0.14, 0xd8c8b0, us[i].x, us[i].y, us[i].z, usedG);
+    }
+    const P = rig.position;
+    const slotOf = (list: THREE.Vector3[]) => (i: number, out: THREE.Vector3) => out.set(P.x + list[Math.min(i, 5)].x, list[Math.min(i, 5)].y + 0.09, P.z + list[Math.min(i, 5)].z);
+    const clean = new Stock({ name: 'cups', x, z, cap: 6, n: rng.int(3, 6), show: (n) => reveal(cleanG, n), slot: slotOf(cl) });
+    const used = new Stock({ name: 'used-cups', x, z, cap: 6, n: 0, show: (n) => reveal(usedG, n), slot: slotOf(us) });
+    const token = () => {
+      const m = box(0.14, 0.18, 0.14, 0xf2f2f8);
+      m.visible = false;
+      w.scene.add(m);
+      return new Hop(m, 0.7, 0.5);
+    };
+    const hServe = token();
+    const hBack = token();
+    const hWash = token();
+    const V = new THREE.Vector3();
+    const V2 = new THREE.Vector3();
+    let washT = 3;
+    let backFrom = -1;
     const steam = [0, 1, 2].map(() => box(0.2, 0.2, 0.2, 0xffffff, 0.7, 0, -0.05, rig));
     steam.forEach((s) => (s.castShadow = false));
     const vendor = makeFigure(rng, { round: rng.chance(0.4), hatStyle: rng.pick<HatStyle>(['bobble', 'beanie', 'santa']), apron: 0xf2f2f8 });
@@ -1914,10 +2099,9 @@ export const cocoaStand: ActivityDef = {
       const cup = box(0.14, 0.18, 0.14, 0xf2f2f8, 0, -0.8, 0.02, fig.armR);
       cup.visible = false;
       const wk = new Walker(w, fig, x + rng.range(-3, 3), z + rng.range(2.5, 4), { speed: rng.range(1.4, 1.9), sfx: 'snow', home });
-      cust.push({ wk, cup, st: 0, timer: rng.range(3, 20) });
+      cust.push({ wk, cup, st: 0, timer: rng.range(3, 20), given: false });
     }
     let serving = -1;
-    let serve = 0;
     let fade = -1; // >= 0 once every customer is settled: the vendor eases down
     const self: Activity = {
       update(dt, t) {
@@ -1928,18 +2112,39 @@ export const cocoaStand: ActivityDef = {
           s.position.set(0.7 + Math.sin(u * 7 + i) * 0.08, 1.25 + u * 1.0, -0.05);
           s.scale.setScalar(1 - u * 0.7);
         });
-        // The vendor stirs between customers and hands over a cup when one arrives.
-        if (serve > 0) {
-          serve -= dt;
-          arms(vendor, -1.3, -0.3);
-          if (serve <= 0) {
-            const c = cust[serving];
-            c.cup.visible = true;
-            c.st = 2;
-            c.timer = rng.range(5, 9);
-            serving = -1;
-          }
-        } else if (fade >= 0) {
+        // Cups in flight: from the rack to a customer's hand, back from a customer to the used stack, and rinsed ones to the rack.
+        if (hServe.update(dt)) {
+          hServe.obj.visible = false;
+          const c = cust[serving];
+          c.cup.visible = true;
+          c.st = 2;
+          c.timer = rng.range(5, 9);
+          serving = -1;
+          w.sound('tap', x, z);
+        }
+        if (hBack.update(dt)) {
+          hBack.obj.visible = false;
+          used.put(1);
+          const c = cust[backFrom];
+          backFrom = -1;
+          c.st = 0;
+          c.timer = rng.range(20, 50);
+          c.wk.wander(rng);
+          c.wk.fig.armR.rotation.x = 0;
+        }
+        if (hWash.update(dt)) {
+          hWash.obj.visible = false;
+          clean.put(1);
+        }
+        if (!hWash.busy && serving < 0 && used.n > 0 && !clean.full && (washT -= dt) <= 0) {
+          washT = rng.range(2.5, 4.5);
+          used.take(1);
+          hWash.start(used.slot(used.n, V), clean.slot(clean.n, V2), 0.9);
+        }
+        // The vendor stirs between customers, hands over a cup, rinses used ones.
+        if (hServe.busy) arms(vendor, -1.3, -0.3);
+        else if (hWash.busy) arms(vendor, -1.1, -0.4);
+        else if (fade >= 0) {
           fade += dt;
           const u = 1 - ease(Math.min(1, fade / 0.7));
           arms(vendor, (-0.5 + Math.sin(t * 1.5) * 0.15) * u, -0.3 * u);
@@ -1951,7 +2156,7 @@ export const cocoaStand: ActivityDef = {
         } else arms(vendor, -0.5 + Math.sin(t * 1.5) * 0.15, -0.3);
         // Wrapping up: whoever has not been served is left alone; those in the middle of a
         // purchase finish it (get the cup, take a few sips), then everyone stands calmly.
-        let settled = !!self.ending && serve <= 0 && serving < 0;
+        let settled = !!self.ending && serving < 0 && !hServe.busy && !hBack.busy;
         for (let i = 0; i < cust.length; i++) {
           const c = cust[i];
           if (self.ending && c.st === 0) {
@@ -1972,11 +2177,31 @@ export const cocoaStand: ActivityDef = {
           } else if (c.st === 1) {
             if (!c.wk.update(dt)) {
               c.wk.face(x, z);
-              serve = 1.6;
               c.st = 3;
+              c.given = false;
               c.wk.fig.armR.rotation.x = -0.9;
             }
           } else if (c.st === 3) {
+            c.wk.fig.armR.rotation.x = -0.9;
+            // A clean cup flies from the rack to the held-out hand; no cup left: wait for a rinse.
+            if (!c.given && !hServe.busy && clean.n > 0) {
+              c.given = true;
+              serving = i;
+              clean.take(1);
+              hServe.start(clean.slot(clean.n, V), c.cup.getWorldPosition(V2), 0.7);
+            }
+          } else if (c.st === 5) {
+            // Back to the counter with the empty cup.
+            if (!c.wk.update(dt)) {
+              c.wk.face(x, z);
+              if (!hBack.busy && !used.full) {
+                c.cup.visible = false;
+                backFrom = i;
+                c.st = 6;
+                hBack.start(c.cup.getWorldPosition(V), used.slot(used.n, V2), 0.7);
+              }
+            }
+          } else if (c.st === 6) {
             c.wk.fig.armR.rotation.x = -0.9;
           } else {
             // Sipping: the cup hand lifts to the face now and then.
@@ -1988,12 +2213,9 @@ export const cocoaStand: ActivityDef = {
               c.st = 4;
               c.wk.fig.armR.rotation.x = 0;
             } else if (c.timer <= 0) {
-              c.wk.wander(rng);
-              c.st = 0;
-              c.timer = rng.range(20, 50);
-              c.wk.fig.armR.rotation.x = 0;
-              // The cup goes with them for a while, then is finished.
-              if (rng.chance(0.5)) c.cup.visible = false;
+              // Finished: take the empty cup back to the stand.
+              c.st = 5;
+              c.wk.goTo(x + rng.range(-0.5, 0.5), z + 2.2);
             }
           }
           if (c.st !== 4) settled = false;
@@ -2049,11 +2271,14 @@ export const iceFishing: ActivityDef = {
     rod.add(tip);
     const lineLen = 1.0 + rl * Math.cos(1.2) - 0.02;
     box(0.02, lineLen, 0.02, 0xd8d8e0, 0, -lineLen, 0, tip);
-    // Bucket and its catch.
-    box(0.4, 0.4, 0.4, 0xc2723a, -0.9, 0, 0.7, rig);
+    // Bucket and its catch: the angler takes the bucket (and the fish) home.
+    const bucket = new THREE.Group();
+    bucket.position.set(-0.9, 0, 0.7);
+    rig.add(bucket);
+    box(0.4, 0.4, 0.4, 0xc2723a, 0, 0, 0, bucket);
     const catchM: THREE.Mesh[] = [];
     for (let i = 0; i < 4; i++) {
-      const f = box(0.1, 0.08, 0.24, 0xb8c4d0, -0.98 + (i % 2) * 0.16, 0.42 + Math.floor(i / 2) * 0.06, 0.66 + (i % 2) * 0.08, rig);
+      const f = box(0.1, 0.08, 0.24, 0xb8c4d0, -0.08 + (i % 2) * 0.16, 0.42 + Math.floor(i / 2) * 0.06, -0.04 + (i % 2) * 0.08, bucket);
       f.visible = false;
       catchM.push(f);
     }
@@ -2081,11 +2306,17 @@ export const iceFishing: ActivityDef = {
           const u = ease(Math.min(1, upT / 1.0));
           bend(fig, 0.1 * (1 - u), 1 - u);
           arms(fig, -1.0 * (1 - u));
-          fig.group.position.set(0, 0.08 * (1 - u), -0.6 * u);
-          if (upT >= 1.0) self.done = true;
+          // Steps over to the bucket, and picks it up by the handle.
+          fig.group.position.set(-0.45 * u, 0.08 * (1 - u), 0.45 * u);
+          if (upT >= 1.0) {
+            fig.armL.add(bucket);
+            bucket.position.set(0, -0.78, 0.05);
+            bucket.rotation.y = 0;
+            self.done = true;
+          }
           return;
         }
-        if (self.ending && s < 0) {
+        if ((self.ending || caught >= 4) && s < 0) {
           rod.rotation.x = 0;
           tip.rotation.x = 0;
           upT = 0;
@@ -2125,10 +2356,6 @@ export const iceFishing: ActivityDef = {
         } else {
           fish.visible = false;
           if (caught < 4) catchM[caught++].visible = true;
-          if (caught >= 4 && rng.chance(0.3)) {
-            caught = 0;
-            catchM.forEach((m) => (m.visible = false));
-          }
           rod.rotation.x = 0;
           tip.rotation.x = 0;
           bend(fig, 0.1, 1);
@@ -2147,32 +2374,51 @@ export const iceFishing: ActivityDef = {
 // =====================================================================================
 
 /**
- * Walks in from the edge (steering around trees), crosses the yard in a straight line,
- * knocks at the door, leaves the view, and comes back much later.
+ * Walks in from the edge with a letter in hand, crosses the yard to the mailbox,
+ * posts it (the flag goes up) and leaves the view. The resident collects it later
+ * (mail-collect).
  */
 export const mailCarrier: ActivityDef = {
   id: 'mail-carrier',
   radius: 3,
-  needs: ['door'],
+  needs: ['door', 'mailbox'],
   weight: 0.8,
-  at: (w) => ({ x: w.places.door.x, z: w.places.door.z + 3.8 }),
+  at(w) {
+    const m = w.places.mailbox as unknown as { x: number; z: number; stock: Stock };
+    return m.stock.room > 0 ? { x: m.x, z: m.z + 3.2 } : null;
+  },
   spawn(w, x, z, rng, home) {
-    const door = w.places.door;
+    const mb = w.places.mailbox as unknown as { x: number; z: number; stock: Stock };
+    const S = mb.stock;
     const fig = makeFigure(rng, { coat: 0x35477d, hat: 0x35477d, hatStyle: 'cap', scarf: 0xc2453f, legs: 0x253046 });
     box(0.2, 0.55, 0.6, 0x7a5a3a, -0.52, 0.1, 0, fig.torso); // satchel on one hip
     const letter = box(0.16, 0.02, 0.22, 0xffffff, 0, -0.78, 0.05, fig.armR);
     letter.castShadow = false;
+    const tok = box(0.16, 0.02, 0.22, 0xffffff);
+    tok.castShadow = false;
+    tok.visible = false;
+    w.scene.add(tok);
+    const hop = new Hop(tok, 0.5, 0.35);
     const wk = new Walker(w, fig, 0, 0, { speed: rng.range(1.7, 2.2), sfx: 'snow', home });
     const pc = new Pacer(w, fig, 0, 0, { speed: wk.speed, stride: 0.6 });
-    const gate = door.z + 5.2;
+    const gate = mb.z + 3.2;
     const away = w.cam.hx + 4;
     let side = rng.chance(0.5) ? 1 : -1;
-    let st = 0; // 0 away, 1 walk in, 2 to door, 3 knock, 4 back, 5 walk out
+    let st = 0; // 0 away, 1 walk in, 2 to the mailbox, 3 posting, 4 back, 5 walk out
     let timer = rng.range(4, 25);
+    let posted = false;
+    const V = new THREE.Vector3();
+    const V2 = new THREE.Vector3();
     fig.group.visible = false;
     const self: Activity = {
       update(dt) {
         if (self.done) return;
+        if (hop.update(dt)) {
+          tok.visible = false;
+          S.put(1);
+          S.claim(self, 0);
+          w.sound('tap', mb.x, mb.z);
+        }
         if (st === 0) {
           // Not on the scene at the moment: nothing to wrap up.
           if (self.ending) {
@@ -2182,9 +2428,9 @@ export const mailCarrier: ActivityDef = {
           timer -= dt;
           if (timer <= 0) {
             side = rng.chance(0.5) ? 1 : -1;
-            wk.x = side * away;
+            wk.x = w.cam.target.x + side * away;
             wk.z = gate + rng.range(0, 3);
-            wk.goTo(door.x, gate);
+            wk.goTo(mb.x, gate);
             fig.group.visible = true;
             letter.visible = true;
             wk.place();
@@ -2196,28 +2442,32 @@ export const mailCarrier: ActivityDef = {
             pc.z = wk.z;
             pc.hx = wk.hx;
             pc.hz = wk.hz;
-            pc.goTo(door.x, door.z + 1.2);
+            pc.goTo(mb.x, mb.z + 1.1);
             st = 2;
           }
         } else if (st === 2) {
           if (!pc.update(dt)) {
             st = 3;
-            timer = 3.4;
+            timer = 2.2;
+            posted = false;
             pc.hx = 0;
             pc.hz = -1;
             pc.place();
             arms(fig, 0, -1.4);
           }
         } else if (st === 3) {
-          const was = timer;
           timer -= dt;
-          // Two soft knocks, then the letter is left.
-          if ((was > 2.6 && timer <= 2.6) || (was > 2 && timer <= 2)) w.sound('wood', door.x);
-          fig.armR.rotation.x = -1.4 + Math.sin(timer * 18) * 0.15 * (timer > 1.8 ? 1 : 0);
-          if (timer < 1.2) letter.visible = false;
-          if (timer <= 0) {
+          // The letter goes from the hand into the box; the flag goes up as it lands.
+          if (!posted && timer < 1.5 && S.room > 0) {
+            posted = true;
+            letter.visible = false;
+            S.claim(self, 1);
+            hop.start(letter.getWorldPosition(V), S.slot(S.n, V2), 0.5);
+          }
+          fig.armR.rotation.x = -1.4;
+          if (timer <= 0 && !hop.busy) {
             arms(fig, 0);
-            pc.goTo(door.x, gate);
+            pc.goTo(mb.x, gate);
             st = 4;
           }
         } else if (st === 4) {
@@ -2226,7 +2476,7 @@ export const mailCarrier: ActivityDef = {
             wk.z = pc.z;
             wk.hx = pc.hx;
             wk.hz = pc.hz;
-            wk.goTo(side * away, gate + rng.range(0, 3));
+            wk.goTo(w.cam.target.x + side * away, gate + rng.range(0, 3));
             st = 5;
           }
         } else if (!wk.update(dt)) {
@@ -2235,6 +2485,109 @@ export const mailCarrier: ActivityDef = {
           st = 0;
           timer = rng.range(60, 150);
           self.done = true;
+        }
+      },
+    };
+    return self;
+  },
+};
+
+/** The resident steps out of the door when there is mail, collects it from the mailbox (flag down), reads it on the way and goes back in. */
+export const mailCollect: ActivityDef = {
+  id: 'mail-collect',
+  radius: 1.5,
+  needs: ['door', 'mailbox'],
+  weight: 1,
+  urgent: true,
+  life: [40, 90],
+  at(w) {
+    const m = w.places.mailbox as unknown as { stock: Stock };
+    const d = w.places.door;
+    return m.stock.avail > 0 ? { x: d.x, z: d.z } : null;
+  },
+  spawn(w, x, z, rng) {
+    const door = w.places.door;
+    const mb = w.places.mailbox as unknown as { x: number; z: number; stock: Stock };
+    const S = mb.stock;
+    const fig = makeFigure(rng, { hatStyle: rng.pick<HatStyle>(['beanie', 'bobble', 'hood']), coat: rng.pick(COATS) });
+    const p = new Pacer(w, fig, door.x, door.z + 0.5, { speed: rng.range(1.4, 1.8), stride: 0.55 });
+    fig.group.visible = false;
+    const tok = box(0.16, 0.02, 0.22, 0xffffff);
+    tok.castShadow = false;
+    tok.visible = false;
+    w.scene.add(tok);
+    const hop = new Hop(tok, 0.45, 0.3);
+    const held = box(0.16, 0.02, 0.22, 0xffffff, 0, -0.78, 0.05, fig.armR);
+    held.castShadow = false;
+    held.visible = false;
+    let st = 0; // 0 inside, 1 to the box, 2 taking, 3 back to the door, 4 reading, 5 gone in
+    let timer = rng.range(1, 3);
+    let got = 0;
+    let reach = 0;
+    const V = new THREE.Vector3();
+    const V2 = new THREE.Vector3();
+    const self: Activity = {
+      update(dt, t) {
+        if (self.done) return;
+        if (hop.update(dt)) {
+          tok.visible = false;
+          held.visible = true;
+          got++;
+          timer = 0.3;
+        }
+        if (st === 0) {
+          if (self.ending || S.avail <= 0) return void (self.done = true);
+          timer -= dt;
+          if (timer <= 0) {
+            fig.group.visible = true;
+            w.sound('wood', door.x, door.z);
+            p.goTo(mb.x, mb.z + 1.1);
+            st = 1;
+          }
+        } else if (st === 1) {
+          if (!p.update(dt)) {
+            p.face(mb.x, mb.z);
+            st = 2;
+            reach = 0;
+            timer = 0.5;
+          }
+        } else if (st === 2) {
+          // Reach in and take each letter; the flag drops when the box is empty.
+          reach += dt;
+          arms(fig, 0, -1.3);
+          bend(fig, 0.1);
+          if (hop.busy) return;
+          timer -= dt;
+          if (timer > 0) return;
+          if (S.take(1)) {
+            hop.start(S.slot(S.n, V), fig.armR.getWorldPosition(V2), 0.45);
+          } else {
+            bend(fig, 0);
+            arms(fig, -0.5, -1.2);
+            p.goTo(door.x, door.z + 0.5);
+            st = 3;
+          }
+        } else if (st === 3) {
+          arms(fig, -0.5, -1.2);
+          if (!p.update(dt)) {
+            st = 4;
+            timer = rng.range(2.5, 4);
+            p.face(door.x, door.z - 1);
+          }
+        } else if (st === 4) {
+          // Looks the letters over before going in.
+          arms(fig, -0.5, -1.4 - Math.sin(t * 2) * 0.1);
+          bend(fig, 0.15);
+          timer -= dt;
+          if (timer <= 0) {
+            fig.group.visible = false;
+            held.visible = false;
+            bend(fig, 0);
+            arms(fig, 0);
+            w.sound('wood', door.x, door.z);
+            st = 5;
+            self.done = true;
+          }
         }
       },
     };
@@ -2252,15 +2605,23 @@ export const jogger: ActivityDef = {
   radius: 6.2,
   weight: 1,
   spawn(w, x, z, rng) {
-    const rx = rng.range(5, 5.8);
-    const rz = rng.range(3.2, 4);
-    const dirn = rng.chance(0.5) ? 1 : -1;
+    // A one-way run across the clearing, from one side to the other, then a stop to catch breath.
+    const half = rng.range(5.2, 5.8);
+    const yaw = rng.range(0, TAU);
+    const cy = Math.cos(yaw);
+    const sy = Math.sin(yaw);
+    const K = 6;
+    const at = (k: number) => {
+      const f = k / K;
+      const a = (2 * f - 1) * half;
+      const b = Math.sin(f * TAU) * 0.8;
+      return { x: x + cy * a - sy * b, z: z + sy * a + cy * b };
+    };
     const fig = makeFigure(rng, { hatStyle: rng.pick<HatStyle>(['beanie', 'cap', 'hair']), coat: rng.pick([0xd96a8a, 0x2f7f86, 0xd9a23a, 0xc2453f]), scarf: null });
-    let u = rng.range(0, TAU);
-    const at = (k: number) => ({ x: x + Math.cos(k) * rx, z: z + Math.sin(k) * rz });
-    const s = at(u);
+    let k = 0;
+    const s = at(0);
     const p = new Pacer(w, fig, s.x, s.z, { speed: rng.range(2.6, 3.2), stride: 0.95, amp: 0.9 });
-    const n = at(u + 0.1 * dirn);
+    const n = at(1);
     p.goTo(n.x, n.z);
     let bob = 0;
     const v0 = p.speed;
@@ -2268,7 +2629,7 @@ export const jogger: ActivityDef = {
     const self: Activity = {
       update(dt) {
         if (self.done) return;
-        if (self.ending) slow = Math.max(0, slow - dt / 2.5);
+        if (self.ending || k >= K - 1) slow = Math.max(0, slow - dt / 2.5);
         if (slow <= 0) {
           // Stopped: catching breath, arms down.
           p.goTo(p.x, p.z);
@@ -2280,9 +2641,9 @@ export const jogger: ActivityDef = {
           return;
         }
         p.speed = v0 * slow;
-        if (p.arrived || Math.hypot(p.tx - p.x, p.tz - p.z) < 0.6) {
-          u += 0.18 * dirn;
-          const q = at(u + 0.18 * dirn);
+        if ((p.arrived || Math.hypot(p.tx - p.x, p.tz - p.z) < 0.6) && k < K - 1) {
+          k++;
+          const q = at(k + 1);
           p.goTo(q.x, q.z);
         }
         p.update(dt);
@@ -2535,6 +2896,7 @@ export const LIFE: ActivityDef[] = [
   shovelPath,
   woodcutter,
   firewoodCarry,
+  mailCollect,
   birdFeeder,
   deer,
   rabbits,

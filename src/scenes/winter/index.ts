@@ -14,7 +14,7 @@ import { coniferGeometry } from '../../engine/flora';
 import type { SceneDef } from '../../engine/scene';
 import { CORE } from './core';
 import { PLAY } from './play';
-import { LIFE } from './life';
+import { LIFE, woodStock, mailbox } from './life';
 import { MORE } from './more';
 import { SPOTS } from './spots';
 import { Land, ICE } from './land';
@@ -24,6 +24,11 @@ import type { Place } from '../../engine/world';
 
 const SNOW = 0xeef2ff;
 const POOL = [...CORE, ...PLAY, ...LIFE, ...MORE, ...SPOTS];
+// Dev aid: `&spot=<id prefix>` makes matching activities near-certain where they can run.
+if (import.meta.env.DEV && typeof location !== 'undefined') {
+  const want = (new URLSearchParams(location.search).get('spot') ?? '').split(',').filter(Boolean);
+  if (want.length) for (const d of POOL) if (want.some((p) => d.id.startsWith(p))) d.weight = 1e4;
+}
 // Kids' play gets likelier after a storm; these are the weights to scale from.
 const PLAY_WEIGHT = new Map(PLAY.map((d) => [d, d.weight ?? 1]));
 const LEANERS = new Set(['person', 'child', 'elf']);
@@ -165,11 +170,13 @@ const scene: SceneDef = {
           box(0.16, 0.16, 0.16, bulb, -cw / 2 + 0.3 + (i * (cw - 0.6)) / (n - 1), wallH - 0.13, cd / 2 + 0.75, g).castShadow = false;
         }
       }
-      if (r.chance(0.5)) box(r.range(1, 2), r.range(0.6, 1), 0.8, r.pick([0x6a4a3a, 0x5a3a2c]), cw / 2 + 0.6, 0, r.range(-1, 1), g); // woodpile
+      const woodpile = r.chance(0.7) ? r.range(-0.8, 0.8) : null;
       c.group.add(g);
       c.lamp(x + doorX, 1.4, z + cd / 2 + 2.2, 11, 18);
       c.world.block(x, z, cw / 2 + 1.3, cd / 2 + 1.3);
       c.world.places.door = { x: x + doorX, z: z + cd / 2 + 0.9, rx: 0.6, rz: 0.6 };
+      mailbox(c.world, x + doorX + (doorX > 0 ? -2.4 : 2.4), z + cd / 2 + 2.4, r.fork());
+      if (woodpile !== null) woodStock(c.world, x + cw / 2 + 1.0, z + woodpile, r.fork());
       smoke(c, new THREE.Vector3(x + chx, wallH + chH + 0.2, z - 0.6));
       if (r.chance(0.6)) post(c, x + r.pick([-1, 1]) * (cw / 2 + 2.5), z + cd / 2 + 2.5);
     }
@@ -220,6 +227,7 @@ const scene: SceneDef = {
     }
 
     const chunks = new Chunks({ parent: three, cam, shared, seed, noise, lamps, build, pool: POOL });
+    if (import.meta.env.DEV) Object.assign(globalThis, { __winterChunks: chunks, __winterCam: cam });
 
     // ---- Weather ---------------------------------------------------------------------
     void rng.range(0.4, 1.4); // keeps the scene's random stream as it was
