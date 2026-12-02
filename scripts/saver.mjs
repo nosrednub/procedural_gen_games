@@ -51,7 +51,7 @@ function build() {
   const t0 = Date.now();
   const src = join(work, 'src');
   const hash = checkoutHead(src);
-  const date = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  const date = new Date().toLocaleString('sv-SE').slice(0, 16); // local time, YYYY-MM-DD HH:MM
   const bundle = join(work, NAME);
   rmSync(bundle, { recursive: true, force: true });
   const contents = join(bundle, 'Contents');
