@@ -13,7 +13,18 @@ import { Walker, Figure, bend, arms, stride } from './actors';
 import { Activity, ActivityDef, Entrance, Shared, Sfx, World, pickDef, spawnAt } from './world';
 
 type Leave = { fig?: Figure; sfx?: Sfx; fly?: boolean; yaw?: number; speed?: number };
+/** Leavers' pace: an easy walk at first, settling over a few seconds into a normal one. */
+const LEAVE_FROM = 1;
+const LEAVE_TO = 1.8;
+const LEAVE_EASE = 3;
 const leaveOf = (o: THREE.Object3D) => o.userData.leave as Leave | undefined;
+
+/** Rhythm by activity id, for defs that don't set `rhythm` themselves (see ActivityDef.rhythm). */
+const RHYTHM: Record<string, { lilt?: number; glide?: number }> = {
+  skating: { lilt: 0.6 }, 'fountain-skate': { lilt: 0.6 }, 'canal-skate': { lilt: 0.6 }, 'ice-shuffle': { lilt: 0.3 },
+  'sled-hill': { glide: 0.5 }, toboggan: { glide: 0.6 }, 'sled-ramp': { glide: 0.5 }, 'belly-slide': { glide: 0.4 }, 'creek-slide': { glide: 0.4 },
+  'dog-sled': { glide: 0.3 }, 'sled-pull': { glide: 0.2 },
+};
 
 /** Where loaded activities live; the chunk streamer provides this. */
 export interface Stage {
@@ -35,6 +46,8 @@ interface Mover {
   fly?: { vel: THREE.Vector3; goal: THREE.Vector3; speed: number; yaw: number; ph: number; y: number };
   act?: Activity;
   away: boolean;
+  /** Leavers: seconds since they were released. They start at an easy walk and settle into their pace (no sudden dash). */
+  age?: number;
   /**
    * Passing through an entrance: waiting for it to be free, then a straight walk
    * along `path` (x, z pairs). In: outside -> inside, then the walker takes over.
@@ -130,6 +143,16 @@ export class Director {
 
     // Population: compare people on screen with what the viewer asked for.
     const busy = all.filter((a) => !a.retired && !a.ending && inView(a));
+    // Rhythm for the music: skating and sliding on screen lean it into a lilt or a glissando (eased here, then over phrases).
+    let lilt = 0;
+    let glide = 0;
+    for (const a of busy) {
+      if (a.arriving) continue;
+      const r = a.def?.rhythm ?? (a.def ? RHYTHM[a.def.id] : undefined);
+      if (r) (lilt += r.lilt ?? 0), (glide += r.glide ?? 0);
+    }
+    this.shared.lilt += (Math.min(1, lilt) - this.shared.lilt) * 0.3;
+    this.shared.glide += (Math.min(1, glide) - this.shared.glide) * 0.3;
     const count = this.onScreen();
     const target = this.shared.population;
     // Departures go one at a time (wait while someone is still wrapping up or
@@ -465,10 +488,10 @@ export class Director {
         f.group.rotation.set(0, f.group.rotation.y, 0);
         bend(f, 0);
         arms(f, o.userData.carry ? -1.2 : 0);
-        const wk = new Walker(a.w, f, o.position.x, o.position.z, { speed: 2, sfx: leave.sfx });
+        const wk = new Walker(a.w, f, o.position.x, o.position.z, { speed: LEAVE_FROM, sfx: leave.sfx });
         const q = this.queuePoint(gate);
         wk.goTo(q.x, q.z);
-        this.movers.push({ obj: o, away: true, walker: wk, gate: { e: gate, phase: 'queue', path: [], u: 0, len: 1, tries: 0, ph: 0 } });
+        this.movers.push({ obj: o, away: true, age: 0, walker: wk, gate: { e: gate, phase: 'queue', path: [], u: 0, len: 1, tries: 0, ph: 0 } });
         continue;
       }
       if (leave.fly) {
@@ -476,15 +499,15 @@ export class Director {
         const yaw = leave.yaw ?? 0;
         const ry = o.rotation.y - yaw;
         to.y = o.position.y;
-        this.movers.push({ obj: o, away: true, fly: this.swim(o, leave, to, new THREE.Vector3(Math.sin(ry), 0, Math.cos(ry))) });
+        this.movers.push({ obj: o, away: true, age: 0, fly: this.swim(o, leave, to, new THREE.Vector3(Math.sin(ry), 0, Math.cos(ry))) });
       } else if (leave.fig && a.w) {
         const f = leave.fig;
         f.group.rotation.set(0, f.group.rotation.y, 0); // stand up (snow angels, sitters)
         bend(f, 0);
         arms(f, 0);
-        const wk = new Walker(a.w, f, o.position.x, o.position.z, { speed: 2, sfx: leave.sfx });
+        const wk = new Walker(a.w, f, o.position.x, o.position.z, { speed: LEAVE_FROM, sfx: leave.sfx });
         wk.goTo(to.x, to.z);
-        this.movers.push({ obj: o, away: true, walker: wk });
+        this.movers.push({ obj: o, away: true, age: 0, walker: wk });
       } else o.visible = false;
     }
   }
@@ -494,6 +517,13 @@ export class Director {
     for (let i = this.movers.length - 1; i >= 0; i--) {
       const m = this.movers[i];
       let there = false;
+      let ease = 1;
+      if (m.age !== undefined) {
+        m.age += dt;
+        ease = Math.min(1, m.age / LEAVE_EASE);
+        ease = ease * ease * (3 - 2 * ease);
+        if (m.walker) m.walker.speed = LEAVE_FROM + (LEAVE_TO - LEAVE_FROM) * ease;
+      }
       if (m.gate) {
         const g = m.gate;
         if (g.phase === 'queue') {
@@ -543,7 +573,7 @@ export class Director {
         const want = this.tmp.copy(f.goal).sub(p).setY(0);
         const dist = want.length();
         // Arrivals ease in over the last few units; leavers keep their pace.
-        const pace = m.away ? f.speed : Math.min(f.speed, 0.6 + dist * 0.6);
+        const pace = m.away ? f.speed * (0.5 + 0.5 * ease) : Math.min(f.speed, 0.6 + dist * 0.6);
         want.normalize().multiplyScalar(pace);
         f.vel.lerp(want, Math.min(1, dt * 0.9)); // a gentle turn, never a snap
         p.x += f.vel.x * dt;

@@ -169,6 +169,7 @@ seedIn.addEventListener('change', () => {
 const newSeed = () => go({ seed: String(Math.floor(Math.random() * 1e6)) });
 const treesIn = $('c-trees') as HTMLInputElement;
 treesIn.value = String(flora);
+if (!def.uses?.flora) for (const el of [treesIn.closest('span'), document.querySelector('label[for=c-trees]')]) el?.setAttribute('hidden', '');
 treesIn.addEventListener('change', () => {
   try {
     localStorage.setItem(FLORA_KEY, treesIn.value);

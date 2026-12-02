@@ -235,7 +235,17 @@ export const isSpecial = (k: string) => SPECIALS.includes(k);
 
 export type Village = ReturnType<typeof makeVillage>;
 
-export function makeVillage(seed: number, noise: Noise2D) {
+export function makeVillage(seed: number, noise: Noise2D, flora = 0.5) {
+  // The trees slider (0 open .. 1 wooded; 0.5 = as designed) scales tree odds, and nudges
+  // hedges against fences. Both use no extra rng draws, so 0.5 keeps every seed as it was.
+  const woods = 0.1 + 1.8 * flora;
+  const hedgy = (kind: 'fence' | 'hedge' | 'rail' | 'stone' | null, seed: number, plain: 'fence' | 'rail' = 'fence') => {
+    const u = ((seed >>> 5) & 1023) / 1024;
+    const swing = Math.abs(flora - 0.5) * 1.6;
+    if (flora > 0.5 && (kind === 'fence' || kind === 'rail') && u < swing) return 'hedge';
+    if (flora < 0.5 && kind === 'hedge' && u < swing) return plain;
+    return kind;
+  };
   const rng = new RNG(hash3(seed, 911, 4242));
   const sub = () => hash3(seed, rng.int(0, 1e9), 17);
   // Size and outline: an egg-ish ellipse, wider than deep, wobbling with angle.
@@ -677,6 +687,7 @@ export function makeVillage(seed: number, noise: Noise2D) {
         seed: sub(),
       };
       if (fieldOk(f)) {
+        f.fence = hedgy(f.fence, f.seed, 'rail') as Field['fence'];
         fields.push(f);
         reserved.push({ x: f.x, z: f.z, r: Math.hypot(f.w, f.d) / 2 });
         made++;
@@ -731,7 +742,7 @@ export function makeVillage(seed: number, noise: Noise2D) {
       const reach = Math.max(0.8, Math.hypot(pl.path.x - (cs[2].x + cs[3].x) / 2, pl.path.z - (cs[2].z + cs[3].z) / 2) - 0.6);
       const fx = Math.sin(pl.rot);
       const fz = Math.cos(pl.rot);
-      const kind = t === 'cottage' ? pr.pick(['fence', 'hedge'] as const) : t === 'hill' ? 'hedge' : 'rail';
+      const kind = hedgy(t === 'cottage' ? pr.pick(['fence', 'hedge'] as const) : t === 'hill' ? 'hedge' : 'rail', pl.seed) as 'fence' | 'hedge' | 'rail';
       for (const c of [cs[2], cs[3]]) items.push({ kind, x: c.x, z: c.z, x2: c.x + fx * reach, z2: c.z + fz * reach, seed: sub() });
     }
     if (pr.chance(0.35)) {
@@ -763,7 +774,7 @@ export function makeVillage(seed: number, noise: Noise2D) {
       const nearHouse = plotGrid.near(p.x, p.z, 7, (q) => Math.hypot(q.x - p.x, q.z - p.z) < Math.max(q.w, q.d) / 2 + 4.5);
       const wild = smoothstep(0.35, 0.7, fbm(noise, p.x / 40 + 7, p.z / 40, 3));
       const odds = grove ? 0.75 : r < 0.95 ? (nearHouse ? 0.3 : 0.12) : r < 1.3 ? 0.06 + wild * 0.3 : 0.12 + wild * 0.7;
-      if (rng.next() > odds) continue;
+      if (rng.next() > Math.min(1, odds * woods)) continue;
       if (laneGap(p.x, p.z, -1, 6) < 1.6 || inPlaza(p.x, p.z, 3) || inStream(p.x, p.z, 1.5) || blockedArea(p.x, p.z, 1) || onPlot(p.x, p.z, 1.0)) continue;
       if (fields.some((f) => inPoly(p, corners(f.x, f.z, f.w, f.d, f.rot, 1.2)))) continue;
       if (treeGrid.near(p.x, p.z, 2, (q) => Math.hypot(q.x - p.x, q.z - p.z) < 1.9)) continue;

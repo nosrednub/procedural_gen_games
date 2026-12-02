@@ -56,6 +56,7 @@ const DOORS = [0x3c2a2c, 0x7a2a2a, 0x2a4a3a, 0x2a3a5a, 0x8a6a3a];
 
 const scene: SceneDef = {
   title: 'Winter Clearing',
+  uses: { flora: true },
   mood: { scale: 'major', roots: [50, 52, 53, 55, 57], bpm: [66, 80], lead: 'bell', bed: 'wind' },
   create(seed, opts) {
     const rng = new RNG(seed);

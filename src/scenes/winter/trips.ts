@@ -26,12 +26,13 @@ export interface Leg {
 const chosen = new WeakMap<World, Leg>();
 
 /** The places people actually go, as free standing points. */
-function ends(w: World): Pt[] {
+function ends(w: World, within?: { x: number; z: number; r: number }): Pt[] {
   const P = w.places as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
   const out: Pt[] = [];
   // A free standing point at (or just beside) the landmark.
   const add = (p?: Pt | null) => {
     if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.z)) return;
+    if (within && Math.hypot(p.x - within.x, p.z - within.z) > within.r) return;
     if (w.isFree(p.x, p.z, 0.3)) return void out.push({ x: p.x, z: p.z });
     for (const r of [1, 1.8, 2.6])
       for (let k = 0; k < 8; k++) {
@@ -62,7 +63,16 @@ function ends(w: World): Pt[] {
  * its middle in view; its middle is the activity's centre. With none, any free spot (the old way).
  */
 export function tripAt(w: World, rng: RNG, radius: number, min: number, max: number): Pt | null {
+  // Landmarks of this chunk and of the loaded neighbours (within reach of this chunk, ~40 units at most), so trips can cross chunk edges.
+  const near = w.nearby?.() ?? [];
+  const reach = Math.min(40, max + 2);
   const e = ends(w);
+  if (w.area && near.length) {
+    const c = { x: (w.area.x0 + w.area.x1) / 2, z: (w.area.z0 + w.area.z1) / 2, r: Math.hypot(w.area.x1 - w.area.x0, w.area.z1 - w.area.z0) / 2 + reach };
+    for (const n of near) e.push(...ends(n, c));
+  }
+  const worlds = [w, ...near];
+  const free = (x: number, z: number, m: number) => worlds.every((o) => o.isFree(x, z, m));
   const legs: Leg[] = [];
   for (let i = 0; i < e.length; i++)
     for (let j = 0; j < e.length; j++) {
@@ -74,11 +84,13 @@ export function tripAt(w: World, rng: RNG, radius: number, min: number, max: num
       const mx = (a.x + b.x) / 2;
       const mz = (a.z + b.z) / 2;
       if (!w.cam.sees(mx, mz, -2)) continue;
-      if (!w.isFree(a.x, a.z, 0.3) || !w.isFree(b.x, b.z, 0.3)) continue;
+      // The activity is built in this chunk: its middle must lie inside it.
+      if (w.area && (mx < w.area.x0 || mx > w.area.x1 || mz < w.area.z0 || mz > w.area.z1)) continue;
+      if (!free(a.x, a.z, 0.3) || !free(b.x, b.z, 0.3)) continue;
       let clear = true;
       // The line must be clear, except right at the ends (the landmark's own obstacle is there).
       const k = 2.6 / len;
-      for (let u = k; u < 1 - k && clear; u += 1 / Math.max(4, len)) clear = w.isFree(a.x + (b.x - a.x) * u, a.z + (b.z - a.z) * u, 0.4);
+      for (let u = k; u < 1 - k && clear; u += 1 / Math.max(4, len)) clear = free(a.x + (b.x - a.x) * u, a.z + (b.z - a.z) * u, 0.4);
       if (!clear) continue;
       legs.push({ x: mx, z: mz, ax: a.x, az: a.z, bx: b.x, bz: b.z, yaw: Math.atan2(b.z - a.z, b.x - a.x), len, half: len / 2 });
     }

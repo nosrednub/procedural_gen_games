@@ -689,6 +689,7 @@ export class Slope {
 
     // 1. A chairlift runs down one side of some zones, a pylon every PYLON_GAP metres.
     this.liftX = NaN;
+    const stations: { x: number; z: number }[] = []; // station clearings in this chunk: set pieces keep out of them
     const zone = Math.floor(k / LIFT_ZONE);
     const lr = new RNG(hash(this.seed, zone, 2));
     if (lr.chance(zone === 0 ? 1 : 0.6)) {
@@ -709,6 +710,7 @@ export class Slope {
             // The exclusion circle (trees keep out of max(rx, rz) round it) covers the whole house,
             // so the station stands in a clearing, never among the trees.
             it.x = this.liftX + out * 4.0;
+            stations.push({ x: it.x, z: z });
             it.rx = 6.2;
             it.rz = 2.8;
           }
@@ -738,7 +740,10 @@ export class Slope {
       const across = (z: number, step: number, fn: (x: number, z: number) => void) => {
         for (let x = -40 + rng.range(0, step); x <= 40; x += step) {
           const zz = z + rng.range(-0.6, 0.6);
-          if (Math.abs(x - lane(zz)) > gapHalf + 1.2) fn(x, zz);
+          if (Math.abs(x - lane(zz)) <= gapHalf + 1.2) continue;
+          // The station's clearing wins over the wall (its ellipse, plus a margin for a tree's crown).
+          if (stations.some((st) => ((x - st.x) / 7.2) ** 2 + ((zz - st.z) / 4.2) ** 2 < 1)) continue;
+          fn(x, zz);
         }
       };
       switch (piece) {

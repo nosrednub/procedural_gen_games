@@ -83,6 +83,7 @@ const UNIT = new THREE.BoxGeometry(1, 1, 1);
 
 const scene: SceneDef = {
   title: 'Shallow Reef',
+  uses: { flora: true },
   mood: { scale: 'dorian', roots: [50, 52, 53, 55], bpm: [56, 66], lead: 'kalimba', bed: 'underwater', padCutoff: 900, density: 0.35 },
   create(seed, opts) {
     // Gentle dunes: the engine bends every vertex by a world-space height in the
@@ -104,7 +105,7 @@ const scene: SceneDef = {
     // ---- One chunk: seabed, then life ------------------------------------------------
     function build(c: Chunk) {
       sea.register(c);
-      buildSeabed(c, noise, height, dunes);
+      buildSeabed(c, noise, height, dunes, opts.flora ?? 0.5);
       c.populate(); // the director decides how many, from the viewer's 'people' setting
       c.ground.freeze(); // after populate: activities may paint holes and burrows
       soak(c.group); // engine-built meshes (boxes, figures) get the water material too

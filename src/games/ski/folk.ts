@@ -66,6 +66,8 @@ const hash01 = (a: number, b: number): number => {
 };
 interface Skate {
   ph: number; side: number; u: number; w: number; tw: number; rx: number; tr: number; rz: number; tz: number; lapU: number; lap: number; laps: number; dx: number; dz: number;
+  /** Reversing: 0 = no, else 0..1 progress of the U-turn; its start heading, turn direction, speed, and the offset eased out afterwards. */
+  rev: number; ry: number; rd: number; rs: number; ox: number; oz: number;
 }
 const move = (it: Item, dt: number) => {
   it.x += it.vx * dt;
@@ -372,14 +374,14 @@ export const FOLK: FolkType[] = [
       const a = person(rng, g);
       const b = person(rng, g, { scale: rng.chance(0.5) ? 0.72 : 1 });
       g.userData.figs = [a, b];
-      g.userData.sk = { ph: 0, side: 1, u: 0, w: 0.5, tw: 0.5, rx: 4, tr: 4, rz: 2.4, tz: 2.4, lapU: 0, lap: 0, laps: 3, dx: 0, dz: 1 };
+      g.userData.sk = { ph: 0, side: 1, u: 0, w: 0.5, tw: 0.5, rx: 4, tr: 4, rz: 2.4, tz: 2.4, lapU: 0, lap: 0, laps: 3, dx: 0, dz: 1, rev: 0, ry: 0, rd: 1, rs: 0, ox: 0, oz: 0 };
       return g;
     },
     start(it) {
       it.vx = it.vz = 0;
       const sk = it.obj!.userData.sk as Skate;
       const h = (k: number) => hash01(it.bx + k, it.bz);
-      Object.assign(sk, { ph: 0, side: h(1) < 0.5 ? 1 : -1, u: 0, w: 0.55, tw: 0.55, rx: 4, tr: 4, rz: 2.4, tz: 2.4, lapU: 0, lap: 0, laps: 3 + Math.floor(h(2) * 3), dx: 0, dz: 1 });
+      Object.assign(sk, { ph: 0, side: h(1) < 0.5 ? 1 : -1, u: 0, w: 0.55, tw: 0.55, rx: 4, tr: 4, rz: 2.4, tz: 2.4, lapU: 0, lap: 0, laps: 3 + Math.floor(h(2) * 3), dx: 0, dz: 1, rev: 0, ry: 0, rd: 1, rs: 0, ox: 0, oz: 0 });
       // Waiting among the trees, off screen, until the player is on the way.
       it.x = sk.side * 46;
       it.obj!.visible = false;
@@ -414,32 +416,59 @@ export const FOLK: FolkType[] = [
           sk.u = sk.side > 0 ? 0 : Math.PI;
         }
       } else if (sk.ph === 2) {
-        // Laps: size, speed and (rarely) direction change from one lap to the next, and ease into it.
+        // Laps: size and speed change from one lap to the next, and ease into it. Now and then the skater turns round:
+        // a short arc at pace (never slowing through zero), then the other way round.
         const k = Math.min(1, dt * 0.7);
-        sk.w += (sk.tw - sk.w) * k;
-        sk.rx += (sk.tr - sk.rx) * k;
-        sk.rz += (sk.tz - sk.rz) * k;
-        sk.u += sk.w * dt;
-        sk.lapU += Math.abs(sk.w) * dt;
-        if (sk.lapU > Math.PI * 2) {
-          sk.lapU = 0;
-          sk.lap++;
-          const h = (n: number) => hash01(it.bx + sk.lap * 3 + n, it.bz);
-          const flip = h(3) < 0.3 ? -1 : 1;
-          sk.tw = Math.sign(sk.w) * flip * (0.4 + h(0) * 0.45);
-          sk.tr = 2.8 + h(1) * 1.6;
-          sk.tz = 1.6 + h(2) * 1.0;
+        if (sk.rev > 0) {
+          sk.rev = Math.min(1, sk.rev + dt / 1.5);
+          const yaw = sk.ry + sk.rd * Math.PI * (sk.rev * sk.rev * (3 - 2 * sk.rev));
+          dx = Math.sin(yaw);
+          dz = Math.cos(yaw);
+          it.x += dx * sk.rs * dt;
+          it.z += dz * sk.rs * dt;
+          w = sk.rs * 2.5;
+          if (sk.rev >= 1) {
+            // Back on the ring, the other way round; the gap closes gently.
+            sk.rev = 0;
+            sk.w = -sk.w;
+            sk.tw = -sk.tw;
+            sk.ox = it.x - (it.bx + Math.cos(sk.u) * sk.rx);
+            sk.oz = it.z - (it.bz + Math.sin(sk.u) * sk.rz);
+          }
+        } else {
+          sk.w += (sk.tw - sk.w) * k;
+          sk.rx += (sk.tr - sk.rx) * k;
+          sk.rz += (sk.tz - sk.rz) * k;
+          sk.u += sk.w * dt;
+          sk.lapU += Math.abs(sk.w) * dt;
+          sk.ox *= Math.exp(-dt * 1.3);
+          sk.oz *= Math.exp(-dt * 1.3);
+          if (sk.lapU > Math.PI * 2) {
+            sk.lapU = 0;
+            sk.lap++;
+            const h = (n: number) => hash01(it.bx + sk.lap * 3 + n, it.bz);
+            sk.tw = Math.sign(sk.w) * (0.4 + h(0) * 0.45);
+            sk.tr = 2.8 + h(1) * 1.6;
+            sk.tz = 1.6 + h(2) * 1.0;
+            if (h(3) < 0.3 && sk.lap < sk.laps) {
+              // Turn round: keep going at the same pace along a short arc.
+              sk.rev = 1e-4;
+              sk.rd = h(4) < 0.5 ? 1 : -1;
+              sk.ry = Math.atan2(sk.dx, sk.dz);
+              sk.rs = Math.hypot(sk.rx * Math.sin(sk.u), sk.rz * Math.cos(sk.u)) * Math.abs(sk.w);
+            }
+          }
+          const c = Math.cos(sk.u);
+          const sn = Math.sin(sk.u);
+          it.x = it.bx + c * sk.rx + sk.ox;
+          it.z = it.bz + sn * sk.rz + sk.oz;
+          dx = -sn * sk.rx * Math.sign(sk.w || 1);
+          dz = c * sk.rz * Math.sign(sk.w || 1);
+          const l = Math.hypot(dx, dz) || 1;
+          dx /= l;
+          dz /= l;
+          w = Math.abs(sk.w) * 5;
         }
-        const c = Math.cos(sk.u);
-        const sn = Math.sin(sk.u);
-        it.x = it.bx + c * sk.rx;
-        it.z = it.bz + sn * sk.rz;
-        dx = -sn * sk.rx * Math.sign(sk.w || 1);
-        dz = c * sk.rz * Math.sign(sk.w || 1);
-        const l = Math.hypot(dx, dz) || 1;
-        dx /= l;
-        dz /= l;
-        w = Math.abs(sk.w) * 5;
         if (sk.lap >= sk.laps) {
           sk.ph = 3;
           sk.side = it.x >= it.bx ? 1 : -1; // out on the nearer side

@@ -209,7 +209,9 @@ export function anemone(p: Parts, rng: RNG, x: number, y: number, z: number, col
  * Fill one chunk of seabed from its own seeded RNG. Registers what it made in
  * the chunk world's places (reef, kelp, meadow, rocks, wreck) for activities.
  */
-export function buildSeabed(c: Chunk, noise: Noise2D, height: (x: number, z: number) => number, dune: (x: number, z: number) => number): void {
+export function buildSeabed(c: Chunk, noise: Noise2D, height: (x: number, z: number) => number, dune: (x: number, z: number) => number, flora = 0.5): void {
+  // The trees slider (0 bare sand .. 1 lush) scales counts and odds; x1 at 0.5, with no extra draws.
+  const lush = 0.2 + 1.6 * flora;
   const { rng, world, ground, group, x0, z0, size } = c;
   const solid = new Parts(); // rigid: rocks, corals, wreck
   const grass = new Parts(); // short swaying things
@@ -238,19 +240,19 @@ export function buildSeabed(c: Chunk, noise: Noise2D, height: (x: number, z: num
 
   // ---- Decide the features first (painting needs to know where they are) ----
   const reefs: (Place & { pal: number[] })[] = [];
-  for (let i = rng.chance(0.92) ? rng.int(1, 3) : 0; i > 0; i--) {
+  for (let i = rng.chance(Math.min(0.99, 0.92 * lush)) ? Math.max(1, Math.round(rng.int(1, 3) * lush)) : 0; i > 0; i--) {
     const r = rng.range(6, 11);
     const s = site(r + 2);
     if (s) reefs.push({ ...s, rx: r, rz: r * rng.range(0.6, 0.9), pal: rng.pick(PALETTES) });
   }
   const kelps: Place[] = [];
-  if (rng.chance(0.35)) {
+  if (rng.chance(Math.min(0.9, 0.35 * lush))) {
     const r = rng.range(5, 9);
     const s = site(r);
     if (s) kelps.push({ ...s, rx: r, rz: r * 0.7 });
   }
   const meadows: (Place & { kinds: string[] })[] = [];
-  for (let i = rng.int(1, 3); i > 0; i--) {
+  for (let i = Math.round(rng.int(1, 3) * lush); i > 0; i--) {
     const r = rng.range(4, 8);
     const s = site(r);
     const kinds = ['eelgrass', 'turtle', 'red', 'caulerpa'];
@@ -337,7 +339,7 @@ export function buildSeabed(c: Chunk, noise: Noise2D, height: (x: number, z: num
     // Species weights differ per reef: some are staghorn thickets, some all brain and table.
     const w = [rng.range(0, 3), rng.range(0, 2), rng.range(0, 2), rng.range(0, 1.5), rng.range(0, 1.5), rng.range(0, 1.5), rng.range(0, 1.5)];
     const total = w.reduce((s, v) => s + v, 0);
-    const n = Math.round(r.rx * r.rz * rng.range(0.9, 1.4));
+    const n = Math.round(r.rx * r.rz * rng.range(0.9, 1.4) * lush);
     for (let i = 0; i < n; i++) {
       const a = rng.range(0, 6.28);
       const d = Math.sqrt(rng.next());
@@ -374,7 +376,7 @@ export function buildSeabed(c: Chunk, noise: Noise2D, height: (x: number, z: num
   for (const k of kelps) {
     const hue = rng.pick([0x8a7a2a, 0x6a6a24, 0x9a6a2a, 0x5a7a34]);
     const c = new THREE.Color();
-    for (let i = rng.int(8, 16); i > 0; i--) {
+    for (let i = Math.round(rng.int(8, 16) * lush); i > 0; i--) {
       const x = k.x + rng.range(-1, 1) * k.rx;
       const z = k.z + rng.range(-1, 1) * k.rz;
       if (((x - k.x) / k.rx) ** 2 + ((z - k.z) / k.rz) ** 2 > 1) continue;
@@ -396,7 +398,7 @@ export function buildSeabed(c: Chunk, noise: Noise2D, height: (x: number, z: num
   // ---- Seagrass meadows: several kinds of blade ----
   for (const m of meadows) {
     const c = new THREE.Color();
-    const n = Math.round(m.rx * m.rz * 8);
+    const n = Math.round(m.rx * m.rz * 8 * lush);
     for (let i = 0; i < n; i++) {
       const a = rng.range(0, 6.28);
       const d = Math.sqrt(rng.next());
@@ -453,7 +455,7 @@ export function buildSeabed(c: Chunk, noise: Noise2D, height: (x: number, z: num
   // ---- Small things everywhere: lone coral heads, shells and pebbles ----
   // Sand is breathing room, not the subject: sprinkle it with little islands.
   const pal = rng.pick(PALETTES);
-  for (let i = rng.int(10, 20); i > 0; i--) {
+  for (let i = Math.round(rng.int(10, 20) * lush); i > 0; i--) {
     const s = site(1.2);
     if (!s) continue;
     const col = rng.pick(pal);

@@ -114,6 +114,15 @@ export class Chunks {
     const area = { x0, z0, x1: x0 + size, z1: z0 + size };
     const world = new World(live, o.cam, rng, o.noise, ground, { x: 1e9, z: 1e9 }, o.shared, area);
     const lamps: LampSpot[] = [];
+    world.nearby = () => {
+      const out: World[] = [];
+      for (let dx = -1; dx <= 1; dx++)
+        for (let dz = -1; dz <= 1; dz++) {
+          const n = (dx || dz) && this.live.get(`${cx + dx},${cz + dz}`);
+          if (n) out.push(n.world);
+        }
+      return out;
+    };
     const c = {
       cx, cz, x0, z0, size, x: x0 + size / 2, z: z0 + size / 2,
       rng, group, world, ground, glows: new Glows(), acts: [] as Activity[], lamps,

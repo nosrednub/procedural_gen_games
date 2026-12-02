@@ -64,5 +64,7 @@ export interface Touch {
 export interface SceneDef {
   title: string;
   mood: Mood;
+  /** Which viewer options this scene reads; the app hides the controls of those it doesn't. */
+  uses?: { flora?: boolean };
   create(seed: number, opts: SceneOpts): SceneHandle;
 }

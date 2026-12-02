@@ -45,6 +45,7 @@ const KEYS: LightKey[] = [
 
 const scene: SceneDef = {
   title: 'North Pole Village',
+  uses: { flora: true },
   mood: { scale: 'lydian', roots: [50, 52, 53, 55], bpm: [70, 82], lead: 'celesta', bed: 'village', density: 0.45, padCutoff: 1400 },
   create(seed, opts) {
     const rng = new RNG(seed);
@@ -59,7 +60,7 @@ const scene: SceneDef = {
     const sky = new DayCycle(three, KEYS, 110);
     const lamps = new Lamps(three, 7);
     // The whole village is planned once, up front; the camera and the chunks stay inside it.
-    const village = makeVillage(seed, noise);
+    const village = makeVillage(seed, noise, opts.flora ?? 0.5);
     cam.bounds = village.bounds;
     cam.lookAt(HEART.x, HEART.z);
     const chunks = new Chunks({ parent: three, cam, shared, seed, noise, lamps, pool: POOL, only: village.bounds, build: (c: Chunk) => buildChunk(c, { village, noise }) });

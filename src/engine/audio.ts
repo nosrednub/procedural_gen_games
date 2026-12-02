@@ -5,6 +5,7 @@
 
 import { RNG } from './rng';
 import type { Mood } from './scene';
+import { rhythmBus } from './world';
 import type { Cue, Sfx } from './world';
 
 /** The only thing the composer knows about sound. A Web MIDI output could implement this too. */
@@ -494,8 +495,11 @@ export class Composer {
   private resolveNext = false;
   private stormS = 0; // eased copies of the weather
   private sparkleS = 0;
+  private liltS = 0; // activity rhythm (see liltStep / glideBar), eased once per phrase
+  private glideS = 0;
+  private liltOn = false;
   /** For tests and the dev console: what the cast has made the music do. */
-  readonly stats = { phrases: 0, plays: 0, notes: {} as Record<string, number>, resolutions: 0, gathers: 0, arrivals: 0, drops: 0, twinkles: 0, modes: [] as string[], log: [] as string[] };
+  readonly stats = { phrases: 0, plays: 0, notes: {} as Record<string, number>, resolutions: 0, gathers: 0, arrivals: 0, drops: 0, twinkles: 0, modes: [] as string[], lilt: 0, glides: 0, log: [] as string[] };
   private baseBeat: number;
   private tempo = 1;
   private phase: number; // where the tempo drift starts
@@ -536,7 +540,7 @@ export class Composer {
   private bassPat = { core: [0], extra: [] as number[] };
   private comp: number[] = [];
 
-  constructor(seed: number, mood: Mood, private live: { energy: number; intensity: number; storm: number; sparkle: number; zoom: number }) {
+  constructor(seed: number, mood: Mood, private live: { energy: number; intensity: number; storm: number; sparkle: number; zoom: number; lilt?: number; glide?: number }) {
     this.mrng = new RNG(seed ^ 0x6d6f74);
     this.scaleName = mood.scale;
     this.srng = new RNG(seed ^ 0x57e1e);
@@ -770,6 +774,10 @@ export class Composer {
     this.phraseLen = m.pick([2, 4]);
     this.phraseLeft = this.phraseLen;
     this.phraseBar = 0;
+    // Activity rhythm eases in over phrases and only switches on or off at a phrase line.
+    this.liltS += ((this.live.lilt ?? 0) - this.liltS) * 0.5;
+    this.glideS += ((this.live.glide ?? 0) - this.glideS) * 0.5;
+    this.liltOn = this.liltS > 0.3;
     // Storm leans dark (dorian/aeolian), sparkle leans lydian; one step per phrase.
     const base = MODE_ORDER.indexOf(this.baseScale);
     const dark = this.stormS > 0.7 ? 2 : this.stormS > 0.35 ? 1 : 0;
@@ -863,7 +871,9 @@ export class Composer {
       const s = 2 * Math.floor(m.range(0, 8));
       this.motifs.bell.noteOn(clamp(this.degree(ladderDeg(m.pick([5, 6, 7, 8]))) + 36, 60, 100), when + (s * this.beat) / 2, 2, 0.14, m.range(-0.6, 0.6));
       this.stats.twinkles++;
+      played++;
     }
+    this.glideBar(when, played, limit);
   }
 
   /** A click: play this character's motif once, softly, on the next 8th note. */
@@ -910,6 +920,35 @@ export class Composer {
     this.chord.tones.forEach((t, i) => this.keys!.noteOn(this.degree(d + t) + 12, when + i * 0.012, this.beat * 1.5, vel));
   }
 
+  /**
+   * Skaters and swayers lean the music into a lilt: soft pulses every 3 beats (bass, then two chord tones) on the pad and bass,
+   * so no extra melodic voice. Very quiet, and only for whole phrases.
+   */
+  private liltStep(s: number, when: number, night: number): void {
+    if (!this.liltOn || this.kind === 'drone' || this.spec.slow || (s !== 0 && s !== 6 && s !== 12)) return;
+    const v = 0.14 * this.liltS * (1 - 0.3 * night) * this.spec.pad;
+    const d = this.chord.deg;
+    const dur = this.beat * 2.5;
+    if (s === 0) (this.bass ?? this.pad).noteOn(this.degree(d) - (this.bass ? 12 : 0), when, dur, v * 1.6);
+    else this.pad.noteOn(this.degree(d + this.chord.tones[s === 6 ? 1 : 2 % this.chord.tones.length]) + 12, when, dur, v);
+    this.stats.lilt++;
+  }
+
+  /** Sleds and slides: at the end of a phrase, sometimes a soft run down (or up) the ladder on the bell. Counts as the sparkle bell: one melodic voice. */
+  private glideBar(when: number, played: number, limit: number): void {
+    const m = this.mrng;
+    if (this.glideS < 0.25 || played + 1 > limit || this.spec.motif <= 0.3 || this.phraseBar !== this.phraseLen - 1 || !m.chance(this.glideS * 0.5)) return;
+    const up = m.chance(0.4);
+    const top = m.pick([8, 9]);
+    const n = 6;
+    for (let k = 0; k < n; k++) {
+      const i = up ? top - n + 1 + k : top - k;
+      const vel = 0.07 + 0.05 * (up ? k / n : 1 - k / n);
+      this.motifs?.bell.noteOn(clamp(this.ladderNote(clamp(i, 0, 9)) + 12, 60, 104), when + k * this.beat * 0.2, 1.5, vel, m.range(-0.3, 0.3));
+    }
+    this.stats.glides++;
+  }
+
   /** Called once per half-beat. `step` counts forever; a bar is 16 steps (8 beats). */
   scheduleStep(step: number, when: number, night: number): void {
     const { rng } = this;
@@ -923,6 +962,7 @@ export class Composer {
     this.drums(s, when, night);
     this.bassLine(s, when, night);
     this.keyStabs(s, when, night);
+    this.liltStep(s, when, night);
     if (this.kind === 'drone' || sp.melody === 0) return;
 
     // Lively scenes get a very soft pulsing arpeggio of the chord.
@@ -985,7 +1025,7 @@ export class Ambience {
   private sfxBus!: GainNode;
   private dryBus!: GainNode;
   private noise!: AudioBuffer;
-  private live = { energy: 0.5, intensity: 0, storm: 0, sparkle: 0, zoom: 0.5 }; // shared with the composer
+  private live: { energy: number; intensity: number; storm: number; sparkle: number; zoom: number; lilt: number; glide: number } = { energy: 0.5, intensity: 0, storm: 0, sparkle: 0, zoom: 0.5, lilt: 0, glide: 0 }; // shared with the composer
   private motifBus!: GainNode; // the cast's voices: one fader under the music bus, level follows the style
   private cast: CastMember[] = [];
   private lastMotifClick = -9;
@@ -1362,6 +1402,9 @@ export class Ambience {
 
   /** Weather mood, 0..1 each: storm leans dark and sparse, sparkle leans lydian with high bells. Eased over phrases. */
   setWeather(storm: number, sparkle: number): void {
+    // Activity rhythm rides along (scenes set shared.lilt / shared.glide; the bus is in world.ts).
+    this.live.lilt = rhythmBus.lilt;
+    this.live.glide = rhythmBus.glide;
     this.live.storm = clamp(storm, 0, 1);
     this.live.sparkle = clamp(sparkle, 0, 1);
   }

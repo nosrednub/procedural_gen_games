@@ -51,6 +51,8 @@ export class Lapper {
         if (this.lap >= this.laps) {
           this.state = 'out';
           this.goal = this.rim({ x: this.x, z: this.z });
+          const hl = Math.hypot(this.hx, this.hz) || 1;
+          (this.hx /= hl), (this.hz /= hl);
           return;
         }
         // A different path for the next lap, picked up from where the skater is.
@@ -64,10 +66,15 @@ export class Lapper {
       const dx = this.goal.x - this.x;
       const dz = this.goal.z - this.z;
       const d = Math.hypot(dx, dz);
-      if (d < 0.08) return void (this.state = 'done');
+      if (d < 0.25) return void (this.state = 'done');
+      // Steer toward the rim in a smooth arc at pace (the heading eases round; no stop, no snap).
+      const k = Math.min(1, dt * (d < 1.4 ? 9 : 3));
+      this.hx += (dx / d - this.hx) * k;
+      this.hz += (dz / d - this.hz) * k;
+      const hl = Math.hypot(this.hx, this.hz) || 1;
+      this.hx /= hl;
+      this.hz /= hl;
       const s = Math.min(d, Math.abs(this.speed) * 2.4 * dt + 0.9 * dt);
-      this.hx = dx / d;
-      this.hz = dz / d;
       this.x += this.hx * s;
       this.z += this.hz * s;
     }

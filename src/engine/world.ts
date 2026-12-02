@@ -52,7 +52,14 @@ export interface Place extends Obstacle {
  * hooks. Each chunk has its own World (its own obstacles and places), but they
  * all point at one Shared, so `w.night` means the same thing everywhere.
  */
+/**
+ * Rhythm hooks a scene reports through `Shared` (read by the composer; no app wiring needed).
+ * One bus per page: a new `Shared` resets it.
+ */
+export const rhythmBus = { lilt: 0, glide: 0 };
+
 export class Shared {
+  constructor() { rhythmBus.lilt = 0; rhythmBus.glide = 0; }
   t = 0;
   night = 0;
   /** 0..1 strength of the scene's weather: wind gust, water current, fire... */
@@ -66,6 +73,12 @@ export class Shared {
   /** 0..1 weather mood for the music: storm = sparser and darker, sparkle = brighter with high bells. A scene's weather sets them. */
   storm = 0;
   sparkle = 0;
+  /** 0..1 swaying/skating going on: the music leans into a gentle 3-beat lilt (eased over phrases). */
+  get lilt(): number { return rhythmBus.lilt; }
+  set lilt(v: number) { rhythmBus.lilt = v; }
+  /** 0..1 sledding/sliding going on: now and then a soft glissando in the bells (eased over phrases). */
+  get glide(): number { return rhythmBus.glide; }
+  set glide(v: number) { rhythmBus.glide = v; }
   /** How many people the viewer wants on screen (the "people" slider). */
   population = 6;
   /** Set by the app: plays a sound with stereo pan -1..1. */
@@ -122,6 +135,8 @@ export interface Entrance {
 export class World {
   readonly obstacles: Obstacle[] = [];
   readonly places: Record<string, Place> = {};
+  /** Set by the chunk streamer: the loaded worlds around this one (not itself), for things that cross chunk edges. */
+  nearby: (() => World[]) | null = null;
   /** Ways in and out (see Entrance). Empty: people come and go at the edge of the view. */
   readonly entrances: Entrance[] = [];
   /** Counted piles of things (see engine/stock.ts): sources and outcomes of every flow. */
@@ -318,6 +333,12 @@ export interface ActivityDef {
    * until it has been off screen for a while.
    */
   packUp?: boolean;
+  /**
+   * Rhythm it adds to the music while it is on screen (0..1 each, summed over activities and capped): `lilt` for swaying or
+   * skating (a gentle 3-beat feel), `glide` for sledding and sliding (a soft glissando now and then). The Director
+   * sets `shared.lilt` / `shared.glide` from these; ids in its RHYTHM table count too, so a scene needs no edit.
+   */
+  rhythm?: { lilt?: number; glide?: number };
   /** How long one run lasts, in seconds [min, max] (default 70–200). */
   life?: [number, number];
   /**

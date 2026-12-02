@@ -30,6 +30,8 @@ export interface Env {
   season: number;
   /** How thick the leaf litter is. */
   fall: number;
+  /** The trees slider, 0 open .. 1 wooded; 0.5 is the park's own balance. */
+  flora: number;
 }
 
 // ---- Trees as a function of position ------------------------------------------------
@@ -66,7 +68,8 @@ export function treeAt(env: Env, ix: number, iz: number): TreeSpec | null {
   const r = new RNG(hash3(env.seed ^ 0x51ed, ix, iz));
   const x = (ix + 0.5 + r.range(-0.38, 0.38)) * CELL;
   const z = (iz + 0.5 + r.range(-0.38, 0.38)) * CELL;
-  if (r.next() > 0.06 + grove(env.noise, x, z) * 0.9) return null;
+  // The trees slider scales the acceptance odds (x1 at 0.5), so no extra draws and 0.5 keeps every seed.
+  if (r.next() > (0.06 + grove(env.noise, x, z) * 0.9) * (0.1 + 1.8 * env.flora)) return null;
   if (env.park.laneDist(x, z) < PATH_W / 2 + 1.4) return null;
   if (env.park.water?.near(x, z, 1.8)) return null;
   const roll = r.next();

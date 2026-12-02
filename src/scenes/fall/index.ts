@@ -51,6 +51,7 @@ const HAZE: [number, number, number][] = [
 
 const scene: SceneDef = {
   title: 'Autumn Park',
+  uses: { flora: true },
   mood: { scale: 'mixolydian', roots: [50, 52, 53, 55], bpm: [64, 74], lead: 'kalimba', bed: 'breeze', density: 0.42, padCutoff: 1000 },
   create(seed, opts) {
     const rng = new RNG(seed);
@@ -76,7 +77,7 @@ const scene: SceneDef = {
     const park = new Park(noise, rng.range(-10, 10) + (rng.chance(0.25) ? LANE / 2 : 0));
     park.rain = rng.chance(0.15);
     const season = rng.next();
-    const env: Env = { park, seed, noise, season, fall: lerp(0.8, 1.25, season) };
+    const env: Env = { park, seed, noise, season, fall: lerp(0.8, 1.25, season), flora: opts.flora ?? 0.5 };
     const grassOf = new WeakMap<Chunk, (x: number, z: number) => [number, number, number]>();
     const pool = [...LIFE, ...PLAY, ...MORE];
     const chunks = new Chunks({ parent: three, cam, shared, seed, noise, lamps, pool, build: (c) => grassOf.set(c, buildChunk(env, c).grass) });
