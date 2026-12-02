@@ -98,15 +98,30 @@ export function stall(c: Chunk, b: Builder, P: Palette, x: number, z: number, k:
   }
   b.box(2.2, 0.08, 1.0, SNOW, 0, 2.3, -0.15);
   for (let i = 0; i < 6; i++) b.glow(0.14, 0.14, 0.14, P.bulbs[(i % 5) * 3 + (k % 3)], -1.0 + i * 0.4, 1.85, 0.66);
-  // Goods on the counter.
+  // A few samples at the back of the counter (the same draws as a full row, so a seed's look is unchanged).
+  // What is sold, and restocked, is the market activity's own pile in front: see play.ts.
   for (let i = 0; i < 8; i++) {
     const gx = -0.85 + i * 0.24;
-    const gz = r.range(-0.2, 0.2);
-    if (kind === 'gifts') b.box(0.2, r.range(0.15, 0.3), 0.2, r.pick([0xd8343a, 0x2f8a4a, 0x3a6ac8, 0xe8c040]), gx, 0.98, gz);
-    else if (kind === 'bakery') b.box(0.22, 0.12, 0.16, r.pick([0xd89a50, 0xc8803a, 0xe8c080]), gx, 0.98, gz);
-    else if (kind === 'toys') b.box(0.16, r.range(0.2, 0.36), 0.16, r.pick([0xc0302e, 0x2a5a9a, 0xe0b040, 0x9a6a3a, 0x40b0b0]), gx, 0.98, gz);
-    else if (kind === 'cocoa') b.box(0.12, 0.16, 0.12, r.pick([0xf6f2ee, 0xd8303a, 0x2f7a4a]), gx, 0.98, gz);
-    else b.glow(0.16, 0.16, 0.16, P.bulbs[r.int(0, 4) * 3 + 2], gx, 0.98, gz);
+    const gz = r.range(-0.2, 0.2) * 0.4 - 0.25;
+    const show = i % 2 === 0 && !(kind === 'cocoa' && gx < -0.4);
+    if (kind === 'gifts') {
+      const h = r.range(0.15, 0.3);
+      const col = r.pick([0xd8343a, 0x2f8a4a, 0x3a6ac8, 0xe8c040]);
+      if (show) b.box(0.2, h, 0.2, col, gx, 0.98, gz);
+    } else if (kind === 'bakery') {
+      const col = r.pick([0xd89a50, 0xc8803a, 0xe8c080]);
+      if (show) b.box(0.22, 0.12, 0.16, col, gx, 0.98, gz);
+    } else if (kind === 'toys') {
+      const h = r.range(0.2, 0.36);
+      const col = r.pick([0xc0302e, 0x2a5a9a, 0xe0b040, 0x9a6a3a, 0x40b0b0]);
+      if (show) b.box(0.16, h, 0.16, col, gx, 0.98, gz);
+    } else if (kind === 'cocoa') {
+      const col = r.pick([0xf6f2ee, 0xd8303a, 0x2f7a4a]);
+      if (show) b.box(0.12, 0.16, 0.12, col, gx, 0.98, gz);
+    } else {
+      const k = r.int(0, 4);
+      if (show) b.glow(0.16, 0.16, 0.16, P.bulbs[k * 3 + 2], gx, 0.98, gz);
+    }
   }
   if (kind === 'cocoa') b.box(0.4, 0.4, 0.4, 0x5a5a62, -0.7, 0.98, -0.25).glow(0.3, 0.06, 0.3, P.ember, -0.7, 1.38, -0.25);
   b.frame();

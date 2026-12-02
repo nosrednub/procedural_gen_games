@@ -9,29 +9,11 @@ import { Walker, arms, bend, stride, arc, ball } from '../../engine/actors';
 import type { Activity, ActivityDef } from '../../engine/world';
 import { Script, Step, walk, wait, once, slide, elfWalker, hold, holdPose, makePresent, pal, scripted, WRAPS } from './props';
 import { doorsOf, DoorPlace } from './region';
+import { Courier, Pile, Resident, leaveAt, lay, postPile, pickSome, stepOf as stepAt } from './flow';
+import type { World } from '../../engine/world';
 
 const SNOW = 0xeef2ff;
-const stepOf = (d: DoorPlace) => ({ x: d.x + d.dx, z: d.z + d.dz });
-
-/** Steps that take a walker into a door, keep it inside a while, and bring it out again. */
-function visit(wk: Walker, rng: RNG, door: () => DoorPlace, inside: [number, number], onIn?: () => void, onOut?: () => void, pose?: () => void): Step[] {
-  let d: DoorPlace;
-  return [
-    walk(wk, () => ((d = door()), stepOf(d)), pose),
-    { tick: (dt, t) => (pose?.(), slide(wk, d.x, d.z, dt, t) && (pose?.(), true)) },
-    once(() => {
-      wk.fig.group.visible = false;
-      wk.w.sound('wood', wk.x);
-      onIn?.();
-    }),
-    wait(rng, inside[0], inside[1]),
-    once(() => {
-      wk.fig.group.visible = true;
-      onOut?.();
-    }),
-    { tick: (dt, t) => (pose?.(), slide(wk, d.x + d.dx, d.z + d.dz, dt, t)) },
-  ];
-}
+const stepOf = (d: DoorPlace, k = 1) => stepAt(d, k);
 
 /** A stack of one to three presents to hold. */
 function gifts(rng: RNG, n: number): THREE.Group {
@@ -47,7 +29,38 @@ function gifts(rng: RNG, n: number): THREE.Group {
   return g;
 }
 
-/** An elf carrying presents from house to house, in at one door and out of the next. */
+/** The workshop door (or any door) where a delivery starts. */
+const sourceDoor = (w: World, rng: RNG): DoorPlace => (w.places.hall ?? w.places.santa ?? rng.pick(doorsOf(w.places))) as DoorPlace;
+
+/** The way out of a door: becomes visible on the threshold and steps out. */
+function emerge(wk: Walker, d: DoorPlace, pose?: () => void): Step[] {
+  return [
+    once(() => {
+      wk.x = d.x;
+      wk.z = d.z;
+      wk.face(d.x + d.dx, d.z + d.dz);
+      wk.fig.group.visible = true;
+      wk.w.sound('wood', d.x, d.z);
+    }),
+    { tick: (dt, t) => (pose?.(), slide(wk, d.x + d.dx, d.z + d.dz, dt, t)) },
+  ];
+}
+
+/** And back in through it: whatever is still carried goes indoors too. */
+function enter(wk: Walker, d: DoorPlace, pose?: () => void, inside?: () => void): Step[] {
+  return [
+    walk(wk, () => stepOf(d), pose),
+    { tick: (dt, t) => (pose?.(), slide(wk, d.x, d.z, dt, t)) },
+    once(() => {
+      inside?.();
+      wk.fig.group.visible = false;
+      wk.fig.group.userData.carry = false;
+      wk.w.sound('wood', d.x, d.z);
+    }),
+  ];
+}
+
+/** An elf comes out of the workshop with presents and leaves one on each of a few doorsteps; a resident takes it in. */
 export const carrier: ActivityDef = {
   id: 'carrier',
   radius: 0.5,
@@ -56,28 +69,41 @@ export const carrier: ActivityDef = {
   needs: ['door1'],
   spawn(w, _x, _z, rng) {
     const doors = doorsOf(w.places);
-    let from = rng.pick(doors);
-    const s = stepOf(from);
-    const wk = elfWalker(w, rng, s.x, s.z);
-    const n = rng.chance(0.3) ? rng.int(2, 3) : 1;
-    let load: THREE.Group | null = null;
-    const pick = () => {
-      load?.removeFromParent();
-      load = gifts(rng, n);
-      hold(wk.fig, load, 0.15, 0.5);
-    };
+    const from = sourceDoor(w, rng);
+    const wk = elfWalker(w, rng, from.x, from.z);
+    wk.fig.group.visible = false;
+    const targets = pickSome(rng, doors.filter((d) => d !== from), rng.int(1, 3));
+    const load = gifts(rng, targets.length);
+    hold(wk.fig, load, 0.15, 0.5);
     const pose = () => holdPose(wk.fig);
-    pick();
-    const script = new Script([
-      ...visit(wk, rng, () => (from = rng.pick(doors.filter((d) => d !== from))), [3, 9], () => load?.removeFromParent(), pick, pose),
-      wait(rng, 0.5, 2),
-    ]);
-    return scripted([script]);
+    const residents = targets.map(() => new Resident(w, rng));
+    const steps: Step[] = [...emerge(wk, from, pose)];
+    for (const d of targets) {
+      let present: THREE.Object3D | null = null;
+      steps.push(
+        walk(wk, () => stepOf(d, 1.8), pose),
+        once(() => wk.face(d.x, d.z)),
+        { dur: 1, tick: (_dt, _t, u) => (bend(wk.fig, 0.45 * Math.sin(u * Math.PI), 0.3 * Math.sin(u * Math.PI)), pose()) },
+        once(() => {
+          bend(wk.fig, 0);
+          present = load.children[load.children.length - 1] ?? null;
+          if (present) leaveAt(w, d, present, residents, present.rotation.y);
+          if (!load.children.length) (wk.fig.group.userData.carry = false), arms(wk.fig, 0);
+        }),
+        // Wait until it has been taken in before moving on.
+        { tick: () => residents.every((r) => !r.busy) },
+      );
+    }
+    // Empty-handed: back through the door it started from.
+    steps.push(...enter(wk, from, () => arms(wk.fig, 0)), wait(rng, 1, 2));
+    const script = new Script(steps, false);
+    wk.fig.group.userData.carry = true;
+    return scripted([script], (dt, t) => residents.forEach((r) => r.update(dt, t)), () => residents.every((r) => !r.busy));
   },
 };
 
-/** A little hand cart heaped with toys. */
-function makeCart(rng: RNG): THREE.Group {
+/** A little hand cart heaped with toys: the body, and the toys as separate things that can be unloaded. */
+function makeCart(rng: RNG): { g: THREE.Group; items: THREE.Object3D[]; spots: THREE.Vector3[] } {
   const g = new THREE.Group();
   const paint = rng.pick([0xc0302e, 0x2f7a4a, 0x2a5a9a, 0xe0a830]);
   box(0.9, 0.4, 1.2, paint, 0, 0.3, 0, g);
@@ -85,49 +111,89 @@ function makeCart(rng: RNG): THREE.Group {
   for (const sx of [-0.5, 0.5]) for (const sz of [-0.38, 0.38]) box(0.1, 0.36, 0.36, 0x2a2026, sx, 0, sz, g);
   for (const sx of [-0.3, 0.3]) box(0.06, 0.06, 0.6, 0x5a3a24, sx, 0.72, -0.85, g);
   box(0.66, 0.06, 0.06, 0x5a3a24, 0, 0.72, -1.15, g);
-  // Toys: presents, a ball, a teddy, a toy soldier.
-  for (let i = 0; i < rng.int(2, 4); i++) {
-    const p = makePresent(rng, rng.range(0.25, 0.38));
-    p.position.set(rng.range(-0.25, 0.25), 0.7, rng.range(-0.35, 0.35));
-    g.add(p);
+  // Toys, each one a thing of its own: presents, a ball, a teddy, a toy soldier.
+  const items: THREE.Object3D[] = [];
+  const spots: THREE.Vector3[] = [];
+  const add = (it: THREE.Object3D, x: number, y: number, z: number) => (items.push(it), spots.push(new THREE.Vector3(x, y, z)));
+  for (let i = 0; i < rng.int(2, 4); i++) add(makePresent(rng, rng.range(0.25, 0.38)), rng.range(-0.25, 0.25), 0.7, rng.range(-0.35, 0.35));
+  if (rng.chance(0.6)) {
+    const b = new THREE.Group();
+    box(0.3, 0.3, 0.3, rng.pick(WRAPS), 0, 0, 0, b);
+    add(b, rng.range(-0.2, 0.2), 0.7, 0.4);
   }
-  if (rng.chance(0.6)) box(0.3, 0.3, 0.3, rng.pick(WRAPS), rng.range(-0.2, 0.2), 0.7, 0.4, g);
   if (rng.chance(0.6)) {
     const t = rng.pick([0x9a6a3a, 0xc8a070, 0xe8e0d0]);
-    box(0.28, 0.3, 0.2, t, -0.2, 0.7, -0.2, g);
-    box(0.22, 0.2, 0.2, t, -0.2, 1.0, -0.2, g);
-    box(0.08, 0.08, 0.06, t, -0.3, 1.18, -0.2, g);
-    box(0.08, 0.08, 0.06, t, -0.1, 1.18, -0.2, g);
+    const bear = new THREE.Group();
+    box(0.28, 0.3, 0.2, t, 0, 0, 0, bear);
+    box(0.22, 0.2, 0.2, t, 0, 0.3, 0, bear);
+    box(0.08, 0.08, 0.06, t, -0.1, 0.48, 0, bear);
+    box(0.08, 0.08, 0.06, t, 0.1, 0.48, 0, bear);
+    add(bear, -0.2, 0.7, -0.2);
   }
   if (rng.chance(0.5)) {
-    box(0.14, 0.3, 0.14, 0x2a2a3a, 0.25, 0.7, -0.1, g);
-    box(0.16, 0.24, 0.16, 0xc0302e, 0.25, 1.0, -0.1, g);
-    box(0.14, 0.2, 0.14, 0x2a2a3a, 0.25, 1.24, -0.1, g);
+    const sol = new THREE.Group();
+    box(0.14, 0.3, 0.14, 0x2a2a3a, 0, 0, 0, sol);
+    box(0.16, 0.24, 0.16, 0xc0302e, 0, 0.3, 0, sol);
+    box(0.14, 0.2, 0.14, 0x2a2a3a, 0, 0.54, 0, sol);
+    add(sol, 0.25, 0.7, -0.1);
   }
-  return g;
+  return { g, items, spots };
 }
 
-/** An elf pushing a cart of toys from place to place, stopping to sort through it. */
+/**
+ * An elf pushes a cart of toys to a few doors. At each he parks the cart, carries a toy to
+ * the step and leaves it for someone to take in, then hitches up again; what is left goes
+ * back with him.
+ */
 export const cart: ActivityDef = {
   id: 'cart',
   radius: 1,
   weight: 2,
+  needs: ['door1'],
   spawn(w, x, z, rng, home) {
     const wk = elfWalker(w, rng, x, z, { speed: rng.range(1.3, 1.7), home });
     // The cart is part of the elf's own group, so it goes wherever the elf goes (even home).
-    const c = makeCart(rng);
-    c.scale.setScalar(1 / wk.fig.group.scale.x);
-    c.position.z = 1.45 / wk.fig.group.scale.x;
+    const { g: c, items, spots } = makeCart(rng);
+    const sc = 1 / wk.fig.group.scale.x;
+    c.scale.setScalar(sc);
+    c.position.z = 1.45 * sc;
     wk.fig.group.add(c);
-    const spots = [...doorsOf(w.places).map(stepOf), ...['square', 'sleigh', 'hall', 'santa'].filter((k) => w.places[k]).map((k) => w.places[k])];
+    const pile = new Pile(w, { name: 'cartToys', cap: items.length, slot: (i, out) => out.copy(spots[i]), parent: c }, items);
+    const doors = doorsOf(w.places);
+    const targets = pickSome(rng, doors, Math.min(doors.length, rng.int(2, 3), items.length));
+    const residents = targets.map(() => new Resident(w, rng));
+    let park = { x, z };
+    const courier = new Courier(w, wk, pile, residents, { loadSpot: () => park, loadAt: () => ({ x: c.position.x, z: c.position.z }) });
     const push = () => arms(wk.fig, -1.1, -1.1);
-    const script = new Script([
-      walk(wk, () => (spots.length && rng.chance(0.7) ? rng.pick(spots) : w.spot(1, rng)), push),
-      { dur: () => rng.range(2, 5), tick: (_dt, t) => (bend(wk.fig, 0.45 + Math.sin(t * 3) * 0.1), arms(wk.fig, -1.6 + Math.sin(t * 5) * 0.3, -1.4)) },
-      once(() => bend(wk.fig, 0)),
-    ]);
+    const steps: Step[] = [];
+    for (const d of targets) {
+      steps.push(
+        walk(wk, () => stepOf(d, 3.6), push),
+        once(() => {
+          // Park the cart where it stands and go to the door with a toy.
+          park = { x: wk.x, z: wk.z };
+          c.removeFromParent();
+          w.scene.add(c);
+          c.scale.setScalar(1);
+          c.position.set(wk.x + wk.hx * 1.45, 0, wk.z + wk.hz * 1.45);
+          c.rotation.y = Math.atan2(wk.hx, wk.hz);
+          courier.start(d);
+        }),
+        { tick: () => !courier.busy },
+        once(() => {
+          // Back at the handle: hitch up again.
+          wk.face(c.position.x, c.position.z);
+          c.removeFromParent();
+          wk.fig.group.add(c);
+          c.scale.setScalar(sc);
+          c.position.set(0, 0, 1.45 * sc);
+          c.rotation.set(0, 0, 0);
+          push();
+        }),
+      );
+    }
     push();
-    return scripted([script]);
+    return scripted([new Script(steps, false)], (dt, t) => (courier.update(dt, t), residents.forEach((r) => r.update(dt, t))), () => !courier.busy);
   },
 };
 
@@ -163,7 +229,6 @@ export const hangLights: ActivityDef = {
     const ladder = new THREE.Group();
     const lean = new THREE.Group();
     ladder.add(lean);
-    w.scene.add(ladder);
     let len = 3;
     const buildLadder = (h: number) => {
       lean.clear();
@@ -178,14 +243,24 @@ export const hangLights: ActivityDef = {
     for (let i = 0; i < pts.length; i += per) segs.push(Array.from({ length: Math.min(per, pts.length - i) }, (_, k) => i + k));
     let base = new THREE.Vector3();
     let top = new THREE.Vector3();
-    let carrying = true;
-    const carry = () => {
-      if (!carrying) return;
-      ladder.position.set(wk.fig.group.position.x, 0.75, wk.fig.group.position.z);
-      ladder.rotation.set(0, Math.atan2(wk.hx, wk.hz) + Math.PI / 2, Math.PI / 2);
+    let carrying = false;
+    // Carried on the shoulder, along the way he walks: the ladder is the elf's own load, so it
+    // goes wherever he does (in from the edge, and off again at the end).
+    const sc = 1 / wk.fig.group.scale.x;
+    const pickUp = () => {
+      carrying = true;
       lean.rotation.x = 0;
-      arms(wk.fig, -0.5, -0.5);
+      ladder.scale.setScalar(sc);
+      ladder.rotation.set(Math.PI / 2, 0, 0);
+      ladder.position.set(0.3, 0.75, -len * sc * 0.5);
+      wk.fig.torso.add(ladder);
+      wk.fig.group.userData.carry = true;
     };
+    const carry = () => {
+      if (carrying) arms(wk.fig, -0.5, -0.5);
+    };
+    buildLadder(3.2);
+    pickUp();
     const climb = (u: number) => {
       // Up the rails: position slides from the base toward the top as the feet rise.
       wk.x = base.x + (top.x - base.x) * u * 0.8;
@@ -202,8 +277,12 @@ export const hangLights: ActivityDef = {
         walk(wk, () => ({ x: mid.x + fx * 1.5 + fz * 0.7, z: mid.z + fz * 1.5 - fx * 0.7 }), carry),
         once(() => {
           carrying = false;
+          wk.fig.group.userData.carry = false;
           top = mid.clone().addScaledVector(new THREE.Vector3(fx, 0, fz), 0.05);
           base = new THREE.Vector3(mid.x + fx * 0.85, 0, mid.z + fz * 0.85);
+          // Set it against the wall where he stands.
+          w.scene.add(ladder);
+          ladder.scale.setScalar(1);
           buildLadder(Math.max(1.2, mid.y - 0.1));
           ladder.position.set(base.x, 0, base.z);
           ladder.rotation.set(0, Math.atan2(fx, fz), 0);
@@ -214,7 +293,7 @@ export const hangLights: ActivityDef = {
         { dur: () => 0.8 + mid.y * 0.3, tick: (_dt, _t, u) => climb(1 - u) },
         once(() => {
           wk.place();
-          carrying = true;
+          pickUp();
         }),
       );
     }
@@ -226,11 +305,8 @@ export const hangLights: ActivityDef = {
         w.sound('chime', bare.x);
       }),
       { dur: 3, tick: (_dt, t) => arms(wk.fig, -2.6 + Math.sin(t * 6) * 0.3, -2.6 - Math.sin(t * 6) * 0.3) },
-      once(() => {
-        carrying = false;
-        ladder.visible = false;
-        arms(wk.fig, 0);
-      }),
+      // The ladder goes home on his shoulder: he and it walk off together.
+      once(() => arms(wk.fig, -0.5, -0.5)),
     );
     return scripted([new Script(steps, false)]);
   },
@@ -253,13 +329,22 @@ export const shovel: ActivityDef = {
     const dz = Math.sin(a);
     let s = -2.2;
     let dir = 1;
-    const heaps: THREE.Mesh[] = [];
+    // Three heaps along the verge, each grown by the snow thrown onto it (nothing is moved or reused).
+    const side = rng.pick([-1, 1]);
+    const heaps = [0, 1, 2].map((j) => {
+      const hp = box(0.6, 0.3, 0.6, SNOW, x + dx * (-1.6 + j * 1.6) - dz * side * 2, 0, z + dz * (-1.6 + j * 1.6) + dx * side * 2, w.scene);
+      hp.scale.set(0.5, 0.01, 0.5);
+      hp.visible = false;
+      return hp;
+    });
+    const throws = rng.int(6, 9);
+    let thrown = 0;
     const clump = ball(SNOW, 0.32);
     clump.visible = false;
     w.scene.add(clump);
     const from = new THREE.Vector3();
     const to = new THREE.Vector3();
-    const side = rng.pick([-1, 1]);
+    let site = 0;
     const script = new Script([
       walk(wk, () => {
         s += dir * 0.9;
@@ -270,7 +355,9 @@ export const shovel: ActivityDef = {
       once(() => {
         w.stamp(wk.x + wk.hx * 0.6, wk.z + wk.hz * 0.6, 0.5, 4);
         from.set(wk.x + wk.hx * 0.6, 0.6, wk.z + wk.hz * 0.6);
-        to.set(wk.x - dz * side * 2, 0, wk.z + dx * side * 2);
+        // Onto the nearest heap along the line.
+        site = Math.max(0, Math.min(2, Math.round((s + 1.6) / 1.6)));
+        to.set(heaps[site].position.x, 0.2, heaps[site].position.z);
         clump.visible = true;
       }),
       {
@@ -283,15 +370,15 @@ export const shovel: ActivityDef = {
       once(() => {
         clump.visible = false;
         w.sound('puff', to.x);
-        // A small heap where it landed; the oldest heaps are reused.
-        const hp = heaps.length < 8 ? box(0.6, 0.3, 0.6, SNOW, 0, 0, 0, w.scene) : heaps.shift()!;
-        hp.position.set(to.x + rng.range(-0.3, 0.3), 0.15, to.z + rng.range(-0.3, 0.3));
-        hp.scale.set(rng.range(0.7, 1.3), rng.range(0.6, 1.4), rng.range(0.7, 1.3));
-        heaps.push(hp);
+        // It lands on the heap and adds to it.
+        const hp = heaps[site];
+        hp.visible = true;
+        hp.scale.set(Math.min(1.5, hp.scale.x + 0.1), Math.min(2, hp.scale.y + 0.3), Math.min(1.5, hp.scale.z + 0.1));
+        thrown++;
       }),
       wait(rng, 0.3, 1.2),
     ]);
-    return scripted([script]);
+    return scripted([script], undefined, undefined, () => thrown >= throws);
   },
 };
 
@@ -374,19 +461,26 @@ export const listCheck: ActivityDef = {
     let reach = 1;
     const read = () => (holdPose(wk.fig), set(len));
     const doors = doorsOf(w.places);
+    let len0 = 0.4;
     const script = new Script([
       walk(wk, () => (doors.length && rng.chance(0.6) ? stepOf(rng.pick(doors)) : w.spot(1, rng)), read),
-      { dur: () => ((reach = rng.range(1.4, 2.4) * s), rng.range(2, 4)), tick: (_dt, _t, u) => (set(0.4 + u * reach), holdPose(wk.fig)) },
+      { dur: () => ((reach = rng.range(1.4, 2.4) * s), rng.range(2, 4)), tick: (_dt, _t, u) => ((len0 = 0.4 + u * reach), set(len0), holdPose(wk.fig)) },
       { dur: () => rng.range(2, 5), tick: (_dt, t) => (bend(wk.fig, 0.15 + Math.sin(t * 1.6) * 0.08), holdPose(wk.fig)) },
       once(() => (w.sound('tap', wk.x), arms(wk.fig, -1.15, -1.9))),
       wait(rng, 0.3, 0.3),
-      { dur: 1.5, tick: (_dt, _t, u) => (bend(wk.fig, 0), set(Math.max(0.4, len * (1 - u * 0.1)))) },
-    ]);
+      // Roll it up again, and take it to the house it is for.
+      { dur: 1.8, tick: (_dt, _t, u) => (bend(wk.fig, 0), set(Math.max(0.4, len0 + (0.4 - len0) * u)), holdPose(wk.fig)) },
+      ...(doors.length ? enter(wk, rng.pick(doors), read, () => roll.removeFromParent()) : []),
+    ], false);
     return scripted([script]);
   },
 };
 
-/** The post: an elf collects letters from the post box and delivers them door to door. */
+/**
+ * The post round: an elf collects the letters posted in the box, leaves some on doorsteps for
+ * residents to take in, and carries the rest to the post office, where they join the pile
+ * waiting to be sorted.
+ */
 export const mail: ActivityDef = {
   id: 'mail',
   radius: 1,
@@ -399,45 +493,57 @@ export const mail: ActivityDef = {
     box(0.66, 0.12, 0.56, SNOW, x, 1.5, z, g);
     w.scene.add(g);
     const wk = elfWalker(w, rng, x + 1, z + 1, { home });
-    const bag = box(0.5, 0.55, 0.3, 0x7a5232, 0, 0, 0);
-    bag.position.set(0.5, -0.1, 0);
-    wk.fig.torso.add(bag);
-    const letter = box(0.36, 0.06, 0.26, 0xf8f4ea, 0, 0, 0);
-    hold(wk.fig, letter, 0.45, 0.5);
-    letter.visible = false;
+    const bagBox = box(0.5, 0.55, 0.3, 0x7a5232, 0, 0, 0);
+    bagBox.position.set(0.5, -0.1, 0);
+    wk.fig.torso.add(bagBox);
     arms(wk.fig, 0);
-    const flying = box(0.2, 0.04, 0.14, 0xf8f4ea, 0, 0, 0, w.scene);
-    flying.visible = false;
+    const doors = doorsOf(w.places);
+    const post = w.places.post as DoorPlace | undefined;
+    const homes = doors.filter((d) => d !== post);
+    const targets = pickSome(rng, homes, Math.min(rng.int(1, 2), homes.length));
+    const room = post ? postPile(w).cap - postPile(w).n : 0;
+    const n = targets.length + (post && room > 0 ? Math.min(room, rng.int(1, 3)) : 0);
+    // The letters in the bag are real: each one is lifted out of the box, and stays in the bag until it is left somewhere.
+    const sc = 1 / wk.fig.group.scale.x;
+    const bag = new Pile(w, { name: 'mailBag', cap: 8, slot: (i, out) => out.set(0.5, 0.2 + i * 0.03, 0), parent: wk.fig.torso }, []);
+    bag.group.scale.setScalar(sc);
+    const letters = Array.from({ length: n }, () => {
+      const l = box(0.2, 0.04, 0.14, 0xf8f4ea, x, 1.3, z + 0.2, w.scene);
+      l.visible = false;
+      return l;
+    });
     const a = new THREE.Vector3();
     const b = new THREE.Vector3();
-    const doors = doorsOf(w.places);
+    const residents = targets.map(() => new Resident(w, rng));
+    let curD = targets[0];
+    const courier = new Courier(w, wk, bag, residents, { loadSpot: () => stepOf(curD, 2.6), loadAt: () => ({ x: wk.x + wk.hx, z: wk.z + wk.hz }), inHand: true });
     const steps: Step[] = [
       walk(wk, () => ({ x, z: z + 0.9 })),
       once(() => (wk.face(x, z), w.sound('wood', x))),
-      ...[0, 1, 2].map(() => ({
+    ];
+    letters.forEach((l) =>
+      steps.push({
         dur: 0.5,
         enter: () => {
           a.set(x, 1.3, z + 0.2);
           b.set(wk.x + 0.3, 0.8, wk.z);
-          flying.visible = true;
+          l.visible = true;
         },
-        tick: (_dt: number, _t: number, u: number) => void arc(a, b, 0.6, u, flying.position),
-      })),
-      once(() => ((flying.visible = false), w.sound('chime', x))),
-    ];
-    for (let k = 0; k < Math.min(3, doors.length); k++) {
-      let d: DoorPlace;
+        tick: (_dt: number, _t: number, u: number) => void arc(a, b, 0.6, u, l.position),
+      }, once(() => (bag.put(l), w.sound('chime', x)))),
+    );
+    for (const d of targets) steps.push(once(() => ((curD = d), courier.start(d))), { tick: () => !courier.busy });
+    if (post && n > targets.length) {
+      // What is left goes into the post office.
       steps.push(
-        walk(wk, () => ((d = rng.pick(doors)), stepOf(d))),
-        once(() => ((letter.visible = true), holdPose(wk.fig))),
-        { tick: (dt, t) => (holdPose(wk.fig), slide(wk, d.x + d.dx * 0.3, d.z + d.dz * 0.3, dt, t)) },
-        once(() => ((letter.visible = false), arms(wk.fig, 0), w.sound('tap', wk.x))),
-        { tick: (dt, t) => slide(wk, d.x + d.dx, d.z + d.dz, dt, t) },
-        wait(rng, 0.5, 1.5),
+        ...enter(wk, post, () => arms(wk.fig, -0.4, -0.4), () => {
+          const pile = postPile(w);
+          for (let l = bag.take(); l; l = bag.take()) l.removeFromParent(), pile.put(1);
+        }),
+        wait(rng, 1, 2),
       );
     }
-    const script = new Script(steps);
-    return scripted([script]);
+    return scripted([new Script(steps, false)], (dt, t) => (courier.update(dt, t), residents.forEach((r) => r.update(dt, t))), () => !courier.busy);
   },
 };
 
@@ -492,18 +598,45 @@ export const garland: ActivityDef = {
   },
 };
 
-/** A busy elf going in and out of doors on small errands. */
+/** An errand: out of one door with a parcel, left on another's step for someone to take in, then home again. */
 export const errands: ActivityDef = {
   id: 'errands',
   radius: 0.5,
   weight: 1.5,
   max: 2,
-  needs: ['door0'],
-  spawn(w, x, z, rng) {
-    const wk = elfWalker(w, rng, x, z);
+  needs: ['door1'],
+  spawn(w, _x, _z, rng) {
     const doors = doorsOf(w.places);
-    const script = new Script([...visit(wk, rng, () => rng.pick(doors), [4, 12]), walk(wk, () => w.spot(1, rng)), wait(rng, 1, 3)]);
-    return scripted([script]);
+    const from = rng.pick(doors);
+    const to = rng.pick(doors.filter((d) => d !== from));
+    const wk = elfWalker(w, rng, from.x, from.z);
+    wk.fig.group.visible = false;
+    const parcel = new THREE.Group();
+    box(0.42, 0.3, 0.32, rng.pick([0x8a6a40, 0xb08850, 0x9a5a3a]), 0, 0, 0, parcel);
+    box(0.44, 0.06, 0.1, 0xf4ecd8, 0, 0.12, 0, parcel);
+    hold(wk.fig, parcel, 0.2, 0.5);
+    wk.fig.group.userData.carry = true;
+    const pose = () => holdPose(wk.fig);
+    const resident = new Resident(w, rng);
+    const script = new Script(
+      [
+        ...emerge(wk, from, pose),
+        walk(wk, () => stepOf(to, 1.8), pose),
+        once(() => wk.face(to.x, to.z)),
+        { dur: 1, tick: (_dt, _t, u) => (bend(wk.fig, 0.45 * Math.sin(u * Math.PI), 0.3 * Math.sin(u * Math.PI)), pose()) },
+        once(() => {
+          bend(wk.fig, 0);
+          leaveAt(w, to, parcel, [resident]);
+          wk.fig.group.userData.carry = false;
+          arms(wk.fig, 0);
+        }),
+        { tick: () => !resident.busy },
+        ...enter(wk, from, () => arms(wk.fig, 0)),
+        wait(rng, 1, 2),
+      ],
+      false,
+    );
+    return scripted([script], (dt, t) => resident.update(dt, t), () => !resident.busy);
   },
 };
 

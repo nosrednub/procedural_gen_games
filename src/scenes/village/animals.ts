@@ -6,8 +6,10 @@ import { RNG, lerp } from '../../engine/rng';
 import { box } from '../../engine/kit';
 import { Walker, canLeave, arms, bend } from '../../engine/actors';
 import type { Activity, ActivityDef, World, Obstacle } from '../../engine/world';
-import type { LanePlace } from './region';
-import { Script, walk, wait, once, elfWalker, hold, holdPose, makeReindeer, makePresent, makeLine, setLine, pal, scripted, reachable, nextReachable, laneStart, Beast } from './props';
+import { doorsOf, type DoorPlace, type LanePlace } from './region';
+import { Stock } from '../../engine/stock';
+import { Courier, Pile, Resident } from './flow';
+import { Script, Step, walk, wait, once, elfWalker, hold, holdPose, makeReindeer, makePresent, makeLine, setLine, pal, scripted, reachable, nextReachable, laneStart, Beast } from './props';
 
 function deer(w: World, rng: RNG, x: number, z: number, o: { calf?: boolean; home?: Obstacle } = {}): Walker & { fig: Beast } {
   const fig = canLeave(makeReindeer(rng, { calf: o.calf, nose: rng.chance(0.15) ? pal(w).nose : undefined }), 'paw');
@@ -59,7 +61,11 @@ export const graze: ActivityDef = {
   },
 };
 
-/** An elf brings hay from a stack by the gate to the trough; a reindeer comes over to eat. */
+/**
+ * Hay: a stack by the gate runs down, one bale at a time. An elf carries a bale to the trough,
+ * breaks it up into the trough, and waits until there is room for the next. A reindeer comes
+ * over and eats the trough down. It is done when the stack is gone and the trough is empty.
+ */
 export const feed: ActivityDef = {
   id: 'feed',
   radius: 0.1,
@@ -71,44 +77,70 @@ export const feed: ActivityDef = {
     const gate = w.places.gate;
     const trough = w.places.trough;
     const hay = 0xd8b860;
-    for (let i = 0; i < 3; i++) box(0.9, 0.5, 0.55, i === 2 ? 0xc8a850 : hay, x + (i === 2 ? 0.2 : i * 0.95 - 0.45), i === 2 ? 0.5 : 0, z, w.scene);
-    const mound = box(1.5, 0.3, 0.36, hay, trough.x, 0.42, trough.z - 0.6, w.scene);
+    const bales = [0, 1, 2].map((i) => box(0.9, 0.5, 0.55, i === 2 ? 0xc8a850 : hay, 0, 0, 0));
+    const stackSlot = [new THREE.Vector3(x - 0.45, 0, z), new THREE.Vector3(x + 0.5, 0, z), new THREE.Vector3(x + 0.2, 0.5, z)];
+    const stack = new Pile(w, { name: 'hayStack', cap: 3, slot: (i, out) => out.copy(stackSlot[i]) }, bales);
+    // The trough holds up to six armfuls; its mound shows how much is in it.
+    const hopper = new Stock({ name: 'trough', x: trough.x, z: trough.z, cap: 6, n: 0 });
+    const mound = box(1.5, 0.45, 0.36, hay, trough.x, 0.42, trough.z - 0.6, w.scene);
     mound.scale.y = 0.01;
+    let level = 0.01;
     const wk = elfWalker(w, rng, x - 1.2, z + 0.8, { home: pad });
     const d = deer(w, rng, pad.x + rng.range(-2, 2), pad.z + 0.5, { home: pad });
-    let bale: THREE.Mesh | null = null;
+    let bale: THREE.Object3D | null = null;
     const pose = () => bale && holdPose(wk.fig);
     const inside = { x: gate.x, z: gate.z - 2.2 };
-    const script = new Script([
-      walk(wk, () => ({ x: x - 0.3, z: z + 1.2 })),
-      once(() => wk.face(x, z)),
-      { dur: 1.2, tick: (_dt, _t, u) => bend(wk.fig, Math.sin(u * Math.PI) * 0.6, Math.sin(u * Math.PI) * 0.3) },
-      once(() => hold(wk.fig, (bale = box(0.8, 0.45, 0.5, hay, 0, 0, 0)), 0.1, 0.55)),
-      walk(wk, () => gate, pose),
-      walk(wk, () => inside, pose),
-      walk(wk, () => ({ x: trough.x, z: trough.z + 0.3 }), pose),
-      once(() => wk.face(trough.x, trough.z - 1)),
-      { dur: 0.8, tick: (_dt, _t, u) => (arms(wk.fig, -1.2 - u * 1.2), bend(wk.fig, u * 0.4)) },
-      once(() => {
-        bale?.removeFromParent();
-        bale = null;
-        mound.scale.y = 1;
-        w.sound('puff', trough.x);
-        bend(wk.fig, 0);
-        arms(wk.fig, 0);
-      }),
-      walk(wk, () => inside),
-      walk(wk, () => gate),
-      wait(rng, 10, 25),
-    ]);
+    const steps: Step[] = [];
+    for (let i = 0; i < bales.length; i++)
+      steps.push(
+        // Wait for room in the trough, then fetch the next bale off the top of the stack.
+        { tick: () => hopper.room >= 2 },
+        walk(wk, () => ({ x: x - 0.3, z: z + 1.2 })),
+        once(() => wk.face(x, z)),
+        { dur: 1.2, tick: (_dt, _t, u) => bend(wk.fig, Math.sin(u * Math.PI) * 0.6, Math.sin(u * Math.PI) * 0.3) },
+        once(() => {
+          bale = stack.take();
+          if (bale) hold(wk.fig, bale, 0.1, 0.55);
+          wk.fig.group.userData.carry = true;
+        }),
+        walk(wk, () => gate, pose),
+        walk(wk, () => inside, pose),
+        walk(wk, () => ({ x: trough.x, z: trough.z + 0.3 }), pose),
+        once(() => wk.face(trough.x, trough.z - 1)),
+        // The bale is broken up into the trough: it shrinks as the mound grows.
+        {
+          dur: 1.6,
+          enter: () => hopper.put(2),
+          tick: (_dt, _t, u) => {
+            arms(wk.fig, -1.2 - Math.sin(u * Math.PI) * 1.2);
+            bend(wk.fig, Math.sin(u * Math.PI) * 0.4);
+            if (bale) bale.scale.y = Math.max(0.05, 1 - u) / wk.fig.group.scale.x;
+          },
+        },
+        once(() => {
+          bale?.removeFromParent();
+          bale = null;
+          wk.fig.group.userData.carry = false;
+          w.sound('puff', trough.x);
+          bend(wk.fig, 0);
+          arms(wk.fig, 0);
+        }),
+        walk(wk, () => inside),
+        walk(wk, () => gate),
+      );
+    steps.push(wait(rng, 6, 12));
+    const script = new Script(steps, false);
     let eatAt = rng.range(0, 6);
+    let bite = 0;
     const self: Activity = {
       update(dt, t) {
         if (self.done) return;
-        if (self.ending && script.atStart) return void (self.done = true);
         script.update(dt, t);
+        // The mound follows the count, easing up as a bale goes in and down as it is eaten.
+        level += (hopper.n / hopper.cap - level) * Math.min(1, dt * 1.2);
+        mound.scale.y = Math.max(0.01, level);
         // The reindeer heads for the trough when there's hay, eats it down, then ambles off.
-        if (mound.scale.y > 0.05) {
+        if (hopper.n > 0) {
           if (Math.hypot(d.x - trough.x, d.z - (trough.z + 0.8)) > 0.6) {
             d.goTo(trough.x, trough.z + 0.8);
             d.update(dt);
@@ -116,7 +148,9 @@ export const feed: ActivityDef = {
           } else {
             d.face(trough.x, trough.z - 1);
             idle(d, 1.1, dt, t, 1);
-            mound.scale.y = Math.max(0.01, mound.scale.y - dt * 0.03);
+            // Every bite takes a little: the mound sinks smoothly, one armful at a time.
+            bite += dt;
+            if (bite > 5) (bite = 0), hopper.take(1);
           }
         } else {
           eatAt -= dt;
@@ -127,6 +161,8 @@ export const feed: ActivityDef = {
           }
           idle(d, eatAt > 0 ? 1.1 : 0, dt, t, 1);
         }
+        // Done when the stack is gone, the trough is clean and the elf is back at the gate.
+        if ((script.done || (self.ending && script.atStart)) && hopper.n === 0) self.done = true;
       },
     };
     return self;
@@ -240,28 +276,57 @@ export const laneCart: ActivityDef = {
     box(1.2, 0.5, 1.6, wood, 0, 0.35, 0, cart);
     for (const sx of [-0.68, 0.68]) for (const sz of [-0.45, 0.45]) box(0.1, 0.5, 0.5, 0x2a2026, sx, 0, sz, cart);
     for (const sx of [-0.35, 0.35]) box(0.06, 0.06, 1.6, wood, sx, 0.75, 1.4, cart);
-    for (let i = 0; i < rng.int(3, 6); i++) {
-      const p = makePresent(rng, rng.range(0.35, 0.5));
-      p.position.set(rng.range(-0.35, 0.35), 0.85 + (i > 3 ? 0.4 : 0), rng.range(-0.5, 0.5));
-      cart.add(p);
+    // Doors the lane passes: the cart stops at a few and leaves a present on the step.
+    const stops: { i: number; d: DoorPlace }[] = [];
+    for (const dr of doorsOf(w.places)) {
+      let best = -1;
+      let bd = 5.5;
+      pts.forEach((p, i) => {
+        const e = Math.hypot(p.x - (dr.x + dr.dx), p.z - (dr.z + dr.dz));
+        if (i >= 3 && e < bd) (bd = e), (best = i);
+      });
+      if (best >= 0 && stops.every((q) => Math.abs(q.i - best) > 5)) stops.push({ i: best, d: dr });
     }
+    stops.sort((a, b) => a.i - b.i);
+    stops.length = Math.min(stops.length, 3);
+    // The load is a stack of real presents on the cart: each stop takes one off it.
+    const loadN = Math.min(6, Math.max(3, stops.length + rng.int(1, 2)));
+    const spots = Array.from({ length: 6 }, (_, i) => new THREE.Vector3(rng.range(-0.35, 0.35), 0.85 + (i > 3 ? 0.4 : 0), rng.range(-0.5, 0.5)));
+    const load = new Pile(w, { name: 'cartLoad', cap: 6, parent: cart, slot: (i, out) => out.copy(spots[i]) }, Array.from({ length: loadN }, () => makePresent(rng, rng.range(0.35, 0.5))));
     cart.position.z = -2.3;
     d.fig.group.add(cart);
     const wk = elfWalker(w, rng, x, z + 1.1, { speed: 1.4 });
+    const residents = stops.map(() => new Resident(w, rng));
+    const courier = new Courier(w, wk, load, residents, {
+      loadSpot: () => ({ x: d.x - d.hx * 2.3 + d.hz * 1.2, z: d.z - d.hz * 2.3 - d.hx * 1.2 }),
+      loadAt: () => ({ x: d.x - d.hx * 2.3, z: d.z - d.hz * 2.3 }),
+    });
     let k = 0;
     let bell = 0;
+    const finish = () => void (courier.busy || (self.done = true));
     const self: Activity = {
       update(dt, t) {
         if (self.done) return;
+        courier.update(dt, t);
+        residents.forEach((r) => r.update(dt, t));
+        idle(d, 0, dt, t, 4);
+        // The elf is at a door with a present: the reindeer stands and waits.
+        if (courier.active) return;
         // A lane point inside something's clearance (a prop, another group's circle) can never be reached:
         // the steering would push the deer round it forever. Skip such points, now and as new ones appear.
         const blocked = d.arrived ? false : !reachable(w, pts[k], home);
         if (blocked || !d.update(dt)) {
+          const was = k;
           k = nextReachable(w, pts, k + (blocked ? 1 : 3), home);
-          if (k >= pts.length || (self.ending && k > 6)) return void (self.done = true);
+          const s = !blocked && !self.ending && load.n > 0 ? stops.find((q) => q.i >= was && q.i < k) : undefined;
+          if (s) {
+            courier.start(s.d);
+            stops.splice(stops.indexOf(s), 1);
+            return;
+          }
+          if (k >= pts.length || (self.ending && k > 6)) return finish();
           d.goTo(pts[k].x, pts[k].z);
         }
-        idle(d, 0, dt, t, 4);
         wk.goTo(d.x + d.hx * 0.6, d.z + 1.1);
         wk.update(dt);
         arms(wk.fig, 0, -0.5);

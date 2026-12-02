@@ -12,6 +12,7 @@ import { Walker, makeElf, makeSanta, makeMrsClaus, arms, bend, stride, arc } fro
 import type { Activity, ActivityDef, Place, World } from '../../engine/world';
 import { Script, Step, walk, wait, once, slide, elfWalker, hold, holdPose, makePresent, makeReindeer, pal, scripted, WRAPS, reachable, nextReachable, laneStart } from './props';
 import { doorsOf, DoorPlace, LanePlace } from './region';
+import { Courier, Pile, Resident } from './flow';
 
 const ICE = 0xcfe4f4;
 type Pts = Place & { pts: { x: number; z: number }[] };
@@ -103,21 +104,38 @@ export const shopkeeper: ActivityDef = {
             wk.z = d.z + d.dz + 0.2;
             wk.face(wk.x, wk.z + 3);
             wk.place();
+            // The swept snow is pressed back from the step as he goes.
+            w.stamp(wk.x + wk.hx * 0.55, wk.z + wk.hz * 0.55, 1.6, 3);
             arms(wk.fig, -0.7 + Math.sin(t * 5) * 0.4, -0.7 + Math.sin(t * 5) * 0.4);
             broom.rotation.z = Math.sin(t * 5) * 0.5;
             if (Math.sin(t * 5) > 0.98) w.sound('swish', wk.x);
             void dt;
           },
         },
-        once(() => ((broom.visible = false), (broom.rotation.z = 0))),
+        // The broom is stood against the wall beside the door.
+        walk(wk, () => ({ x: d.x + side * 1.5, z: d.z + d.dz * 1.3 })),
+        once(() => {
+          broom.rotation.set(0, 0, 0);
+          w.scene.add(broom);
+          broom.scale.setScalar(1);
+          broom.position.set(d.x + side * 1.0 + d.dx * 0.5, 1.2, d.z + d.dz * 0.5);
+          broom.rotation.z = -side * 0.12;
+          arms(wk.fig, 0);
+          w.sound('wood', d.x);
+        }),
         // Then reaching into the window to straighten the display.
         walk(wk, () => ({ x: d.x + side * 2.2, z: d.z + 0.9 })),
         once(() => wk.face(wk.x, wk.z - 3)),
         { dur: () => rng.range(4, 7), tick: (_dt, t) => (bend(wk.fig, 0.25), arms(wk.fig, -1.4 + Math.sin(t * 3) * 0.3, -1.2)) },
         once(() => (bend(wk.fig, 0), arms(wk.fig, 0))),
         walk(wk, () => stepOf(d)),
+        // The broom comes in with him.
+        once(() => {
+          hold(wk.fig, broom, 0.3, 0.4);
+          broom.rotation.set(0.4, 0, 0);
+        }),
         { tick: (dt, t) => slide(wk, d.x, d.z, dt, t) },
-        once(() => ((wk.fig.group.visible = false), w.sound('wood', d.x))),
+        once(() => (broom.removeFromParent(), (wk.fig.group.visible = false), w.sound('wood', d.x))),
       ],
       false,
     );
@@ -343,14 +361,18 @@ export const band: ActivityDef = {
     let k = 0;
     let gathered = false;
     let clock = 0;
+    let up = 0; // 0 on the ground, 1 on the platform: they climb on at the start and step down at the end
+    let bowed = 0;
     const self: Activity = {
       update(dt, t) {
         if (self.done) return;
         clock += dt;
+        up = self.ending && bowed > 1.2 ? Math.max(0, up - dt / 0.9) : Math.min(1, up + dt / 0.9);
+        const lift = up * up * (3 - 2 * up);
         // On the platform: everyone stands half a unit up and bobs to the beat.
         players.forEach((e, i) => {
           e.face(x, z + 6);
-          e.place(0.5 + Math.max(0, Math.sin(t * 6 + i)) * 0.06);
+          e.place(0.5 * lift + Math.sin(up * Math.PI) * 0.2 + (up >= 1 ? Math.max(0, Math.sin(t * 6 + i)) * 0.06 : 0));
           arms(e.fig, i === 0 ? -1.0 + Math.sin(t * 12) * 0.5 : -1.3, i === 0 ? -1.0 - Math.sin(t * 12) * 0.5 : -1.3 + Math.sin(t * 3 + i) * 0.2);
         });
         beat -= dt;
@@ -365,9 +387,10 @@ export const band: ActivityDef = {
         }
         if (!gathered && clock > 6) (gathered = true), w.cue('gather', x);
         if (self.ending) {
-          // A bow, and the music stops.
-          players.forEach((e) => bend(e.fig, 0.5));
-          if (clock > 2) self.done = true;
+          // A bow, the music stops, and they step down off the platform.
+          bowed += dt;
+          players.forEach((e) => bend(e.fig, bowed > 1.2 ? 0 : 0.5));
+          if (bowed > 1.2 && up <= 0) self.done = true;
         }
       },
     };
@@ -445,7 +468,9 @@ export const cookies: ActivityDef = {
         }),
         { dur: 0.3, tick: () => e.place(0) },
         walk(e, () => w.spot(1, rng)),
-        once(() => (cookie?.removeFromParent(), arms(e.fig, 0))),
+        // Eaten, bite by bite.
+        { dur: 2.4, tick: (_dt, t, u) => ((cookie!.scale.setScalar(Math.max(0.05, 1 - u) / e.fig.group.scale.x), arms(e.fig, -2.0 + Math.sin(t * 7) * 0.15, 0))) },
+        once(() => (cookie?.removeFromParent(), arms(e.fig, 0), w.sound('tap', e.x))),
       ];
     };
     const job = new Script(
@@ -526,11 +551,6 @@ export const deliverySleigh: ActivityDef = {
     box(1.0, 0.36, 1.6, 0xb8282e, 0, 0.12, 0, sl);
     box(0.9, 0.5, 0.3, 0xb8282e, 0, 0.48, -0.66, sl);
     for (const s of [-0.48, 0.48]) box(0.08, 0.08, 2.0, 0xe0b040, s, 0, 0.1, sl);
-    for (let i = 0; i < 4; i++) {
-      const p = makePresent(rng, 0.36);
-      p.position.set(-0.25 + (i % 2) * 0.5, 0.48, 0.2 + Math.floor(i / 2) * 0.4 - 0.4);
-      sl.add(p);
-    }
     sl.position.z = -2.3;
     deer.fig.group.add(sl);
     const driver = elfWalker(w, rng, x, z - 2.3);
@@ -539,42 +559,44 @@ export const deliverySleigh: ActivityDef = {
       .map((p, i) => ({ i, d: shops.find((s) => Math.abs(s.x + s.dx - p.x) < 0.6 && Math.abs(s.z + s.dz - p.z) < 5) }))
       .filter((s) => s.d)
       .slice(0, 3);
+    // The load is a counted stack of real presents on the sleigh: each stop takes one off it.
+    const loadN = Math.min(6, stops.length + rng.int(1, 2));
+    const load = new Pile(
+      w,
+      { name: 'sleighLoad', cap: 6, parent: sl, slot: (i, out) => out.set(-0.25 + (i % 2) * 0.5, 0.48 + Math.floor(i / 6) * 0.42, -0.2 + (Math.floor(i / 2) % 3) * 0.4) },
+      Array.from({ length: loadN }, () => makePresent(rng, 0.36)),
+    );
+    const residents = stops.map(() => new Resident(w, rng));
+    const courier = new Courier(w, driver, load, residents, {
+      loadSpot: () => ({ x: deer.x - deer.hx * 1.5 + deer.hz * 1.0, z: deer.z - deer.hz * 1.5 - deer.hx * 1.0 }),
+      loadAt: () => ({ x: deer.x - deer.hx * 2.3, z: deer.z - deer.hz * 2.3 }),
+    });
     let k = 0;
-    let stop: { d: DoorPlace; t: number; phase: number } | null = null;
-    let parcelBox: THREE.Object3D | null = null;
+    const finish = () => void (courier.busy || (self.done = true));
     const self: Activity = {
       update(dt, t) {
         if (self.done) return;
-        if (stop) {
-          // Driver hops down, carries a parcel to the door, and comes back.
-          const d = stop.d;
-          const p = stop.phase;
-          if (p === 0 && !driver.update(dt)) (stop.phase = 1), driver.goTo(d.x + d.dx, d.z + d.dz), hold(driver.fig, (parcelBox = makePresent(rng, 0.45)), 0.2, 0.5);
-          else if (p === 1) {
-            holdPose(driver.fig);
-            if (!driver.update(dt)) (stop.phase = 2), (stop.t = 1.2), parcelBox?.removeFromParent(), arms(driver.fig, 0), w.sound('wood', d.x);
-          } else if (p === 2 && (stop.t -= dt) < 0) (stop.phase = 3), driver.goTo(deer.x - deer.hx * 2.3 + deer.hz * 0.8, deer.z - deer.hz * 2.3 - deer.hx * 0.8);
-          else if (p === 3 && !driver.update(dt)) stop = null;
-          return;
-        }
+        courier.update(dt, t);
+        residents.forEach((r) => r.update(dt, t));
+        // The driver is down at a door: the team waits.
+        if (courier.active) return;
         // Skip lane points that sit inside something's clearance: the deer could never arrive and would circle it.
         const blocked = deer.arrived ? false : !reachable(w, pts[k], home);
         if (blocked) {
           k = nextReachable(w, pts, k + 1, home);
-          if (k >= pts.length) return void (self.done = true);
+          if (k >= pts.length) return finish();
           deer.goTo(pts[k].x, pts[k].z);
         }
         if (!deer.update(dt)) {
           k += 2;
           const s = stops.find((q) => q.i >= k - 2 && q.i < k);
-          if (s && !self.ending) {
-            stop = { d: s.d!, t: 0, phase: 0 };
-            driver.goTo(deer.x - deer.hx * 1.5 + deer.hz * 1.0, deer.z - deer.hz * 1.5 - deer.hx * 1.0);
+          if (s && !self.ending && load.n > 0) {
+            courier.start(s.d!);
             w.sound('chime', deer.x);
             return;
           }
           k = nextReachable(w, pts, k, home);
-          if (k >= pts.length || (self.ending && k > 4)) return void (self.done = true);
+          if (k >= pts.length || (self.ending && k > 4)) return finish();
           deer.goTo(pts[k].x, pts[k].z);
         }
         // Riding: the driver sits in the sleigh between stops.
@@ -652,9 +674,9 @@ export const iceSculptor: ActivityDef = {
   spawn(w, x, z, rng, home) {
     const block = new THREE.Group();
     box(1.2, 1.8, 1.0, ICE, 0, 0, 0, block);
-    box(1.4, 0.2, 1.2, 0x8a8a96, 0, -0.2, 0, block);
     block.position.set(x, 0.2, z);
     w.scene.add(block);
+    box(1.4, 0.2, 1.2, 0x8a8a96, x, 0, z, w.scene); // the plinth stays under the finished piece
     const wk = elfWalker(w, rng, x + 1.3, z + 0.6, { home });
     const chisel = box(0.06, 0.06, 0.4, 0x8a8a96, 0, 0, 0);
     hold(wk.fig, chisel, 0.4, 0.5);
@@ -689,7 +711,9 @@ export const iceSculptor: ActivityDef = {
             }
             if (chip.visible) arc(a, b, 0.6, (t * 3) % 1, chip.position);
             // The rough block slims as the shape inside appears.
-            block.scale.set(1 - (i + u) / parts.length * 0.6, 1 - (i + u) / parts.length * 0.15, 1 - (i + u) / parts.length * 0.5);
+            // It is all chipped away by the end: nothing is left to snap off.
+            const k = (i + u) / parts.length;
+            block.scale.set(Math.max(0.02, 1 - k * 0.98), Math.max(0.02, 1 - k * 0.9), Math.max(0.02, 1 - k * 0.97));
           },
         },
         once(() => {
@@ -700,7 +724,7 @@ export const iceSculptor: ActivityDef = {
       );
     }
     steps.push(
-      once(() => ((block.visible = false), w.cue('finish', x), w.sound('chime', x))),
+      once(() => (w.cue('finish', x), w.sound('chime', x))),
       walk(wk, () => ({ x: x + 0.5, z: z + 2.2 })),
       once(() => wk.face(x, z)),
       { dur: 3, tick: (_dt, t) => arms(wk.fig, -2.4 + Math.sin(t * 6) * 0.3, -1.0) },
@@ -791,30 +815,61 @@ export const canalSkate: ActivityDef = {
   spawn(w, _x, _z, rng) {
     const cn = w.places.canal as Pts;
     const pts = cn.pts;
+    // Everyone keeps to the right of the way they are going; at an end they swing round in a half circle
+    // (wider for some than others) and come back down the other side.
     const skaters = Array.from({ length: rng.int(1, 3) }, (_, i) => ({
       e: elfWalker(w, rng, pts[0].x, pts[0].z, { home: cn }),
       u: rng.range(0, pts.length - 1),
-      dir: i % 2 ? 1 : -1,
-      lane: (i - 1) * 0.6,
+      dir: rng.chance(0.5) ? 1 : -1,
+      lane: 0.7 + i * 0.35,
+      turn: -1, // -1 gliding; otherwise the angle (0..PI) of the turn in progress
       speed: rng.range(2.2, 3.2),
       swish: rng.range(0, 1),
     }));
     const self: Activity = {
       update(dt, t) {
         if (self.done) return;
-        if (self.ending) return void (self.done = true);
+        if (self.ending && skaters.every((s) => s.turn < 0)) return void (self.done = true);
         for (const s of skaters) {
-          s.u += s.dir * s.speed * dt;
-          if (s.u > pts.length - 2 || s.u < 1) (s.dir = -s.dir), (s.u = Math.max(1, Math.min(pts.length - 2, s.u)));
+          if (s.turn < 0) {
+            s.u += s.dir * s.speed * dt;
+            if (s.u > pts.length - 2 || s.u < 1) (s.u = Math.max(1, Math.min(pts.length - 2, s.u))), (s.turn = 0);
+          } else {
+            s.turn += (dt * s.speed * 0.75) / s.lane;
+            if (s.turn >= Math.PI) (s.turn = -1), (s.dir = -s.dir);
+          }
           const i = Math.floor(s.u);
           const f = s.u - i;
-          const x = pts[i].x + (pts[i + 1].x - pts[i].x) * f + s.lane * s.dir;
-          const z = pts[i].z + (pts[i + 1].z - pts[i].z) * f;
-          s.e.hx = (pts[i + 1].x - pts[i].x) * s.dir;
-          s.e.hz = s.dir;
+          let tx = (pts[i + 1].x - pts[i].x) * s.dir;
+          let tz = (pts[i + 1].z - pts[i].z) * s.dir;
+          const tl = Math.hypot(tx, tz) || 1;
+          tx /= tl;
+          tz /= tl;
+          const nx = -tz;
+          const nz = tx;
+          const cx = pts[i].x + (pts[i + 1].x - pts[i].x) * f;
+          const cz = pts[i].z + (pts[i + 1].z - pts[i].z) * f;
+          let x: number;
+          let z: number;
+          let lean = 0;
+          if (s.turn < 0) {
+            x = cx + nx * s.lane;
+            z = cz + nz * s.lane;
+            s.e.hx = tx;
+            s.e.hz = tz;
+          } else {
+            const c = Math.cos(s.turn);
+            const sn = Math.sin(s.turn);
+            x = cx + s.lane * (c * nx + sn * tx);
+            z = cz + s.lane * (c * nz + sn * tz);
+            s.e.hx = -sn * nx + c * tx;
+            s.e.hz = -sn * nz + c * tz;
+            lean = Math.sin(s.turn) * 0.22;
+          }
           s.e.x = x;
           s.e.z = z;
           s.e.place();
+          s.e.fig.group.rotation.z = lean;
           w.stamp(x, z, 0.9);
           stride(s.e.fig, Math.sin(t * 2.2 + s.lane) * 0.45);
           s.swish -= dt;

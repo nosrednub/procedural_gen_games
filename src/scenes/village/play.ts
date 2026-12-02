@@ -7,12 +7,14 @@ import * as THREE from 'three';
 import { box } from '../../engine/kit';
 import { Walker, makeSanta, arms, bend, stride, arc, ball } from '../../engine/actors';
 import type { Activity, ActivityDef } from '../../engine/world';
+import type { RNG } from '../../engine/rng';
 import { Script, Step, walk, wait, once, slide, elfWalker, hold, holdPose, makePresent, makeReindeer, pal, scripted, Beast, WRAPS } from './props';
 import { doorsOf, DoorPlace, LanePlace } from './region';
-import type { StallPlace } from './landmarks';
+import { Courier, Pile, Resident, pickSome, pileOf, postPile, stepOf as stepAt } from './flow';
+import type { StallKind, StallPlace } from './landmarks';
 
 const SNOW = 0xeef2ff;
-const stepOf = (d: DoorPlace, k = 1) => ({ x: d.x + d.dx * k, z: d.z + d.dz * k });
+const stepOf = (d: DoorPlace, k = 1) => stepAt(d, k);
 const tmp = new THREE.Vector3();
 
 /** A sleigh facing +x, as a moving group: runners with curled fronts, red body, gold trim. */
@@ -84,6 +86,10 @@ export const sleighRun: ActivityDef = {
     let bell = 0;
     const place = (dx: number, y: number) => root.position.set(x + dx, y, z);
     place(-34, 14);
+    // Without a door to load from, the presents wait in a stack beside the sleigh.
+    const heapX = x - 3.6;
+    const heapZ = z + 1.2;
+    const heap = src ? null : new Pile(w, { name: 'sleighHeap', cap: full + 2, slot: (i, out) => out.set(heapX + (i % 3) * 0.5, Math.floor(i / 3) * 0.36, heapZ), x: heapX, z: heapZ }, Array.from({ length: full + 2 }, () => makePresent(rng, 0.45)));
     const elves = Array.from({ length: 2 }, (_, k) => {
       const wk = elfWalker(w, rng, x - 1 + k * 1.4, z + 2.4 + k * 0.5, { home });
       let load: THREE.Group | null = null;
@@ -98,7 +104,17 @@ export const sleighRun: ActivityDef = {
             once(() => ((wk.fig.group.visible = true), hold(wk.fig, (load = new THREE.Group().add(makePresent(rng, 0.5))), 0.15, 0.5))),
             { tick: (dt, t) => (holdPose(wk.fig), slide(wk, d.x + d.dx, d.z + d.dz, dt, t)) },
           ]
-        : [{ dur: 1.5, tick: () => bend(wk.fig, 0.6, 0.3) }, once(() => (bend(wk.fig, 0), hold(wk.fig, (load = new THREE.Group().add(makePresent(rng, 0.5))), 0.15, 0.5)))];
+        : [
+            // No door to fetch from: they take presents off a stack set out beside the sleigh.
+            walk(wk, () => ({ x: heapX + 0.3 + k * 0.7, z: heapZ + 1.1 }), pose),
+            once(() => wk.face(heapX + 0.6, heapZ)),
+            { dur: 1.3, tick: () => bend(wk.fig, 0.6, 0.3) },
+            once(() => {
+              bend(wk.fig, 0);
+              const p = heap?.take();
+              if (p) hold(wk.fig, (load = new THREE.Group().add(p)), 0.15, 0.5);
+            }),
+          ];
       return new Script([
         { tick: () => phase === 'load' && stack.length < full },
         wait(rng, k * 3, k * 3 + 1),
@@ -172,7 +188,23 @@ export const sleighRun: ActivityDef = {
   },
 };
 
-/** A stall keeps its seller busy: shoppers come by, browse, buy something and stroll off with it. */
+/** The goods a stall of this kind sells: one real item at a time, each its own object. */
+function stallItem(rng: RNG, P: ReturnType<typeof pal>, kind: StallKind): THREE.Object3D {
+  if (kind === 'gifts') return makePresent(rng, 0.4);
+  const g = new THREE.Group();
+  if (kind === 'bakery') box(0.4, 0.18, 0.26, rng.pick([0xd89a50, 0xc8803a]), 0, 0, 0, g);
+  else if (kind === 'cocoa') box(0.18, 0.24, 0.18, rng.pick([0xf6f2ee, 0xd8303a]), 0, 0, 0, g);
+  else if (kind === 'baubles') box(0.22, 0.22, 0.22, P.bulbs[rng.int(0, 4) * 3 + 2], 0, 0, 0, g);
+  else box(0.2, 0.36, 0.2, rng.pick(WRAPS), 0, 0, 0, g);
+  return g;
+}
+
+/**
+ * A stall keeps its seller busy. The goods on the counter are a counted pile of real things:
+ * each shopper comes out of their own door, buys one (it leaves the pile in their hand), and
+ * carries it home through that door. The pile runs down; the baker restocks a bakery stall
+ * with loaves that stay on the counter. A stall that sells out closes.
+ */
 export const market: ActivityDef = {
   id: 'market',
   radius: 0.1,
@@ -180,6 +212,7 @@ export const market: ActivityDef = {
   max: 2,
   needs: ['stall0'],
   life: [120, 240],
+  packUp: true,
   at(w, rng) {
     const ks = Object.keys(w.places).filter((k) => k.startsWith('stall'));
     return w.places[rng.pick(ks)];
@@ -189,24 +222,23 @@ export const market: ActivityDef = {
     const P = pal(w);
     const seller = elfWalker(w, rng, x, st.sz);
     seller.face(x, z + 5);
-    const item = (): THREE.Object3D => {
-      if (st.kind === 'gifts') return makePresent(rng, 0.4);
-      const g = new THREE.Group();
-      if (st.kind === 'bakery') box(0.4, 0.18, 0.26, rng.pick([0xd89a50, 0xc8803a]), 0, 0, 0, g);
-      else if (st.kind === 'cocoa') box(0.18, 0.24, 0.18, rng.pick([0xf6f2ee, 0xd8303a]), 0, 0, 0, g);
-      else if (st.kind === 'baubles') box(0.22, 0.22, 0.22, P.bulbs[rng.int(0, 4) * 3 + 2], 0, 0, 0, g);
-      else box(0.2, 0.36, 0.2, rng.pick(WRAPS), 0, 0, 0, g);
-      return g;
-    };
+    // Goods lie in two short rows on the front half of the counter.
+    const z0 = st.z - 1.15;
+    const n0 = st.kind === 'bakery' ? rng.int(3, 6) : rng.int(6, 10);
+    const pile = new Pile(w, { name: `stall:${st.kind}`, cap: 10, low: 2, register: true, x, z, slot: (i, out) => out.set(x - 0.7 + (i % 5) * 0.35, 0.98, z0 + 0.3 - Math.floor(i / 5) * 0.22) }, Array.from({ length: n0 }, () => stallItem(rng, P, st.kind)));
+    const doors = doorsOf(w.places);
     let serving = 0;
     const shoppers = Array.from({ length: rng.int(2, 3) }, (_, k) => {
       const p = w.spot(1, rng) ?? { x: x + 3, z: z + 3 };
       const wk = elfWalker(w, rng, p.x, p.z);
       let bag: THREE.Object3D | null = null;
-      const sip = () => bag && (st.kind === 'cocoa' ? arms(wk.fig, -0.3, Math.sin(w.t * 0.8 + k) > 0.6 ? -2.2 : -1.0) : holdPose(wk.fig));
-      return new Script([
-        once(() => (bag?.removeFromParent(), (bag = null), arms(wk.fig, 0))),
-        wait(rng, k * 3, k * 3 + 4),
+      let home: DoorPlace | null = null;
+      let rest = 0;
+      if (doors.length) wk.fig.group.visible = false; // they start indoors
+      const sip = () => {
+        if (bag) st.kind === 'cocoa' ? arms(wk.fig, -0.3, Math.sin(w.t * 0.8 + k) > 0.6 ? -2.2 : -1.0) : holdPose(wk.fig);
+      };
+      const trip: Step[] = [
         walk(wk, () => ({ x: x + rng.range(-0.7, 0.7), z: z + 0.15 })),
         once(() => wk.face(wk.x, z - 3)),
         { dur: () => rng.range(2, 5), tick: (_dt, t) => bend(wk.fig, 0.15 + Math.sin(t * 1.3 + k) * 0.1) },
@@ -215,54 +247,144 @@ export const market: ActivityDef = {
         once(() => {
           serving = 0;
           bend(wk.fig, 0);
-          hold(wk.fig, (bag = item()), 0.25, 0.5);
-          if (st.kind !== 'cocoa') holdPose(wk.fig);
-          w.sound('tap', x);
+          // The very thing that lay on the counter goes into their hands.
+          bag = pile.take();
+          if (bag) {
+            hold(wk.fig, bag, 0.25, 0.5);
+            wk.fig.group.userData.carry = true;
+            if (st.kind !== 'cocoa') holdPose(wk.fig);
+            w.sound('tap', x);
+          } else arms(wk.fig, 0);
         }),
-        walk(wk, () => w.spot(1, rng), sip),
-        { dur: () => rng.range(4, 9), tick: () => sip() },
+      ];
+      if (!doors.length) {
+        // No doors about: they stroll off with it and the Director sees them away.
+        return new Script([...trip, walk(wk, () => w.spot(1, rng), sip), { dur: () => rng.range(4, 9), tick: () => sip() }], false);
+      }
+      return new Script([
+        // Indoors until it is time to go shopping (and only when there is something to buy).
+        { enter: () => (rest = k * 3 + rng.range(3, 14)), tick: (dt) => (rest -= dt) <= 0 && pile.n > 0 },
+        once(() => {
+          home = rng.pick(doors);
+          wk.x = home.x;
+          wk.z = home.z;
+          wk.fig.group.visible = true;
+          w.sound('wood', home.x, home.z);
+        }),
+        { tick: (dt, t) => home !== null && slide(wk, home.x + home.dx, home.z + home.dz, dt, t) },
+        ...trip,
+        // Home again with it, through the same door.
+        walk(wk, () => (home ? stepOf(home) : null), sip),
+        { tick: (dt, t) => (sip(), home !== null && slide(wk, home.x, home.z, dt, t)) },
+        once(() => {
+          bag?.removeFromParent();
+          bag = null;
+          wk.fig.group.userData.carry = false;
+          wk.fig.group.visible = false;
+          arms(wk.fig, 0);
+          w.sound('wood', wk.x, wk.z);
+        }),
       ]);
     });
-    return scripted(shoppers, (_dt, t) => {
-      if (!serving) arms(seller.fig, -0.2 + Math.sin(t * 0.9) * 0.15, -0.6 + Math.sin(t * 1.3) * 0.4);
-    });
+    let emptyFor = 0;
+    const act = scripted(
+      shoppers,
+      (dt, t) => {
+        if (!serving) arms(seller.fig, -0.2 + Math.sin(t * 0.9) * 0.15, -0.6 + Math.sin(t * 1.3) * 0.4);
+        emptyFor = pile.n === 0 && pile.stock.incoming === 0 ? emptyFor + dt : 0;
+      },
+      undefined,
+      // Sold out: the stall closes (a bakery stall waits a while for the baker first).
+      () => emptyFor > (st.kind === 'bakery' ? 45 : 6),
+    );
+    pile.stock.owner = act;
+    return act;
   },
 };
 
-/** A baker carries trays from the bakery: to a stall if there is one, or door to door. */
-export const baker: ActivityDef = {
-  id: 'baker',
-  radius: 0.5,
-  weight: 3,
-  needs: ['bakery'],
-  spawn(w, _x, _z, rng) {
-    const bk = w.places.bakery as DoorPlace;
-    const s = stepOf(bk);
-    const wk = elfWalker(w, rng, s.x, s.z, { coat: 0xf0ece4 });
-    const tray = new THREE.Group();
-    box(0.9, 0.06, 0.5, 0x8a6a40, 0, 0, 0, tray);
-    const loaves = Array.from({ length: 4 }, (_, i) => box(0.18, 0.12, 0.3, rng.pick([0xd89a50, 0xc8803a, 0xe8c080]), -0.3 + i * 0.2, 0.06, 0, tray));
-    hold(wk.fig, tray, 0.35, 0.45);
-    const fill = (on: boolean) => loaves.forEach((l) => (l.visible = on));
-    const pose = () => holdPose(wk.fig);
-    const stalls = Object.keys(w.places).filter((k) => k.startsWith('stall')).map((k) => w.places[k]);
-    const doors = doorsOf(w.places).filter((d) => d !== bk);
-    let to: { x: number; z: number } = s;
-    const script = new Script([
-      walk(wk, () => (to = stalls.length && rng.chance(0.6) ? rng.pick(stalls) : doors.length ? stepOf(rng.pick(doors)) : s), pose),
-      once(() => wk.face(to.x, to.z - 3)),
-      { dur: 1.2, tick: (_dt, _t, u) => (bend(wk.fig, Math.sin(u * Math.PI) * 0.4), pose()) },
-      once(() => (fill(false), w.sound('tap', wk.x))),
-      walk(wk, () => s, pose),
-      { tick: (dt, t) => (pose(), slide(wk, bk.x, bk.z, dt, t)) },
-      once(() => ((wk.fig.group.visible = false), w.sound('wood', bk.x))),
-      wait(rng, 4, 9),
-      once(() => ((wk.fig.group.visible = true), fill(true))),
-      { tick: (dt, t) => (pose(), slide(wk, s.x, s.z, dt, t)) },
-    ]);
-    return scripted([script]);
-  },
-};
+/**
+ * The baker carries loaves out of the bakery on a tray. If a bakery stall is running low she
+ * lays them on its counter (they stay there for shoppers to buy); otherwise she leaves one on
+ * a few doorsteps for residents to take in. Either way she goes back into the bakery.
+ */
+function bakerDef(id: string, urgent: boolean): ActivityDef {
+  return {
+    id,
+    radius: 0.5,
+    weight: urgent ? 2 : 3,
+    urgent,
+    needs: ['bakery'],
+    at: urgent ? (w) => (w.stocksOf('stall:bakery').some((s) => s.wantsMore) ? stepOf(w.places.bakery as DoorPlace) : null) : undefined,
+    spawn(w, _x, _z, rng) {
+      const bk = w.places.bakery as DoorPlace;
+      const wk = elfWalker(w, rng, bk.x, bk.z, { coat: 0xf0ece4 });
+      wk.fig.group.visible = false;
+      const stalls = w.stocksOf('stall:bakery').filter((s) => s.room > 0);
+      const S = stalls.find((s) => s.wantsMore) ?? (!urgent && stalls.length && rng.chance(0.6) ? rng.pick(stalls) : null);
+      const doors = doorsOf(w.places).filter((d) => d !== bk);
+      const targets = S ? [] : pickSome(rng, doors, Math.min(doors.length, rng.int(1, 3)));
+      const k = S ? Math.max(1, Math.min(5, S.room)) : Math.max(1, targets.length);
+      const tray = new THREE.Group();
+      box(0.9, 0.06, 0.5, 0x8a6a40, 0, 0, 0, tray);
+      const loaves = Array.from({ length: k }, () => box(0.18, 0.12, 0.3, rng.pick([0xd89a50, 0xc8803a, 0xe8c080]), 0, 0, 0));
+      const load = new Pile(w, { name: 'tray', cap: 6, parent: tray, slot: (i, out) => out.set(-0.3 + i * 0.2, 0.06, 0) }, loaves);
+      hold(wk.fig, tray, 0.35, 0.45);
+      wk.fig.group.userData.carry = true;
+      const pose = () => holdPose(wk.fig);
+      const residents = targets.map(() => new Resident(w, rng));
+      let curD = targets[0];
+      const courier = new Courier(w, wk, load, residents, { loadSpot: () => stepOf(curD, 2.6), loadAt: () => ({ x: wk.x + wk.hx, z: wk.z + wk.hz }), inHand: true });
+      const steps: Step[] = [
+        once(() => {
+          wk.fig.group.visible = true;
+          wk.x = bk.x;
+          wk.z = bk.z;
+          wk.face(bk.x + bk.dx, bk.z + bk.dz);
+          w.sound('wood', bk.x, bk.z);
+        }),
+        { tick: (dt, t) => (pose(), slide(wk, bk.x + bk.dx, bk.z + bk.dz, dt, t)) },
+      ];
+      let act: Activity;
+      if (S) {
+        const counter = pileOf(S);
+        steps.push(walk(wk, () => ({ x: S.x + rng.range(-0.5, 0.5), z: S.z + 0.15 }), pose), once(() => wk.face(S.x, S.z - 3)));
+        for (let i = 0; i < k; i++)
+          steps.push(
+            { dur: 0.9, tick: (_dt, _t, u) => (bend(wk.fig, 0.45 * Math.sin(u * Math.PI), 0.2 * Math.sin(u * Math.PI)), pose()) },
+            once(() => {
+              // The loaf she lifts off the tray is the one that lies on the counter.
+              const l = load.peek();
+              if (l && counter && counter.stock.n < counter.stock.cap) {
+                load.take();
+                counter.put(l, 0);
+                w.sound('tap', S.x, S.z);
+              }
+              S.claim(act, k - i - 1);
+            }),
+          );
+      } else {
+        for (const d of targets) steps.push(once(() => ((curD = d), courier.start(d))), { tick: () => !courier.busy });
+      }
+      steps.push(
+        walk(wk, () => stepOf(bk), pose),
+        { tick: (dt, t) => (pose(), slide(wk, bk.x, bk.z, dt, t)) },
+        once(() => {
+          // Back into the bakery with the empty tray (or whatever the counter had no room for).
+          tray.removeFromParent();
+          wk.fig.group.visible = false;
+          wk.fig.group.userData.carry = false;
+          w.sound('wood', bk.x, bk.z);
+        }),
+        wait(rng, 3, 6),
+      );
+      act = scripted([new Script(steps, false)], (dt, t) => (courier.update(dt, t), residents.forEach((r) => r.update(dt, t))), () => !courier.busy);
+      S?.claim(act, k);
+      return act;
+    },
+  };
+}
+export const baker = bakerDef('baker', false);
+export const bakerRestock = bakerDef('baker-restock', true);
 
 /**
  * Carolers: a little choir with a lantern on a pole sings at three doors in
@@ -434,18 +556,25 @@ export const snowElf: ActivityDef = {
   },
 };
 
-/** Sorting the post outside the post office: letters fly from the pile into a sack; then it's carried in. */
+/**
+ * Sorting the post outside the post office. The letters on the bench come off the post
+ * office's pile (fed by the post round): each flies into a sack, the pile shrinks and the
+ * sack fills, then the sack is picked up and carried in through the post office door.
+ */
 export const mailSort: ActivityDef = {
   id: 'mail-sort',
   radius: 0.5,
   weight: 3,
   needs: ['post'],
   at: (w) => {
+    // Only when there is post to sort.
+    if (postPile(w).n < 4) return null;
     const p = w.places.post as DoorPlace;
     return { x: p.x + p.dx * 2.6 + 1.6, z: p.z + p.dz * 2.6 };
   },
   spawn(w, x, z, rng, home) {
     const post = w.places.post as DoorPlace;
+    const stock = postPile(w);
     const g = new THREE.Group();
     box(1.6, 0.75, 0.7, 0x7a5232, x, 0, z, g);
     const pile = box(0.6, 0.4, 0.4, 0xf8f4ea, x - 0.4, 0.75, z, g);
@@ -460,28 +589,46 @@ export const mailSort: ActivityDef = {
     letter.visible = false;
     const a = new THREE.Vector3(x - 0.4, 1.2, z);
     const b = new THREE.Vector3(x + 1.3, 0.8, z);
-    const n = rng.int(10, 16);
+    // However many are on the bench now: what the pile can supply.
+    const n = Math.min(stock.n, rng.int(8, 14));
+    let done = 0;
     const fly = (k: number): Step => ({
       dur: 0.7,
-      enter: () => (letter.visible = true),
+      enter: () => (stock.take(1), (letter.visible = true)),
       tick: (_dt, t, u) => {
         arc(a, b, 0.6, u, letter.position);
         arms(e1.fig, -1.3 + Math.sin(t * 7) * 0.3, -1.0);
         arms(e2.fig, -1.0, -1.3 + Math.sin(t * 6) * 0.3);
         pile.scale.y = Math.max(0.1, 1 - (k + u) / n);
         sack.scale.y = 0.2 + ((k + u) / n) * 0.8;
-        if (u === 1) letter.visible = false;
+        if (u === 1) (letter.visible = false), done++;
       },
     });
-    let bag: THREE.Mesh | null = null;
+    let bag: THREE.Object3D | null = null;
     const pose = () => bag && holdPose(e2.fig);
     const job = new Script(
       [
         ...Array.from({ length: n }, (_, k) => [fly(k), wait(rng, 0.2, 0.9)]).flat(),
-        once(() => (w.sound('chime', x), arms(e1.fig, 0), (sack.visible = false), hold(e2.fig, (bag = box(0.6, 0.7, 0.5, 0x8a6a40, 0, 0, 0)), -0.1, 0.5))),
+        once(() => (w.sound('chime', x), arms(e1.fig, 0), (pile.visible = false))),
+        // The sack is lifted off the bench and carried in: the same sack.
+        walk(e2, () => ({ x: x + 1.3, z: z + 0.85 })),
+        once(() => e2.face(x + 1.3, z)),
+        { dur: 1.1, tick: (_dt, _t, u) => (bend(e2.fig, 0.5 * Math.sin(u * Math.PI), 0.3 * Math.sin(u * Math.PI)), arms(e2.fig, -1.0)) },
+        once(() => {
+          bend(e2.fig, 0);
+          bag = sack;
+          hold(e2.fig, sack, -0.1, 0.5);
+          e2.fig.group.userData.carry = true;
+        }),
         walk(e2, () => stepOf(post), pose),
         { tick: (dt, t) => (pose(), slide(e2, post.x, post.z, dt, t)) },
-        once(() => ((e2.fig.group.visible = false), w.sound('wood', post.x))),
+        once(() => {
+          sack.removeFromParent();
+          bag = null;
+          e2.fig.group.userData.carry = false;
+          e2.fig.group.visible = false;
+          w.sound('wood', post.x);
+        }),
         wait(rng, 1, 2),
       ],
       false,
@@ -843,4 +990,4 @@ export const treeDecorate: ActivityDef = {
   },
 };
 
-export const PLAY: ActivityDef[] = [sleighRun, market, baker, carolers, snowElf, mailSort, toyTest, parade, snowballs, skating, santa, treeDecorate];
+export const PLAY: ActivityDef[] = [sleighRun, market, baker, bakerRestock, carolers, snowElf, mailSort, toyTest, parade, snowballs, skating, santa, treeDecorate];
