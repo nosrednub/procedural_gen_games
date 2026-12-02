@@ -71,13 +71,17 @@ function build() {
   const target = `${execSync('uname -m').toString().trim()}-apple-macos13`;
   execSync(`swiftc -O -parse-as-library -module-name PixelScenes -target ${target} -c "${join(src, 'saver', 'PixelScenesView.swift')}" -o "${obj}"`, { stdio: 'pipe' });
   execSync(`swiftc -target ${target} "${obj}" -o "${bin}" -Xlinker -bundle -framework ScreenSaver -framework WebKit`, { stdio: 'pipe' });
+  // Keep the shell's source beside it: builds aren't byte-identical, so this is
+  // how the next build tells whether the native code really changed.
+  const shell = readFileSync(join(src, 'saver', 'PixelScenesView.swift'));
+  writeFileSync(join(contents, 'Resources', 'shell.swift'), shell);
   execSync(`codesign --force --sign - "${bundle}"`, { stdio: 'pipe' });
 
   // Swap it in. If the native code changed, the host process still holds the
   // old code, so end it; it starts fresh the next time the screensaver runs.
   mkdirSync(dest, { recursive: true });
-  const oldBin = join(installed, 'Contents', 'MacOS', 'PixelScenes');
-  const codeChanged = !existsSync(oldBin) || !readFileSync(oldBin).equals(readFileSync(bin));
+  const oldShell = join(installed, 'Contents', 'Resources', 'shell.swift');
+  const codeChanged = !existsSync(oldShell) || !readFileSync(oldShell).equals(shell);
   const old = join(dest, `.${NAME}.old`);
   rmSync(old, { recursive: true, force: true });
   if (existsSync(installed)) renameSync(installed, old);
