@@ -44,7 +44,8 @@ export class Land {
   private offNS: number;
   private offC: number;
 
-  constructor(readonly noise: Noise2D, rng: RNG) {
+  /** 0 open .. 1 wooded (the viewer's "trees" slider; 0.5 is the default balance). */
+  constructor(readonly noise: Noise2D, rng: RNG, readonly flora = 0.5) {
     // Calibrate on this seed's own noise so every seed gets the same shares:
     // ~70% clearing, ~17% woodland edge, ~12% forest, ~3% lake.
     const f: number[] = [];
@@ -67,8 +68,11 @@ export class Land {
     gr.sort((a, b) => a - b);
     const q = (a: number[], p: number) => a[Math.floor(a.length * p)];
     const lean = rng.range(-0.03, 0.03); // a little more or less forest per seed
-    this.fa = q(f, 0.7 + lean);
-    this.fb = q(f, 0.965 + lean * 0.2);
+    // The share of open clearing follows the trees slider: ~82% at 0, ~62% by
+    // default, ~42% at 1 (the deep-forest share grows with it).
+    const open = 0.82 - 0.4 * flora;
+    this.fa = q(f, open + lean);
+    this.fb = q(f, Math.min(0.985, 0.965 - 0.12 * (flora - 0.5) + lean * 0.2));
     // Water at three scales (all world-space, so chunk seams never show): lakes
     // (~2%, 100-300 units across), now and then a vast lake (~1.2%, a few hundred
     // across), and mid ponds (~2%, 10-40 units across). Small ponds and puddles

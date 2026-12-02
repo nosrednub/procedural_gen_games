@@ -1048,12 +1048,36 @@ function scatter(c: Chunk, land: Land, r: RNG, site: Site) {
     w.block(x, z, grow(species(x, z, d), x, z));
     placed.push({ x, z });
   }
-  // The open snow keeps an occasional lone tree (its long blue shadow is the point).
-  if (r.chance(0.4)) {
+  // The open snow keeps lone trees (their long blue shadows are the point) and,
+  // with more vegetation, little copses: a few trees with bushes at their feet,
+  // so the woods never feel far away. Counts follow the trees slider.
+  const fl = land.flora;
+  const lone = Math.floor(fl * 3 + r.next() * (0.6 + fl));
+  for (let k = 0; k < lone; k++) {
     const p = pick(c, r, 4, (x, z) => land.density(x, z) < 0.05 && land.dry(x, z, 1.5) && w.isFree(x, z, 4) && !near(x, z, 8) && !centre(x, z), 20);
+    if (!p) break;
+    w.block(p.x, p.z, Math.max(0.8, grow(r.pick<Sp>(['bare', 'birch', 'oak', 'oak', 'pine', 'spruce', 'conifer']), p.x, p.z, 1.1)));
+    placed.push(p);
+  }
+  if (r.next() < fl * 1.1) {
+    const p = pick(c, r, 8, (x, z) => land.density(x, z) < 0.1 && land.dry(x, z, 4) && w.isFree(x, z, 5) && !near(x, z, 6) && !centre(x, z), 20);
     if (p) {
-      w.block(p.x, p.z, Math.max(0.8, grow(r.pick<Sp>(['bare', 'birch', 'oak', 'oak', 'pine', 'spruce', 'conifer']), p.x, p.z, 1.1)));
-      placed.push(p);
+      const n = r.int(3, 6);
+      const kind = r.pick<Sp>(['spruce', 'pine', 'birch', 'fir', 'conifer']);
+      for (let k = 0; k < n; k++) {
+        const x = p.x + r.range(-3.2, 3.2);
+        const z = p.z + r.range(-2.6, 2.6);
+        if (near(x, z, 1.6) || !land.dry(x, z, 0.8) || !w.isFree(x, z, 1)) continue;
+        w.block(x, z, grow(r.chance(0.75) ? kind : r.pick<Sp>(['sapling', 'bare', 'spruce']), x, z, r.range(0.6, 1)));
+        placed.push({ x, z });
+      }
+      for (let k = 0; k < 3; k++) {
+        const x = p.x + r.range(-4, 4);
+        const z = p.z + r.range(-3.4, 3.4);
+        if (near(x, z, 1.2) || !land.dry(x, z, 0.5) || !w.isFree(x, z, 0.7)) continue;
+        w.block(x, z, bush(c, r, r.pick<BushKind>(['juniper', 'evergreen', 'twig', 'berry']), x, z) * 0.7);
+        placed.push({ x, z });
+      }
     }
   }
   // Islands on a lake get a few small firs.
@@ -1068,7 +1092,7 @@ function scatter(c: Chunk, land: Land, r: RNG, site: Site) {
   for (let i = 0; i < 70; i++) {
     const { x, z } = at();
     const d = land.density(x, z);
-    const odds = d < 0.05 ? 0.035 : d > 0.75 ? 0.08 : 0.08 + edge(d) * 0.5;
+    const odds = d < 0.05 ? 0.012 + 0.08 * fl : d > 0.75 ? 0.08 : 0.08 + edge(d) * 0.5;
     if (r.next() > odds || near(x, z, 1.3) || !land.dry(x, z, 0.5) || !w.isFree(x, z, 0.7)) continue;
     const kind = d < 0.15 ? r.pick<BushKind>(['berry', 'berry', 'twig', 'twig', 'juniper', 'evergreen']) : d < 0.6 ? r.pick<BushKind>(['evergreen', 'evergreen', 'juniper', 'juniper', 'twig', 'berry']) : r.pick<BushKind>(['evergreen', 'evergreen', 'evergreen', 'juniper']);
     w.block(x, z, bush(c, r, kind, x, z) * 0.7);

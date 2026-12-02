@@ -72,7 +72,14 @@ $('title').textContent = def.title;
 // The app owns the clock of the day: it always hands the scene an explicit
 // time (0..1), advancing it itself unless the viewer froze it. Scenes read
 // opts.time every frame, so changing it here takes effect live.
-const opts = { time: boot.time ?? num('time') ?? 0, cycle: boot.cycle ?? num('cycle') ?? 360, lowW, lowH };
+// Vegetation: the "trees" slider (0 open .. 1 wooded), remembered per browser; `?trees=` overrides.
+const FLORA_KEY = 'pixel-scenes-trees';
+let flora = 0.5;
+try {
+  flora = +(localStorage.getItem(FLORA_KEY) ?? 0.5);
+} catch {}
+flora = Math.min(1, Math.max(0, num('trees') ?? flora));
+const opts = { time: boot.time ?? num('time') ?? 0, cycle: boot.cycle ?? num('cycle') ?? 360, lowW, lowH, flora };
 let timeMoving = boot.moving ?? num('time') === undefined;
 const handle = def.create(seed, opts);
 const audio = new Ambience(seed, def.mood);
@@ -132,6 +139,8 @@ let hudHidden = false;
 /** Switch scene or seed: carry the viewer's settings across the reload. */
 const go = (changes: { scene?: string; seed?: string }) => {
   const next: Boot = { scene: changes.scene ?? entry.id, seed: changes.seed ? +changes.seed : seed, time: opts.time, cycle: opts.cycle, moving: timeMoving, started };
+  // Same scene and seed (a setting changed): come back to the same spot and zoom.
+  if (!changes.scene && !changes.seed && view) Object.assign(next, { x: view.target.x, z: view.target.z, ppu: view.ppu });
   try {
     sessionStorage.setItem(NEXT_KEY, JSON.stringify(next));
   } catch {}
@@ -157,6 +166,15 @@ seedIn.addEventListener('change', () => {
   go({ seed: String(Math.max(0, v)) });
 });
 const newSeed = () => go({ seed: String(Math.floor(Math.random() * 1e6)) });
+const treesIn = $('c-trees') as HTMLInputElement;
+treesIn.value = String(flora);
+treesIn.addEventListener('change', () => {
+  try {
+    localStorage.setItem(FLORA_KEY, treesIn.value);
+  } catch {}
+  params.delete('trees');
+  go({});
+});
 $('c-new').addEventListener('click', newSeed);
 const timeIn = $('c-time') as HTMLInputElement;
 const autoIn = $('c-auto') as HTMLInputElement;

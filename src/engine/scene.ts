@@ -30,6 +30,12 @@ export interface SceneOpts {
   /** Initial low-res render size, so the scene can place things in view. */
   lowW: number;
   lowH: number;
+  /**
+   * How much vegetation the viewer wants, 0 (open) .. 1 (wooded); 0.5 is the
+   * scene's own balance. From the "trees" slider. Scenes read it while building
+   * (it changes the world, so the app reloads in place when it moves).
+   */
+  flora?: number;
 }
 
 export interface SceneHandle {

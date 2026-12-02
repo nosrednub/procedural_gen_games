@@ -71,7 +71,7 @@ const scene: SceneDef = {
     const sky = new DayCycle(three, KEYS, 110);
     const lamps = new Lamps(three, 6);
     const snowMat = lam(SNOW);
-    const land = new Land(noise, rng.fork()); // forests, clearings, lakes, creeks, trails
+    const land = new Land(noise, rng.fork(), opts.flora ?? 0.5); // forests, clearings, lakes, creeks, trails
     let windShift = 0; // how far (texels) the wind has blown so far
     // The weather (weather.ts): a seeded chain of states, gust fronts, lying snow.
     const wx = new Weather(seed, noise);
@@ -368,6 +368,7 @@ const scene: SceneDef = {
         // People: fewer out in a storm, kids out after it, everyone slower and leaning in a blizzard.
         const storm = smoothstep(0.35, 0.85, m.snow * 0.45 + m.wind * 0.75);
         const blizz = smoothstep(0.45, 0.85, m.wind);
+        shared.storm = storm; shared.sparkle = m.sparkle; // the music leans dark in a storm, bright after one
         if (shared.population !== lastPop) userPop = shared.population; // the viewer moved the slider
         lastPop = userPop * (1 - 0.55 * storm) * (1 + 0.2 * m.sparkle);
         if (Number.isInteger(lastPop)) lastPop += 1e-4;
