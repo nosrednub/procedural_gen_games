@@ -25,6 +25,7 @@ import { box, lam } from '../../engine/kit';
 import { makeFigure, makeDog, makeSanta, makeMrsClaus, Walker, stride, arms, bend, arc, ball, canLeave, Figure, FigureOpts, HatStyle } from '../../engine/actors';
 import type { Activity, ActivityDef, Obstacle, World } from '../../engine/world';
 import { makeSled } from './core';
+import { tripAt, tripLeg, type Leg } from './trips';
 
 const SNOW = 0xf4f6ff;
 const WOOD = 0x7a5230;
@@ -293,11 +294,12 @@ class Track {
   }
 }
 /** An open route across the clearing (a one-way trip): a long, gently winding line through the centre, at a random angle. */
-function crossing(rng: RNG, half: number, wiggle: number): Track {
-  const yaw = rng.range(0, TAU);
+function crossing(rng: RNG, half0: number, wiggle: number, leg?: Leg | null): Track {
+  const half = leg ? leg.half : half0;
+  const yaw = leg ? leg.yaw : rng.range(0, TAU);
   const cy = Math.cos(yaw);
   const sy = Math.sin(yaw);
-  const ph = rng.range(0, TAU);
+  const ph = leg ? 0 : rng.range(0, TAU);
   return new Track((u) => {
     const a = (u / TAU) * 2 * half - half;
     const b = Math.sin((u / TAU) * 2 * Math.PI + ph) * wiggle;
@@ -547,6 +549,25 @@ export const hockey: ActivityDef = {
       makeGoal(g, dir);
       goals.push(g);
     }
+    const kitCols = [0xc2453f, 0x35477d, 0x2f7f86, 0xd9a23a];
+    const teamCol = [rng.pick(kitCols), 0xe0e0e8];
+    // The tally: a plank on two posts at the rink's edge, one row of marks per team. The game ends at N goals.
+    const N = rng.int(4, 6);
+    const goalsBy = [0, 0];
+    const marks: THREE.Mesh[][] = [[], []];
+    {
+      const tg = rigAt(w, px - 0.2, pz + pond.rz * 0.86);
+      box(0.1, 1.2, 0.1, 0x7a5230, -1.0, 0, 0, tg);
+      box(0.1, 1.2, 0.1, 0x7a5230, 1.0, 0, 0, tg);
+      box(2.3, 0.62, 0.08, 0x9a7444, 0, 0.55, 0, tg);
+      for (let t2 = 0; t2 < 2; t2++)
+        for (let k = 0; k < Math.ceil(N * 0.8) + 1; k++) {
+          const m = box(0.09, 0.22, 0.04, teamCol[t2], -0.9 + k * 0.28, 0.62 - t2 * 0.28, 0.07, tg);
+          m.castShadow = false;
+          m.visible = false;
+          marks[t2].push(m);
+        }
+    }
     const puck = box(0.22, 0.07, 0.22, 0x16161c, 0, 0, 0, w.scene);
     puck.castShadow = false;
     let puckX = px;
@@ -562,8 +583,6 @@ export const hockey: ActivityDef = {
       }
       return p;
     };
-    const kitCols = [0xc2453f, 0x35477d, 0x2f7f86, 0xd9a23a];
-    const teamCol = [rng.pick(kitCols), 0xe0e0e8];
     const ps: Glider[] = [];
     for (let i = 0; i < 4; i++) {
       const team = i >> 1;
@@ -601,7 +620,7 @@ export const hockey: ActivityDef = {
     const script = function* (c: Ctx): Co {
       yield* wait(c, rng.range(0.5, 2));
       let team = rng.int(0, 1);
-      while (!c.self.ending) {
+      while (!c.self.ending && goalsBy[0] + goalsBy[1] < N) {
         const mine = [ps[team * 2], ps[team * 2 + 1]];
         const theirs = [ps[(1 - team) * 2], ps[(1 - team) * 2 + 1]];
         let holder = mine[rng.int(0, 1)];
@@ -639,6 +658,8 @@ export const hockey: ActivityDef = {
         w.sound('puff', puckX, puckZ);
         // Goal: a small cheer, everybody gets a moment to enjoy it.
         w.cue('finish', goalX, pz);
+        const mk = marks[team][goalsBy[team]++];
+        if (mk) mk.visible = true;
         for (const p of mine) p.goTo(p.x - dir * 0.5, p.z);
         yield* tween(c, 0.4, (u) => {
           arms(holder.fig, -2.8 * u);
@@ -697,9 +718,10 @@ export const dogSled: ActivityDef = {
   weight: 0.8,
   packUp: true,
   life: [70, 150],
+  at: (w, rng) => tripAt(w, rng, 9, 13, 20),
   spawn(w, cx, cz, rng) {
     // A one-way run across the clearing: the team sets off at one end and pulls up at the other.
-    const track = crossing(rng, rng.range(8, 8.6), 1.2);
+    const track = crossing(rng, rng.range(8, 8.6), 1.2, tripLeg(w, cx, cz));
     const L = track.len;
     const pairs = rng.int(2, 3);
     const harness = rng.pick([0xc2453f, 0x2f7f86, 0xd9a23a]);
@@ -1115,7 +1137,21 @@ export const treeHaul: ActivityDef = {
       }
       tail.group.visible = false;
       w.cue('finish', door.x, door.z);
+      // Inside, the tree gets stood up: a few moments later it glows in the window.
+      const win = (door as unknown as { win?: { x: number; z: number; lit?: boolean } }).win;
+      if (win && !win.lit) {
+        win.lit = true;
+        yield* wait(c, rng.range(4, 7));
+        const g = new THREE.Group();
+        w.cam.place(g, win.x, win.z, 0.62);
+        w.scene.add(g);
+        for (let i = 0; i < 4; i++) box(0.62 - i * 0.14, 0.2, 0.62 - i * 0.14, [0x2f6a4a, 0x37754f][i & 1], 0, i * 0.17, 0, g).castShadow = false;
+        for (let i = 0; i < 5; i++) box(0.07, 0.07, 0.07, treeBulbs[i % treeBulbs.length].mat, -0.18 + (i % 3) * 0.17, 0.12 + (i % 4) * 0.15, 0.1, g).castShadow = false;
+        box(0.1, 0.1, 0.1, treeBulbs[0].mat, 0, 0.7, 0, g).castShadow = false;
+        yield* wait(c, 0.1);
+      }
     };
+    const treeBulbs = [0xff4a3a, 0xffd23a, 0x4ad07a, 0xfff0a0].map((h) => ({ mat: new THREE.MeshBasicMaterial({ color: h }) }));
     return act(null, script);
   },
 };
@@ -1136,9 +1172,10 @@ export const snowshoeHike: ActivityDef = {
   max: 1,
   weight: 1,
   life: [60, 140],
+  at: (w, rng) => tripAt(w, rng, 8, 10, 17),
   spawn(w, cx, cz, rng) {
     // A one-way hike across the clearing: they set off from one side and end on the other, looking out at the view.
-    const track = crossing(rng, rng.range(7, 7.6), 1.6);
+    const track = crossing(rng, rng.range(7, 7.6), 1.6, tripLeg(w, cx, cz));
     const L = track.len;
     const n = rng.int(3, 4);
     const hikers: Figure[] = [];
@@ -1753,9 +1790,10 @@ export const horseRide: ActivityDef = {
   max: 1,
   weight: 0.8,
   life: [70, 150],
+  at: (w, rng) => tripAt(w, rng, 8, 10, 17),
   spawn(w, cx, cz, rng) {
     // A one-way ride across the clearing, ending in a halt at the far side where the horse grazes.
-    const track = crossing(rng, rng.range(7.4, 8), 1.3);
+    const track = crossing(rng, rng.range(7.4, 8), 1.3, tripLeg(w, cx, cz));
     const L = track.len;
     const coat = rng.pick([0x8a4a2a, 0x2e2a2e, 0xb8b0a0, 0x6a4a34]);
     const horse = makeQuad({ fur: coat, leg: coat, len: 2.0, wid: 0.72, bodyH: 0.85, legH: 1.2, legT: 0.17, neckLen: 0.95, headW: 0.34, headLen: 0.72, tailLen: 0.95, tailColor: rng.pick([coat, 0x1a1a1e, 0xe8e0d0]), ears: 0.18 });

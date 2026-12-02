@@ -13,6 +13,8 @@ import { box, mesh, boxGeo } from '../../engine/kit';
 import { makeFigure, makeDog, Walker, stride, arms, bend, arc, ball, Figure, FigureOpts, COATS } from '../../engine/actors';
 import type { Activity, ActivityDef, Obstacle, World } from '../../engine/world';
 import { makeSled } from './core';
+import { Stock } from '../../engine/stock';
+import { tripAt, tripLeg } from './trips';
 
 const SNOW = 0xf4f6ff;
 const PI = Math.PI;
@@ -2110,6 +2112,8 @@ const fort: ActivityDef = {
     const px = x - 3.2;
     const pz = z + 1.8;
     w.cam.place(pile, px, pz);
+    // The snow the blocks are cut from: the pile shrinks with every block taken.
+    const source = new Stock({ name: 'fort-snow', x: px, z: pz, cap: slots.length, n: slots.length, show: (n) => pile.scale.setScalar(0.3 + (0.7 * n) / slots.length) });
     let next = 0;
     let placed = 0;
     const nk = rng.int(2, 3);
@@ -2131,6 +2135,7 @@ const fort: ActivityDef = {
           k.face(px, pz);
           yield* tween(c, 0.6, (u) => bend(k.fig, 0.4 * u, 0.7 * u)); // scoop up a block
           w.sound('snow', k.x);
+          source.take();
           blk.visible = true;
           blk.rotation.y = 0;
           rest(k.fig);
@@ -2541,7 +2546,9 @@ const toboggan: ActivityDef = {
   id: 'toboggan',
   radius: 6,
   weight: 1.1,
+  at: (w, rng) => tripAt(w, rng, 6, 6, 11),
   spawn(w, x, z, rng, home) {
+    const trip = tripLeg(w, x, z);
     const n = rng.int(2, 3);
     const L = 0.85 * n + 0.9;
     const sled = new THREE.Group();
@@ -2563,10 +2570,15 @@ const toboggan: ActivityDef = {
     let phase = 0; // 0 running, 1 stopped (still seated), 2 hopping off, 3 standing about
     let pt = 0;
     // A one-way trip: the parent sets off from one side and pulls the train across to the other, where the kids climb off.
+    // Between two real places when there are some (the heading is then any direction), else across the clearing.
     const dir = rng.chance(0.5) ? 1 : -1;
-    const sx = x - 4.2 * dir;
-    const lead = new Walker(w, makeFigure(rng), sx, z, { speed: rng.range(1.3, 1.7), sfx: 'snow', home });
-    const tow = new Tow(w, sled, sx - dir * (2.4 + L / 2), z, L / 2 + 1.3);
+    const ux = trip ? Math.cos(trip.yaw) : dir;
+    const uz = trip ? Math.sin(trip.yaw) : 0;
+    const sx = trip ? trip.ax : x - 4.2 * dir;
+    const sz = trip ? trip.az : z;
+    const stepLen = trip ? trip.len / 5 : 1.5;
+    const lead = new Walker(w, makeFigure(rng), sx, sz, { speed: rng.range(1.3, 1.7), sfx: 'snow', home });
+    const tow = new Tow(w, sled, sx - ux * (2.4 + L / 2), sz - uz * (2.4 + L / 2), L / 2 + 1.3);
     let leg = 0;
     let pause = 0;
     let swish = 0;
@@ -2641,7 +2653,7 @@ const toboggan: ActivityDef = {
             pt = 0;
             return;
           }
-          lead.goTo(sx + dir * leg * 1.5, z + Math.sin(leg * 1.3) * 0.6);
+          lead.goTo(sx + ux * leg * stepLen - uz * Math.sin(leg * 1.3) * 0.6 * (leg < 5 ? 1 : 0), sz + uz * leg * stepLen + ux * Math.sin(leg * 1.3) * 0.6 * (leg < 5 ? 1 : 0));
           if (rng.chance(0.1)) pause = rng.range(1.5, 3);
         }
         tow.follow(lead, L / 2);
@@ -2811,7 +2823,9 @@ const skier: ActivityDef = {
   id: 'skier',
   radius: 5.5,
   weight: 1.1,
+  at: (w, rng) => tripAt(w, rng, 5.5, 6, 11),
   spawn(w, x, z, rng) {
+    const leg = tripLeg(w, x, z);
     const fig = makeFigure(rng, { hatStyle: rng.pick(['beanie', 'bobble']) });
     w.scene.add(fig.group);
     const skiCol = rng.pick([0xc2453f, 0x2f7f86, 0x35477d, 0xd9a23a]);
@@ -2822,8 +2836,8 @@ const skier: ActivityDef = {
     box(0.04, 1.4, 0.04, 0x3a3a44, 0, -1.55, 0.05, fig.armL);
     box(0.04, 1.4, 0.04, 0x3a3a44, 0, -1.55, 0.05, fig.armR);
     // A one-way glide across the clearing: from one side to the other, then a stop.
-    const half = rng.range(4.6, 5.2);
-    const yaw = rng.range(-0.5, 0.5) + (rng.chance(0.5) ? 0 : Math.PI);
+    const half = leg?.half ?? rng.range(4.6, 5.2);
+    const yaw = leg?.yaw ?? rng.range(-0.5, 0.5) + (rng.chance(0.5) ? 0 : Math.PI);
     const cy = Math.cos(yaw);
     const sy = Math.sin(yaw);
     const path = (u: number): Pt => {

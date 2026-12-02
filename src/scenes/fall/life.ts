@@ -1247,7 +1247,11 @@ export const squirrelAct: ActivityDef = {
     let sz = z + 1.2;
     let tx = sx;
     let tz = sz;
-    let state: 'hop' | 'dig' | 'climb' | 'up' | 'down' = 'dig';
+    let state: 'hop' | 'dig' | 'climb' | 'up' | 'down' | 'leave' = 'dig';
+    const bAng = rng.range(0, TAU); // the branch it sits on
+    let off = 0; // how far out along the branch
+    let lx = 0;
+    let lz = 0;
     let timer = 1;
     let hop = 0;
     let found = 0;
@@ -1333,23 +1337,52 @@ export const squirrelAct: ActivityDef = {
           y += dt * 1.8;
           w.cam.place(s, sx, sz, y);
           if (y > 3.2) {
+            // Out along a branch, in plain view: it sits there with its acorns, then comes back or runs off.
             state = 'up';
-            s.visible = false; // in the crown
+            off = 0;
             timer = rng.range(6, 16);
           }
           return;
         }
         if (state === 'up') {
-          // Last climb: it stays up there with its acorns. The end.
-          if (climbs <= 1 || self.ending) {
-            self.done = true;
-            return;
-          }
-          if ((timer -= dt) <= 0) {
+          if (self.ending && timer > 0.5) timer = 0.5;
+          timer -= dt;
+          const leaving = climbs <= 1 || !!self.ending;
+          const out = timer > 0 || leaving; // out along the branch while it sits; back in only to climb down
+          off += ((out ? 1.2 : 0) - off) * Math.min(1, dt * 2);
+          s.rotation.set(0, Math.atan2(Math.cos(bAng), Math.sin(bAng)) + (out ? 0 : Math.PI), 0);
+          w.cam.place(s, sx + Math.cos(bAng) * off, sz + Math.sin(bAng) * off, 3.2 + Math.abs(Math.sin(timer * 6)) * 0.03);
+          if (timer > 0) return;
+          if (leaving) {
+            // The end: it runs along the branch, drops to the ground and bolts for the edge of the view.
+            const px = sx + Math.cos(bAng) * off;
+            const pz = sz + Math.sin(bAng) * off;
+            const cx = w.cam.target.x;
+            const cz = w.cam.target.z;
+            const l = Math.hypot(px - cx, pz - cz) || 1;
+            lx = (px - cx) / l;
+            lz = (pz - cz) / l;
+            sx = px;
+            sz = pz;
+            y = 3.2;
+            state = 'leave';
+          } else if (off < 0.08) {
             climbs--;
-            s.visible = true;
             s.rotation.set(Math.PI / 2, 0, 0);
             state = 'down';
+          }
+          return;
+        }
+        if (state === 'leave') {
+          sx += lx * 3.2 * dt;
+          sz += lz * 3.2 * dt;
+          y = Math.max(0, y - dt * 3.4);
+          hop += dt * 22;
+          s.rotation.set(0, Math.atan2(lx, lz), 0);
+          w.cam.place(s, sx, sz, y + (y <= 0 ? Math.abs(Math.sin(hop)) * 0.22 : 0));
+          if (!w.cam.sees(sx, sz, 3)) {
+            s.visible = false;
+            self.done = true;
           }
           return;
         }
@@ -1463,4 +1496,3 @@ export const flock: ActivityDef = {
 };
 
 export const LIFE: ActivityDef[] = [raking, reader, pathWalk, jogger, cyclist, dogLeaf, picnic, ducks, painter, barrow, pumpkinBuyer, apples, tea, squirrelAct, flock];
-

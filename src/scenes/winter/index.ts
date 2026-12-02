@@ -160,8 +160,12 @@ const scene: SceneDef = {
       const doorX = r.range(-cw / 2 + 1, cw / 2 - 1);
       box(0.95, 1.8, 0.1, r.pick(DOORS), doorX, 0, cd / 2 + 0.03, g);
       const win = c.glows.add(r.pick([0xffc46a, 0xffb050, 0xffd890]), 0.45);
+      let winX: number | null = null; // the first window, where a hauled-in tree is later seen lit
       for (let wx = -cw / 2 + 1; wx < cw / 2 - 0.6; wx += r.range(1.6, 2.4))
-        if (Math.abs(wx - doorX) > 1.1) box(r.range(0.8, 1.2), r.range(0.7, 1.1), 0.1, win, wx, 0.9, cd / 2 + 0.03, g).castShadow = false;
+        if (Math.abs(wx - doorX) > 1.1) {
+          box(r.range(0.8, 1.2), r.range(0.7, 1.1), 0.1, win, wx, 0.9, cd / 2 + 0.03, g).castShadow = false;
+          if (winX === null) winX = wx;
+        }
       if (r.chance(0.7)) {
         const hues = r.chance(0.5) ? [0xff5a4a, 0xffd24a, 0x5ad07a, 0x58a8ff] : [r.pick([0xfff0c0, 0xffd24a, 0x7ad0ff])];
         const n = Math.round(cw * 1.6);
@@ -174,7 +178,7 @@ const scene: SceneDef = {
       c.group.add(g);
       c.lamp(x + doorX, 1.4, z + cd / 2 + 2.2, 11, 18);
       c.world.block(x, z, cw / 2 + 1.3, cd / 2 + 1.3);
-      c.world.places.door = { x: x + doorX, z: z + cd / 2 + 0.9, rx: 0.6, rz: 0.6 };
+      c.world.places.door = Object.assign({ x: x + doorX, z: z + cd / 2 + 0.9, rx: 0.6, rz: 0.6 }, winX === null ? {} : { win: { x: x + winX, z: z + cd / 2 + 0.1 } });
       mailbox(c.world, x + doorX + (doorX > 0 ? -2.4 : 2.4), z + cd / 2 + 2.4, r.fork());
       if (woodpile !== null) woodStock(c.world, x + cw / 2 + 1.0, z + woodpile, r.fork());
       smoke(c, new THREE.Vector3(x + chx, wallH + chH + 0.2, z - 0.6));

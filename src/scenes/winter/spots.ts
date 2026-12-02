@@ -7,10 +7,10 @@
 import * as THREE from 'three';
 import { RNG } from '../../engine/rng';
 import { box, lam } from '../../engine/kit';
-import { makeFigure, stride, arms, bend, Figure, FigureOpts } from '../../engine/actors';
+import { makeFigure, stride, arms, bend, Figure, FigureOpts, HatStyle } from '../../engine/actors';
 import type { Activity, ActivityDef, World, Place, Sfx } from '../../engine/world';
 import type { PathPt } from './land';
-import { Hop, type Stock } from '../../engine/stock';
+import { Hop, reveal, type Stock } from '../../engine/stock';
 import { Bird, BIRD_COLORS } from './life';
 
 type Pt = { x: number; z: number };
@@ -307,6 +307,81 @@ export const campfire: ActivityDef = {
       return new Story(self, steps, wrap);
     });
     return together(self, stories);
+  },
+};
+
+// =====================================================================================
+// 1b. Restocking the campfire's log pile and stick rack
+// =====================================================================================
+
+/** Someone walks in from the woods with an armful of logs or kindling sticks and stacks them where the campers take from. */
+export const campRestock: ActivityDef = {
+  id: 'camp-restock',
+  radius: 1.0,
+  weight: 6,
+  max: 1,
+  urgent: true,
+  needs: ['campfire'],
+  life: [40, 90],
+  at(w) {
+    const camp = place<{ sticks: Stock; campWood: Stock }>(w, 'campfire');
+    const s = [camp.campWood, camp.sticks].find((k) => k.live && k.wantsMore);
+    return s ? { x: s.stand.x, z: s.stand.z + 0.8 } : null;
+  },
+  spawn(w, x, z, rng) {
+    const camp = place<{ sticks: Stock; campWood: Stock }>(w, 'campfire');
+    const S = [camp.campWood, camp.sticks].find((k) => k.live && k.wantsMore) ?? camp.campWood;
+    const logs = S === camp.campWood;
+    const self: Activity = { update() {} };
+    const p = new Person(w, adult(rng, { hatStyle: rng.pick<HatStyle>(['beanie', 'cap', 'bobble']) }), x, z, rng.range(1.5, 1.9));
+    const f = p.fig;
+    let held = Math.max(1, Math.min(logs ? 3 : 2, S.room));
+    // The armful, carried in from the woods: logs across the chest, or a bundle of sticks.
+    const load = new THREE.Group();
+    for (let i = 0; i < 3; i++) {
+      if (logs) box(0.5, 0.16, 0.16, i % 2 ? 0x8a6038 : 0x6a4426, 0, i * 0.15, (i - 1) * 0.08, load);
+      else box(0.05, 1.3, 0.05, 0x5a4030, (i - 1) * 0.1, -0.6, 0.1, load).rotation.z = 0.12;
+    }
+    load.position.set(0, 0.1, 0.5);
+    f.torso.add(load);
+    reveal(load, held);
+    arms(f, -1.2);
+    f.group.userData.carry = true;
+    S.claim(self, held);
+    const steps: Step[] = [hold(self, 0.4, undefined, true), once(() => p.face(S.x, S.z))];
+    for (let i = 0; i < held; i++)
+      steps.push(
+        hold(self, 0.7, (u) => bend(f, Math.sin(u * Math.PI) * 0.6, 0.2), true),
+        once(() => {
+          if (S.put(1)) {
+            w.sound('wood', S.x, S.z);
+            load.children[held - 1].visible = false;
+            S.claim(self, --held);
+          }
+        }),
+      );
+    steps.push(
+      once(() => {
+        S.claim(self, 0);
+        bend(f, 0);
+        arms(f, 0);
+        f.group.userData.carry = false;
+        load.visible = false;
+      }),
+      hold(self, 0.8, undefined, true),
+    );
+    // Asked to stop part-way: whatever is still in hand is set down on the pile first.
+    const wrap: Step[] = [
+      once(() => {
+        while (held > 0 && S.put(1)) held--;
+        S.claim(self, 0);
+        load.visible = false;
+        f.group.userData.carry = false;
+        bend(f, 0);
+        arms(f, 0);
+      }),
+    ];
+    return together(self, [new Story(self, steps, wrap)]);
   },
 };
 
@@ -1288,7 +1363,7 @@ export const lakeBench: ActivityDef = {
   },
 };
 
-export const SPOTS: ActivityDef[] = [campfire, chopping, bridgeWalk, birdWatch, wellWater, shrineCandles, creekSlide, treeReader, iceFisher, feeder, fallsVisit, lakeGaze, trailWalk, iceCrossing, lakeBench];
+export const SPOTS: ActivityDef[] = [campfire, campRestock, chopping, bridgeWalk, birdWatch, wellWater, shrineCandles, creekSlide, treeReader, iceFisher, feeder, fallsVisit, lakeGaze, trailWalk, iceCrossing, lakeBench];
 
 // Dev aid: `&spot=<id prefix>` makes matching activities near-certain wherever
 // their place exists, to watch one through its whole arc.

@@ -640,12 +640,12 @@ function buildVignette(c: Chunk, land: Land, p: Plan, B: Builders) {
         box(0.12, 0.12, 0.12, 0xf8f4ec, 0, 1.4, 0, st);
         rackG.add(st);
       }
-      const sticks = w.addStock(new Stock({ name: 'sticks', x: rack.x, z: rack.z, cap: nSticks, n: r.int(3, 4), stand: { x: rack.x, z: rack.z + 1.0 }, show: (n) => reveal(rackG, n), slot: (_i, o) => o.set(rack.x, 1.2, rack.z) }));
+      const sticks = w.addStock(new Stock({ name: 'sticks', x: rack.x, z: rack.z, cap: nSticks, low: 1, n: r.int(3, 4), stand: { x: rack.x, z: rack.z + 1.0 }, show: (n) => reveal(rackG, n), slot: (_i, o) => o.set(rack.x, 1.2, rack.z) }));
       const pileG = new THREE.Group();
       pileG.position.set(pile.x, 0, pile.z);
       w.scene.add(pileG);
       for (let i = 0; i < 6; i++) box(0.5, 0.16, 0.18, i % 2 ? 0x8a6038 : 0x6a4426, ((i % 3) - 1) * 0.2, Math.floor(i / 3) * 0.16, 0, pileG);
-      const campWood = w.addStock(new Stock({ name: 'campwood', x: pile.x, z: pile.z, cap: 6, n: r.int(3, 5), stand: { x: pile.x, z: pile.z + 0.9 }, show: (n) => reveal(pileG, n), slot: (i, o) => o.set(pile.x + ((i % 3) - 1) * 0.2, 0.1 + Math.floor(i / 3) * 0.16, pile.z) }));
+      const campWood = w.addStock(new Stock({ name: 'campwood', x: pile.x, z: pile.z, cap: 6, low: 1, n: r.int(3, 5), stand: { x: pile.x, z: pile.z + 0.9 }, show: (n) => reveal(pileG, n), slot: (i, o) => o.set(pile.x + ((i % 3) - 1) * 0.2, 0.1 + Math.floor(i / 3) * 0.16, pile.z) }));
       c.lamp(fx, 1.0, fz + 0.4, 16, 16, 0xff9040, false, 0.35);
       B.smoke(c, new THREE.Vector3(fx, 1.0, fz));
       w.block(fx, fz, 0.7, 0.6);

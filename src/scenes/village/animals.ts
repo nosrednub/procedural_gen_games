@@ -62,6 +62,26 @@ export const graze: ActivityDef = {
 };
 
 /**
+ * The hay stack by the gate is a permanent place with a count: feed runs take bales off it and
+ * hay-restock brings more on a cart. Built the first time it is looked for (not by any activity,
+ * so it is never cleared away with one).
+ */
+const STACKS = new WeakMap<World, Pile>();
+function hayStackOf(w: World): Pile {
+  let p = STACKS.get(w);
+  if (!p) {
+    const gate = w.places.gate;
+    const x = gate.x + 2;
+    const z = gate.z + 0.4;
+    const slots = [new THREE.Vector3(x - 0.45, 0, z), new THREE.Vector3(x + 0.5, 0, z), new THREE.Vector3(x + 0.2, 0.5, z)];
+    const bales = [0, 1, 2].map((i) => box(0.9, 0.5, 0.55, i === 2 ? 0xc8a850 : 0xd8b860, 0, 0, 0));
+    p = new Pile(w, { name: 'hayStack', cap: 3, low: 1, register: true, x, z, slot: (i, out) => out.copy(slots[i]) }, bales);
+    STACKS.set(w, p);
+  }
+  return p;
+}
+
+/**
  * Hay: a stack by the gate runs down, one bale at a time. An elf carries a bale to the trough,
  * breaks it up into the trough, and waits until there is room for the next. A reindeer comes
  * over and eats the trough down. It is done when the stack is gone and the trough is empty.
@@ -71,15 +91,14 @@ export const feed: ActivityDef = {
   radius: 0.1,
   weight: 3,
   needs: ['paddock', 'gate', 'trough'],
-  at: (w) => ({ x: w.places.gate.x + 2, z: w.places.gate.z + 0.4 }),
+  at: (w) => (hayStackOf(w).n > 0 ? { x: w.places.gate.x + 2, z: w.places.gate.z + 0.4 } : null),
   spawn(w, x, z, rng) {
     const pad = w.places.paddock;
     const gate = w.places.gate;
     const trough = w.places.trough;
     const hay = 0xd8b860;
-    const bales = [0, 1, 2].map((i) => box(0.9, 0.5, 0.55, i === 2 ? 0xc8a850 : hay, 0, 0, 0));
-    const stackSlot = [new THREE.Vector3(x - 0.45, 0, z), new THREE.Vector3(x + 0.5, 0, z), new THREE.Vector3(x + 0.2, 0.5, z)];
-    const stack = new Pile(w, { name: 'hayStack', cap: 3, slot: (i, out) => out.copy(stackSlot[i]) }, bales);
+    const stack = hayStackOf(w); // persists between runs; someone restocks it
+    const nBales = Math.max(1, stack.n);
     // The trough holds up to six armfuls; its mound shows how much is in it.
     const hopper = new Stock({ name: 'trough', x: trough.x, z: trough.z, cap: 6, n: 0 });
     const mound = box(1.5, 0.45, 0.36, hay, trough.x, 0.42, trough.z - 0.6, w.scene);
@@ -91,7 +110,7 @@ export const feed: ActivityDef = {
     const pose = () => bale && holdPose(wk.fig);
     const inside = { x: gate.x, z: gate.z - 2.2 };
     const steps: Step[] = [];
-    for (let i = 0; i < bales.length; i++)
+    for (let i = 0; i < nBales; i++)
       steps.push(
         // Wait for room in the trough, then fetch the next bale off the top of the stack.
         { tick: () => hopper.room >= 2 },
@@ -166,6 +185,79 @@ export const feed: ActivityDef = {
       },
     };
     return self;
+  },
+};
+
+/** An elf pulls a hand cart of bales in from the lanes and stacks them on the hay stack when it has run low, then leaves with the empty cart. */
+export const hayRestock: ActivityDef = {
+  id: 'hay-restock',
+  radius: 0.1,
+  weight: 4,
+  urgent: true,
+  needs: ['paddock', 'gate', 'trough'],
+  life: [60, 120],
+  at(w) {
+    const s = hayStackOf(w);
+    return s.stock.live && s.stock.wantsMore ? { x: s.stock.x + 1.3, z: s.stock.z + 1.5 } : null;
+  },
+  spawn(w, x, z, rng) {
+    const stack = hayStackOf(w);
+    const wk = elfWalker(w, rng, x, z);
+    const fig = wk.fig;
+    const k = Math.max(1, Math.min(3, stack.stock.room));
+    // The hand cart rides behind the elf (so it comes in and goes away with her), loaded with real bales.
+    const sc = fig.group.scale.x || 1;
+    const cart = new THREE.Group();
+    cart.position.set(0, 0, -1.3 / sc);
+    cart.scale.setScalar(1 / sc);
+    box(0.9, 0.08, 1.2, 0x7a5230, 0, 0.3, 0, cart);
+    box(0.06, 0.3, 1.2, 0x6a4426, -0.45, 0.3, 0, cart);
+    box(0.06, 0.3, 1.2, 0x6a4426, 0.45, 0.3, 0, cart);
+    box(0.08, 0.34, 0.34, 0x3a2a24, -0.52, 0, 0, cart);
+    box(0.08, 0.34, 0.34, 0x3a2a24, 0.52, 0, 0, cart);
+    box(0.06, 0.06, 0.9, 0x6a4426, 0, 0.45, 0.9, cart);
+    const load = Array.from({ length: k }, (_, i) => {
+      const b = box(0.9, 0.5, 0.55, 0xd8b860, (i % 2 ? 0.2 : -0.2) * 0, 0.38 + Math.floor(i / 2) * 0.5, (i - (k - 1) / 2) * 0.58, cart);
+      b.rotation.y = Math.PI / 2;
+      return b;
+    });
+    fig.group.add(cart);
+    arms(fig, -0.8);
+    let act!: Activity; // the claim token: haulers see the bales on their way
+    const claimNow = (n: number) => stack.stock.claim(act, n);
+    const to = { x: stack.stock.x + 0.1, z: stack.stock.z + 1.1 };
+    let held: THREE.Object3D | null = null;
+    const steps: Step[] = [];
+    for (let i = 0; i < k; i++)
+      steps.push(
+        { dur: 0.9, tick: (_dt, _t, u) => bend(fig, Math.sin(u * Math.PI) * 0.5, Math.sin(u * Math.PI) * 0.25) },
+        once(() => {
+          held = load.pop() ?? null;
+          if (held) {
+            held.rotation.set(0, 0, 0);
+            hold(fig, held, 0.1, 0.55);
+          }
+          fig.group.userData.carry = true;
+          bend(fig, 0);
+        }),
+        walk(wk, () => to, () => held && holdPose(fig)),
+        once(() => wk.face(stack.stock.x, stack.stock.z)),
+        { dur: 0.8, tick: (_dt, _t, u) => bend(fig, Math.sin(u * Math.PI) * 0.4, Math.sin(u * Math.PI) * 0.2) },
+        once(() => {
+          if (held && stack.put(held)) w.sound('puff', stack.stock.x, stack.stock.z);
+          held = null;
+          fig.group.userData.carry = false;
+          bend(fig, 0);
+          arms(fig, -0.8);
+          claimNow(k - i - 1);
+        }),
+        walk(wk, () => ({ x, z })),
+      );
+    steps.push(once(() => (claimNow(0), arms(fig, -0.8))));
+    const script = new Script(steps, false);
+    act = scripted([script]);
+    claimNow(k);
+    return act;
   },
 };
 
@@ -338,4 +430,4 @@ export const laneCart: ActivityDef = {
   },
 };
 
-export const ANIMALS: ActivityDef[] = [graze, feed, brush, calfWalk, laneCart];
+export const ANIMALS: ActivityDef[] = [graze, feed, hayRestock, brush, calfWalk, laneCart];

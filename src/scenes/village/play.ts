@@ -12,6 +12,7 @@ import { Script, Step, walk, wait, once, slide, elfWalker, hold, holdPose, makeP
 import { doorsOf, DoorPlace, LanePlace } from './region';
 import { Courier, Pile, Resident, pickSome, pileOf, postPile, stepOf as stepAt } from './flow';
 import type { StallKind, StallPlace } from './landmarks';
+import { Lapper } from './skate';
 
 const SNOW = 0xeef2ff;
 const stepOf = (d: DoorPlace, k = 1) => stepAt(d, k);
@@ -295,7 +296,8 @@ export const market: ActivityDef = {
       },
       undefined,
       // Sold out: the stall closes (a bakery stall waits a while for the baker first).
-      () => emptyFor > (st.kind === 'bakery' ? 45 : 6),
+      // With no bakery in this chunk nobody can restock it, so it simply runs down and closes.
+      () => emptyFor > (st.kind === 'bakery' && w.places.bakery ? 45 : 6),
     );
     pile.stock.owner = act;
     return act;
@@ -827,34 +829,53 @@ export const skating: ActivityDef = {
       (rx, rz) => (u) => ({ x: Math.cos(u) * rx, z: Math.sin(u) * rz }),
       (rx, rz, ph) => (u) => ({ x: Math.sin(u * 0.73 + ph) * rx, z: Math.sin(u * 1.17) * rz }),
     ];
+    // Each skater: arrives, skates a few laps (a different path each lap), glides off to the rim and stands.
+    const nextPath = () => rng.pick(shapes)(pond.rx * rng.range(0.35, 0.6), pond.rz * rng.range(0.3, 0.5), rng.range(0, 6));
+    const rim = (q: { x: number; z: number }) => {
+      const nx = q.x / pond.rx;
+      const nz = q.z / pond.rz;
+      const l = Math.hypot(nx, nz) || 1;
+      return { x: (nx / l) * (pond.rx + 1.1), z: (nz / l) * (pond.rz + 1.1) };
+    };
     const skaters = Array.from({ length: rng.int(1, 3) }, () => {
-      const path = rng.pick(shapes)(pond.rx * rng.range(0.4, 0.6), pond.rz * rng.range(0.35, 0.5), rng.range(0, 6));
       const wobbly = rng.chance(0.3);
-      const e = elfWalker(w, rng, pond.x, pond.z, { home: w.places.pond });
-      return { e, path, wobbly, u: rng.range(0, 6.28), speed: (wobbly ? 0.22 : rng.range(0.35, 0.55)) * (rng.chance(0.5) ? 1 : -1), swish: 0 };
+      const speed = (wobbly ? 0.22 : rng.range(0.35, 0.55)) * (rng.chance(0.5) ? 1 : -1);
+      const lp = new Lapper(rng.range(0, 6.28), speed, rng.int(2, 3), nextPath, rim);
+      const e = elfWalker(w, rng, pond.x + lp.x, pond.z + lp.z, { home: w.places.pond });
+      return { e, lp, wobbly, swish: 0 };
     });
     const self: Activity = {
       update(dt, t) {
+        if (self.done) return;
         if (self.ending) return void (self.done = true);
         for (const s of skaters) {
-          s.u += dt * s.speed;
-          const a = s.path(s.u);
-          const b = s.path(s.u + 0.02 * Math.sign(s.speed));
-          s.e.x = pond.x + a.x;
-          s.e.z = pond.z + a.z;
-          s.e.hx = b.x - a.x;
-          s.e.hz = b.z - a.z;
+          s.lp.step(dt);
+          s.e.x = pond.x + s.lp.x;
+          s.e.z = pond.z + s.lp.z;
+          s.e.hx = s.lp.hx;
+          s.e.hz = s.lp.hz;
           s.e.place();
+          if (s.lp.away) {
+            stride(s.e.fig, 0);
+            s.e.fig.group.rotation.z = 0;
+            s.e.fig.armL.rotation.z = s.e.fig.armR.rotation.z = 0;
+            continue;
+          }
           w.stamp(s.e.x, s.e.z, 0.9);
-          stride(s.e.fig, Math.sin(s.u * 6) * 0.45);
-          if (s.wobbly) {
+          stride(s.e.fig, Math.sin(s.lp.u * 6) * 0.45);
+          if (s.wobbly && s.lp.skating) {
             s.e.fig.armL.rotation.z = 1.2 + Math.sin(t * 6) * 0.2;
             s.e.fig.armR.rotation.z = -1.2 + Math.sin(t * 6) * 0.2;
             s.e.fig.group.rotation.z = Math.sin(t * 3.1) * 0.08;
+          } else {
+            s.e.fig.armL.rotation.z = s.e.fig.armR.rotation.z = 0;
+            s.e.fig.group.rotation.z = 0;
           }
           s.swish -= dt;
           if (s.swish < 0) (s.swish = 1.2), w.sound('swish', s.e.x);
         }
+        // Everyone has had their skate and stepped off: the story is over and they walk away.
+        if (skaters.every((s) => s.lp.away)) self.done = true;
       },
     };
     return self;

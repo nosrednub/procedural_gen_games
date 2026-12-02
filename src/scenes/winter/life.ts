@@ -17,12 +17,16 @@ import { coniferGeometry } from '../../engine/flora';
 import { makeFigure, Walker, stride, arms, bend, arc, ball, Figure, HatStyle, COATS, canLeave, canFly } from '../../engine/actors';
 import type { Activity, ActivityDef, World, Sfx } from '../../engine/world';
 import { Stock, Hop, reveal } from '../../engine/stock';
+import { Vole } from './prey';
+import { tripAt, tripLeg } from './trips';
 
 const TAU = Math.PI * 2;
 const SNOW = 0xf4f6ff;
 const WOOD = 0x7a5230;
 const DARK = 0x2a2a32;
 const ease = (u: number) => u * u * (3 - 2 * u);
+/** Turn `a` toward `b` by fraction k along the shorter way round. */
+const angleLerp = (a: number, b: number, k: number) => a + (((b - a + Math.PI * 3) % TAU) - Math.PI) * k;
 
 /** A group at the activity centre, rotated by `yaw`; lay props out in its local frame. */
 function rigAt(w: World, x: number, z: number, yaw = 0): THREE.Group {
@@ -1283,7 +1287,11 @@ export const rabbits: ActivityDef = {
 // 8. Fox
 // =====================================================================================
 
-/** A trotting fox that pauses, sometimes stalks and pounces into the snow (spray of flakes + 'puff'). */
+/**
+ * A trotting fox that pauses by a vole's hole. The vole comes out and forages; the
+ * fox watches, creeps up and pounces on it. Either the vole bolts down its hole
+ * (the fox sniffs at it and trots on) or the fox carries it off in its mouth.
+ */
 export const fox: ActivityDef = {
   id: 'fox',
   radius: 1.2,
@@ -1295,13 +1303,26 @@ export const fox: ActivityDef = {
     q.neck.rotation.x = 0.35;
     const wk = new Walker(w, q, x, z, { speed: rng.range(2.4, 3.1), stride: 0.7, sfx: 'paw', prints: 0.55, home });
     const spray = new Spray(w);
-    let st = 0; // 0 trot, 1 pause, 2 stalk, 3 leap, 4 recover
+    // The vole's hole, a little way off in free snow.
+    let vole: Vole | null = null;
+    for (let i = 0; i < 8 && !vole; i++) {
+      const a = rng.range(0, TAU);
+      const d = rng.range(2.5, 4);
+      const hx = x + Math.cos(a) * d;
+      const hz = z + Math.sin(a) * d;
+      if (w.isFree(hx, hz, 0.6)) vole = new Vole(w, rng, hx, hz);
+    }
+    let st = 0; // 0 trot, 1 pause, 2 stalk, 3 leap, 4 recover, 5 watch the vole forage, 6 sniff the hole
     let timer = rng.range(0, 2);
     let u = 0;
     let sx = 0;
     let sz = 0;
     let ex = 0;
     let ez = 0;
+    let phase = 0;
+    let caught = false;
+    let hunted = false; // a hunt has happened: the vole stays in its hole afterwards
+    const goal = rng.chance(0.5); // outcome fixed up front: true = the vole gets away
     const next = () => {
       const p = w.spot(2, rng);
       if (p) wk.goTo(p.x, p.z);
@@ -1309,6 +1330,19 @@ export const fox: ActivityDef = {
       q.torso.rotation.x = 0;
       q.torso.position.y = q.legH;
     };
+    /** Trot toward a spot beside the hole, as if having caught a scent. */
+    const toHole = () => {
+      if (!vole) return next();
+      const a = Math.atan2(wk.z - vole.hz0, wk.x - vole.hx0);
+      wk.goTo(vole.hx0 + Math.cos(a) * 3.3, vole.hz0 + Math.sin(a) * 3.3);
+      st = 0;
+    };
+    const stand = () => {
+      q.torso.rotation.x = 0;
+      q.torso.position.y = q.legH;
+      stride(q, 0);
+    };
+    let first = true;
     const self: Activity = {
       update(dt) {
         if (self.done) return;
@@ -1317,7 +1351,7 @@ export const fox: ActivityDef = {
         if (st === 0) {
           if (!wk.update(dt)) {
             st = 1;
-            timer = rng.range(1.2, 4.5);
+            timer = rng.range(1.2, 3);
           }
         } else if (st === 1) {
           if (self.ending) {
@@ -1327,30 +1361,73 @@ export const fox: ActivityDef = {
           }
           timer -= dt;
           if (timer <= 0) {
-            if (rng.chance(0.4)) {
-              st = 2;
-              timer = rng.range(1, 1.8);
-              // Face a spot a little way ahead of a random heading; crouch and watch it.
-              const a = rng.range(0, TAU);
-              wk.face(wk.x + Math.cos(a), wk.z + Math.sin(a));
-              ex = wk.x + wk.hx * 1.9;
-              ez = wk.z + wk.hz * 1.9;
-              if (!w.isFree(ex, ez, 0.5)) next();
+            if (vole && !hunted && vole.safe && Math.hypot(wk.x - vole.hx0, wk.z - vole.hz0) < 4.5) {
+              st = 5;
+              timer = rng.range(2.5, 4);
+              wk.face(vole.hx0, vole.hz0);
+              q.neck.rotation.x = 0.1;
+            } else if (vole && !hunted && first) {
+              first = false;
+              toHole();
             } else next();
           }
+        } else if (st === 5) {
+          // The vole pops out and forages; the fox freezes and watches it.
+          if (!vole) return next();
+          if (vole.safe) vole.emerge(dt);
+          else vole.forage(dt);
+          if (vole.up) {
+            wk.face(vole.x, vole.z);
+            q.torso.position.y = q.legH - 0.06;
+            timer -= dt;
+          }
+          if (timer <= 0 || self.ending) {
+            if (self.ending) {
+              // The vole is left to go home; nothing is chased.
+              vole.freeze();
+              st = 6;
+              timer = 0;
+            } else {
+              st = 2;
+              timer = rng.range(0.3, 0.7);
+              caught = !goal;
+              q.torso.rotation.x = -0.15;
+            }
+          }
         } else if (st === 2) {
-          timer -= dt;
+          // Creep up on the vole, low and slow, until the pounce is in reach.
+          if (!vole || !vole.up) return next();
+          vole.forage(dt, 1.0);
+          const dx = vole.x - wk.x;
+          const dz = vole.z - wk.z;
+          const d = Math.hypot(dx, dz);
+          wk.face(vole.x, vole.z);
           q.torso.position.y = q.legH - 0.1;
           q.torso.rotation.x = -0.15;
           q.neck.rotation.x = 0.1;
-          if (timer <= 0) {
-            st = 3;
-            u = 0;
-            sx = wk.x;
-            sz = wk.z;
+          if (d > 1.4) {
+            const s = Math.min(d - 1.4, 0.9 * dt);
+            wk.x += (dx / d) * s;
+            wk.z += (dz / d) * s;
+            phase += dt * 5;
+            stride(q, Math.sin(phase) * 0.35);
+            wk.place();
+          } else {
+            stride(q, 0);
+            timer -= dt;
+            if (timer <= 0) {
+              st = 3;
+              u = 0;
+              sx = wk.x;
+              sz = wk.z;
+              ex = vole.x;
+              ez = vole.z;
+              if (caught) vole.freeze();
+            }
           }
         } else if (st === 3) {
-          u = Math.min(1, u + dt / 0.6);
+          if (vole && !caught) vole.bolt(dt); // it feels the shadow and runs
+          u = Math.min(1, u + dt / 0.5);
           wk.x = lerp(sx, ex, u);
           wk.z = lerp(sz, ez, u);
           wk.place(Math.sin(Math.PI * u) * 0.9);
@@ -1362,19 +1439,43 @@ export const fox: ActivityDef = {
             spray.burst(wk.x, wk.z, 0.2, rng);
             wk.place();
             st = 4;
-            timer = rng.range(1, 2);
+            timer = rng.range(0.8, 1.4);
             q.torso.position.y = q.legH - 0.1;
+            hunted = true;
+            if (vole && caught) {
+              // Up in its jaws: the vole rides on the fox's muzzle from now on.
+              vole.grab(q.head, 0, -0.08, 0.34, Math.PI / 2);
+              q.neck.rotation.x = 0.05;
+            }
           }
-        } else {
+        } else if (st === 4) {
+          if (vole && !caught && !vole.safe) {
+            vole.bolt(dt);
+            timer = Math.max(timer, 0.4);
+          }
           timer -= dt;
           if (timer <= 0) {
-            if (self.ending) {
-              // The pounce is over: stand up again and stay put.
-              q.torso.rotation.x = 0;
-              q.torso.position.y = q.legH;
-              stride(q, 0);
+            stand();
+            if (caught) {
+              // The catch is its outcome: off with it, out of the view.
               self.done = true;
-            } else next();
+            } else if (self.ending) {
+              self.done = true;
+            } else {
+              st = 6;
+              timer = rng.range(1.2, 2);
+              if (vole) wk.face(vole.hx0, vole.hz0);
+            }
+          }
+        } else if (st === 6) {
+          // Sniff at the empty hole, then move on.
+          if (vole && !vole.safe) vole.bolt(dt);
+          q.neck.rotation.x = 0.5;
+          timer -= dt;
+          if (timer <= 0 && (!vole || vole.safe)) {
+            q.neck.rotation.x = 0.35;
+            if (self.ending) self.done = true;
+            else next();
           }
         }
       },
@@ -1572,10 +1673,12 @@ export const lanternWalker: ActivityDef = {
   id: 'lantern-walker',
   radius: 6,
   weight: 1,
+  at: (w, rng) => tripAt(w, rng, 6, 6, 12),
   spawn(w, x, z, rng) {
-    // A slow one-way walk across the clearing, the lantern swinging, ending with it set down at the far side.
-    const half = rng.range(4.6, 5.4);
-    const yaw = rng.range(0, TAU);
+    // A slow one-way walk between two real places (or across the clearing), the lantern swinging, ending with it set down.
+    const leg = tripLeg(w, x, z);
+    const half = leg?.half ?? rng.range(4.6, 5.4);
+    const yaw = leg?.yaw ?? rng.range(0, TAU);
     const cy = Math.cos(yaw);
     const sy = Math.sin(yaw);
     const N = 6;
@@ -2604,10 +2707,12 @@ export const jogger: ActivityDef = {
   id: 'jogger',
   radius: 6.2,
   weight: 1,
+  at: (w, rng) => tripAt(w, rng, 6.2, 6, 13),
   spawn(w, x, z, rng) {
-    // A one-way run across the clearing, from one side to the other, then a stop to catch breath.
-    const half = rng.range(5.2, 5.8);
-    const yaw = rng.range(0, TAU);
+    // A one-way run from one real place to another (or across the clearing), then a stop to catch breath.
+    const leg = tripLeg(w, x, z);
+    const half = leg?.half ?? rng.range(5.2, 5.8);
+    const yaw = leg?.yaw ?? rng.range(0, TAU);
     const cy = Math.cos(yaw);
     const sy = Math.sin(yaw);
     const K = 6;
@@ -2689,12 +2794,28 @@ export const decorateFir: ActivityDef = {
     bulbs.sort((p, q) => p.a - q.a); // work along the front arc in one direction
     const fig = makeFigure(rng, { hatStyle: rng.pick<HatStyle>(['beanie', 'bobble', 'cap']) });
     const ring = baseRadius * 0.86 + 1.0;
-    const p = new Pacer(w, fig, x + Math.cos(bulbs[0].a) * ring, z + Math.sin(bulbs[0].a) * ring + 1, { speed: 1.5, stride: 0.55 });
+    // The bulbs come from a box by the tree that empties as they are hung.
+    const bx = x + baseRadius * 0.86 + 2.3;
+    const bz = z + 1.2;
+    box(1.0, 0.3, 0.7, WOOD, bx, 0, bz, w.scene);
+    const bulbBox = new THREE.Group();
+    w.cam.place(bulbBox, bx, bz);
+    w.scene.add(bulbBox);
+    for (let k = 0; k < nb; k++) {
+      const m = box(0.14, 0.14, 0.14, glows[k % glows.length].mat, -0.36 + (k % 5) * 0.18, 0.3, -0.2 + Math.floor(k / 5) * 0.18, bulbBox);
+      m.castShadow = false;
+    }
+    const crate = new Stock({ name: 'bulbs', x: bx, z: bz, cap: nb, n: nb, stand: { x: bx - 0.2, z: bz + 0.95 }, show: (n) => reveal(bulbBox, n) });
+    const inHand = box(0.15, 0.15, 0.15, glows[0].mat, 0.18, 0.6, 0.38, fig.torso);
+    inHand.castShadow = false;
+    inHand.visible = false;
+    let carry = 0;
+    const p = new Pacer(w, fig, crate.stand.x + 0.8, crate.stand.z + 1.5, { speed: 1.5, stride: 0.55 });
     let i = 0;
-    let st = 0; // 0 walk to bulb, 1 reach and hang, 2 admire
+    let st = 3; // 0 walk to bulb, 1 reach and hang, 2 admire, 3 walk to the box, 4 take bulbs from it
     let timer = 0;
     const stand = (k: number) => p.goTo(x + Math.cos(bulbs[k].a) * (bulbs[k].r + 0.95), z + Math.sin(bulbs[k].a) * (bulbs[k].r + 0.95));
-    stand(0);
+    p.goTo(crate.stand.x, crate.stand.z);
     const v0 = p.speed;
     let admire = -1; // seconds of admiring left once the tree is finished
     let lowerT = -1; // >= 0 while lowering the arms at the end
@@ -2717,7 +2838,29 @@ export const decorateFir: ActivityDef = {
           }
           return;
         }
-        if (st === 0) {
+        if (st === 3) {
+          if (!p.update(dt)) {
+            st = 4;
+            timer = 0;
+            p.face(crate.x, crate.z);
+          }
+        } else if (st === 4) {
+          // Bend over the box and pick out a few bulbs; the box shows one fewer each.
+          timer += dt * hurry;
+          bend(fig, 0.4 * Math.sin(Math.min(1, timer / 0.9) * Math.PI), 0.3);
+          if (timer >= 0.9) {
+            bend(fig, 0);
+            const k = Math.min(3, nb - i, crate.n);
+            for (let j = 0; j < k && crate.take(); j++) carry++;
+            inHand.visible = carry > 0;
+            w.sound('tap', bx);
+            fig.group.userData.carry = carry > 0;
+            if (carry > 0) {
+              stand(i);
+              st = 0;
+            } else timer = 0;
+          }
+        } else if (st === 0) {
           if (!p.update(dt)) {
             st = 1;
             timer = 0;
@@ -2731,6 +2874,8 @@ export const decorateFir: ActivityDef = {
           bend(fig, -0.05 * u);
           if (timer >= 0.8 && !bulbs[i].m.visible) {
             bulbs[i].m.visible = true;
+            carry--;
+            inHand.visible = carry > 0;
             w.sound('tap', x);
           }
           if (timer >= 1.4) {
@@ -2738,11 +2883,15 @@ export const decorateFir: ActivityDef = {
             bend(fig, 0);
             if (++i >= nb) {
               st = 2;
+              fig.group.userData.carry = false;
               p.goTo(x + rng.range(-1, 1), z + baseRadius + 3.4);
               timer = 0;
-            } else {
+            } else if (carry > 0) {
               stand(i);
               st = 0;
+            } else {
+              p.goTo(crate.stand.x, crate.stand.z);
+              st = 3;
             }
           }
         } else if (st === 2) {
@@ -2769,7 +2918,8 @@ export const decorateFir: ActivityDef = {
 
 /**
  * A small owl on a bare branch. Eyes glow at night and shut by day. The head turns
- * slowly (sometimes right round), and on some nights it glides to the second tree.
+ * slowly. It moves only when a vole comes out of its hole: it stares, then dives; a miss
+ * sends it back to its branch, a catch carries it off past the edge of the view.
  */
 export const owl: ActivityDef = {
   id: 'owl',
@@ -2816,6 +2966,8 @@ export const owl: ActivityDef = {
     box(0.08, 0.5, 0.3, fur, 0, -0.5, 0, wr);
     g.add(wl, wr);
     g.scale.setScalar(1.15);
+    // The stimulus: a vole's hole in the snow between the trees. The owl only moves when the vole shows itself.
+    const vole = new Vole(w, rng, x + rng.range(-1.2, 1.2), z + rng.range(1.6, 2.8));
     let at = rng.int(0, 1);
     let px = perch[at].x;
     let pz = perch[at].z;
@@ -2824,22 +2976,40 @@ export const owl: ActivityDef = {
     let hAng = 0;
     let hTarget = 0;
     let hTimer = rng.range(2, 5);
-    let fly = -1; // <0 perched, else progress 0..1
-    let perched = rng.range(6, 20);
+    // perch: sitting; watch: vole is out, the owl stares; dive: swoops down; rest: on the ground after a miss;
+    // back: flies home empty-taloned; away: carrying its catch off past the edge of the view.
+    let mode: 'perch' | 'watch' | 'dive' | 'rest' | 'back' | 'away' = 'perch';
+    let perched = rng.range(6, 16);
     let sx = 0;
     let sz = 0;
     let sy = 0;
+    let u = 0;
+    let watch = 0;
+    let rest = 0;
+    let caught = false;
+    let dirX = 0;
+    let dirZ = 0;
     const FLIGHT = 2.2;
+    const wings = (t: number, k = 1) => {
+      const a = 0.3 + Math.sin(t * 9) * 0.9;
+      wl.rotation.z = (-a - 0.2) * k;
+      wr.rotation.z = (a + 0.2) * k;
+    };
     const self: Activity = {
       update(dt, t) {
         if (self.done) return;
         eyes.set(w.night);
-        // Wrapping up: a flight in progress lands first; then the owl simply stays on its branch.
-        if (self.ending && fly < 0) {
-          self.done = true;
-          return;
-        }
-        if (fly < 0) {
+        const settle = () => {
+          hAng = 0;
+          hTarget = 0;
+          hTimer = rng.range(2, 4);
+        };
+        if (mode === 'perch') {
+          // Wrapping up: the owl simply stays on its branch.
+          if (self.ending) {
+            self.done = true;
+            return;
+          }
           hTimer -= dt;
           if (hTimer <= 0) {
             const r = rng.next();
@@ -2853,34 +3023,105 @@ export const owl: ActivityDef = {
           wl.rotation.z = 0.05;
           wr.rotation.z = -0.05;
           perched -= dt;
-          // Only on a quiet night, and not too often.
+          // Quiet nights only: a vole comes out of its hole, and that is what wakes the owl.
           if (perched <= 0) {
-            perched = rng.range(10, 25);
-            if (w.night > 0.6 && rng.chance(0.5)) {
-              fly = 0;
-              sx = px;
-              sz = pz;
-              sy = py;
-              at = 1 - at;
-              yaw = Math.atan2(perch[at].x - px, perch[at].z - pz);
-              head.rotation.y = 0;
+            perched = rng.range(8, 20);
+            if (w.night > 0.3 && vole.safe) {
+              mode = 'watch';
+              watch = rng.range(2.2, 3.6);
+              caught = rng.chance(0.45);
             }
           }
-        } else {
-          fly = Math.min(1, fly + dt / FLIGHT);
-          const e = ease(fly);
+        } else if (mode === 'watch') {
+          if (vole.safe) vole.emerge(dt);
+          else vole.forage(dt);
+          // Turn the whole body, then the head, to the vole and stare.
+          yaw = angleLerp(yaw, Math.atan2(vole.x - px, vole.z - pz), Math.min(1, dt * 3));
+          hAng = lerp(hAng, 0, Math.min(1, dt * 4));
+          head.rotation.y = hAng;
+          head.rotation.z = 0;
+          if (vole.up) watch -= dt;
+          if (self.ending) {
+            // Not tonight: the vole goes home and the owl settles.
+            if (vole.bolt(dt)) {
+              settle();
+              mode = 'perch';
+            }
+          } else if (watch <= 0) {
+            mode = 'dive';
+            u = 0;
+            sx = px;
+            sz = pz;
+            sy = py;
+            if (caught) vole.freeze();
+          }
+        } else if (mode === 'dive') {
+          if (!caught) vole.bolt(dt); // it feels the shadow and runs
+          u = Math.min(1, u + dt / 0.9);
+          const e = u * u;
+          px = lerp(sx, vole.x, e);
+          pz = lerp(sz, vole.z, e);
+          py = lerp(sy, 0.05, e);
+          yaw = Math.atan2(vole.x - sx, vole.z - sz);
+          wings(t, 1.2 - u * 0.8);
+          if (u >= 1) {
+            w.sound('puff', px, pz);
+            if (caught) {
+              vole.grab(g, 0, -0.05, 0.22, Math.PI / 2);
+              mode = 'away';
+              const cx = w.cam.target.x;
+              const cz = w.cam.target.z;
+              const l = Math.hypot(px - cx, pz - cz) || 1;
+              dirX = (px - cx) / l;
+              dirZ = (pz - cz) / l;
+              yaw = Math.atan2(dirX, dirZ);
+              u = 0;
+            } else {
+              mode = 'rest';
+              rest = rng.range(1, 1.8);
+              wl.rotation.z = 0.05;
+              wr.rotation.z = -0.05;
+            }
+          }
+        } else if (mode === 'rest') {
+          // Missed: it stands there a moment looking at the hole, then goes back to its branch.
+          if (!vole.safe) vole.bolt(dt);
+          yaw = lerp(yaw, Math.atan2(vole.hx0 - px, vole.hz0 - pz), Math.min(1, dt * 3));
+          rest -= dt;
+          if (rest <= 0 && vole.safe) {
+            mode = 'back';
+            u = 0;
+            sx = px;
+            sz = pz;
+            sy = py;
+            yaw = Math.atan2(perch[at].x - px, perch[at].z - pz);
+          }
+        } else if (mode === 'back') {
+          u = Math.min(1, u + dt / FLIGHT);
+          const e = ease(u);
           px = lerp(sx, perch[at].x, e);
           pz = lerp(sz, perch[at].z, e);
-          py = lerp(sy, perch[at].y, e) + Math.sin(Math.PI * fly) * 1.1;
-          const a = 0.3 + Math.sin(t * 9) * 0.9;
-          wl.rotation.z = -a - 0.2;
-          wr.rotation.z = a + 0.2;
-          if (fly >= 1) {
-            fly = -1;
+          py = lerp(sy, perch[at].y, e) + Math.sin(Math.PI * u) * 1.1;
+          wings(t);
+          if (u >= 1) {
             py = perch[at].y;
-            hAng = 0;
-            hTarget = 0;
-            hTimer = rng.range(2, 4);
+            settle();
+            mode = 'perch';
+            perched = rng.range(10, 25);
+            yaw = lerp(yaw, 0, 0.5);
+          }
+        } else {
+          // Away with its catch: up and over the edge of the view, and gone.
+          u = Math.min(1, u + dt / 1.6);
+          const sp = 2 + u * 3;
+          px += dirX * sp * dt;
+          pz += dirZ * sp * dt;
+          py = Math.min(5.5, py + (1.5 + 3 * (1 - u)) * dt);
+          wings(t);
+          if (!w.cam.sees(px, pz, 3) && u >= 1) {
+            g.visible = false;
+            self.done = true;
+            return;
           }
         }
         w.cam.place(g, px, pz, py);

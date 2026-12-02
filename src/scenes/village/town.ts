@@ -4,6 +4,7 @@
 // builds them piece by piece once the people arrive, and `packUp` takes them
 // apart again. Things made during the activity (a garland, an ice sculpture)
 // are added later, in a ground-level group, so they stay behind.
+import { Lapper } from './skate';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RNG } from '../../engine/rng';
@@ -398,7 +399,7 @@ export const band: ActivityDef = {
   },
 };
 
-/** Little elves skating round and round on the frozen fountain basin. */
+/** Little elves arrive, skate a few laps round the frozen fountain basin (a slightly different ring each time) and step off. */
 export const fountainSkate: ActivityDef = {
   id: 'fountain-skate',
   radius: 0.1,
@@ -407,24 +408,46 @@ export const fountainSkate: ActivityDef = {
   at: (w) => w.places.fountain,
   spawn(w, x, z, rng) {
     const f = w.places.fountain;
-    const kids = Array.from({ length: rng.int(1, 2) }, (_, i) => ({ e: new Walker(w, makeElf(rng, { scale: 0.45 }), x + 1.4, z, { home: f, stride: 0.22 }), a: i * Math.PI, wob: rng.chance(0.4) }));
+    const ring = () => {
+      const rx = rng.range(1.2, 1.5);
+      const rz = rng.range(1.0, 1.25);
+      const ph = rng.range(0, 6.28);
+      return (u: number) => ({ x: Math.cos(u + ph) * rx, z: Math.sin(u + ph) * rz });
+    };
+    const rim = (q: { x: number; z: number }) => {
+      const l = Math.hypot(q.x, q.z) || 1;
+      return { x: (q.x / l) * (f.rx + 1.2), z: (q.z / l) * (f.rz + 1.2) };
+    };
+    const kids = Array.from({ length: rng.int(1, 2) }, (_, i) => {
+      const wob = rng.chance(0.4);
+      const dir = rng.chance(0.5) ? 1 : -1;
+      const lp = new Lapper(i * Math.PI, (wob ? 0.5 : 0.8) * dir, rng.int(2, 4), ring, rim);
+      return { e: new Walker(w, makeElf(rng, { scale: 0.45 }), x + lp.x, z + lp.z, { home: f, stride: 0.22 }), lp, wob };
+    });
     let swish = 0;
     const self: Activity = {
       update(dt, t) {
         if (self.done) return;
         if (self.ending) return void (self.done = true);
         for (const k of kids) {
-          k.a += dt * (k.wob ? 0.5 : 0.8);
-          k.e.x = x + Math.cos(k.a) * 1.35;
-          k.e.z = z + Math.sin(k.a) * 1.15;
-          k.e.hx = -Math.sin(k.a);
-          k.e.hz = Math.cos(k.a);
-          k.e.place(0.64);
-          stride(k.e.fig, Math.sin(k.a * 6) * 0.4);
+          k.lp.step(dt);
+          k.e.x = x + k.lp.x;
+          k.e.z = z + k.lp.z;
+          k.e.hx = k.lp.hx;
+          k.e.hz = k.lp.hz;
+          if (k.lp.away) {
+            stride(k.e.fig, 0);
+            k.e.fig.group.rotation.z = 0;
+            k.e.place();
+            continue;
+          }
+          k.e.place(k.lp.skating ? 0.64 : 0.64 * Math.max(0, 1 - (Math.hypot(k.lp.x, k.lp.z) - 1.3) / 0.9));
+          stride(k.e.fig, Math.sin(k.lp.u * 6) * 0.4);
           if (k.wob) k.e.fig.group.rotation.z = Math.sin(t * 4) * 0.1;
         }
         swish -= dt;
         if (swish < 0) (swish = 1.5), w.sound('swish', x);
+        if (kids.every((k) => k.lp.away)) self.done = true;
       },
     };
     return self;
@@ -825,18 +848,39 @@ export const canalSkate: ActivityDef = {
       turn: -1, // -1 gliding; otherwise the angle (0..PI) of the turn in progress
       speed: rng.range(2.2, 3.2),
       swish: rng.range(0, 1),
+      runs: 0,
+      maxRuns: rng.int(2, 4), // ends reached before stepping off the ice
+      out: false,
+      gone: false,
     }));
     const self: Activity = {
       update(dt, t) {
         if (self.done) return;
-        if (self.ending && skaters.every((s) => s.turn < 0)) return void (self.done = true);
+        if (self.ending && skaters.every((s) => s.turn < 0 || s.gone)) return void (self.done = true);
+        if (skaters.every((s) => s.gone)) return void (self.done = true);
         for (const s of skaters) {
+          if (s.gone) continue;
+          if (s.out) {
+            // Their last turn is done: drift to the bank and step off the ice.
+            s.lane += 1.5 * dt;
+            s.speed = Math.max(0.6, s.speed - dt * 0.8);
+            if (s.lane >= cn.rx + 1.5) {
+              s.gone = true;
+              stride(s.e.fig, 0);
+              s.e.fig.group.rotation.z = 0;
+              continue;
+            }
+          }
           if (s.turn < 0) {
             s.u += s.dir * s.speed * dt;
             if (s.u > pts.length - 2 || s.u < 1) (s.u = Math.max(1, Math.min(pts.length - 2, s.u))), (s.turn = 0);
           } else {
             s.turn += (dt * s.speed * 0.75) / s.lane;
-            if (s.turn >= Math.PI) (s.turn = -1), (s.dir = -s.dir);
+            if (s.turn >= Math.PI) {
+              s.turn = -1;
+              s.dir = -s.dir;
+              if (++s.runs >= s.maxRuns) s.out = true;
+            }
           }
           const i = Math.floor(s.u);
           const f = s.u - i;
