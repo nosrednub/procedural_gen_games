@@ -3,9 +3,8 @@
 //
 //   npm run saver          build and install (the first install, or any time)
 //   node scripts/saver.mjs --hook
-//                          what the post-commit hook runs: the same, but only
-//                          if the saver is already installed, so commits never
-//                          install it somewhere by surprise
+//                          the same, but only if the saver is already installed
+//                          (for a post-commit hook; none is set up now)
 //
 // The saver is a small Swift shell (saver/) around the built site, which goes
 // inside the bundle. The new bundle is assembled and signed beside the old one,

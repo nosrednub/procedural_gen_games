@@ -8,7 +8,7 @@ Where Seeded Pixel Worlds stood when work paused (2026-12-01), and what to pick 
 - Steady copy on 5190 (`npx vite --config vite.still.mjs`): no reloads while files change, sound on. Restart it to see edits.
 - `npm run play`: builds the last commit and serves it on 5200, the closest thing to the published artifact.
 - `npm run package`: builds the last commit into `artifact/` for republishing.
-- `npm run saver`: builds the last commit into the macOS screensaver and installs it in `~/Library/Screen Savers/Pixel Scenes.saver`. After that, every commit rebuilds it in the background (the `.githooks/post-commit` hook, enabled with `git config core.hooksPath .githooks`; output in `.saver-build.log`). Pick "Pixel Scenes" once in System Settings → Screen Saver.
+- `npm run saver`: builds the last commit into the macOS screensaver and installs it in `~/Library/Screen Savers/Pixel Scenes.saver` (only useful on a Mac that accepts unsigned screensavers; see below).
 
 ## The screensaver
 
@@ -21,7 +21,7 @@ Where Seeded Pixel Worlds stood when work paused (2026-12-01), and what to pick 
 - Not checked yet: real popups and full screen on several real monitors (only one was connected).
 - Your company's own screensaver and lock still take over after 10 idle minutes; nothing here keeps the Mac awake.
 
-**The native .saver** (blocked on this Mac: Gatekeeper rejects unsigned code, so System Settings doesn't list it):
+**The native .saver** (blocked on this Mac: Gatekeeper rejects unsigned code, so System Settings doesn't list it. Uninstalled 2026-12-03, and the post-commit hook that rebuilt it was removed; the code stays for a Mac that allows it):
 
 - `saver/PixelScenesView.swift` is a thin shell: a WKWebView serving the built site from inside the bundle through a private `pixel://` scheme.
 - The page runs with `?saver` (`src/engine/saver.ts`): no controls, cursor or sound, drift from the first frame, a new scene and seed every 10 minutes (`?saver=<minutes>` changes it).
@@ -108,7 +108,7 @@ All the flow-audit leftovers are fixed. Music from the characters is in, and so 
   - How often winter trips form now.
   - Glides while sledding.
   - The new exit pace looks natural.
-- **Screensaver:** done and installed (see above).
+- **Screensaver:** done in the browser (All Screens); the native .saver is uninstalled (see above).
 - **Back burner:**
   - New scenes: a summer park (with hopscotch), a harbour, a night market.
   - Web MIDI output to virtual instruments.
