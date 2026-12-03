@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>All Screens</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+  body { font: 12px ui-monospace, Menlo, monospace; color: #eef2ff; }
+  /* The world runs in this frame, sized to every screen at once; it sits under the picture. */
+  #world { position: fixed; left: 0; top: 0; border: 0; pointer-events: none; z-index: 0; }
+  /* This screen's slice of it. */
+  #slice { position: fixed; left: 0; top: 0; image-rendering: pixelated; z-index: 1; }
+  /* Simulated layout (?sim=...): every screen's slice, side by side, scaled to fit. */
+  #sim { position: fixed; inset: 0; z-index: 1; background: #111; display: none; }
+  #sim canvas { position: absolute; image-rendering: pixelated; outline: 1px solid #fff3; }
+  #note {
+    position: fixed; inset: 0; z-index: 2; display: flex; flex-direction: column; gap: 10px;
+    align-items: center; justify-content: center; text-align: center; cursor: pointer;
+    background: rgba(18, 20, 38, 0.55); transition: opacity 0.6s;
+  }
+  #note.gone { opacity: 0; pointer-events: none; }
+  #note h1 { margin: 0; font-size: 24px; font-weight: normal; letter-spacing: 0.3em; text-transform: uppercase; }
+  #note p { margin: 0; max-width: 520px; line-height: 1.5; opacity: 0.85; }
+  #note a { color: #eef2ff; opacity: 0.7; }
+  body.on { cursor: none; }
+</style>
+</head>
+<body>
+<iframe id="world" title="world"></iframe>
+<canvas id="slice"></canvas>
+<div id="sim"></div>
+<div id="note"><h1>All Screens</h1><p id="msg">click to fill your screens</p><p><a href="./" data-home>back to the scenes</a></p></div>
+<script type="module" src="/src/engine/screens.ts"></script>
+</body>
+</html>

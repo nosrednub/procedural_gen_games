@@ -182,6 +182,11 @@ Scenes get this for free. About once a second the app sends `ambience.setCast(in
 - **Rhythm from activities**: a scene reports it through Shared: `world.shared.lilt` (0..1: swaying or skating; the composer leans into a soft 3-beat pulse on the pad and bass, no extra voice) and `world.shared.glide` (0..1: sledding or sliding; now and then, at the end of a phrase, a soft six-note glissando on the bell, counted as one melodic voice). The Director sets both for you: give an `ActivityDef` a `rhythm: { lilt?, glide? }` (summed over the activities on screen, capped at 1, eased), or add its id to the `RHYTHM` table in `director.ts` (skating, fountain-skate, canal-skate, sled-hill, toboggan, sled-ramp, belly-slide, creek-slide, dog-sled...). The composer eases them once per phrase and switches only at a phrase line; nothing is louder than the pad, drones ignore the lilt. The workshop's work-as-beat is separate and unchanged.
 - **Test without sound**: `Composer` and `SPECS` are exported; drive `scheduleStep` with mock instruments, and read `composer.stats` (`ambience.motifStats()` live).
 
+## Screensaver and all screens
+
+- `?saver` (src/engine/saver.ts): no controls, cursor or sound, drift from the start, a new scene every 10 minutes.
+- `screens.html` (src/engine/screens.ts): one world across every monitor. The app runs once in a frame sized to all the screens together and hands each finished frame to the host (`present`), which copies each monitor's slice into a window on that monitor. Scenes need nothing special, but anything sized by count must scale with the view (Drift does: `count` is per screen).
+
 ## Sharing it
 
 - `npm run package` builds the LAST COMMIT (never the working folder) into `artifact/`: the site with relative paths, `page.html` for a claude.ai artifact (content only, no html/head/body), and `pixel-scenes-skill.json` (this skill, zipped in the browser on download because artifacts can't serve .zip).

@@ -7,7 +7,7 @@ import { Ambience, Volumes, STYLES, StyleId } from './audio';
 import { PixelPass } from './pixel';
 import { zip } from './zip';
 import { Interact } from './interact';
-import { saverMode, rotate } from './saver';
+import { saverMode, rotate, present } from './saver';
 
 // ---- Where we start: what the viewer was looking at, never the start screen ----------
 // Two things can reload the page under the viewer: a new version of the
@@ -126,6 +126,7 @@ let wanted = 6; // start calm: a handful of people
 try {
   wanted = +(localStorage.getItem(PEOPLE_KEY) ?? 6);
 } catch {}
+wanted = num('people') ?? wanted; // a host (several screens) may ask for more
 people.value = String(wanted);
 handle.world.shared.population = wanted;
 people.addEventListener('input', () => {
@@ -531,6 +532,7 @@ function frame(now: number) {
     audio.setCast(interact.cast());
   }
   pass.render(handle.scene, handle.camera);
+  present(canvas); // a host page (all screens) copies the frame out now, while it's drawn
 }
 requestAnimationFrame(frame);
 rotate(saver, canvas, SCENES.map((s) => s.id), entry.id, (scene, seed) => go({ scene, seed: String(seed) }));

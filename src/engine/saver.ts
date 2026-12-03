@@ -31,16 +31,33 @@ export function saverMode(params: URLSearchParams, sceneIds: string[], carriedSc
  */
 export function rotate(s: Saver, el: HTMLElement, sceneIds: string[], current: string, go: (scene: string, seed: number) => void) {
   if (!s.on) return;
-  el.style.transition = 'opacity 2.5s ease';
-  el.style.opacity = '0';
-  void el.offsetWidth; // apply the 0 first, so the change to 1 fades
-  el.style.opacity = '1';
+  // Web Animations rather than a CSS transition: it fades in even while the page
+  // is still loading, and a host page (all screens) can read the opacity as it goes.
+  el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 2500, easing: 'ease' });
   if (s.preview) return; // the thumbnail stays put
   setTimeout(() => {
-    el.style.opacity = '0';
+    el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 2500, easing: 'ease', fill: 'forwards' });
     const others = sceneIds.filter((id) => id !== current);
     setTimeout(() => go(pick(others.length ? others : sceneIds), Math.floor(Math.random() * 1e6)), 2600);
   }, s.minutes * 60_000);
 }
 
 const pick = <T>(xs: T[]) => xs[Math.floor(Math.random() * xs.length)];
+
+/**
+ * A page hosting this app in a frame (screens.html: one view across every
+ * monitor) registers `__pixelHost` and copies each frame out of the canvas as
+ * soon as it's drawn: a WebGL canvas is blank again by the next frame.
+ */
+type Host = { present(c: HTMLCanvasElement): void };
+let host: Host | null | undefined;
+export function present(c: HTMLCanvasElement): void {
+  if (host === undefined) {
+    try {
+      host = window.parent !== window ? ((window.parent as unknown as { __pixelHost?: Host }).__pixelHost ?? null) : null;
+    } catch {
+      host = null; // a parent on another origin
+    }
+  }
+  host?.present(c);
+}

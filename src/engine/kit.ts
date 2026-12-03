@@ -401,6 +401,10 @@ export interface DriftOpts {
   sway: number;
 }
 
+/** How many times `count` a Drift can grow to, and the box (bx * bz) that `count` is for. */
+const DRIFT_ROOM = 8;
+const DRIFT_REF = (30 + 10) * (20 + 20); // PixelCamera's default half-view plus the margins update() adds
+
 /** Snow, leaves, petals, bubbles: points that fall (or rise), drift and wrap around the view. */
 export class Drift {
   readonly points: THREE.Points;
@@ -412,8 +416,13 @@ export class Drift {
   private lastBx = 0;
   private lastBz = 0;
 
+  /** Particles in use: `count` for a one-screen view, more for a wider one (see update). */
+  private n: number;
+
   constructor(scene: THREE.Scene, private rng: RNG, private o: DriftOpts) {
-    const n = o.count;
+    this.n = o.count;
+    // Room for a view several screens wide (all monitors as one view) at the same density.
+    const n = o.count * DRIFT_ROOM;
     this.pos = new Float32Array(n * 3);
     this.vel = new Float32Array(n * 2);
     this.base = new Float32Array(n * 3);
@@ -430,6 +439,7 @@ export class Drift {
     g.setAttribute('color', new THREE.BufferAttribute(this.col, 3));
     this.points = new THREE.Points(g, new THREE.PointsMaterial({ size: o.size, sizeAttenuation: false, vertexColors: true }));
     this.points.frustumCulled = false;
+    g.setDrawRange(0, this.n);
     this.setBrightness(1);
     scene.add(this.points);
   }
@@ -459,8 +469,21 @@ export class Drift {
     const grow = ox > 0 && bx * bz > ox * oz + 1e-3 ? 1 - (ox * oz) / (bx * bz) : 0;
     this.lastBx = bx;
     this.lastBz = bz;
+    // `count` is the density for a one-screen view (the camera's default box);
+    // a wider view (zoomed out, or spanning several monitors) gets more particles,
+    // placed across the box, so it doesn't thin out.
+    const want = Math.round(o.count * Math.min(DRIFT_ROOM, Math.max(1, (bx * bz) / DRIFT_REF)));
+    if (want > this.n) {
+      for (let i = this.n; i < want; i++) {
+        pos[i * 3] = cx + rng.range(-bx, bx);
+        pos[i * 3 + 1] = rng.range(0, o.yMax);
+        pos[i * 3 + 2] = cz + rng.range(-bz, bz);
+      }
+    }
+    if (want !== this.n) this.points.geometry.setDrawRange(0, (this.n = want));
+    const n = this.n;
     if (grow > 0) {
-      for (let i = 0; i < o.count; i++) {
+      for (let i = 0; i < n; i++) {
         if (rng.next() >= grow) continue;
         let x = 0;
         let z = 0;
@@ -474,7 +497,7 @@ export class Drift {
       }
     }
     const rise = o.fall[0] < 0;
-    for (let i = 0; i < o.count; i++) {
+    for (let i = 0; i < n; i++) {
       const j = i * 3;
       const k = 0.7 + (i % 5) * 0.12;
       pos[j] += (windX * k + Math.sin(t * 1.3 + vel[i * 2 + 1]) * o.sway) * dt;

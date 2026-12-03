@@ -22,6 +22,7 @@ export const ENTRIES: Entry[] = [
   { id: 'seafloor', title: 'Shallow Reef', load: () => import('./seafloor') },
   { id: 'gallery', title: 'Twelve Little Scenes', page: 'gallery.html' },
   { id: 'ski', title: 'Powder Run (game)', page: 'ski.html' },
+  { id: 'screens', title: 'All Screens (screensaver)', page: 'screens.html' },
 ];
 
 export const SCENES = ENTRIES.filter((e): e is SceneEntry => 'load' in e);

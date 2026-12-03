@@ -12,6 +12,17 @@ Where Seeded Pixel Worlds stood when work paused (2026-12-01), and what to pick 
 
 ## The screensaver
 
+**In the browser, on every monitor (works on this managed Mac):** `npm run play`, then open `http://localhost:5200/screens.html` in Chrome or Edge (or pick "All Screens" in the scene menu) and click. One world spans all your monitors: one simulation, rendered once at the size of every screen together and cut into one slice per monitor, so people and weather cross from screen to screen.
+- First time: Chrome asks to manage windows on all your displays (allow it), and may block the extra windows (allow pop-ups for localhost). Each extra screen needs one click to go full screen.
+- Esc on the main screen, or Q on any screen, ends it everywhere. `?minutes=5` sets minutes per scene; `?px=` the pixel size.
+- Scenes change by reloading only the inner frame, so full screen survives it. A single monitor works the same way: this is the better browser screensaver even for one screen.
+- `screens.html?sim=1920x1080+0+0,1920x1080+1920+0` simulates a layout in one page for testing (checked: 2×2, three in a row, and an L shape with a portrait monitor and a laptop).
+- Four 1080p screens cost about 2 ms a frame once loaded; snow keeps its density (Drift scales with the view) and people scale with the screen area.
+- Not checked yet: real popups and full screen on several real monitors (only one was connected).
+- Your company's own screensaver and lock still take over after 10 idle minutes; nothing here keeps the Mac awake.
+
+**The native .saver** (blocked on this Mac: Gatekeeper rejects unsigned code, so System Settings doesn't list it):
+
 - `saver/PixelScenesView.swift` is a thin shell: a WKWebView serving the built site from inside the bundle through a private `pixel://` scheme.
 - The page runs with `?saver` (`src/engine/saver.ts`): no controls, cursor or sound, drift from the first frame, a new scene and seed every 10 minutes (`?saver=<minutes>` changes it).
 - Page errors go to the system log: `log show --predicate 'subsystem == "local.pixelscenes.saver"' --last 10m`.
