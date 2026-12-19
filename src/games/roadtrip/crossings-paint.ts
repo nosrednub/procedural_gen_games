@@ -16,7 +16,7 @@ export const K = { riveted: 0, laced: 1, edge: 2, gusset: 3, lattice: 4, plain: 
 /** Face widths the shader assumes for each kind (metres across the face). */
 export const W = { riveted: 0.34, laced: 0.26, gusset: 0.7, lattice: 0.8 };
 
-const COMMON = /* glsl */ `
+export const COMMON = /* glsl */ `
   varying vec2 vSt;
   varying vec3 vL;
   float bh(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -36,7 +36,7 @@ const COMMON = /* glsl */ `
     return clamp((halfW - dist) / fw + 0.5, 0.0, 1.0) * min(1.0, halfW * 2.0 / fw);
   }`;
 
-function withLocal(sh: THREE.WebGLProgramParametersWithUniforms): void {
+export function withLocal(sh: THREE.WebGLProgramParametersWithUniforms): void {
   sh.vertexShader = sh.vertexShader
     .replace('#include <common>', '#include <common>\nvarying vec2 vSt;\nvarying vec3 vL;')
     .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSt = uv;\nvL = position;');
@@ -132,6 +132,7 @@ const PAINTS: [number, number, number, number][] = [
   [0.52, 0.32, 0.25, 0.2],
   [0.6, 0.6, 0.57, 0.22],
   [0.42, 0.47, 0.42, 0.28],
+  [0.7, 0.72, 0.72, 0.06],
 ];
 
 const steelCache = new Map<number, THREE.MeshLambertMaterial>();

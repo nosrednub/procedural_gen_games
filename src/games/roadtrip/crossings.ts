@@ -1,31 +1,32 @@
-// Bridges over the rivers: old riveted camelback pony trusses on concrete piers,
-// rust bleeding through faded paint, a lattice railing, the river sliding
-// underneath with sparkles riding downstream, reeds along the banks. The
-// passenger-side truss's top chord is the bridge guide the hand traces, so it is
-// built from `route.bridgeY` node for node. The deck knocks at every joint.
+// Bridges over the rivers, one of many kinds: a stone arch, a concrete slab, a
+// timber trestle or a culvert over a creek; a camelback pony truss, a tall
+// through truss like the photograph, a concrete arch or a plate girder over a
+// river; a multi-span truss, a suspension bridge, a viaduct or a cable-stayed
+// bridge over a wide one. Each is painted (rust, stains, moss, grain), has its
+// own line for the hand to trace (returned from `tracks`), its own speed limit
+// for the driving, and the river sliding under it with sparkles and reeds.
 //
 // Each bridge is built in its own frame (x along the road from the middle of the
 // bridge, y up, z = d across it): the road is straight over every bridge. Each
-// panel, pier and abutment belongs to the strip that holds its start, so strips
-// never build a piece twice.
+// piece belongs to the strip that holds its start, so strips never build one twice.
 import * as THREE from 'three';
 import { RNG, hash3, clamp } from '../../engine/rng';
 import type { DecorCtx, Decor } from './decor';
 import type { StripCtx } from './strips';
-import { ROAD, WATER, Crossing, Route } from './route';
+import type { CarView } from './land';
+import { ROAD, WATER, RANK, Crossing, Route } from './route';
+import type { Track } from './track';
+import { B } from './crossings-lib';
+import { steel, CONCRETE, WATER_MAT, river, reedAtlas, reedMaterial } from './crossings-paint';
+import { stone, wood, DARK } from './crossings-mat';
+import { styleOf } from './crossings-pick';
 import { Geo } from './crossings-geo';
-import { K, W, steel, CONCRETE, WATER_MAT, river, reedAtlas, reedMaterial } from './crossings-paint';
 
-/** Panels per span (the route's top chord has five straight pieces per span). */
-const PANELS = 5;
-/** Top chord, bottom chord and member sizes (metres). */
-const CHORD_DEP = 0.4;
-const BOTTOM_Y = 0.15;
 /** Car wheelbase: the rear wheels knock a moment after the front. */
 const WHEELBASE = 2.7;
+/** Bridges with expansion joints that knock under the wheels. */
+const KNOCKS = new Set(['pony truss', 'through truss', 'girder', 'concrete arch', 'viaduct', 'suspension', 'cable-stayed', 'trestle']);
 
-const Z = new THREE.Vector3(0, 0, 1);
-const X = new THREE.Vector3(1, 0, 0);
 const v3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 
 let reedMat: THREE.MeshLambertMaterial | null = null;
@@ -54,124 +55,61 @@ const reedGeo = (() => {
 
 /** The joints (span ends) along a bridge, in s. */
 function joints(c: Crossing): number[] {
-  const n = Math.round((c.s1 - c.s0) / c.span);
-  return Array.from({ length: n + 1 }, (_, m) => c.s0 + m * c.span);
+  const n = Math.max(1, Math.round((c.s1 - c.s0) / c.span));
+  return Array.from({ length: n + 1 }, (_, m) => c.s0 + (m * (c.s1 - c.s0)) / n);
 }
 
-/** Lowest ground under a line across the bridge at s, between d0 and d1. */
-function lowest(r: Route, s: number, d0: number, d1: number): number {
-  let y = Infinity;
-  for (let d = d0; d <= d1 + 1e-6; d += 2) y = Math.min(y, r.groundAt(s, d));
-  return y;
+const SIGN = new THREE.MeshLambertMaterial({ color: 0xe6bd22 });
+const GLYPH = new THREE.MeshBasicMaterial({ color: 0x1a1612 });
+
+/** A yellow diamond warning sign on a post, facing traffic coming from -x, before a narrow bridge. */
+function warnSign(g: THREE.Group, x: number, z: number, black: Geo, yellow: Geo, post: Geo): void {
+  const y0 = 1.5;
+  const r = 0.55;
+  post.box(x - 0.04, x + 0.04, 0, y0 + 0.2, z - 0.04, z + 0.04, 0);
+  const d = (rr: number, geo: Geo, off: number) =>
+    geo.quad([v3(x - 0.06 - off, y0 + rr, z), v3(x - 0.06 - off, y0, z + rr), v3(x - 0.06 - off, y0 - rr, z), v3(x - 0.06 - off, y0, z - rr)], v3(-1, 0, 0), [0, 0, 1, 0, 1, 1, 0, 1]);
+  d(r, yellow, 0);
+  d(r * 0.86, black, 0.005);
+  d(r * 0.8, yellow, 0.01);
+  // The glyph: two bars pinching in.
+  for (const s of [-1, 1]) black.quad([v3(x - 0.08, y0 + 0.3, z + s * 0.22), v3(x - 0.08, y0 + 0.3, z + s * 0.16), v3(x - 0.08, y0 - 0.3, z + s * 0.12), v3(x - 0.08, y0 - 0.3, z + s * 0.18)], v3(-1, 0, 0), [0, 0, 1, 0, 1, 1, 0, 1]);
+  void g;
 }
 
 function buildBridge(ctx: StripCtx, c: Crossing, index: number): void {
   const r = ctx.route;
   const rng = new RNG(hash3(r.seed, index, 4711));
-  const paint = rng.int(0, 4);
-  const far = ctx.far;
-  const own = (s: number) => s >= ctx.s0 && s < ctx.s1;
-  const zR = c.d;
-  const zL = 2 * ROAD.centre - c.d;
-  const x = (s: number) => s - c.s;
-  const ps = c.span / PANELS;
-  const N = Math.round((c.s1 - c.s0) / ps);
-  const nodeS = (k: number) => c.s0 + k * ps;
-  const topY = (k: number) => (k % PANELS === 0 ? c.low : r.bridgeY(c, Math.min(nodeS(k), c.s1 - 1e-6))!);
-
-  const main = new Geo(); // casts shadows
-  const fine = new Geo(); // railing, plates: no shadows
-  const conc = new Geo();
-
-  for (let k = 0; k < N; k++) {
-    const s = nodeS(k);
-    if (!own(s)) continue;
-    const p = k % PANELS;
-    const xa = x(s);
-    const xb = x(nodeS(k + 1));
-    const ya = topY(k);
-    const yb = topY(k + 1);
-    for (const [z, inward] of [[zR, -1], [zL, 1]] as const) {
-      // Top chord: centred exactly on the guide line. Bottom chord at the deck.
-      main.beam(v3(xa, ya, z), v3(xb, yb, z), Z, W.riveted, CHORD_DEP, K.riveted, K.edge, xa);
-      main.beam(v3(xa, BOTTOM_Y, z), v3(xb, BOTTOM_Y, z), Z, 0.3, CHORD_DEP + 0.02, K.riveted, K.edge, xa + 0.05);
-      // Diagonals lean down toward the middle of the span; the middle panel is crossed.
-      const diag = (x0: number, y0: number, x1: number) => main.beam(v3(x0, y0 - 0.1, z), v3(x1, BOTTOM_Y + 0.12, z), Z, W.laced, 0.28, K.laced, K.edge, rng.range(0, 3));
-      if (p <= 2) diag(xa, ya, xb);
-      if (p >= 2) diag(xb, yb, xa);
-      // Verticals: a heavy post at each span joint, laced posts between.
-      const post = (xp: number, yp: number, joint: boolean) =>
-        joint ? main.beam(v3(xp, -0.05, z), v3(xp, yp + 0.17, z), Z, 0.36, CHORD_DEP + 0.04, K.riveted, K.edge, 0.3) : main.beam(v3(xp, BOTTOM_Y + 0.15, z), v3(xp, yp - 0.15, z), Z, W.laced, 0.3, K.laced, K.edge, rng.range(0, 3));
-      post(xa, ya, p === 0);
-      if (k === N - 1) post(xb, yb, true);
-      if (!far) {
-        // Gusset plates on both faces at each node, riveted.
-        for (const side of [1, -1]) {
-          const zz = z + side * (CHORD_DEP / 2 + 0.03);
-          fine.beam(v3(xa - W.gusset / 2, ya - 0.12, zz), v3(xa + W.gusset / 2, ya - 0.12, zz), Z, W.gusset, 0.025, K.gusset, K.edge, 0);
-          fine.beam(v3(xa - W.gusset / 2, 0.33, zz), v3(xa + W.gusset / 2, 0.33, zz), Z, W.gusset, 0.025, K.gusset, K.edge, 0);
-          if (k === N - 1) {
-            fine.beam(v3(xb - W.gusset / 2, yb - 0.12, zz), v3(xb + W.gusset / 2, yb - 0.12, zz), Z, W.gusset, 0.025, K.gusset, K.edge, 0);
-            fine.beam(v3(xb - W.gusset / 2, 0.33, zz), v3(xb + W.gusset / 2, 0.33, zz), Z, W.gusset, 0.025, K.gusset, K.edge, 0);
-          }
-        }
-        // Inside the truss: a concrete curb, and the lattice railing on it.
-        const zc = z + inward * 0.45;
-        conc.box(xa, xb, 0, 0.2, Math.min(zc, zc + inward * 0.3), Math.max(zc, zc + inward * 0.3));
-        const zr = zc + inward * 0.12;
-        fine.beam(v3(xa, 0.2 + W.lattice / 2, zr), v3(xb, 0.2 + W.lattice / 2, zr), Z, W.lattice, 0.03, K.lattice, K.edge, xa);
-        main.beam(v3(xa, 1.04, zr), v3(xb, 1.04, zr), Z, 0.08, 0.12, K.plain, K.edge, xa);
-      }
-    }
-    // The deck: a slab from truss to truss, floor beams under each panel point, a riveted fascia girder outside.
-    conc.box(xa, xb, -0.26, 0.0, zL - 0.45, zR + 0.45);
-    main.beam(v3(xa, -0.55, zL - 0.3), v3(xa, -0.55, zR + 0.3), X, 0.58, 0.22, K.plain, K.edge, 0);
-    if (!far)
-      for (const z of [zR + 0.42, zL - 0.42]) main.beam(v3(xa, -0.42, z), v3(xb, -0.42, z), Z, 0.34, 0.14, K.riveted, K.edge, xa);
+  // Materials come from their own stream: the style's draws (and the guide's, built the same way) must start from the same state.
+  const mat = new RNG(hash3(r.seed, index, 4712));
+  const paint = mat.int(0, 4);
+  const style = styleOf(r, index);
+  const b = new B(r, c, rng, ctx.far, ctx.s0, ctx.s1);
+  style.build(b);
+  const sign = new Geo();
+  const glyph = new Geo();
+  const postG = new Geo();
+  const g = new THREE.Group();
+  g.position.set(c.x, r.roadY(c.s), c.z);
+  g.rotation.y = -c.h;
+  if (style.warn && !ctx.far && b.ownX(-b.half - 70)) warnSign(g, -b.half - 70, ROAD.shoulder + 1.8, glyph, sign, postG);
+  const mats = [steel(paint), steel(paint), CONCRETE, stone(mat.int(0, 2)), wood(mat.int(0, 1)), steel(5), DARK];
+  b.groups().forEach(({ geo, shadows }, i) => {
+    const m = geo.mesh(mats[i], shadows);
+    if (m) g.add(m);
+  });
+  for (const [geo, mat] of [[sign, SIGN], [glyph, GLYPH], [postG, steel(5)]] as const) {
+    const m = geo.mesh(mat, false);
+    if (m) g.add(m);
   }
 
-  // Joints: an expansion plate across the road, a pier below (or an abutment at each end).
-  const J = joints(c);
-  J.forEach((s, m) => {
-    if (!own(s)) return;
-    const xj = x(s);
-    if (!far) main.box(xj - 0.16, xj + 0.16, 0.025, 0.045, ROAD.far - 0.2, ROAD.near + 1.4, K.plate);
-    const end = m === 0 || m === J.length - 1;
-    const bottom = Math.max(WATER - 4, lowest(r, s, zL - 1, zR + 1) - 1.5);
-    if (!end) {
-      // A pier: wall, rounded noses up and down the river, a cap, bearings under each truss.
-      conc.box(xj - 0.6, xj + 0.6, bottom, -0.85, zL - 0.2, zR + 0.2);
-      conc.prism(xj, zL - 0.2, 0.6, bottom, -0.85, 10);
-      conc.prism(xj, zR + 0.2, 0.6, bottom, -0.85, 10);
-      conc.box(xj - 0.85, xj + 0.85, -0.85, -0.6, zL - 1.0, zR + 1.0);
-      for (const z of [zR, zL]) main.box(xj - 0.3, xj + 0.3, -0.6, -0.3, z - 0.3, z + 0.3, K.plain);
-    } else {
-      // An abutment: a block under the end of the deck, wing walls back into the bank.
-      const dir = m === 0 ? -1 : 1;
-      const xa = xj + dir * 4;
-      conc.box(Math.min(xj - dir * 0.6, xa), Math.max(xj - dir * 0.6, xa), Math.min(bottom, -2), -0.02, zL - 1.4, zR + 1.4);
-      if (!far)
-        for (const z of [zR + 1.4, zL - 1.4]) {
-          const xw = xj + dir * 12;
-          conc.box(Math.min(xa, xw), Math.max(xa, xw), Math.min(bottom, -2) + 1, -0.1, z - 0.25, z + 0.25);
-        }
-    }
-  });
-
-  const g = new THREE.Group();
-  g.position.set(c.x, 0, c.z);
-  g.rotation.y = -c.h;
-  for (const m of [main.mesh(steel(paint)), fine.mesh(steel(paint), false), conc.mesh(CONCRETE)]) if (m) g.add(m);
-
   // The river (and its reeds) with the strip that holds the middle of the bridge.
-  if (own(c.s) && !far) {
-    const half = (c.s1 - c.s0) / 2;
+  if (b.own(c.s) && !ctx.far) {
+    const half = b.half;
     const width = 2 * (half + 90);
     const len = 1400;
     const down = rng.chance(0.5) ? 1 : -1;
     const wg = new THREE.PlaneGeometry(width, len, 8, 28).rotateX(-Math.PI / 2);
-    // uv in metres: x across the river (along the road), y downstream. The current fades
-    // out toward the edges, into the still water of the land around.
     const uv = wg.attributes.uv;
     const fade = new Float32Array(uv.count);
     for (let i = 0; i < uv.count; i++) {
@@ -182,7 +120,7 @@ function buildBridge(ctx: StripCtx, c: Crossing, index: number): void {
     }
     wg.setAttribute('aFade', new THREE.BufferAttribute(fade, 1));
     const water = new THREE.Mesh(wg, WATER_MAT);
-    water.position.y = WATER + 0.06;
+    water.position.y = WATER + 0.06 - r.roadY(c.s);
     water.receiveShadow = true;
     water.userData.dynamic = true;
     g.add(water);
@@ -235,25 +173,42 @@ export default function crossings(c: DecorCtx): Decor {
   const r = c.route;
   c.strips.decorate((ctx) => {
     r.crossings.forEach((cr, i) => {
-      // Abutments and wing walls reach a little past the ends.
-      if (cr.s1 + 1 < ctx.s0 || cr.s0 - 1 >= ctx.s1) return;
+      // Abutments and wing walls reach a little past the ends (the warning sign well before).
+      if (cr.s1 + 30 < ctx.s0 || cr.s0 - 100 >= ctx.s1) return;
       buildBridge(ctx, cr, i);
     });
   });
 
   let lastS = -Infinity;
+  const styles = new Map<number, ReturnType<typeof styleOf>>();
+  const styleFor = (cr: Crossing) => {
+    const i = r.crossings.indexOf(cr);
+    if (!styles.has(i)) styles.set(i, styleOf(r, i));
+    return styles.get(i)!;
+  };
+  // Each bridge's guide line, made once (a bridge's style builds it with a throwaway frame).
+  const guides = new Map<number, ReturnType<ReturnType<typeof styleOf>['build']>>();
+  const guideOf = (i: number) => {
+    let gd = guides.get(i);
+    if (!gd) {
+      const cr = r.crossings[i];
+      gd = styleOf(r, i).build(new B(r, cr, new RNG(hash3(r.seed, i, 4711)), true, 1e9, 1e9 + 1));
+      guides.set(i, gd);
+    }
+    return gd;
+  };
+  const w = { x: 0, z: 0 };
   return {
     update(_dt, t, car) {
       river.time.value = t;
       const n = car.night;
-      // Sparkles take the sun's colour, and go out at night; the water holds a little sky.
       river.spark.value.setRGB(1.0 - n * 0.9, 0.86 - n * 0.78, 0.62 - n * 0.5);
       river.sky.value.setRGB(0.12 - n * 0.1, 0.15 - n * 0.12, 0.18 - n * 0.12);
       // A knock as each axle crosses a joint (not when the car jumps along the road).
       const ds = car.s - lastS;
       if (ds > 0 && ds < 5) {
         const cr = r.crossingAt(car.s, 5);
-        if (cr)
+        if (cr && KNOCKS.has(styleFor(cr).name))
           for (const j of joints(cr))
             for (const a of [j, j + WHEELBASE])
               if (a > lastS && a <= car.s) c.sound('wood', 0);
@@ -262,12 +217,45 @@ export default function crossings(c: DecorCtx): Decor {
     },
     bump(s) {
       const cr = r.crossingAt(s, 6);
-      if (!cr) return 0;
+      if (!cr || !KNOCKS.has(styleFor(cr).name)) return 0;
       let b = 0;
-      for (const j of joints(cr)) {
-        b = Math.max(b, 1 - Math.abs(s - j) / 0.7, 0.7 * (1 - Math.abs(s - j - WHEELBASE) / 0.7));
-      }
+      for (const j of joints(cr)) b = Math.max(b, 1 - Math.abs(s - j) / 0.7, 0.7 * (1 - Math.abs(s - j - WHEELBASE) / 0.7));
       return clamp(b, 0, 1);
+    },
+    /** The hand's line on each bridge in view: whatever its style draws (top chord, diagonals, cable, rail). */
+    tracks(car: CarView): Track[] {
+      const out: Track[] = [];
+      r.crossings.forEach((cr, i) => {
+        if (cr.s1 < car.s - 40 || cr.s0 > car.s + 460) return;
+        const gd = guideOf(i);
+        const half = (cr.s1 - cr.s0) / 2;
+        const from = Math.max(gd.from ?? -half, car.s - cr.s - 40);
+        const to = Math.min(gd.to ?? half, car.s - cr.s + 460);
+        if (to <= from) return;
+        const yy = r.roadY(car.s);
+        const h = cr.h;
+        const ch = Math.cos(h);
+        const sh = Math.sin(h);
+        out.push({
+          kind: 'bridge',
+          id: `bridge:${i}`,
+          rank: RANK.bridge,
+          from,
+          to,
+          step: 0.7,
+          at(u, v) {
+            const y = gd.y(u);
+            if (y === null) return false;
+            // local (u, y, z) -> world, as the bridge's group is placed (x along the road, z across).
+            void w;
+            const wx = cr.x + u * ch - gd.z * sh;
+            const wz = cr.z + u * sh + gd.z * ch;
+            v.set(wx - car.x, r.roadY(cr.s) + y - yy, wz - car.z);
+            return true;
+          },
+        });
+      });
+      return out;
     },
   };
 }

@@ -1,6 +1,711 @@
-// Other cars on the road, and little events along the way.
+// The life on the road, and the reasons the car slows or stops:
+//
+// - crossroads made visible (traffic-site.ts): side roads, lights or signs, now
+//   and then a gas station, store or church at the corner;
+// - cross traffic that goes through while we wait, oncoming cars and trucks in the
+//   far lane (headlights at night) that obey the same lights;
+// - a slow tractor or car ahead that the car follows until it pulls onto the
+//   shoulder; a herd crossing the road; road works with a flagger;
+// - narrow old bridges, slowed over (the speed limit comes with the bridge's style).
+//
+// Everything that slows the car is a Limit with a reason (traffic-lib.ts); the car
+// only ever stops for something the child can see.
+import * as THREE from 'three';
+import { RNG, hash3, clamp } from '../../engine/rng';
 import type { DecorCtx, Decor } from './decor';
+import type { CarView } from './land';
+import type { Junction } from './route';
+import { hooks, stopSpeed, zoneSpeed, stopLog, Limit } from './traffic-lib';
+import { lightState, crossLight } from './drive';
+import { Site, SITE, Arm } from './traffic-site';
+import { makeVehicle, Built, VehicleKind } from './traffic-veh';
+import { lamp } from './traffic-geo';
+import { Herd, setHerdLight } from './traffic-herd';
+import { Works } from './traffic-works';
+import { styleOf } from './crossings-pick';
+import { env } from './env';
 
-export default function traffic(_c: DecorCtx): Decor {
-  return {};
+/** Where the car's front is, ahead of the point the drive tracks (the camera sits in the back seat). */
+const CARF = 2.4;
+const CHUNK = 1800;
+const LANE = { ours: 0.3, oncoming: -3.6 };
+
+interface Path {
+  pts: [number, number][];
+  cum: number[];
+  len: number;
+  /** Path position where a vehicle's front stops for a red, and where the crossing box ends. */
+  stopU: number;
+  boxEnd: number;
+}
+
+type Role = 'oncoming' | 'lead' | 'cross';
+interface Veh {
+  role: Role;
+  kind: VehicleKind;
+  built: Built;
+  len: number;
+  obj: THREE.Group;
+  glow: THREE.Sprite[];
+  beam: THREE.Mesh | null;
+  beacon: THREE.Object3D | null;
+  s: number;
+  d: number;
+  v: number;
+  vt: number;
+  dir: 1 | -1;
+  served: number;
+  wait: number;
+  why: string;
+  // lead vehicles
+  runLeft: number;
+  pull: number;
+  hazard: boolean;
+  // cross traffic
+  path?: Path;
+  u: number;
+  site?: Site;
+  /** Approaches along the road's own axis (so it has the road's light, not the cross road's). */
+  through: boolean;
+}
+
+// ---- Shared light sprites ----------------------------------------------------------------
+
+let glowMat: THREE.SpriteMaterial | null = null;
+let redMat: THREE.SpriteMaterial | null = null;
+let beamMat: THREE.MeshBasicMaterial | null = null;
+function lights(): void {
+  if (glowMat) return;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 64;
+  const c = cv.getContext('2d')!;
+  const g = c.createRadialGradient(32, 32, 0, 32, 32, 32);
+  g.addColorStop(0, 'rgba(255,255,255,1)');
+  g.addColorStop(0.25, 'rgba(255,255,255,0.6)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  c.fillStyle = g;
+  c.fillRect(0, 0, 64, 64);
+  const tex = new THREE.CanvasTexture(cv);
+  glowMat = new THREE.SpriteMaterial({ map: tex, color: 0xfff0c8, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false });
+  redMat = new THREE.SpriteMaterial({ map: tex, color: 0xff2810, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false });
+  // The pool of light on the road ahead: bright near the lamps, fading out.
+  const b = document.createElement('canvas');
+  b.width = 128;
+  b.height = 64;
+  const bc = b.getContext('2d')!;
+  const bg = bc.createLinearGradient(0, 0, 128, 0);
+  bg.addColorStop(0, 'rgba(255,255,255,0.9)');
+  bg.addColorStop(1, 'rgba(255,255,255,0)');
+  bc.fillStyle = bg;
+  bc.fillRect(0, 0, 128, 64);
+  bc.globalCompositeOperation = 'destination-in';
+  const vg = bc.createLinearGradient(0, 0, 0, 64);
+  vg.addColorStop(0, 'rgba(0,0,0,0)');
+  vg.addColorStop(0.5, 'rgba(0,0,0,1)');
+  vg.addColorStop(1, 'rgba(0,0,0,0)');
+  bc.fillStyle = vg;
+  bc.fillRect(0, 0, 128, 64);
+  beamMat = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(b), color: 0xffe8b0, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, opacity: 0 });
+}
+const beamGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2).translate(0.5, 0, 0);
+
+/** Which light a driver sees: the road's own (through) or the cross road's, by the way it approaches the crossing. */
+const through = (j: Junction, t: number, axis: boolean) => (axis ? lightState(j, t) : crossLight(j, t));
+
+// ---- Paths through a crossing (cross traffic) ---------------------------------------------------
+
+const rightOf = (x: number, z: number): [number, number] => [-z, x];
+
+function crossPath(a: Arm, b: Arm, start: number): Path {
+  const pts: [number, number][] = [];
+  const o1 = rightOf(-a.dx, -a.dz).map((k) => k * 1.8) as [number, number];
+  const o2 = rightOf(b.dx, b.dz).map((k) => k * 1.8) as [number, number];
+  const P = (u: number): [number, number] => [a.dx * u + o1[0], a.dz * u + o1[1]];
+  const Q = (u: number): [number, number] => [b.dx * u + o2[0], b.dz * u + o2[1]];
+  const through = Math.abs(a.dx + b.dx) < 0.01 && Math.abs(a.dz + b.dz) < 0.01;
+  const end = Math.min(b.len, 150);
+  if (through) {
+    for (let u = start; u > -end; u -= 10) pts.push(P(u));
+    pts.push(Q(end));
+  } else {
+    // Straight to the corner, a bend through the crossing, straight out.
+    const uc = (o2[0] - o1[0]) * a.dx + (o2[1] - o1[1]) * a.dz;
+    const vc = (o1[0] - o2[0]) * b.dx + (o1[1] - o2[1]) * b.dz;
+    const k = 3.5;
+    for (let u = start; u > uc + k; u -= 10) pts.push(P(u));
+    const p0 = P(uc + k);
+    const p1: [number, number] = [a.dx * uc + o1[0], a.dz * uc + o1[1]];
+    const p2 = Q(vc + k);
+    for (let i = 0; i <= 10; i++) {
+      const f = i / 10;
+      pts.push([(1 - f) * (1 - f) * p0[0] + 2 * (1 - f) * f * p1[0] + f * f * p2[0], (1 - f) * (1 - f) * p0[1] + 2 * (1 - f) * f * p1[1] + f * f * p2[1]]);
+    }
+    for (let u = vc + k + 10; u < end; u += 10) pts.push(Q(u));
+    pts.push(Q(end));
+  }
+  const cum = [0];
+  for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+  const len = cum[cum.length - 1];
+  // The stop line is where the path comes within crossStop of the middle along the entry arm; the box ends at the same distance on the way out.
+  const at = (pr: (p: [number, number]) => boolean, from: number, to: number, step: number) => {
+    for (let u = from; u !== to; u += step) if (pr(pos(pts, cum, u))) return u;
+    return to;
+  };
+  const near = (p: [number, number]) => Math.hypot(p[0], p[1]) < SITE.crossStop;
+  const stopU = at(near, 0, len, 0.5);
+  let boxEnd = len;
+  for (let u = len; u > 0; u -= 0.5) if (near(pos(pts, cum, u))) {
+    boxEnd = u;
+    break;
+  }
+  return { pts, cum, len, stopU, boxEnd };
+}
+
+function pos(pts: [number, number][], cum: number[], u: number): [number, number] {
+  if (u <= 0) return pts[0];
+  if (u >= cum[cum.length - 1]) return pts[pts.length - 1];
+  let i = 1;
+  while (i < cum.length - 1 && cum[i] < u) i++;
+  const f = (u - cum[i - 1]) / (cum[i] - cum[i - 1] || 1);
+  return [pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * f, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * f];
+}
+
+// ---- Events ---------------------------------------------------------------------------------
+
+type EvKind = 'herd' | 'works' | 'tractor' | 'slowcar';
+interface Ev {
+  kind: EvKind;
+  s: number;
+  length: number;
+  herd?: Herd;
+  works?: Works;
+  spawned: boolean;
+  gone: boolean;
+}
+
+const HERD_BIOMES = new Set(['farm', 'pasture', 'meadow', 'prairie', 'mountain', 'vineyard']);
+
+export default function traffic(c: DecorCtx): Decor {
+  const R = c.route;
+  const seed = R.seed;
+  const rng = c.rng;
+  lights();
+  const world = c.world;
+
+  let lastCarS = -1e9;
+  const road: Veh[] = [];
+  const cross: Veh[] = [];
+  const sites = new Map<number, Site>();
+  const events = new Map<number, Ev | null>();
+  let nextOncoming = 6;
+
+  // ---- Vehicles ---------------------------------------------------------------------------
+
+  function mk(kind: VehicleKind, role: Role, r: RNG, extra?: VehicleKind): Veh {
+    const built = makeVehicle(kind, r);
+    const obj = new THREE.Group();
+    let len = built.len;
+    let w: Built | null = null;
+    const m = built.geo.mesh(true);
+    if (extra) {
+      // A wagon towed behind: the pair is centred as one.
+      w = makeVehicle(extra, r);
+      const total = built.len + 0.3 + w.len;
+      if (m) {
+        m.position.x = total / 2 - built.len / 2;
+        obj.add(m);
+      }
+      const wm = w.geo.mesh(true);
+      if (wm) {
+        wm.position.x = -total / 2 + w.len / 2;
+        obj.add(wm);
+      }
+      for (const p of built.front) p[0] += total / 2 - built.len / 2;
+      for (const p of built.rear) p[0] += total / 2 - built.len / 2;
+      if (built.beacon) built.beacon[0] += total / 2 - built.len / 2;
+      len = total;
+    } else if (m) obj.add(m);
+    const glow: THREE.Sprite[] = [];
+    for (const p of built.front) {
+      const sp = new THREE.Sprite(glowMat!);
+      sp.position.set(p[0] + 0.2, p[1], p[2]);
+      sp.visible = false;
+      obj.add(sp);
+      glow.push(sp);
+    }
+    const rl = w ? w.rear : built.rear;
+    for (const p of rl) {
+      const sp = new THREE.Sprite(redMat!);
+      sp.position.set(extra ? -len / 2 - 0.1 : p[0] - 0.2, p[1], p[2]);
+      sp.visible = false;
+      obj.add(sp);
+      glow.push(sp);
+    }
+    let beam: THREE.Mesh | null = null;
+    if (built.front.length) {
+      beam = new THREE.Mesh(beamGeo, beamMat!.clone());
+      (beam.material as THREE.Material).userData.own = true;
+      beam.position.set(len / 2 - 0.4, 0.06, 0);
+      beam.scale.set(20, 1, 6);
+      beam.visible = false;
+      obj.add(beam);
+    }
+    let beacon: THREE.Object3D | null = null;
+    if (built.beacon) {
+      const b = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowMat!.map, color: 0xffa020, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }));
+      b.position.set(built.beacon[0], built.beacon[1], built.beacon[2]);
+      b.scale.set(0.9, 0.9, 1);
+      obj.add(b);
+      beacon = b;
+    }
+    world.add(obj);
+    return { role, kind, built, len, obj, glow, beam, beacon, s: 0, d: 0, v: 0, vt: 0, dir: 1, served: -1, wait: 0, why: '', runLeft: 0, pull: 0, hazard: false, u: 0, through: false };
+  }
+
+  function drop(v: Veh): void {
+    v.obj.removeFromParent();
+    v.obj.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh) {
+        if (m.geometry !== beamGeo) m.geometry.dispose();
+        if (m.material !== undefined && (m.material as THREE.Material).userData?.own) (m.material as THREE.Material).dispose();
+      }
+    });
+  }
+
+  function place(v: Veh, night: number, t: number): void {
+    const o = v.obj;
+    if (v.role === 'cross') {
+      const site = v.site!;
+      const [x, z] = pos(v.path!.pts, v.path!.cum, v.u);
+      const [x2, z2] = pos(v.path!.pts, v.path!.cum, v.u + 1.2);
+      const [x1, z1] = pos(v.path!.pts, v.path!.cum, Math.max(0, v.u - 1.2));
+      const w = site.world(x, z);
+      o.position.set(w.x, R.roadY(site.j.s) + 0.04, w.z);
+      o.rotation.y = -(site.h + Math.atan2(z2 - z1, x2 - x1));
+    } else {
+      const p = R.at(v.s);
+      o.position.set(p.x - Math.sin(p.h) * v.d, R.roadY(v.s) + 0.03, p.z + Math.cos(p.h) * v.d);
+      o.rotation.y = -(p.h + (v.dir < 0 ? Math.PI : 0));
+    }
+    // Lamps at night.
+    const on = night > 0.25;
+    const head = v.dir > 0 && v.role !== 'cross' ? night > 0.25 : on;
+    v.glow.forEach((g, i) => {
+      const front = i < v.built.front.length;
+      g.visible = on && (front ? head || v.role !== 'lead' : true);
+      g.scale.setScalar(front ? 0.9 + night * 1.6 : 0.5 + night * 0.4);
+    });
+    if (v.beam) {
+      v.beam.visible = on;
+      (v.beam.material as THREE.MeshBasicMaterial).opacity = Math.min(0.5, night * 0.55);
+    }
+    if (v.beacon) v.beacon.visible = Math.sin(t * 6) > 0;
+  }
+
+  /** Light and sign behaviour shared by the vehicles that drive along the road: returns the speed they may go. */
+  function roadSpeed(v: Veh, t: number, dt: number): { v: number; why: string } {
+    let allow = v.vt;
+    let why = '';
+    // The junction ahead: stop at its line for a red or a sign.
+    const front = v.dir > 0 ? v.s + v.len / 2 : v.s - v.len / 2;
+    for (const j of R.junctions) {
+      const line = v.dir > 0 ? j.s + 0.9 : j.s + 17.1;
+      const gap = v.dir > 0 ? line - front : front - line;
+      if (gap < -3 || gap > 140) continue;
+      if (v.served === j.s) continue;
+      let stop = true;
+      // At a corner, traffic coming the other way arrives on the side road: it has the cross light (and no sign of its own to stop at).
+      const axis = !(v.role === 'oncoming' && j.turn !== 0);
+      if (j.kind === 'sign' && !axis) continue;
+      if (j.kind === 'light') {
+        const st = through(j, t, axis);
+        if (st === 'green') stop = false;
+        else if (st === 'amber' && gap < (v.v * v.v) / 6) stop = false;
+        if (gap < 1.2 && st === 'green') v.served = j.s;
+      } else if (v.v < 0.25 && gap < 1.2) {
+        v.wait += dt;
+        if (v.wait > 2.2 && !crossBusy(j)) {
+          v.served = j.s;
+          v.wait = 0;
+          stop = false;
+        }
+      }
+      if (stop) {
+        const a = stopSpeed(Math.max(0, gap - 0.3), 1.8);
+        if (a < allow) (allow = a), (why = j.kind === 'light' ? 'red light' : 'stop sign');
+      }
+      break;
+    }
+    // Others ahead in the same lane.
+    for (const o of road) {
+      if (o === v || o.dir !== v.dir || o.role === 'cross') continue;
+      if (Math.abs(o.d - v.d) > 1.6) continue;
+      const gap = v.dir > 0 ? o.s - o.len / 2 - (v.s + v.len / 2) : v.s - v.len / 2 - (o.s + o.len / 2);
+      if (gap < -1 || gap > 80) continue;
+      const a = o.v + stopSpeed(Math.max(0, gap - 6), 1.6);
+      if (a < allow) (allow = a), (why = 'queue');
+    }
+    return { v: allow, why };
+  }
+
+  /** Cross traffic in the crossing box or about to enter it. */
+  function crossBusy(j: Junction): boolean {
+    for (const v of cross) {
+      if (v.site?.j !== j) continue;
+      const p = v.path!;
+      const frontU = v.u + v.len / 2;
+      const rearU = v.u - v.len / 2;
+      if (v.v < 0.3 && frontU < p.stopU + 0.5) continue; // waiting at its line
+      // At a light the cross traffic holds its line on red: only cars already in the box matter.
+      const reach = j.kind === 'light' ? p.stopU - 0.2 : p.stopU - Math.max(6, v.v * 3);
+      if (frontU > reach && rearU < p.boxEnd + 2) return true;
+    }
+    return false;
+  }
+
+  // ---- Junction sites ----------------------------------------------------------------------
+
+  function updateSites(car: CarView, t: number, dt: number): void {
+    R.junctions.forEach((j, i) => {
+      const near = car.s > j.s - 1500 && car.s < j.s + 500;
+      let site = sites.get(i);
+      if (near && !site) {
+        site = new Site(R, j, i, seed);
+        world.add(site.group);
+        sites.set(i, site);
+        seedCross(site, t);
+      } else if (!near && site) {
+        for (let k = cross.length - 1; k >= 0; k--) if (cross[k].site === site) (drop(cross[k]), cross.splice(k, 1));
+        site.dispose();
+        spawnClock.delete(site);
+        sites.delete(i);
+      }
+      if (site) {
+        site.setLights(j.kind === 'light' ? lightState(j, t) : 'red', crossLight(j, t));
+        if (car.s > j.s - 420 && car.s < j.s + 60) spawnCross(site, t, dt);
+      }
+    });
+  }
+
+  const spawnClock = new Map<Site, number>();
+  function newCross(site: Site, entry: Arm, exit: Arm, u0: number, t: number): Veh {
+    const r = new RNG(hash3(seed, Math.floor(t * 10), site.index + 99));
+    const kind = r.pick(['sedan', 'sedan', 'hatch', 'pickup', 'van', 'truck', 'sedan'] as const);
+    const v = mk(kind, 'cross', r);
+    v.site = site;
+    v.path = crossPath(entry, exit, 160);
+    v.through = Math.abs(entry.dx) > 0.5;
+    v.u = u0;
+    v.vt = r.range(9, 14);
+    v.v = u0 > 0 ? v.vt * 0.7 : 0;
+    cross.push(v);
+    return v;
+  }
+  function pickArms(site: Site, r: RNG): [Arm, Arm] | null {
+    const a = site.arms;
+    if (a.length < 2) return null;
+    const e = r.int(0, a.length - 1);
+    let x = r.int(0, a.length - 1);
+    if (x === e) x = (x + 1) % a.length;
+    return [a[e], a[x]];
+  }
+  function seedCross(site: Site, t: number): void {
+    // A car or two waiting at their line when the light is against them, so the crossing has life from the start.
+    const r = new RNG(hash3(seed, Math.floor(site.j.s), 7001));
+    spawnClock.set(site, t + r.range(2, 12));
+    if (site.j.kind !== 'light') return;
+    if (crossLight(site.j, t) === 'green') return;
+    for (const a of site.arms) {
+      if (!r.chance(0.55)) continue;
+      const other = site.arms.find((o) => o !== a);
+      if (!other) continue;
+      const v = newCross(site, a, other, 0, t + a.dx * 7);
+      v.u = v.path!.stopU - v.len / 2 - 0.6;
+      v.v = 0;
+    }
+  }
+  function spawnCross(site: Site, t: number, _dt: number): void {
+    if ((spawnClock.get(site) ?? 0) > t) return;
+    const r = new RNG(hash3(seed, Math.floor(t * 7), site.index));
+    spawnClock.set(site, t + r.range(9, 24));
+    const arms = pickArms(site, r);
+    if (!arms) return;
+    if (cross.filter((v) => v.site === site).length > 4) return;
+    const v = newCross(site, arms[0], arms[1], 0, t);
+    // Don't pop up on top of another vehicle on the same arm.
+    for (const o of cross) if (o !== v && o.site === site && o.path!.pts[0][0] === v.path!.pts[0][0] && o.path!.pts[0][1] === v.path!.pts[0][1] && o.u < v.len + 8) {
+      drop(v);
+      cross.pop();
+      return;
+    }
+  }
+
+  function updateCross(t: number, dt: number, night: number): void {
+    for (let i = cross.length - 1; i >= 0; i--) {
+      const v = cross[i];
+      const p = v.path!;
+      const j = v.site!.j;
+      const front = v.u + v.len / 2;
+      let allow = v.vt;
+      // Red (or amber far enough off) at the light: stop at the line.
+      if (front < p.stopU + 0.3) {
+        const gap = p.stopU - front;
+        if (j.kind === 'light') {
+          const st = through(j, t, v.through);
+          if (st === 'red' || (st === 'amber' && gap > (v.v * v.v) / 6)) allow = Math.min(allow, stopSpeed(Math.max(0, gap - 0.4), 1.8));
+        }
+        // Whoever is crossing the middle has the right of way: wait while our car is in the box.
+        if (lastCarS > j.s - 1 && lastCarS < j.s + 24 && lastCarS > j.s + 0.5 - 2) allow = Math.min(allow, stopSpeed(Math.max(0, gap - 0.4), 1.8));
+      }
+      // Cars ahead on the same path or the same arm.
+      for (const o of cross) {
+        if (o === v || o.site !== v.site) continue;
+        const same = Math.hypot(o.path!.pts[0][0] - p.pts[0][0], o.path!.pts[0][1] - p.pts[0][1]) < 1 && o.u > v.u;
+        if (!same) continue;
+        const gap = o.u - o.len / 2 - front;
+        if (gap < 30) allow = Math.min(allow, o.v + stopSpeed(Math.max(0, gap - 3), 1.6));
+      }
+      v.v += clamp(allow - v.v, -2.6 * dt, 1.6 * dt);
+      v.v = Math.max(0, v.v);
+      v.u += v.v * dt;
+      place(v, night, t);
+      if (v.u > p.len - 4) {
+        drop(v);
+        cross.splice(i, 1);
+      }
+    }
+  }
+
+  // ---- Road traffic ---------------------------------------------------------------------------
+
+  function spawnOncoming(car: CarView, t: number): void {
+    const r = new RNG(hash3(seed, Math.floor(t * 3), 31337));
+    const kind = r.pick(['sedan', 'sedan', 'sedan', 'hatch', 'pickup', 'pickup', 'van', 'truck', 'semi'] as const);
+    const v = mk(kind, 'oncoming', r);
+    v.dir = -1;
+    v.d = LANE.oncoming;
+    v.s = car.s + r.range(600, 800);
+    v.vt = (kind === 'semi' || kind === 'truck' ? r.range(13, 17) : r.range(12, 19)) ;
+    v.v = v.vt;
+    // Not on top of another.
+    for (const o of road) if (o.dir < 0 && Math.abs(o.s - v.s) < o.len + v.len + 40) return drop(v);
+    road.push(v);
+  }
+
+  function updateRoad(car: CarView, t: number, dt: number, night: number): void {
+    nextOncoming -= dt;
+    if (nextOncoming <= 0) {
+      nextOncoming = rng.range(14, 38) * (1 + night * 0.7) * (1 + env.caution * 1.2);
+      if (road.filter((v) => v.dir < 0).length < 4) spawnOncoming(car, t);
+    }
+    for (let i = road.length - 1; i >= 0; i--) {
+      const v = road[i];
+      let want: { v: number; why: string };
+      if (v.role === 'lead') want = leadSpeed(v, car, t, dt);
+      else want = roadSpeed(v, t, dt);
+      v.why = want.why;
+      v.v += clamp(want.v - v.v, -3 * dt, 1.5 * dt);
+      v.v = Math.max(0, v.v);
+      v.s += v.dir * v.v * dt;
+      place(v, night, t);
+      const gone = v.dir < 0 ? v.s < car.s - 160 : v.s < car.s - 160 || (v.s > car.s + 1200);
+      if (gone) {
+        drop(v);
+        road.splice(i, 1);
+      }
+    }
+  }
+
+  function leadSpeed(v: Veh, car: CarView, t: number, dt: number): { v: number; why: string } {
+    const base = roadSpeed(v, t, dt);
+    let allow = Math.min(base.v, v.vt);
+    // A run of road, then it pulls onto the shoulder (unless a crossing is near).
+    if (v.pull === 0) {
+      v.runLeft -= v.v * dt;
+      const j = R.junctionAfter(v.s - 20);
+      const near = j && j.s - v.s < 260;
+      const br = R.crossingAt(v.s, 120);
+      if (v.runLeft < 0 && !near && !br) v.pull = 0.001;
+    }
+    if (v.pull > 0) {
+      v.pull = Math.min(1, v.pull + dt / 7);
+      v.d = LANE.ours + (4.5 - LANE.ours) * (v.pull * v.pull * (3 - 2 * v.pull));
+      if (v.pull > 0.55) allow = Math.min(allow, Math.max(0, (1 - v.pull) * 8));
+      v.hazard = v.pull > 0.9;
+    }
+    void car;
+    return { v: allow, why: base.why };
+  }
+
+  // ---- Events -------------------------------------------------------------------------------
+
+  function evValid(s: number, len: number, herd: boolean, kind: EvKind): boolean {
+    R.ensure(s + 1500);
+    for (const j of R.junctions) if (j.s > s - 420 && j.s < s + len + 480) return false;
+    for (const cr of R.crossings) if (cr.s1 > s - 320 && cr.s0 < s + len + 320) return false;
+    if (kind === 'works') for (let a = s - 30; a < s + len + 20; a += 20) if (Math.abs(R.curve(a)) > 1e-5) return false;
+    if (herd) {
+      for (const f of R.fences) if (f.s1 > s - 40 && f.s0 < s + 40) return false;
+      if (!HERD_BIOMES.has(R.stretchAt(s).biome)) return false;
+      const w = R.biomeAt(s);
+      if (w.w > 0.05) return false;
+    }
+    return true;
+  }
+
+  function evOf(i: number): Ev | null {
+    if (events.has(i)) return events.get(i)!;
+    const r = new RNG(hash3(seed, i, 505));
+    let ev: Ev | null = null;
+    if (i > 0 && r.chance(0.5)) {
+      const roll = r.next();
+      const kind: EvKind = roll < 0.34 ? 'herd' : roll < 0.6 ? 'works' : roll < 0.84 ? 'tractor' : 'slowcar';
+      const length = kind === 'works' ? r.range(90, 140) : 0;
+      // A few tries along the chunk for a good place.
+      const from = r.range(350, 800);
+      for (let a = 0; a < 900 && !ev; a += 30) {
+        const s = i * CHUNK + 350 + ((from - 350 + a) % 950);
+        if (evValid(s, length, kind === 'herd', kind)) ev = { kind, s, length, spawned: false, gone: false };
+      }
+    }
+    events.set(i, ev);
+    return ev;
+  }
+
+  const active: Ev[] = [];
+  function updateEvents(car: CarView, t: number, dt: number): void {
+    // Wake events as the car comes within sight; put them away once passed.
+    const a = Math.floor((car.s - 300) / CHUNK);
+    const b = Math.floor((car.s + 800) / CHUNK);
+    for (let i = Math.max(0, a); i <= b; i++) {
+      const ev = evOf(i);
+      if (!ev || ev.spawned || ev.gone) continue;
+      const reach = ev.kind === 'tractor' || ev.kind === 'slowcar' ? 650 : ev.kind === 'works' ? 450 : 330;
+      if (car.s < ev.s - reach || car.s > ev.s + 100) continue;
+      ev.spawned = true;
+      const r = new RNG(hash3(seed, i, 606));
+      if (ev.kind === 'herd') ev.herd = new Herd(R, ev.s, R.stretchAt(ev.s).biome, r), world.add(ev.herd.group);
+      else if (ev.kind === 'works') {
+        ev.works = new Works(R, ev.s, ev.length, r, r.range(3.5, 6.5));
+        world.add(ev.works.group);
+      } else {
+        const tractor = ev.kind === 'tractor';
+        const kind: VehicleKind = tractor ? 'tractor' : r.pick(['sedan', 'pickup', 'hatch', 'van'] as const);
+        const v = mk(kind, 'lead', r, tractor && r.chance(0.55) ? 'wagon' : undefined);
+        v.s = Math.max(ev.s, car.s + 380);
+        v.d = LANE.ours;
+        v.vt = tractor ? r.range(4.6, 6.2) : r.range(10, 12.5);
+        v.v = v.vt;
+        v.runLeft = tractor ? r.range(520, 900) : r.range(500, 800);
+        road.push(v);
+      }
+      active.push(ev);
+    }
+    for (let i = active.length - 1; i >= 0; i--) {
+      const ev = active[i];
+      if (ev.herd) {
+        const dist = ev.s - (car.s + CARF);
+        if (!ev.herd.started && dist < 135) ev.herd.started = true;
+        ev.herd.update(dt, car);
+        if (car.s > ev.s + 160) {
+          ev.herd.dispose();
+          ev.herd = undefined;
+          ev.gone = true;
+          active.splice(i, 1);
+        }
+      } else if (ev.works) {
+        ev.works.update(dt, t, car.s, car.speed);
+        if (car.s > ev.works.s1 + 160) {
+          ev.works.dispose();
+          ev.works = undefined;
+          ev.gone = true;
+          active.splice(i, 1);
+        }
+      } else if (ev.kind === 'tractor' || ev.kind === 'slowcar') {
+        if (car.s > ev.s + 2400) {
+          ev.gone = true;
+          active.splice(i, 1);
+        }
+      }
+    }
+  }
+
+  // ---- What the driving asks ----------------------------------------------------------------
+
+  const NAMES: Record<string, string> = { tractor: 'tractor ahead', sedan: 'car ahead', hatch: 'car ahead', pickup: 'truck ahead', van: 'van ahead' };
+  hooks.limits = (s: number, v: number, _t: number, out: Limit[]) => {
+    void v;
+    const front = s + CARF;
+    // A slow vehicle in our lane ahead.
+    for (const q of road) {
+      if (q.dir < 0 || q.d > 3.4) continue;
+      const gap = q.s - q.len / 2 - front;
+      if (gap < -4 || gap > 320) continue;
+      const a = q.v + stopSpeed(Math.max(0, gap - 9), 1.2);
+      out.push({ v: a, why: q.v < 0.5 && q.why ? `${NAMES[q.kind] ?? 'vehicle'} stopped (${q.why})` : NAMES[q.kind] ?? 'vehicle ahead' });
+    }
+    for (const ev of active) {
+      if (ev.herd && ev.herd.active) {
+        const to = ev.s - 10 - front;
+        if (ev.herd.blocking && to > -6) out.push({ v: stopSpeed(Math.max(0, to)), why: 'herd crossing' });
+      }
+      if (ev.works && ev.works.flag !== 'done') {
+        const w = ev.works;
+        const to = w.lineS - front;
+        if (w.flag === 'stop' && to > -2) out.push({ v: stopSpeed(Math.max(0, to)), why: 'flagger: stop' });
+        if (to > -(w.s1 - w.s0) - 40 && front < w.s1 + 4) out.push({ v: zoneSpeed(Math.max(0, w.s0 - 25 - front), 4.5), why: 'road works' });
+      }
+    }
+    // Narrow old bridges.
+    R.crossings.forEach((cr, i) => {
+      if (cr.s1 + 3 < s || cr.s0 - 300 > s) return;
+      const st = styleOf(R, i);
+      if (st.limit >= 14) return;
+      out.push({ v: zoneSpeed(Math.max(0, cr.s0 - 6 - front), st.limit), why: `narrow ${st.name} bridge` });
+    });
+  };
+  hooks.hold = (j: Junction, t: number) => {
+    const i = R.junctions.indexOf(j);
+    const site = sites.get(i);
+    if (!site) return null;
+    if (crossBusy(j)) return 'cross traffic';
+    if (j.turn === -1) {
+      const centre = j.s + 9;
+      for (const o of road) {
+        if (o.dir > 0 || o.role !== 'oncoming') continue;
+        const f = o.s - o.len / 2;
+        if (f > centre - 6 && f < centre + 6 + Math.max(10, o.v * 4.5) && !(o.v < 0.3 && f > j.s + 16)) return 'oncoming traffic';
+      }
+    }
+    void t;
+    return null;
+  };
+
+  // ---- The frame ------------------------------------------------------------------------------
+
+  const api = {
+    update(dt: number, t: number, car: CarView) {
+      lamp.night.value = car.night;
+      setHerdLight(car.night);
+      lastCarS = car.s;
+      updateSites(car, t, dt);
+      updateEvents(car, t, dt);
+      updateRoad(car, t, dt, car.night);
+      updateCross(t, dt, car.night);
+    },
+  };
+  /** Testing aid: park a vehicle of this kind on the shoulder at road position s (a tractor with a wagon if asked). */
+  const debugPark = (kind: VehicleKind, s: number, wagon = false) => {
+    const v = mk(kind, 'lead', new RNG(5), wagon ? 'wagon' : undefined);
+    v.s = s;
+    v.d = 4.5;
+    v.pull = 1;
+    v.runLeft = -1;
+    v.hazard = true;
+    road.push(v);
+    return v;
+  };
+  (window as unknown as Record<string, unknown>).__rtTraffic = { ...api, road, cross, sites, active, stopLog, events, debugPark };
+  return api;
 }

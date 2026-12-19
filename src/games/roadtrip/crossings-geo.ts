@@ -103,6 +103,56 @@ export class Geo {
     }
   }
 
+
+  /**
+   * A wall between two height functions along x (an arch's spandrel face, a
+   * haunched girder): faces toward ±z, from y0(x) up to y1(x), sampled every `step`.
+   * `top` and `under` add the top and underside surfaces across z0..z1.
+   */
+  column(x0: number, x1: number, step: number, y0: (x: number) => number, y1: (x: number) => number, z0: number, z1: number, kind = 0, top = false, under = false): void {
+    const n = Math.max(1, Math.round((x1 - x0) / step));
+    const k = kind * 2;
+    const pt = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+    for (let i = 0; i < n; i++) {
+      const xa = x0 + ((x1 - x0) * i) / n;
+      const xb = x0 + ((x1 - x0) * (i + 1)) / n;
+      const la = y0(xa);
+      const lb = y0(xb);
+      const ha = y1(xa);
+      const hb = y1(xb);
+      if (ha - la < 1e-3 && hb - lb < 1e-3) continue;
+      this.quad([pt(xa, la, z1), pt(xb, lb, z1), pt(xb, hb, z1), pt(xa, ha, z1)], pt(0, 0, 1), [xa, k, xb, k, xb, k + 1, xa, k + 1]);
+      this.quad([pt(xa, la, z0), pt(xb, lb, z0), pt(xb, hb, z0), pt(xa, ha, z0)], pt(0, 0, -1), [xa, k, xb, k, xb, k + 1, xa, k + 1]);
+      if (top) {
+        const dy = hb - ha;
+        const dx = xb - xa;
+        const nn = pt(-dy, dx, 0).normalize();
+        this.quad([pt(xa, ha, z0), pt(xb, hb, z0), pt(xb, hb, z1), pt(xa, ha, z1)], nn, [xa, k, xb, k, xb, k + 1, xa, k + 1]);
+      }
+      if (under) {
+        const dy = lb - la;
+        const dx = xb - xa;
+        const nn = pt(dy, -dx, 0).normalize();
+        this.quad([pt(xa, la, z0), pt(xb, lb, z0), pt(xb, lb, z1), pt(xa, la, z1)], nn, [xa, k, xb, k, xb, k + 1, xa, k + 1]);
+      }
+    }
+  }
+
+  /** A prism along x (a pipe, a round cable), centre (y, z), radius r, from x0 to x1. */
+  rod(x0: number, x1: number, y: number, z: number, r: number, sides = 6, kind = 0): void {
+    const k = kind * 2;
+    for (let i = 0; i < sides; i++) {
+      const a0 = (i / sides) * Math.PI * 2;
+      const a1 = ((i + 1) / sides) * Math.PI * 2;
+      const am = (a0 + a1) / 2;
+      P[0].set(x0, y + Math.cos(a0) * r, z + Math.sin(a0) * r);
+      P[1].set(x1, y + Math.cos(a0) * r, z + Math.sin(a0) * r);
+      P[2].set(x1, y + Math.cos(a1) * r, z + Math.sin(a1) * r);
+      P[3].set(x0, y + Math.cos(a1) * r, z + Math.sin(a1) * r);
+      this.quad(P, nrm.set(0, Math.cos(am), Math.sin(am)).clone(), [x0, k, x1, k, x1, k + 1, x0, k + 1]);
+    }
+  }
+
   get empty(): boolean {
     return this.idx.length === 0;
   }
