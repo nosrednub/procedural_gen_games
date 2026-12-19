@@ -4,19 +4,28 @@
 // The road is a curve on the ground, measured by `s` (metres driven). Its pieces
 // are long straights, long gentle bends, and now and then a crossroads where the
 // car stops (a stop light or a stop sign) and either drives on or turns a corner.
-// The road wanders but keeps an overall direction, so it never comes back near
-// itself and the land around it can be fixed in the world.
+// Over mountain passes it winds, and climbs the steepest slopes in a stack of
+// hairpins. The road wanders but keeps an overall direction, so (hairpins aside)
+// it never comes back near itself and the land around it can be fixed in the world.
+//
+// The road has a height too (`roadY`): flat in the marshes and by lakes, rolling
+// gently over farmland, climbing at up to about 7% over a pass. The land meets it:
+// cut into hillsides with banks, filled across dips.
 //
 // Things beside the road are placed in road coordinates (s, d): d is the distance
 // to the right of the car's lane centre (the passenger side, the window the child
 // looks out of); negative d is the oncoming lane and beyond. `worldOf` turns them
-// into world (x, z). The land itself is a function of world position (`ground`),
-// flattened into a road bed near any road.
+// into world (x, z). The land itself is a function of world position (`ground`).
+//
+// The landscapes come in regions (terrain-regions.ts): the American West, the Alps,
+// southern China... Each landscape's land has its own shape (terrain-relief.ts).
 //
 // The lines a hand can follow (power lines, fences, bridges, the tree line) are
 // Guides: a height along the road at a fixed d. The same Guide draws the wire,
 // steers the autopilot hand and scores the player, so they can never disagree.
 import { RNG, Noise2D, makeNoise2D, hash3, lerp, smoothstep, clamp } from '../../engine/rng';
+import { Journey, LOW, REGIONS } from './terrain-regions';
+import { Relief, ReliefCtx } from './terrain-relief';
 
 /**
  * Landscapes the road passes through, from around the world. The terrain agent owns how each
@@ -29,6 +38,9 @@ export type Biome =
   | 'desert' | 'canyon' // dry: sagebrush flats and mesas, red-rock canyon
   | 'mountain' // a mountain pass: climbing, switchbacks, snow up high
   | 'vineyard' | 'paddy' | 'bamboo'; // Europe's vine hills, Asia's rice terraces and bamboo
+/** Every landscape, in a fixed order (index = a landscape's number in weight arrays). */
+export const BIOMES: readonly Biome[] = ['farm', 'pasture', 'meadow', 'prairie', 'forest', 'pine', 'birch', 'lake', 'wetland', 'coast', 'desert', 'canyon', 'mountain', 'vineyard', 'paddy', 'bamboo'];
+export const BIOME_INDEX = Object.fromEntries(BIOMES.map((b, i) => [b, i])) as Record<Biome, number>;
 export type FenceKind = 'rail' | 'wire' | 'stone';
 export type GuideKind = 'wire' | 'bridge' | 'fence' | 'trees' | 'clouds';
 
@@ -36,12 +48,14 @@ export type GuideKind = 'wire' | 'bridge' | 'fence' | 'trees' | 'clouds';
 export const ROAD = { near: 2.6, far: -5.4, centre: -1.8, shoulder: 4.2, verge: 7 };
 /** The white edge line on the passenger side (the lane is 3.6 m; a paved shoulder beyond it). */
 export const EDGE = 1.8;
-/** Height of the water in rivers and lakes. */
+/** Height of the water in rivers, lakes and the sea (the road is at 0 wherever there is water). */
 export const WATER = -5;
 /** Road samples every STEP metres. */
 const STEP = 2;
 /** Metres over which one landscape becomes the next. */
 export const BLEND = 300;
+/** The steepest the road climbs (rise per metre). */
+export const MAX_GRADE = 0.07;
 
 export interface Stretch {
   i: number;
@@ -50,6 +64,12 @@ export interface Stretch {
   s1: number;
   /** How hilly the land beyond the verge is, metres. */
   hills: number;
+  /** The part of the world this stretch belongs to (terrain-regions.ts), e.g. 'Alps'. */
+  region: string;
+  /** The road's height through the middle of the stretch (the summit, over a pass). */
+  level: number;
+  /** A coast with cliffs (the road up on the clifftop) rather than beaches. */
+  cliff: boolean;
 }
 
 /** One piece of road: constant curvature k (1/radius; positive turns right). */
@@ -128,6 +148,14 @@ export interface Crossing {
   h: number;
 }
 
+/** A stack of hairpins up a steep slope: the road between s0 and s1. */
+export interface Switchbacks {
+  s0: number;
+  s1: number;
+  /** The hairpins' radius. */
+  radius: number;
+}
+
 export interface Guide {
   kind: GuideKind;
   s0: number;
@@ -141,24 +169,6 @@ export interface Guide {
 /** Rank of a guide kind: lower is preferred when several are in view. */
 export const RANK: Record<GuideKind, number> = { bridge: 0, wire: 1, fence: 2, trees: 3, clouds: 4 };
 
-const NEXT: Record<Biome, Biome[]> = {
-  farm: ['pasture', 'meadow', 'forest', 'lake', 'desert', 'prairie', 'vineyard'],
-  pasture: ['farm', 'meadow', 'forest', 'lake', 'mountain', 'birch'],
-  meadow: ['pasture', 'forest', 'farm', 'lake', 'mountain', 'vineyard'],
-  prairie: ['farm', 'desert', 'pasture', 'wetland'],
-  forest: ['lake', 'pasture', 'meadow', 'pine', 'mountain', 'birch'],
-  pine: ['mountain', 'lake', 'forest', 'birch'],
-  birch: ['pine', 'lake', 'meadow', 'forest'],
-  lake: ['forest', 'meadow', 'pasture', 'pine', 'wetland'],
-  wetland: ['lake', 'farm', 'paddy', 'forest'],
-  coast: ['meadow', 'pine', 'farm', 'wetland'],
-  desert: ['canyon', 'prairie', 'desert', 'mountain'],
-  canyon: ['desert', 'mountain', 'prairie'],
-  mountain: ['pine', 'forest', 'meadow', 'canyon'],
-  vineyard: ['farm', 'meadow', 'forest', 'coast'],
-  paddy: ['bamboo', 'wetland', 'farm', 'mountain'],
-  bamboo: ['paddy', 'forest', 'mountain'],
-};
 const HILLS: Record<Biome, [number, number]> = {
   farm: [3, 7], pasture: [5, 11], meadow: [8, 16], prairie: [1, 4],
   forest: [6, 14], pine: [10, 22], birch: [5, 12],
@@ -166,12 +176,55 @@ const HILLS: Record<Biome, [number, number]> = {
   desert: [2, 6], canyon: [4, 10], mountain: [24, 40],
   vineyard: [10, 20], paddy: [6, 16], bamboo: [10, 22],
 };
+/** The road's height through each landscape: [lowest, highest, chance it runs at the water line]. */
+const LEVEL: Record<Biome, [number, number, number]> = {
+  farm: [0, 30, 0.5], pasture: [0, 50, 0.3], meadow: [10, 70, 0.2], prairie: [0, 25, 0.5],
+  forest: [0, 50, 0.4], pine: [40, 130, 0], birch: [10, 70, 0.2],
+  lake: [0, 0, 1], wetland: [0, 0, 1], coast: [0, 0, 1],
+  desert: [0, 50, 0.4], canyon: [0, 30, 0.5], mountain: [0, 0, 0],
+  vineyard: [20, 80, 0.1], paddy: [0, 0, 1], bamboo: [10, 60, 0.2],
+};
+/** How much the road rises and falls over the land (metres). */
+const ROLL: Record<Biome, number> = {
+  farm: 4, pasture: 6, meadow: 7, prairie: 1.5, forest: 6, pine: 8, birch: 6, lake: 2, wetland: 0, coast: 5,
+  desert: 3, canyon: 3, mountain: 0, vineyard: 8, paddy: 0, bamboo: 6,
+};
+/** Chance of a river crossing in a stretch (only where the road runs at the water line). */
+const RIVER: Record<Biome, number> = {
+  farm: 0.5, pasture: 0.5, meadow: 0.5, prairie: 0.35, forest: 0.8, pine: 0.6, birch: 0.6, lake: 0.8, wetland: 0.5, coast: 0.45,
+  desert: 0, canyon: 0.4, mountain: 0, vineyard: 0.4, paddy: 0.6, bamboo: 0.5,
+};
+/** Ordinary ramps between levels (rise per metre), and the climb over a pass. */
+const RAMP = 0.045;
+const CLIMB = 0.065;
+/** How much further than asked the road is planned (see ensure). */
+const PLAN_PAD = 4000;
 
 export interface RoadPoint {
   x: number;
   z: number;
   /** Heading: forward is (cos h, sin h) in (x, z); right is (-sin h, cos h). */
   h: number;
+}
+
+/** Everything about the land at one point (route.terrain). Shared: copy what you keep. */
+export interface TerrainSample {
+  /** Ground height (world y). */
+  h: number;
+  /** Height of the nearest road (or side road). */
+  bed: number;
+  /** The lowest road within 48 m (or bed). */
+  low: number;
+  /** The regional land level (smooth, fixed in the world). */
+  base: number;
+  /** Nearest road: distance from the paved edge, signed distance across, and position along. */
+  dist: number;
+  d: number;
+  s: number;
+  /** How much of each landscape (by BIOME_INDEX), summing to 1. */
+  w: Float32Array;
+  /** 0..1 standing water in terraces and marsh (not lakes or the sea, which the water sheet shows). */
+  wet: number;
 }
 
 export class Route {
@@ -181,31 +234,60 @@ export class Route {
   readonly poles: PoleRun[] = [];
   readonly fences: FenceRun[] = [];
   readonly crossings: Crossing[] = [];
+  readonly switchbacks: Switchbacks[] = [];
   /** The overall direction the road keeps to. */
   readonly mean: number;
   private pieces: Piece[] = [];
   private X: number[] = [];
   private Z: number[] = [];
   private H: number[] = [];
+  /** Road height at each sample (filled a stretch at a time, once the stretch is laid). */
+  private Y: number[] = [];
   /** Road samples by cell, for "where is the nearest road": fine near the road, coarser further out. */
   private tiers = TIERS.map((t) => ({ ...t, cells: new Map<number, number[]>() }));
   /** Side roads at junctions (straight arms), by the same cells. */
-  private arms: { x: number; z: number; h: number; len: number }[] = [];
+  private arms: { x: number; z: number; h: number; len: number; y: number }[] = [];
   private armCells = new Map<number, number[]>();
+  /** Control points for the regional land: every so often along the road, its height and landscape. */
+  private CX: number[] = [];
+  private CZ: number[] = [];
+  private CY: number[] = [];
+  private CA: number[] = [];
+  private CB: number[] = [];
+  private CW: number[] = [];
+  private ctrlCells = new Map<number, number[]>();
   private planned = 0;
   private rng: RNG;
+  private journey: Journey;
+  private relief: Relief;
 
   constructor(readonly seed: number) {
     this.rng = new RNG(hash3(seed, 77, 1));
     this.noise = makeNoise2D(new RNG(hash3(seed, 5, 9)));
+    this.relief = new Relief(this.noise);
     this.mean = this.rng.range(0, Math.PI * 2);
     this.pieces.push({ s0: 0, len: 0, k: 0, x0: 0, z0: 0, h0: this.mean });
-    this.addStretch(this.rng.pick(['farm', 'pasture', 'meadow'] as Biome[]));
+    // ?biome=desert starts the drive in that landscape; ?region=alps in that part of the world.
+    let start: Biome | null = null;
+    let region: string | null = null;
+    if (typeof location !== 'undefined') {
+      const p = new URLSearchParams(location.search);
+      const b = p.get('biome');
+      if (b && (BIOMES as readonly string[]).includes(b)) start = b as Biome;
+      region = p.get('region');
+    }
+    this.journey = new Journey(new RNG(hash3(seed, 77, 2)), start, region);
+    this.addStretch();
   }
 
-  /** Plan the road at least as far as s. */
+  /**
+   * Plan the road at least as far as s, and a good way beyond: winding roads and
+   * hairpins can bring road far ahead (in s) back within sight of the land being
+   * built, and land is built once, so the road must be planned before the land near it.
+   */
   ensure(s: number): void {
-    while (this.planned < s) this.addStretch(this.rng.pick(NEXT[this.stretches[this.stretches.length - 1].biome]));
+    if (this.planned >= s) return;
+    while (this.planned < s + PLAN_PAD) this.addStretch();
   }
 
   // ---- The curve -----------------------------------------------------------------
@@ -255,12 +337,26 @@ export class Route {
   }
 
   /**
-   * Height of the road at s. Flat (0) today; the terrain work makes it climb over
-   * mountain passes. Everything placed on the road uses this; the world is shifted
-   * down by it so the car stays at the origin.
+   * Height of the road at s (world y). Everything placed on the road uses this;
+   * the world is shifted down by it so the car stays at the origin.
    */
-  roadY(_s: number): number {
-    return 0;
+  roadY(s: number): number {
+    this.ensure(s + 10);
+    return this.yAt(s);
+  }
+
+  /** roadY without planning (the samples must exist). */
+  private yAt(s: number): number {
+    const Y = this.Y;
+    if (s <= 0) return Y[0] ?? 0;
+    const i = Math.floor(s / STEP);
+    if (i + 1 >= Y.length) return Y[Y.length - 1] ?? 0;
+    return lerp(Y[i], Y[i + 1], s / STEP - i);
+  }
+
+  /** The road's grade at s (rise per metre; positive climbing). */
+  grade(s: number): number {
+    return (this.roadY(s + 4) - this.roadY(s - 4)) / 8;
   }
 
   /** Curvature at s (1/m, positive = bending right). */
@@ -283,15 +379,23 @@ export class Route {
   /**
    * The nearest road to world (x, z): road coordinates (s, d) and the distance to
    * the paved road (or to a side road at a junction). Exact near the road, rougher
-   * further out; `dist` is Infinity beyond about 2 km.
+   * further out. Also the road's height there (`y`) and, close by, a smooth blend
+   * of all the road heights around (`idw`), so the land between the legs of a
+   * hairpin slopes from one to the other.
    */
   near(x: number, z: number): Near {
     const out = NEAR;
     out.dist = Infinity;
     out.arm = Infinity;
+    out.idw = NaN;
+    out.low = Infinity;
+    out.y = 0;
     for (const t of this.tiers) {
       let best = Infinity;
       let bi = -1;
+      const fine = t.every === 1;
+      let sw = 0;
+      let sy = 0;
       const cx = Math.floor(x / t.cell);
       const cz = Math.floor(z / t.cell);
       for (let a = -2; a <= 2; a++)
@@ -303,17 +407,38 @@ export class Route {
             const dz = z - this.Z[i];
             const q = dx * dx + dz * dz;
             if (q < best) (best = q), (bi = i);
+            if (fine && i < this.Y.length) {
+              const w = 1 / ((q + 1) * (q + 1));
+              sw += w;
+              sy += w * this.Y[i];
+              if (q < 48 * 48 && this.Y[i] < out.low) out.low = this.Y[i];
+            }
           }
         }
       if (bi < 0 || best > (t.cell * 2) ** 2) continue; // nothing this tier can vouch for: look wider
+      if (!fine) {
+        // A coarse tier finds the right stretch of road; the nearest point on it comes from the fine
+        // samples around (a coarse sample's own heading is no guide round a bend or a hairpin).
+        const k = t.every;
+        const step = k > 64 ? 4 : 1;
+        const last = this.X.length - 1;
+        for (let i = Math.max(0, bi - k); i <= Math.min(last, bi + k); i += step) {
+          const dx = x - this.X[i];
+          const dz = z - this.Z[i];
+          const q = dx * dx + dz * dz;
+          if (q < best) (best = q), (bi = i);
+        }
+      }
       const h = this.H[bi];
       const dx = x - this.X[bi];
       const dz = z - this.Z[bi];
       out.s = bi * STEP + dx * Math.cos(h) + dz * Math.sin(h);
       out.d = -dx * Math.sin(h) + dz * Math.cos(h);
       out.dist = out.d > ROAD.near ? out.d - ROAD.near : out.d < ROAD.far ? ROAD.far - out.d : 0;
-      if (t.every === 1) {
-        // Side roads at junctions matter only up close.
+      out.y = this.yAt(Math.max(0, out.s));
+      if (fine && sw > 0) out.idw = sy / sw;
+      {
+        // Side roads at junctions (searched whatever the tier, so the land doesn't jump where tiers change).
         const ax = Math.floor(x / CELL);
         const az = Math.floor(z / CELL);
         for (let a = -2; a <= 2; a++)
@@ -326,7 +451,12 @@ export class Route {
               const ez = z - r.z;
               const along = ex * Math.cos(r.h) + ez * Math.sin(r.h);
               if (along < -4 || along > r.len) continue;
-              out.arm = Math.min(out.arm, Math.max(0, Math.abs(-ex * Math.sin(r.h) + ez * Math.cos(r.h)) - 3.6));
+              const raw = Math.max(0, Math.abs(-ex * Math.sin(r.h) + ez * Math.cos(r.h)) - 3.6);
+              // Side roads are only searched within ~64 m: their distance climbs to infinity by then, so the land never jumps.
+              if (raw >= 60) continue;
+              const dd = raw / (1 - (raw / 60) ** 4);
+              if (dd < out.arm) out.arm = dd;
+              if (dd < out.dist) (out.y = r.y), (out.idw = r.y);
             }
           }
       }
@@ -338,21 +468,75 @@ export class Route {
 
   // ---- Stretches: one landscape for a few minutes ------------------------------------
 
-  private addStretch(biome: Biome): void {
+  private addStretch(): void {
     const i = this.stretches.length;
+    const { biome, region } = this.journey.take();
+    const next = this.journey.peek().biome;
     const r = new RNG(hash3(this.seed, i, 3));
     const s0 = this.planned;
-    const len = i === 0 ? r.range(1500, 2000) : r.range(2000, 3600);
-    const st: Stretch = { i, biome, s0, s1: s0 + len, hills: r.range(...HILLS[biome]) };
+    const mountain = biome === 'mountain';
+    const len = mountain ? r.range(5600, 7400) : i === 0 ? r.range(1500, 2000) : r.range(2000, 3600);
+    const yin = this.Y.length ? this.Y[this.Y.length - 1] : 0;
+    const cliff = biome === 'coast' && r.chance(0.5);
+    const st: Stretch = { i, biome, s0, s1: s0 + len, hills: r.range(...HILLS[biome]), region, level: 0, cliff };
     this.stretches.push(st);
 
-    // Lay the road: straights and long bends, maybe a crossroads, maybe a river.
+    // ---- The road's height: up (or down) to this landscape's level, then on to the next's.
+    const exit = mountain ? (LOW.has(next) ? 0 : r.range(30, 80)) : 0;
+    const keys: [number, number][] = [];
+    const ramps: [number, number][] = [];
+    let flat: [number, number] = [s0, s0 + len];
+    let rivers = r.chance(RIVER[biome]) ? 1 : 0;
+    if (mountain) {
+      // Over the pass: climb to the summit half way, then down the other side.
+      const top = s0 + len * 0.5;
+      const summit = Math.min(yin + r.range(240, 360), yin + CLIMB * (top - 80 - s0 - 150), 460);
+      const out = Math.max(exit, summit - CLIMB * (s0 + len - 220 - top - 80));
+      keys.push([s0, yin], [s0 + 150, yin], [top - 80, summit], [top + 80, summit], [s0 + len - 220, out], [s0 + len, out]);
+      ramps.push([s0, s0 + len]);
+      flat = [0, 0];
+      st.level = summit;
+      rivers = 0;
+    } else {
+      const [lo, hi, zero] = LEVEL[biome];
+      let L = rivers || r.chance(zero) ? 0 : r.range(lo, hi);
+      if (cliff) (L = r.range(18, 34)), (rivers = 0);
+      // Into the mountains the road starts climbing early; down to the water line before a lake or marsh.
+      const out = LOW.has(next) ? 0 : next === 'mountain' ? Math.max(L, Math.min(160, yin + RAMP * len * 0.7)) : L;
+      const reach = RAMP * len * 0.4;
+      L = clamp(L, yin - reach, yin + reach);
+      L = clamp(L, out - reach, out + reach);
+      const a = s0 + 120;
+      const b = a + Math.abs(L - yin) / RAMP;
+      const e1 = s0 + len - 150;
+      const e0 = e1 - Math.abs(L - out) / RAMP;
+      keys.push([s0, yin], [a, yin], [b, L], [e0, L], [e1, out], [s0 + len, out]);
+      if (b > a + 1) ramps.push([a, b]);
+      if (e1 > e0 + 1) ramps.push([e0, e1]);
+      flat = [b + 250, e0 - 250];
+      st.level = L;
+      if (L !== 0) rivers = 0;
+    }
+
+    // ---- Lay the road: straights and long bends, maybe a crossroads, maybe a river,
+    // over a pass winding bends and hairpins.
     const crossings: Crossing[] = [];
-    const quiet: [number, number][] = []; // stretches of road with no poles or fences (corners, junction mouths)
-    const rivers = biome === 'desert' ? 0 : r.chance(biome === 'forest' || biome === 'lake' ? 0.8 : 0.45) ? 1 : 0;
-    const junctionAt = i > 0 && r.chance(0.85) ? s0 + len * r.range(0.25, 0.75) : Infinity;
-    const riverAt = rivers ? s0 + len * r.range(0.2, 0.8) : Infinity;
-    let made = { junction: false, river: false };
+    const quiet: [number, number][] = []; // stretches of road with no poles or fences (corners, junction mouths, hairpins)
+    const zones: [number, number][] = []; // where the road must keep level (junctions, bridges)
+    const room = flat[1] - flat[0];
+    let junctionAt = Infinity;
+    let riverAt = Infinity;
+    if (!mountain && room > 300) {
+      if (i > 0 && r.chance(0.85)) junctionAt = flat[0] + 100 + room * r.range(0, 0.4);
+      if (rivers && room > 900) riverAt = flat[0] + room * r.range(0.55, 0.8) - 300;
+      if (Math.abs(riverAt - junctionAt) < 700) {
+        if (r.chance(0.5)) riverAt = Infinity;
+        else junctionAt = Infinity;
+      }
+    }
+    const stacks = mountain ? [s0 + len * r.range(0.14, 0.24), ...(r.chance(0.6) ? [s0 + len * r.range(0.62, 0.7)] : [])] : [];
+    const made = { junction: false, river: false, stack: 0 };
+    const armsHere: number[] = [];
     while (this.planned < st.s1) {
       const here = this.planned;
       const e = this.end;
@@ -372,7 +556,7 @@ export class Route {
         this.junctions.push({ s: stopS, x: cx, z: cz, h, kind: r.chance(0.6) ? 'light' : 'sign', turn, phase: r.range(0, 60) });
         // The side roads: the arms the car doesn't take.
         const armsH = [h + Math.PI / 2, h - Math.PI / 2, h].filter((a, k) => !(turn === 1 && k === 0) && !(turn === -1 && k === 1) && !(turn === 0 && k === 2));
-        for (const a of armsH) this.addArm(cx + Math.cos(a) * 7, cz + Math.sin(a) * 7, a, r.range(350, 600));
+        for (const a of armsH) armsHere.push(this.addArm(cx + Math.cos(a) * 7, cz + Math.sin(a) * 7, a, r.range(350, 600)));
         if (turn === 0) this.addPiece(30, 0);
         else {
           // Right turns hug the corner; left turns swing wide across the far lane.
@@ -382,6 +566,7 @@ export class Route {
           this.addPiece(6, 0);
         }
         quiet.push([stopS - 60, this.planned + 60]);
+        zones.push([stopS - 200, this.planned + 200]);
         continue;
       }
       if (!made.river && here > riverAt - 300) {
@@ -398,20 +583,55 @@ export class Route {
         crossings.push(c);
         this.crossings.push(c);
         quiet.push([s0b - 30, s1b + 30]);
+        zones.push([s0b - 260, s1b + 260]);
         continue;
       }
-      // An ordinary piece: a straight, or a long bend that leans back toward the overall direction.
-      if (r.chance(0.5)) this.addPiece(r.range(250, 900), 0);
+      if (made.stack < stacks.length && here > stacks[made.stack] - 150) {
+        // Hairpins: the road zig-zags up the slope, each bend a little further on.
+        made.stack++;
+        const n = r.int(3, 6);
+        const leg = r.range(80, 140);
+        const R = r.range(19, 23);
+        const Rt = 40;
+        const first: 1 | -1 = r.chance(0.5) ? 1 : -1;
+        const a = this.planned;
+        this.addPiece((Math.PI / 2) * Rt, first / Rt);
+        let side: number = first;
+        for (let k = 0; k < n; k++) {
+          this.addPiece(leg * r.range(0.85, 1.15), 0);
+          this.addPiece(Math.PI * R, -side / R);
+          side = -side;
+        }
+        this.addPiece(leg, 0);
+        this.addPiece((Math.PI / 2) * Rt, -side / Rt);
+        this.switchbacks.push({ s0: a, s1: this.planned, radius: R });
+        quiet.push([a - 60, this.planned + 60]);
+        continue;
+      }
+      // An ordinary piece: a straight, or a bend that leans back toward the overall direction.
+      // Over a pass the bends are tighter and come one after another.
+      const nextEvent = Math.min(junctionAt - 400, riverAt - 300, made.stack < stacks.length ? stacks[made.stack] - 150 : Infinity) - here;
+      const cap = Math.max(60, nextEvent + 40);
+      if (r.chance(mountain ? 0.3 : biome === 'canyon' ? 0.35 : 0.5)) this.addPiece(Math.min(mountain ? r.range(80, 300) : r.range(250, 900), cap), 0);
       else {
-        const R = r.range(320, 900);
-        const ang = r.range(0.2, 0.75);
+        const R = mountain ? r.range(110, 320) : biome === 'canyon' ? r.range(220, 600) : r.range(320, 900);
+        let ang = mountain ? r.range(0.4, 1.1) : r.range(0.2, 0.75);
         const off = this.wander(e.h);
-        const dir = Math.abs(off) > 0.5 ? -Math.sign(off) : r.chance(0.5) ? 1 : -1;
-        this.addPiece(R * ang, dir / R);
+        const lim = mountain ? 0.7 : 0.5;
+        const dir = Math.abs(off) > lim ? -Math.sign(off) : r.chance(0.5) ? 1 : -1;
+        ang = Math.min(ang, cap / R);
+        if (ang * R < 20) this.addPiece(Math.max(20, Math.min(cap, 60)), 0);
+        else this.addPiece(R * ang, dir / R);
       }
     }
     st.s1 = this.planned;
     const isQuiet = (s: number, pad = 0) => quiet.some(([a, b]) => s > a - pad && s < b + pad);
+
+    this.profile(st, keys, ramps, zones);
+    for (const j of armsHere) {
+      const arm = this.arms[j];
+      arm.y = this.yAt(this.junctions[this.junctions.length - 1].s);
+    }
 
     // Power lines: most landscapes have them, in runs with gaps; forests rarely.
     const poleChance: Record<Biome, number> = { farm: 0.95, pasture: 0.8, meadow: 0.6, prairie: 0.95, forest: 0.3, pine: 0.35, birch: 0.4, lake: 0.55, wetland: 0.7, coast: 0.6, desert: 0.95, canyon: 0.6, mountain: 0.45, vineyard: 0.7, paddy: 0.85, bamboo: 0.5 };
@@ -458,25 +678,108 @@ export class Route {
     }
   }
 
+  /**
+   * Fill in the road's height over a newly laid stretch: through the key heights,
+   * rolling gently where it is level (never at junctions or bridges), smoothed into
+   * long vertical curves and kept under the steepest grade.
+   */
+  private profile(st: Stretch, keys: [number, number][], ramps: [number, number][], zones: [number, number][]): void {
+    const i0 = this.Y.length;
+    const i1 = this.X.length - 1;
+    const n = i1 - i0 + 1;
+    if (n <= 0) return;
+    const r = new RNG(hash3(this.seed, st.i, 31));
+    const amp = ROLL[st.biome] * r.range(0.6, 1.2);
+    const l1 = r.range(900, 1400);
+    const l2 = r.range(500, 800);
+    const p1 = r.range(0, 7);
+    const p2 = r.range(0, 7);
+    const end = keys[keys.length - 1][0];
+    const outside = (s: number, [a, b]: [number, number]) => (s < a ? a - s : s > b ? s - b : 0);
+    const raw = new Float64Array(n);
+    for (let k = 0; k < n; k++) {
+      const s = (i0 + k) * STEP;
+      // Key heights, straight between.
+      let y = keys[keys.length - 1][1];
+      for (let j = 0; j + 1 < keys.length; j++) {
+        const [a, ya] = keys[j];
+        const [b, yb] = keys[j + 1];
+        if (s <= b) {
+          y = s <= a ? ya : lerp(ya, yb, (s - a) / Math.max(1e-6, b - a));
+          break;
+        }
+      }
+      // Rolling, faded out near the ends, on ramps and at junctions and bridges.
+      let m = smoothstep(st.s0 + 150, st.s0 + 400, s) * (1 - smoothstep(end - 400, end - 150, s));
+      for (const z of ramps) m *= smoothstep(0, 220, outside(s, z));
+      for (const z of zones) m *= smoothstep(0, 220, outside(s, z));
+      const roll = amp * (Math.sin((s / l1) * Math.PI * 2 + p1) * 0.6 + Math.sin((s / l2) * Math.PI * 2 + p2) * 0.4 + 0.4);
+      raw[k] = Math.max(0, y + roll * m);
+    }
+    // Long vertical curves: a box filter, twice (it never steepens a grade).
+    const box = (src: Float64Array, w: number) => {
+      const out = new Float64Array(n);
+      let acc = 0;
+      const at = (k: number) => src[clamp(k, 0, n - 1)];
+      for (let k = -w; k <= w; k++) acc += at(k);
+      for (let k = 0; k < n; k++) {
+        out[k] = acc / (2 * w + 1);
+        acc += at(k + w + 1) - at(k - w);
+      }
+      return out;
+    };
+    const smooth = box(box(raw, 25), 25);
+    // Bridges and junctions exactly level.
+    for (let k = 0; k < n; k++) {
+      const s = (i0 + k) * STEP;
+      for (const z of zones) if (s > z[0] + 60 && s < z[1] - 60) smooth[k] = raw[k];
+    }
+    // And never steeper than the steepest grade (a safety net: the keys already keep to it).
+    let prev = i0 > 0 ? this.Y[i0 - 1] : smooth[0];
+    for (let k = 0; k < n; k++) {
+      const v = clamp(smooth[k], prev - MAX_GRADE * STEP, prev + MAX_GRADE * STEP);
+      this.Y.push(v);
+      prev = v;
+    }
+    // Control points for the land around: the road's height and landscape every 80 m.
+    for (let i = i0; i <= i1; i++) {
+      if (i % 40) continue;
+      const s = i * STEP;
+      const { a, b, w } = this.biomeAt(s);
+      const j = this.CX.length;
+      this.CX.push(this.X[i]);
+      this.CZ.push(this.Z[i]);
+      this.CY.push(this.Y[i]);
+      this.CA.push(BIOME_INDEX[a]);
+      this.CB.push(BIOME_INDEX[b]);
+      this.CW.push(w);
+      const k = key(Math.floor(this.X[i] / CTRL), Math.floor(this.Z[i] / CTRL));
+      const list = this.ctrlCells.get(k);
+      if (list) list.push(j);
+      else this.ctrlCells.set(k, [j]);
+    }
+  }
+
   /** How far heading h has wandered from the road's overall direction (radians, signed). */
   private wander(h: number): number {
     const d = h - this.mean;
     return Math.atan2(Math.sin(d), Math.cos(d));
   }
 
-  private addArm(x: number, z: number, h: number, len: number): void {
+  private addArm(x: number, z: number, h: number, len: number): number {
     const j = this.arms.length;
-    this.arms.push({ x, z, h, len });
+    this.arms.push({ x, z, h, len, y: 0 });
     for (let u = 0; u <= len; u += CELL / 2) {
       const k = cell(x + Math.cos(h) * u, z + Math.sin(h) * u);
       const list = this.armCells.get(k);
       if (!list) this.armCells.set(k, [j]);
       else if (!list.includes(j)) list.push(j);
     }
+    return j;
   }
 
-  /** Side roads, for drawing. */
-  get sideRoads(): readonly { x: number; z: number; h: number; len: number }[] {
+  /** Side roads, for drawing (y: the side road's height, level with the junction). */
+  get sideRoads(): readonly { x: number; z: number; h: number; len: number; y: number }[] {
     return this.arms;
   }
 
@@ -492,6 +795,8 @@ export class Route {
     const st = this.stretchAt(s);
     const next = this.stretches[st.i + 1];
     if (next && s > st.s1 - BLEND) return { a: st.biome, b: next.biome, w: smoothstep(st.s1 - BLEND, st.s1, s) };
+    // The next stretch isn't laid yet, but the journey knows what it will be.
+    if (!next && s > st.s1 - BLEND) return { a: st.biome, b: this.journey.peek().biome, w: smoothstep(st.s1 - BLEND, st.s1, s) };
     return { a: st.biome, b: st.biome, w: 0 };
   }
 
@@ -500,6 +805,12 @@ export class Route {
     const { a, b, w } = this.biomeAt(s);
     return (a === biome ? 1 - w : 0) + (b === biome ? w : 0);
   }
+
+  /** The region (part of the world) at s, e.g. 'Alps'. All the names: REGIONS. */
+  regionAt(s: number): string {
+    return this.stretchAt(s).region;
+  }
+  static readonly regions = REGIONS.map((r) => r.name);
 
   hillsAt(s: number): number {
     const st = this.stretchAt(s);
@@ -519,35 +830,91 @@ export class Route {
     return null;
   }
 
+  /** 0..1: how close s is to a stack of hairpins (1 within one). */
+  bendsAt(s: number): number {
+    let v = 0;
+    for (const z of this.switchbacks) {
+      if (z.s0 > s + 400) break;
+      const o = s < z.s0 ? z.s0 - s : s > z.s1 ? s - z.s1 : 0;
+      v = Math.max(v, 1 - smoothstep(0, 300, o));
+    }
+    return v;
+  }
+
   // ---- The land ------------------------------------------------------------------
 
-  /**
-   * Ground height at world (x, z). The road bed is flat (y = 0); past the verge
-   * the land rolls, more with distance from the road, dips into a valley at each
-   * river and under the lake. Depends only on (x, z) and the planned road.
-   */
+  /** Ground height at world (x, z). Depends only on (x, z) and the planned road. */
   ground(x: number, z: number): number {
+    return this.terrain(x, z).h;
+  }
+
+  /**
+   * The land at world (x, z). The road bed is exactly the road; past the verge the
+   * land rises (or falls) to each landscape's own shape, from the road's height near
+   * it to a regional level further out (so a road high on a pass has hillsides cut
+   * above it and slopes falling below). Then the water: lakes and the sea on the
+   * passenger side, river valleys at each bridge.
+   */
+  terrain(x: number, z: number): TerrainSample {
+    const T = SAMPLE;
     const n = this.noise;
     const q = this.near(x, z);
     const known = q.dist < Infinity;
     const s = known ? Math.max(0, q.s) : 0;
-    // Each landscape's own hills near the road; far away, every landscape rolls alike.
-    const hills = known ? lerp(this.hillsAt(s), 8, smoothstep(300, 1500, q.dist)) : 8;
-    const away = smoothstep(ROAD.verge - ROAD.near, ROAD.verge + 40, q.dist);
-    const roll = (n(x * 0.004, z * 0.004 + 50) - 0.45) * hills * 1.6 + (n(x * 0.02, z * 0.02) - 0.5) * 1.4;
-    // Hills never sink below the water by chance: only rivers and lakes go that low.
-    let h = Math.max(roll, WATER + 1.5) * away + (n(x * 0.05, z * 0.05 + 9) - 0.5) * 0.5 * smoothstep(1, 5, q.dist);
-    // A shallow ditch along the road.
-    h -= 0.55 * Math.exp(-(((q.dist - 2.6) / 1.1) ** 2));
-    // Mountains far from the road (mesas in the desert).
-    h += this.mountains(x, z, known ? s : -1) * smoothstep(250, 900, q.dist);
+    const dist = known ? q.dist : 8000;
+    const d = known ? q.d : 8000;
+    const E = this.regional(x, z, T.w);
+    // Near the road the landscape is exactly the road's; further out, the regional mix.
+    // (Only close in: further out the nearest road can jump between stretches, and the land must not.)
+    const exact = REG.cov > 0 ? 1 - smoothstep(20, 120, dist) : 1;
+    if (exact > 0) {
+      const { a, b, w } = this.biomeAt(s);
+      for (let k = 0; k < T.w.length; k++) T.w[k] *= 1 - exact;
+      T.w[BIOME_INDEX[a]] += exact * (1 - w);
+      T.w[BIOME_INDEX[b]] += exact * w;
+    }
+    const bed = known ? q.y : E;
+    const idw = q.idw === q.idw ? q.idw : bed;
+    const base = lerp(idw, E, smoothstep(10, 55, dist));
+    const st = this.stretchAt(s);
+    const ctx = RCTX;
+    ctx.x = x;
+    ctx.z = z;
+    ctx.dist = dist;
+    ctx.d = d;
+    ctx.s = s;
+    ctx.st = st;
+    ctx.base = base;
+    ctx.bends = this.bendsAt(s);
+    let relief = 0;
+    this.relief.tread = 0;
+    for (let k = 0; k < T.w.length; k++) if (T.w[k] > 0.003) relief += T.w[k] * this.relief.of(BIOMES[k], ctx);
+    const tread = this.relief.tread;
+    const away = smoothstep(ROAD.verge - ROAD.near, ROAD.verge + 40, dist);
+    let h = base + relief * away + (n(x * 0.05, z * 0.05 + 9) - 0.5) * 0.5 * smoothstep(1, 5, dist);
+    // Hills never sink below the water by chance: only rivers, lakes, the sea and marsh pools go that low.
+    const marsh = T.w[BIOME_INDEX.wetland];
+    h = Math.max(h, WATER + 1.5 - marsh * 2.6);
+    // The road bed: exactly the road under the pavement, a shallow ditch beside it.
+    h = lerp(bed - 0.1, h, smoothstep(0.6, ROAD.verge - ROAD.near, dist));
+    h -= 0.55 * Math.exp(-(((dist - 2.6) / 1.1) ** 2));
     // The lake, on the passenger side: a wide water with a far shore.
-    if (known && q.d > 0) {
+    if (known && d > 0) {
       const shore = this.shoreAt(s);
-      if (shore < Infinity) h = lerp(h, WATER - 4, smoothstep(shore - 16, shore + 26, q.d) * (1 - smoothstep(shore + 380, shore + 520, q.d)));
+      if (shore < Infinity) h = lerp(h, WATER - 4, smoothstep(shore - 16, shore + 26, d) * (1 - smoothstep(shore + 380, shore + 520, d)));
+      // The sea: beaches, or cliffs falling straight in.
+      const sea = T.w[BIOME_INDEX.coast];
+      if (sea > 0.01) {
+        // Clifftops close by the road (so the sea shows below them), beaches further off.
+        const shore = (st.cliff ? 36 + n(s * 0.004, 90) * 40 : 46 + n(s * 0.0028, 90) * 120) + (n(x * 0.02, z * 0.02 + 91) - 0.5) * (st.cliff ? 14 : 24);
+        if (st.cliff) h -= smoothstep(8, shore, d) * 7 * sea;
+        const f = st.cliff ? smoothstep(shore, shore + 9, d) : smoothstep(shore - 30, shore + 70, d);
+        h = lerp(h, WATER - 8 - smoothstep(shore, shore + 600, d) * 10, f * smoothstep(0.15, 0.7, sea));
+      }
     }
     // River valleys.
     for (const c of this.crossings) {
+      if (known && Math.abs(c.s - s) > 4000) continue;
       const dx = x - c.x;
       const dz = z - c.z;
       const along = Math.abs(dx * Math.cos(c.h) + dz * Math.sin(c.h)); // across the river
@@ -556,23 +923,64 @@ export class Route {
       const half = (c.s1 - c.s0) / 2;
       if (along < half + 70) {
         // Flat floor, steep banks near the water. At the road it meets the bridge ends exactly.
-        const edge = half + 60 * smoothstep(4, 30, q.dist < Infinity ? Math.abs(q.d) : 99);
+        const edge = half + 60 * smoothstep(4, 30, known ? Math.abs(q.d) : 99);
         const v = 1 - smoothstep(c.water * 0.75, edge, along);
         const floor = along < c.water ? WATER - 2.5 : WATER + 1.2;
         h = lerp(h, floor, v);
       }
     }
-    return h;
+    // Standing water in the paddies' terraces and the marsh.
+    const pad = T.w[BIOME_INDEX.paddy];
+    T.wet = pad > 0.05 ? smoothstep(0.3, 0.8, pad) * tread * smoothstep(24, 34, dist) * smoothstep(1, 4, dist - 22) : 0;
+    if (marsh > 0.05) T.wet = Math.max(T.wet, marsh * smoothstep(WATER + 1.2, WATER + 0.5, h));
+    T.h = h;
+    T.bed = bed;
+    T.low = Math.min(bed, q.low);
+    T.base = E;
+    T.dist = dist;
+    T.d = d;
+    T.s = s;
+    return T;
   }
 
-  /** Distant mountains: big soft ridges, or flat-topped mesas in the desert. */
-  mountains(x: number, z: number, s: number): number {
-    const n = this.noise;
-    const desert = s < 0 ? 0 : this.amount(s, 'desert');
-    const ridge = Math.max(0, n(x * 0.0009, z * 0.0009 + 200) - 0.35) * 160;
-    const m = Math.max(0, n(x * 0.002, z * 0.002 + 300) - 0.52) * 400;
-    const mesa = Math.min(m, 45 + n(x * 0.01, z * 0.01) * 10);
-    return lerp(ridge, mesa > 30 ? mesa : m * 0.3, desert);
+  /**
+   * The regional land level at (x, z): a smooth blend of the road's heights around
+   * (within CTRL_R), fading to a gentle world-wide level where there's no road.
+   * Fills `w` with the landscapes around, by the same blend.
+   */
+  private regional(x: number, z: number, w: Float32Array): number {
+    w.fill(0);
+    let sw = 0;
+    let sy = 0;
+    const cx = Math.floor(x / CTRL);
+    const cz = Math.floor(z / CTRL);
+    const R2 = CTRL_R * CTRL_R;
+    for (let a = -2; a <= 2; a++)
+      for (let b = -2; b <= 2; b++) {
+        const list = this.ctrlCells.get(key(cx + a, cz + b));
+        if (!list) continue;
+        for (const j of list) {
+          const dx = x - this.CX[j];
+          const dz = z - this.CZ[j];
+          const q = dx * dx + dz * dz;
+          if (q >= R2) continue;
+          const u = 1 - q / R2;
+          const k = u * u * u;
+          sw += k;
+          sy += k * this.CY[j];
+          w[this.CA[j]] += k * (1 - this.CW[j]);
+          w[this.CB[j]] += k * this.CW[j];
+        }
+      }
+    REG.cov = sw;
+    if (sw > 0) for (let k = 0; k < w.length; k++) w[k] /= sw;
+    const far = 8 + (this.noise(x * 0.0003, z * 0.0003 + 800) - 0.5) * 30;
+    return (sy + 0.25 * far) / (sw + 0.25);
+  }
+
+  /** Distant mountains (kept for anything that asked before): the ranges' height at (x, z). */
+  mountains(x: number, z: number, _s: number): number {
+    return this.relief.range(x, z) * 600;
   }
 
   /** Where the lake shore is (d), or Infinity when there's no lake at s. */
@@ -654,15 +1062,27 @@ const TIERS = [
   { cell: 32, every: 1 },
   { cell: 256, every: 16 },
   { cell: 1024, every: 64 },
+  { cell: 4096, every: 256 },
 ];
+/** Control points for the regional land: cell size and reach. */
+const CTRL = 300;
+const CTRL_R = 600;
 export interface Near {
   s: number;
   d: number;
   dist: number;
   arm: number;
+  /** Height of the road (or side road) nearest. */
+  y: number;
+  /** Close to the road: the road heights around, blended by distance (NaN further out). */
+  idw: number;
+  /** The lowest road within 48 m (Infinity if none). */
+  low: number;
 }
-const NEAR: Near = { s: 0, d: 0, dist: Infinity, arm: Infinity };
+const NEAR: Near = { s: 0, d: 0, dist: Infinity, arm: Infinity, y: 0, idw: NaN, low: Infinity };
+const SAMPLE: TerrainSample = { h: 0, bed: 0, low: 0, base: 0, dist: 0, d: 0, s: 0, w: new Float32Array(BIOMES.length), wet: 0 };
+const REG = { cov: 0 };
+const RCTX: ReliefCtx = { x: 0, z: 0, dist: 0, d: 0, s: 0, st: null as unknown as Stretch, base: 0, bends: 0 };
 const key = (cx: number, cz: number) => (cx + 32768) * 65536 + (cz + 32768);
 const cell = (x: number, z: number) => key(Math.floor(x / CELL), Math.floor(z / CELL));
-void cell;
 const tmp = { x: 0, z: 0 };

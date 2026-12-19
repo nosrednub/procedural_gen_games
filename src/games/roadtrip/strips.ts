@@ -56,6 +56,8 @@ export const WIRE = new THREE.LineBasicMaterial({ color: 0x2a2420 });
 const POLE = 0x6e5a44;
 const POLE_DARK = 0x5a4a3a;
 const INSUL = 0x8aa0a8;
+const RAIL = 0x878d90;
+const RAIL_POST = 0x5e6266;
 
 export class Strips {
   readonly root = new THREE.Group();
@@ -103,6 +105,7 @@ export class Strips {
     if (detailed) {
       for (const run of this.route.poles) if (run.s1 >= s0 && run.s0 < s1) this.poles(group, run, s0, s1);
       for (const f of this.route.fences) if (f.s1 >= s0 && f.s0 < s1) this.fence(group, f, s0, s1, rng);
+      this.rails(group, s0, s1);
     }
     const ctx: StripCtx = { route: this.route, s0, s1, group, rng, far: !detailed, tick: (f) => st.ticks.push(f) };
     for (const d of this.decorators) d(ctx);
@@ -113,7 +116,7 @@ export class Strips {
 
   // ---- The road ---------------------------------------------------------------------
 
-  /** A ribbon across the road from d0 to d1 at height y, sampled every 2 m from s0 to s1. */
+  /** A ribbon across the road from d0 to d1 at height y above the road, sampled every 2 m from s0 to s1. */
   private ribbon(s0: number, s1: number, d0: number, d1: number, y: number, mat: THREE.Material, dash?: [number, number]): THREE.Mesh | null {
     const r = this.route;
     const pos: number[] = [];
@@ -125,9 +128,10 @@ export class Strips {
       const e = Math.min(s + step, s1);
       if (dash && ((s % dash[0]) + dash[0]) % dash[0] >= dash[1]) continue;
       for (const q of [s, e]) {
+        const ry = r.roadY(q) + y;
         for (const d of [d0, d1]) {
           r.worldOf(q, d, p);
-          pos.push(p.x, y, p.z);
+          pos.push(p.x, ry, p.z);
         }
       }
       idx.push(v, v + 1, v + 2, v + 1, v + 3, v + 2); // counter-clockwise seen from above
@@ -207,6 +211,59 @@ export class Strips {
       wire(run.d + 1.8, 0, 1.02);
       wire(run.d + 0.9, 1.8, 1.25);
     });
+  }
+
+  // ---- Guard rails ----------------------------------------------------------------------
+
+  /**
+   * Steel guard rails where the land falls away beside the road (over a pass, along a
+   * clifftop, round hairpins): posts every 4 m and a galvanised beam along them.
+   */
+  private rails(group: THREE.Group, s0: number, s1: number): void {
+    const r = this.route;
+    const p = { x: 0, z: 0 };
+    for (const [d, look] of [[ROAD.shoulder + 0.35, 7], [ROAD.far - 1.35, -7]] as const) {
+      // Rail wanted at s? Where the ground a few metres out drops well below the road.
+      const want = (s: number) => {
+        const y = r.roadY(s);
+        const drop = y - r.groundAt(s, d + look);
+        // Over a pass any fall needs one; round hairpins, the outside of every bend.
+        const pass = r.amount(s, 'mountain') > 0.5;
+        return drop > 2.2 || (pass && (drop > 0.7 || y - r.groundAt(s, d + look * 3) > 3)) || (r.bendsAt(s) > 0.95 && drop > 0.25);
+      };
+      // Decide on a grid fixed along the road (so strips agree where they meet), with a little hysteresis.
+      const posts: number[] = [];
+      for (let s = Math.floor(s0 / 4) * 4; s <= s1 + 1e-6; s += 4) if (s >= s0 && (want(s) || (want(s - 8) && want(s + 8)))) posts.push(s);
+      let run: THREE.Vector3[] = [];
+      /** The last point of the run is the next strip's post: carry the beam to it, but don't stand it. */
+      let carried = false;
+      const flush = () => {
+        if (run.length >= 2) {
+          for (const P of carried ? run.slice(0, -1) : run) mesh(boxGeo(0.12, 0.75, 0.12), RAIL_POST, P.x, P.y + 0.375, P.z, group);
+          for (let k = 0; k + 1 < run.length; k++) {
+            const A = run[k];
+            const B = run[k + 1];
+            const m = mesh(boxGeo(0.06, 0.32, A.distanceTo(B) + 0.08), RAIL, (A.x + B.x) / 2, (A.y + B.y) / 2 + 0.62, (A.z + B.z) / 2, group);
+            m.lookAt(B.x, B.y + 0.62, B.z);
+          }
+        }
+        run = [];
+        carried = false;
+      };
+      for (let k = 0; k < posts.length; k++) {
+        const s = posts[k];
+        if (k > 0 && s - posts[k - 1] > 4.5) flush();
+        r.worldOf(s, d, p);
+        run.push(new THREE.Vector3(p.x, r.roadY(s), p.z));
+        // Carry the beam on to the next strip's first post.
+        if (k === posts.length - 1 && s + 4 > s1 && want(s + 4)) {
+          r.worldOf(s + 4, d, p);
+          run.push(new THREE.Vector3(p.x, r.roadY(s + 4), p.z));
+          carried = true;
+        }
+      }
+      flush();
+    }
   }
 
   // ---- Fences --------------------------------------------------------------------------

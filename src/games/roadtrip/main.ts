@@ -302,6 +302,8 @@ function step(dt: number) {
   Object.assign(view, { x: p.x, z: p.z, s: drive.s, h: p.h, speed: drive.v, night: sky.night });
   world.position.set(-p.x, -route.roadY(drive.s), -p.z);
   car.group.rotation.y = -p.h;
+  // Nose up on a climb, down on a descent (a touch less than the true grade: it reads better).
+  car.group.rotation.z = Math.atan(route.grade(drive.s)) * 0.8;
   car.update(dt, t, drive.v, route.curve(drive.s), drive.brake, extra.bump(drive.s));
   land.update(dt, t, view);
   strips.update(dt, t, view);

@@ -45,6 +45,8 @@ const B = new THREE.Vector3();
 export function roadTracks(route: Route, s: number, ox: number, oz: number): Track[] {
   const out: Track[] = [];
   const w = { x: 0, z: 0 };
+  // The world is shifted down by the road's height at the car: lines must be too.
+  const oy = route.roadY(s);
   for (const g of route.guides(s - 40, s + 420)) {
     // The hand's column looks out at about 55° from straight ahead, so a line d metres
     // out crosses it a little way ahead: only search around there.
@@ -62,7 +64,7 @@ export function roadTracks(route: Route, s: number, ox: number, oz: number): Tra
         const y = g.y(u);
         if (y === null) return false;
         route.worldOf(u, g.d, w);
-        v.set(w.x - ox, y, w.z - oz);
+        v.set(w.x - ox, y - oy, w.z - oz);
         return true;
       },
     });
