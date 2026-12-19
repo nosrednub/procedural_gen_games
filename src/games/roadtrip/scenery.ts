@@ -1,371 +1,598 @@
-// What grows and stands in the land. First: grass. Thousands of painted tufts
-// along the verge and out into the fields (tall and dense by the road, sparser
-// further out), with wildflowers in the meadows, all swaying in the wind. Each
-// tuft is two crossed cards with a painted sprite, lit by the sun.
+// What grows and stands in the land, through the seasons.
+//
+// Every landscape has its own plants (flora tables below): oaks and maples and
+// hedgerows in farmland, birch woods, pine and fir forests, willows and cattails
+// by water, cypress and olive among the vines, Joshua trees or saguaros with
+// sage and yucca in the desert, bamboo and cherry by the rice paddies. Grass
+// tufts crowd the verge and thin out across the fields; wildflowers in the
+// meadows. All painted (flora-paint.ts), one atlas row per season; the shader
+// picks the season (flora-mat.ts), so tiles are built once and still change
+// with the year: blossom, deep summer green, autumn colour, bare winter
+// branches and snow.
+//
+// This module also owns the ground's painted look (ground-shade.ts), the water
+// (water.ts), the farms and buildings in the fields (scenery-poi.ts) and the
+// leaves that fall in autumn (scenery-leaves.ts): their frame updates run here.
 import * as THREE from 'three';
-import { RNG } from '../../engine/rng';
+import { RNG, hash3, smoothstep, clamp } from '../../engine/rng';
 import type { DecorCtx, Decor } from './decor';
 import type { TileCtx } from './land';
-import { WATER } from './route';
+import type { StripCtx } from './strips';
+import { WATER, Biome, Route, ROAD } from './route';
+import { env } from './env';
+import { floraAtlas, grassAtlas, flowerAtlas, CELL, FCOLS, FLORA, FLORA_SIZE, GRASS_KINDS, FLOWER_KINDS } from './flora-paint';
+import { floraMaterial, tuftMaterial, pixelTexture, floraU } from './flora-mat';
+import { groundU } from './ground-shade';
+import { updateWater } from './water';
+import { pointsOfInterest } from './scenery-poi';
+import { fallingLeaves, Crown } from './scenery-leaves';
 
-const VARIANTS = 6;
-const SPR = 128;
+// ---- What grows where ----------------------------------------------------------------------
 
-/** Paint the tuft sprites: blades from a dark base to sunlit tips, in several grass colours. */
-function grassAtlas(seed: number): THREE.CanvasTexture {
-  const cv = document.createElement('canvas');
-  cv.width = SPR * VARIANTS;
-  cv.height = SPR;
-  const c = cv.getContext('2d')!;
-  const rng = new RNG(seed);
-  const palettes = [
-    ['#4a5a24', '#7a8a34', '#a8ae4a', '#d6cc74'], // green going gold
-    ['#3e5020', '#68802e', '#94a440', '#c4c464'], // fresh green
-    ['#5a5424', '#8a7e3a', '#b8a456', '#e2cc86'], // dry, golden
-    ['#465a28', '#71883a', '#9cb04e', '#cfd47a'],
-    ['#54502a', '#857a40', '#ad9e58', '#d8c890'], // seed heads
-    ['#3c4a22', '#5e7230', '#86983e', '#b4bc5c'],
-  ];
-  for (let v = 0; v < VARIANTS; v++) {
-    const pal = palettes[v];
-    const ox = v * SPR;
-    const blades = 70 + rng.int(0, 40);
-    for (let b = 0; b < blades; b++) {
-      // A blade: from the base near the middle, curving up and out.
-      const x0 = ox + SPR / 2 + rng.range(-26, 26) * rng.next();
-      const lean = rng.range(-1, 1);
-      const h = rng.range(0.45, 1) * (SPR - 4);
-      const x1 = x0 + lean * h * 0.5;
-      const y1 = SPR - h;
-      const tone = Math.min(3, Math.floor(rng.next() * 3.4) + (h > SPR * 0.75 ? 1 : 0));
-      c.strokeStyle = pal[tone];
-      c.lineWidth = rng.range(1, 2.4);
-      c.beginPath();
-      c.moveTo(x0, SPR);
-      c.quadraticCurveTo(x0 + lean * h * 0.1, SPR - h * 0.6, x1, y1);
-      c.stroke();
-      // Seed heads on the dry kinds.
-      if (v === 4 && rng.chance(0.3)) {
-        c.fillStyle = pal[3];
-        c.fillRect(x1 - 1, y1 - 3, 2, 5);
-      }
-    }
-    // The dark base where the blades crowd together.
-    c.fillStyle = pal[0];
-    c.globalAlpha = 0.8;
-    c.beginPath();
-    c.ellipse(ox + SPR / 2, SPR - 3, 26, 7, 0, 0, Math.PI * 2);
-    c.fill();
-    c.globalAlpha = 1;
-  }
-  const tex = new THREE.CanvasTexture(cv);
-  tex.magFilter = THREE.NearestFilter;
-  tex.minFilter = THREE.NearestMipmapNearestFilter;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
+type W = [string, number][];
+interface Flora {
+  trees: W;
+  shrubs: W;
+  /** Chance per sample (about one sample per square metre) of a tree / a shrub, in the open. */
+  treeP: number;
+  shrubP: number;
+  /** Grass kinds (flora-paint GRASS) and their weights. */
+  grass: [number, number][];
+  /** Wildflowers among the grass. */
+  flowers: number;
+  /** Trees gather in woods and copses (1) or stand anywhere (0). */
+  groves: number;
+  /** Hedgerows and tree lines along field edges. */
+  hedges: number;
+  /** Fraction of grass samples kept away from the verge (0 bare ground .. 1 lush). */
+  lush: number;
 }
 
-/** Wildflowers: little clusters of coloured dots on short stems. */
-function flowerAtlas(seed: number): THREE.CanvasTexture {
-  const cv = document.createElement('canvas');
-  cv.width = 32 * 4;
-  cv.height = 32;
-  const c = cv.getContext('2d')!;
-  const rng = new RNG(seed + 1);
-  const colours = ['#f2d24a', '#f4f0e0', '#b28ad8', '#e8884a'];
-  colours.forEach((col, v) => {
-    const ox = v * 32;
-    for (let k = 0; k < 7; k++) {
-      const x = ox + 16 + rng.range(-10, 10);
-      const y = rng.range(6, 20);
-      c.strokeStyle = '#5a7a30';
-      c.lineWidth = 1;
-      c.beginPath();
-      c.moveTo(x, 32);
-      c.lineTo(x + rng.range(-2, 2), y);
-      c.stroke();
-      c.fillStyle = col;
-      c.fillRect(x - 1.5, y - 1.5, 3, 3);
-    }
-  });
-  const tex = new THREE.CanvasTexture(cv);
-  tex.magFilter = THREE.NearestFilter;
-  tex.minFilter = THREE.NearestMipmapNearestFilter;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
+const F: Record<Biome, Flora> = {
+  farm: { trees: [['oak', 3], ['elm', 2], ['maple', 2], ['poplar', 1.5]], shrubs: [['bush', 2], ['blossom', 1]], treeP: 0.0012, shrubP: 0.0015, grass: [[0, 1], [3, 1], [4, 2], [5, 1]], flowers: 0.03, groves: 0.7, hedges: 1, lush: 0.6 },
+  pasture: { trees: [['oak', 4], ['maple', 2], ['elm', 1.5], ['birch', 1], ['willow', 0.5]], shrubs: [['bush', 3], ['blossom', 1.5], ['gorse', 0.5]], treeP: 0.0018, shrubP: 0.0025, grass: [[0, 3], [1, 3], [3, 2], [2, 1]], flowers: 0.05, groves: 0.75, hedges: 1, lush: 1 },
+  meadow: { trees: [['oak', 2], ['maple', 2], ['birch', 2], ['cherry', 1], ['apple', 0.7]], shrubs: [['blossom', 2], ['bush', 2], ['gorse', 1]], treeP: 0.002, shrubP: 0.003, grass: [[0, 3], [1, 2], [2, 3], [5, 1]], flowers: 0.16, groves: 0.7, hedges: 0.6, lush: 1.2 },
+  prairie: { trees: [['poplar', 2], ['elm', 1]], shrubs: [['bush', 1], ['miscanthus', 1.5]], treeP: 0.0003, shrubP: 0.0012, grass: [[4, 4], [5, 2], [2, 1]], flowers: 0.05, groves: 0.9, hedges: 0.15, lush: 1.1 },
+  forest: { trees: [['oak', 3], ['maple', 3], ['birch', 1], ['fir', 1.5], ['elm', 1]], shrubs: [['fern', 4], ['bush', 2], ['blossom', 0.5]], treeP: 0.03, shrubP: 0.02, grass: [[7, 1], [0, 2], [3, 1]], flowers: 0.02, groves: 0.25, hedges: 0, lush: 0.6 },
+  pine: { trees: [['pine', 5], ['fir', 4.5], ['birch', 0.5]], shrubs: [['fern', 3], ['juniper', 2], ['boulder', 1]], treeP: 0.03, shrubP: 0.012, grass: [[3, 2], [7, 1], [4, 1]], flowers: 0.01, groves: 0.2, hedges: 0, lush: 0.5 },
+  birch: { trees: [['birch', 7], ['fir', 1.5], ['pine', 1], ['maple', 0.5]], shrubs: [['fern', 3], ['bush', 1]], treeP: 0.025, shrubP: 0.012, grass: [[0, 2], [3, 1], [2, 1]], flowers: 0.04, groves: 0.3, hedges: 0, lush: 0.8 },
+  lake: { trees: [['willow', 2], ['birch', 2], ['pine', 2], ['maple', 1.5], ['fir', 1.5]], shrubs: [['bush', 1], ['miscanthus', 1]], treeP: 0.004, shrubP: 0.004, grass: [[0, 2], [7, 1], [1, 1]], flowers: 0.05, groves: 0.6, hedges: 0, lush: 1 },
+  wetland: { trees: [['willow', 4], ['poplar', 1.5], ['birch', 1]], shrubs: [['cattail', 5], ['miscanthus', 2], ['bush', 1]], treeP: 0.002, shrubP: 0.012, grass: [[7, 4], [0, 1]], flowers: 0.04, groves: 0.6, hedges: 0, lush: 1.2 },
+  coast: { trees: [['pine', 4], ['cypress', 1.5]], shrubs: [['gorse', 2], ['miscanthus', 2], ['juniper', 1], ['boulder', 1]], treeP: 0.0015, shrubP: 0.004, grass: [[6, 1], [4, 2], [0, 1]], flowers: 0.04, groves: 0.7, hedges: 0.2, lush: 0.8 },
+  desert: { trees: [['joshua', 3]], shrubs: [['sage', 6], ['yucca', 2], ['pear', 2], ['boulder', 2]], treeP: 0.0012, shrubP: 0.012, grass: [[6, 1]], flowers: 0.008, groves: 0.2, hedges: 0, lush: 0.15 },
+  canyon: { trees: [['joshua', 0.5]], shrubs: [['juniper', 3], ['sage', 3], ['boulder', 4], ['pear', 1], ['yucca', 1]], treeP: 0.0002, shrubP: 0.008, grass: [[6, 1], [4, 1]], flowers: 0.005, groves: 0.3, hedges: 0, lush: 0.2 },
+  mountain: { trees: [['fir', 5], ['pine', 4], ['birch', 1]], shrubs: [['boulder', 3], ['juniper', 2], ['fern', 1]], treeP: 0.012, shrubP: 0.01, grass: [[3, 2], [0, 1], [4, 1]], flowers: 0.06, groves: 0.55, hedges: 0, lush: 0.6 },
+  vineyard: { trees: [['cypress', 4], ['olive', 4], ['oak', 1]], shrubs: [['lavender', 2], ['bush', 1], ['boulder', 0.5]], treeP: 0.001, shrubP: 0.002, grass: [[4, 1], [0, 1], [3, 1]], flowers: 0.05, groves: 0.5, hedges: 0, lush: 0.6 },
+  paddy: { trees: [['cherry', 2], ['willow', 2], ['bamboo', 2]], shrubs: [['miscanthus', 2], ['tea', 2], ['cattail', 2]], treeP: 0.0015, shrubP: 0.004, grass: [[7, 3], [0, 1]], flowers: 0.03, groves: 0.7, hedges: 0, lush: 1 },
+  bamboo: { trees: [['bamboo', 8], ['cherry', 1], ['pine', 1]], shrubs: [['fern', 2], ['tea', 2]], treeP: 0.02, shrubP: 0.008, grass: [[7, 1], [0, 2]], flowers: 0.02, groves: 0.4, hedges: 0, lush: 0.7 },
+};
+const MEADOW = F.meadow;
+
+/** Warm or cool versions of a landscape (palms on a warm coast, saguaros in the Sonoran desert). */
+function variant(r: Route, s: number, b: Biome): Flora {
+  const f = F[b] ?? MEADOW;
+  const st = r.stretchAt(s);
+  const warm = hash3(r.seed, st.i, 404) % 2 === 0;
+  if (b === 'coast' && warm) return { ...f, trees: [['palm', 4], ['olive', 1.5], ['cypress', 1]], shrubs: [['yucca', 1], ['pear', 1], ['miscanthus', 2], ['boulder', 1]] };
+  if (b === 'desert' && warm) return { ...f, trees: [['saguaro', 3]], shrubs: [['pear', 3], ['sage', 4], ['boulder', 2], ['yucca', 1]] };
+  return f;
 }
 
-/** Two crossed cards, base at y = 0, with the atlas cell chosen per instance (aCell). */
+function pickW(rng: RNG, w: W): number {
+  let tot = 0;
+  for (const [, v] of w) tot += v;
+  let x = rng.next() * tot;
+  for (const [n, v] of w) if ((x -= v) <= 0) return FLORA[n];
+  return FLORA[w[0][0]];
+}
+function pickN(rng: RNG, w: [number, number][]): number {
+  let tot = 0;
+  for (const [, v] of w) tot += v;
+  let x = rng.next() * tot;
+  for (const [n, v] of w) if ((x -= v) <= 0) return n;
+  return w[0][0];
+}
+
+/** Trees that drop leaves in autumn (for the falling leaves). */
+const DECIDUOUS = new Set(['oak', 'maple', 'elm', 'poplar', 'willow', 'birch', 'apple', 'cherry'].map((n) => FLORA[n]));
+/** How far (metres from the road) near tiles plant trees; far tiles plant beyond. */
+const SPLIT = 150;
+
+// ---- Geometry ----------------------------------------------------------------------------
+
+/** Two crossed cards, base at y = 0. */
 function tuftGeometry(): THREE.BufferGeometry {
   const a = new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0);
   const b = a.clone().rotateY(Math.PI / 2);
+  const pos: number[] = [];
+  const uv: number[] = [];
+  const idx: number[] = [];
+  let off = 0;
+  for (const m of [a, b]) {
+    pos.push(...m.attributes.position.array);
+    uv.push(...m.attributes.uv.array);
+    for (const i of Array.from(m.index!.array)) idx.push(i + off);
+    off += m.attributes.position.count;
+  }
   const g = new THREE.BufferGeometry();
-  const merge = (list: THREE.BufferGeometry[]) => {
-    const pos: number[] = [];
-    const nor: number[] = [];
-    const uv: number[] = [];
-    const idx: number[] = [];
-    let off = 0;
-    for (const m of list) {
-      const p = m.attributes.position.array;
-      const u = m.attributes.uv.array;
-      for (let i = 0; i < p.length; i += 3) {
-        pos.push(p[i], p[i + 1], p[i + 2]);
-        nor.push(0, 1, 0); // lit like the ground under it, so tufts never go dark edge-on
-      }
-      for (let i = 0; i < u.length; i++) uv.push(u[i]);
-      for (const i of Array.from(m.index!.array)) idx.push(i + off);
-      off += p.length / 3;
-    }
-    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-    g.setIndex(idx);
-  };
-  merge([a, b]);
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  // Lit like the ground under them, so tufts never go dark edge-on.
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(new Array(off).fill(0).flatMap(() => [0, 1, 0]), 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
   return g;
 }
 
-/** Shared wind for every tuft. */
-const wind = { value: 0 };
-const ORIGIN = { value: new THREE.Vector2() };
-
-function tuftMaterial(map: THREE.Texture, cells: number): THREE.MeshLambertMaterial {
-  const m = new THREE.MeshLambertMaterial({ map, alphaTest: 0.5, side: THREE.DoubleSide });
-  m.onBeforeCompile = (sh) => {
-    sh.uniforms.uWind = wind;
-    sh.uniforms.uOrigin = ORIGIN;
-    sh.uniforms.uCells = { value: cells };
-    sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aCell;\nuniform float uWind;\nuniform vec2 uOrigin;\nuniform float uCells;')
-      .replace(
-        '#include <uv_vertex>',
-        '#include <uv_vertex>\n#ifdef USE_MAP\nvMapUv = vec2((uv.x + aCell) / uCells, uv.y);\n#endif',
-      )
-      .replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
-        // Sway: the tips move, the base stays; each tuft a little out of step.
-        vec4 wp0 = instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
-        vec2 w = wp0.xz; // instance positions are already in world coordinates
-        float sway = sin(uWind * 1.7 + w.x * 0.35 + w.y * 0.21) * 0.6 + sin(uWind * 3.1 + w.x * 0.9) * 0.25;
-        transformed.x += sway * 0.09 * uv.y * uv.y;
-        transformed.z += sway * 0.05 * uv.y * uv.y;`,
-      );
-  };
-  return m;
+/** Road coordinates of a point, copied (route.near returns a shared object). */
+interface NearC {
+  s: number;
+  d: number;
+  dist: number;
 }
 
-/** Painted tree clumps: round crowns built from overlapping leaf blobs, lit warm from one side. */
-function treeAtlas(seed: number): THREE.CanvasTexture {
-  const N = 6;
-  const S = 128;
-  const cv = document.createElement('canvas');
-  cv.width = S * N;
-  cv.height = S;
-  const c = cv.getContext('2d')!;
-  const rng = new RNG(seed + 7);
-  const pals = [
-    ['#2e3a22', '#45562c', '#647638', '#96a052'],
-    ['#2c3820', '#3e5028', '#5a6e34', '#8a9a4c'],
-    ['#33402a', '#4a5a34', '#6a7a44', '#a0a464'], // olive
-    ['#26341e', '#36482a', '#4e6232', '#748846'], // dark
-    ['#3a3e26', '#556032', '#7a8240', '#b4ac60'], // sun-touched
-    ['#203020', '#2e4228', '#405a30', '#5e7a3e'], // conifer
-  ];
-  for (let v = 0; v < N; v++) {
-    const ox = v * S;
-    const pal = pals[v];
-    if (v === 5) {
-      // A pointed conifer: stacked tiers.
-      for (let k = 0; k < 7; k++) {
-        const y = 18 + k * 14;
-        const w = 10 + k * 7;
-        c.fillStyle = pal[k % 2 ? 1 : 2];
-        c.beginPath();
-        c.moveTo(ox + 64, y - 10);
-        c.lineTo(ox + 64 + w, y + 14);
-        c.lineTo(ox + 64 - w, y + 14);
-        c.fill();
-      }
-      c.fillStyle = '#3a2e22';
-      c.fillRect(ox + 61, 112, 6, 16);
-      continue;
+/**
+ * route.near over a tile, cheaply: exact on a coarse grid, interpolated between,
+ * and exact again wherever the road (or a side road) is close or two roads meet.
+ */
+function nearSampler(r: Route, x0: number, z0: number, size: number, cells: number, exactWithin: number): (x: number, z: number) => NearC {
+  const N = cells + 1;
+  const step = size / cells;
+  const S = new Float64Array(N * N);
+  const D = new Float64Array(N * N);
+  const exact = new Uint8Array(N * N);
+  const fromD = (d: number) => (d > ROAD.near ? d - ROAD.near : d < ROAD.far ? ROAD.far - d : 0);
+  for (let j = 0; j < N; j++)
+    for (let i = 0; i < N; i++) {
+      const k = j * N + i;
+      const n = r.near(x0 + i * step, z0 + j * step);
+      S[k] = n.s;
+      D[k] = n.d;
+      // A side road or no road at all: never interpolate next to this corner.
+      exact[k] = n.dist === Infinity || Math.abs(n.dist - fromD(n.d)) > 0.5 || n.dist < exactWithin ? 1 : 0;
     }
-    // Trunk, then the crown: many blobs, dark underneath, lighter toward the top-left sun.
-    c.fillStyle = '#4a3a2a';
-    c.fillRect(ox + 60, 92, 8, 36);
-    const blobs = 26 + rng.int(0, 10);
-    for (let layer = 0; layer < 4; layer++)
-      for (let k = 0; k < blobs / 2; k++) {
-        const a = rng.next() * Math.PI * 2;
-        const rr = rng.next() * 34 * (1 - layer * 0.18);
-        const x = ox + 64 + Math.cos(a) * rr * 1.2 - layer * 4;
-        const y = 58 + Math.sin(a) * rr * 0.9 - layer * 6;
-        const r = rng.range(9, 17) * (1 - layer * 0.15);
-        c.fillStyle = pal[layer];
-        c.beginPath();
-        c.arc(x, y, r, 0, Math.PI * 2);
-        c.fill();
-      }
-  }
-  const tex = new THREE.CanvasTexture(cv);
-  tex.magFilter = THREE.NearestFilter;
-  tex.minFilter = THREE.NearestMipmapNearestFilter;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
+  const out: NearC = { s: 0, d: 0, dist: 0 };
+  return (x, z) => {
+    const fi = Math.min(cells - 1e-6, Math.max(0, (x - x0) / step));
+    const fj = Math.min(cells - 1e-6, Math.max(0, (z - z0) / step));
+    const i = Math.floor(fi);
+    const j = Math.floor(fj);
+    const u = fi - i;
+    const w = fj - j;
+    const k00 = j * N + i, k10 = k00 + 1, k01 = k00 + N, k11 = k01 + 1;
+    const sMin = Math.min(S[k00], S[k10], S[k01], S[k11]);
+    const sMax = Math.max(S[k00], S[k10], S[k01], S[k11]);
+    if (exact[k00] | exact[k10] | exact[k01] | exact[k11] || sMax - sMin > step * 2.5) {
+      const n = r.near(x, z);
+      out.s = n.s;
+      out.d = n.d;
+      out.dist = n.dist;
+      return out;
+    }
+    const bl = (A: Float64Array) => (A[k00] * (1 - u) + A[k10] * u) * (1 - w) + (A[k01] * (1 - u) + A[k11] * u) * w;
+    out.s = bl(S);
+    out.d = bl(D);
+    out.dist = fromD(out.d);
+    return out;
+  };
 }
 
-/** Light on the trees for the time of day (set each frame). */
-const treeLight = { value: new THREE.Color(1, 1, 1) };
+/** Heights read off the tile's own ground mesh (what's drawn), or null if it can't be found. */
+function meshHeights(t: TileCtx): ((x: number, z: number) => number) | null {
+  for (const o of t.group.children) {
+    const m = o as THREE.Mesh;
+    const pa = m.isMesh ? (m.geometry?.attributes?.position as THREE.BufferAttribute | undefined) : undefined;
+    if (!pa) continue;
+    const n = Math.round(Math.sqrt(pa.count)) - 1;
+    if ((n + 1) * (n + 1) !== pa.count || n < 2) continue;
+    const P = pa.array as Float32Array;
+    // Check it's laid out as expected: first vertex at the tile's corner, last at the far corner.
+    if (Math.abs(P[0] - t.x0) > 0.01 || Math.abs(P[2] - t.z0) > 0.01 || Math.abs(P[(pa.count - 1) * 3] - (t.x0 + t.size)) > 0.01) continue;
+    const res = t.size / n;
+    const h = (i: number, j: number) => P[(j * (n + 1) + i) * 3 + 1];
+    return (x, z) => {
+      const fi = Math.min(n - 1e-6, Math.max(0, (x - t.x0) / res));
+      const fj = Math.min(n - 1e-6, Math.max(0, (z - t.z0) / res));
+      const i = Math.floor(fi);
+      const j = Math.floor(fj);
+      const u = fi - i;
+      const w = fj - j;
+      // The same two triangles per cell as the mesh (split from (i+1, j) to (i, j+1)).
+      if (u + w <= 1) return h(i, j) + (h(i + 1, j) - h(i, j)) * u + (h(i, j + 1) - h(i, j)) * w;
+      return h(i + 1, j + 1) + (h(i, j + 1) - h(i + 1, j + 1)) * (1 - u) + (h(i + 1, j) - h(i + 1, j + 1)) * (1 - w);
+    };
+  }
+  return null;
+}
 
-/** Billboards that always face the camera, with an atlas cell per instance; fog applies. */
-function billboardMaterial(map: THREE.Texture, cells: number): THREE.MeshBasicMaterial {
-  const m = new THREE.MeshBasicMaterial({ map, alphaTest: 0.5, side: THREE.DoubleSide });
-  m.onBeforeCompile = (sh) => {
-    sh.uniforms.uCells = { value: cells };
-    sh.uniforms.uLight = treeLight;
-    sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aCell;\nuniform float uCells;')
-      .replace('#include <uv_vertex>', '#include <uv_vertex>\n#ifdef USE_MAP\nvMapUv = vec2((uv.x + aCell) / uCells, uv.y);\n#endif')
-      .replace(
-        '#include <project_vertex>',
-        `vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
-        vec2 scl = vec2(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz));
-        mvPosition.xy += position.xy * scl;
-        gl_Position = projectionMatrix * mvPosition;`,
-      );
-    sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform vec3 uLight;')
-      .replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.rgb *= uLight;');
-  };
-  return m;
+/** A per-vertex value of the tile's ground mesh at the nearest vertex (normal's y, standing water), or null. */
+function meshValue(t: TileCtx, attr: string, item = 0): ((x: number, z: number) => number) | null {
+  for (const o of t.group.children) {
+    const m = o as THREE.Mesh;
+    const g = m.isMesh ? m.geometry : undefined;
+    const a = g?.attributes?.[attr] as THREE.BufferAttribute | undefined;
+    const pa = g?.attributes?.position as THREE.BufferAttribute | undefined;
+    if (!a || !pa) continue;
+    const n = Math.round(Math.sqrt(pa.count)) - 1;
+    if ((n + 1) * (n + 1) !== pa.count || Math.abs((pa.array as Float32Array)[0] - t.x0) > 0.01) continue;
+    const A = a.array as Float32Array;
+    const k = a.itemSize;
+    const res = t.size / n;
+    return (x, z) => {
+      const i = Math.min(n, Math.max(0, Math.round((x - t.x0) / res)));
+      const j = Math.min(n, Math.max(0, Math.round((z - t.z0) / res)));
+      return A[(j * (n + 1) + i) * k + item];
+    };
+  }
+  return null;
+}
+
+interface Plant {
+  x: number;
+  y: number;
+  z: number;
+  /** Billboard height (and width), metres. */
+  h: number;
+  cell: number;
+  r: number;
+  /** For tufts: width multiplier. */
+  w?: number;
 }
 
 export default function scenery(c: DecorCtx): Decor {
   const seed = c.route.seed;
-  const geo = tuftGeometry();
-  const grassMat = tuftMaterial(grassAtlas(seed), VARIANTS);
-  const flowerMat = tuftMaterial(flowerAtlas(seed), 4);
   const r = c.route;
+  const floraCanvas = floraAtlas(seed);
+  const floraMat = floraMaterial(pixelTexture(floraCanvas), FCOLS, 2, CELL);
+  const grassCanvas = grassAtlas(seed);
+  const flowerCanvas = flowerAtlas(seed);
+  const grassMat = tuftMaterial(pixelTexture(grassCanvas), GRASS_KINDS, 'grass');
+  const flowerMat = tuftMaterial(pixelTexture(flowerCanvas), FLOWER_KINDS, 'flower');
+  /** Time spent dressing tiles (ms), for checking the cost: near, far, strips. */
+  const cost = { near: 0, far: 0, strip: 0, nearTiles: 0, farTiles: 0 };
+  Object.assign(window, { __flora: { floraCanvas, grassCanvas, flowerCanvas, floraU, groundU, env, cost } });
+  const timed = <T extends unknown[]>(k: 'near' | 'far' | 'strip', fn: (...a: T) => void) => (...a: T) => {
+    const t0 = performance.now();
+    fn(...a);
+    cost[k] += performance.now() - t0;
+    if (k === 'near') cost.nearTiles++;
+    if (k === 'far') cost.farTiles++;
+  };
+  const tuft = tuftGeometry();
+  const card = new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0);
   const m4 = new THREE.Matrix4();
   const q = new THREE.Quaternion();
   const e = new THREE.Euler();
   const v = new THREE.Vector3();
   const sc = new THREE.Vector3();
-  const tint = new THREE.Color();
+  const crowns = new Map<string, { crowns: Crown[]; seen: number }>();
+  let frame = 0;
 
-  // ---- Trees: clumps and lines near the road (near tiles), and out to the horizon (far tiles) ----
-  const card = new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0);
-  const treeMat = billboardMaterial(treeAtlas(seed), 6);
-  const trees = (t: TileCtx, far: boolean) => {
-    const rng = t.rng;
-    const list: { x: number; y: number; z: number; h: number; cell: number }[] = [];
-    const clumps = far ? rng.int(1, 6) : rng.chance(0.5) ? 1 : 0;
-    for (let k = 0; k < clumps; k++) {
-      const cx = t.x0 + rng.next() * t.size;
-      const cz = t.z0 + rng.next() * t.size;
-      const n0 = r.near(cx, cz);
-      const dist = n0.dist;
-      // Near tiles plant within 140 m of the road, far tiles beyond it: no tree is planted twice.
-      if (far ? dist < 140 : dist >= 140 || dist < 70) continue;
-      const s = Math.max(0, n0.s);
-      const forest = n0.dist < Infinity ? r.amount(s, 'forest') : 0.2;
-      const desert = n0.dist < Infinity ? r.amount(s, 'desert') : 0;
-      if (desert > 0.5 && rng.chance(0.85)) continue;
-      // A clump, or a long hedgerow of trees along a field edge.
-      const row = rng.chance(0.4);
-      const ang = rng.next() * Math.PI;
-      const count = far ? rng.int(4, 18) : rng.int(3, 12) + Math.round(forest * 10);
-      for (let i = 0; i < count; i++) {
-        const along = row ? (i - count / 2) * rng.range(5, 9) * (far ? 2 : 1) : rng.range(-1, 1) * (far ? 40 : 18);
-        const side = row ? rng.range(-2, 2) : rng.range(-1, 1) * (far ? 30 : 14);
-        const x = cx + Math.cos(ang) * along - Math.sin(ang) * side;
-        const z = cz + Math.sin(ang) * along + Math.cos(ang) * side;
-        const y = r.ground(x, z);
-        if (y < WATER + 0.6) continue;
-        const conifer = forest > 0.5 ? rng.chance(0.6) : rng.chance(0.08);
-        list.push({ x, y, z, h: rng.range(7, 15) * (far ? 1.3 : 1), cell: conifer ? 5 : rng.int(0, 4) });
-      }
-    }
+  /** One instanced mesh of billboards (trees, shrubs) for a tile. */
+  const billboards = (group: THREE.Group, list: Plant[]) => {
     if (!list.length) return;
-    const im = new THREE.InstancedMesh(card, treeMat, list.length);
+    const im = new THREE.InstancedMesh(card, floraMat, list.length);
     const cells = new Float32Array(list.length);
-    list.forEach((tr, i) => {
-      m4.compose(v.set(tr.x, tr.y - tr.h * 0.04, tr.z), q.identity(), sc.set(tr.h * (tr.cell === 5 ? 0.7 : 1.05), tr.h, 1));
+    const rnd = new Float32Array(list.length);
+    list.forEach((p, i) => {
+      // Sunk a little, so the trunk's foot meets the ground on a slope.
+      m4.compose(v.set(p.x, p.y - p.h * 0.03, p.z), q.identity(), sc.set(p.h, p.h, 1));
       im.setMatrixAt(i, m4);
-      cells[i] = tr.cell;
+      cells[i] = p.cell;
+      rnd[i] = p.r;
     });
     const own = card.clone();
     own.setAttribute('aCell', new THREE.InstancedBufferAttribute(cells, 1));
+    own.setAttribute('aRnd', new THREE.InstancedBufferAttribute(rnd, 1));
     im.geometry = own;
     im.computeBoundingSphere();
-    if (im.boundingSphere) im.boundingSphere.radius += 20;
+    if (im.boundingSphere) im.boundingSphere.radius += 25;
     im.userData.dynamic = true;
-    t.group.add(im);
+    group.add(im);
   };
-  c.land.decorate((t) => trees(t, false));
-  c.land.decorateFar((t) => trees(t, true));
 
-  c.land.decorate((t: TileCtx) => {
+  /** One instanced mesh of crossed-card tufts. */
+  const tufts = (group: THREE.Group, list: Plant[], mat: THREE.Material) => {
+    if (!list.length) return;
+    const im = new THREE.InstancedMesh(tuft, mat, list.length);
+    const cells = new Float32Array(list.length);
+    const rnd = new Float32Array(list.length);
+    list.forEach((g, i) => {
+      e.set(0, g.r * Math.PI * 7, 0);
+      q.setFromEuler(e);
+      m4.compose(v.set(g.x, g.y - 0.04, g.z), q, sc.set(g.h * (g.w ?? 1), g.h, g.h * (g.w ?? 1)));
+      im.setMatrixAt(i, m4);
+      cells[i] = g.cell;
+      rnd[i] = g.r;
+    });
+    const own = tuft.clone();
+    own.setAttribute('aCell', new THREE.InstancedBufferAttribute(cells, 1));
+    own.setAttribute('aRnd', new THREE.InstancedBufferAttribute(rnd, 1));
+    im.geometry = own;
+    im.receiveShadow = true;
+    im.castShadow = false;
+    im.computeBoundingSphere();
+    im.userData.dynamic = true;
+    group.add(im);
+  };
+
+  const size = (cell: number, rng: RNG, k = 1) => {
+    const [a, b] = FLORA_SIZE[cell];
+    return (a + (b - a) * rng.next()) * k;
+  };
+  const noise = r.noise;
+  /** Woods and copses: where trees gather (0..1). */
+  const grove = (x: number, z: number, f: Flora) => {
+    const g = smoothstep(0.42, 0.72, noise(x * 0.011 + 31, z * 0.011 - 7)) * 1.6 + smoothstep(0.6, 0.8, noise(x * 0.04, z * 0.04 + 77)) * 0.6;
+    return 1 - f.groves + f.groves * g * 1.6;
+  };
+  /** Is (x, z) on the edge between two fields (where hedgerows grow)? */
+  const edge = (x: number, z: number) => {
+    const k = c.land.field(x, z).kind;
+    return c.land.field(x + 2.2, z).kind !== k || c.land.field(x, z + 2.2).kind !== k;
+  };
+  /** Keep tall plants off the power line and out of the guide band of the forest tree line. */
+  const clearOfLines = (s: number, d: number) => {
+    for (const run of r.poles) if (s > run.s0 - 10 && s < run.s1 + 10 && Math.abs(d - run.d) < 4) return false;
+    return true;
+  };
+
+  // ---- Near tiles: grass, flowers, shrubs and trees up to SPLIT metres from the road ----
+  c.land.decorate(timed('near', (t: TileCtx) => {
     const rng = t.rng;
     const tries = 4200;
-    const grass: { x: number; y: number; z: number; s: number; cell: number; k: number }[] = [];
-    const flowers: typeof grass = [];
+    const grass: Plant[] = [];
+    const flowers: Plant[] = [];
+    const plants: Plant[] = [];
+    const tileCrowns: Crown[] = [];
+    const near = nearSampler(r, t.x0, t.z0, t.size, 16, 10);
+    const hm = meshHeights(t);
+    const ground = hm ?? ((x: number, z: number) => r.ground(x, z));
+    // Steep ground (cliffs, mesa walls) and standing water (flooded terraces, marsh) stay clear of plants.
+    const upN = meshValue(t, 'normal', 1);
+    const wetV = meshValue(t, 'aWet');
+    const steep = (x: number, z: number) => (upN ? upN(x, z) < 0.72 : false);
+    const flooded = (x: number, z: number) => (wetV ? wetV(x, z) > 0.35 : false);
+    // Biome lookups are the same for metres at a time: remember them by 8 m of road.
+    const fl = new Map<number, { a: Biome; b: Biome; w: number; fa: Flora; fb: Flora; forest: number }>();
     for (let i = 0; i < tries; i++) {
       const x = t.x0 + rng.next() * t.size;
       const z = t.z0 + rng.next() * t.size;
-      const n = r.near(x, z);
+      const n = near(x, z);
       const dist = n.dist;
+      const nd = n.d;
       if (dist < 1.6) continue;
       const s = Math.max(0, n.s);
+      const sk = Math.floor(s / 8);
+      let bi = fl.get(sk);
+      if (!bi) {
+        const ab = r.biomeAt(sk * 8 + 4);
+        bi = { ...ab, fa: variant(r, sk * 8 + 4, ab.a), fb: variant(r, sk * 8 + 4, ab.b), forest: r.amount(sk * 8 + 4, 'forest') };
+        fl.set(sk, bi);
+      }
+      const pickB = rng.next() < bi.w;
+      const biome = pickB ? bi.b : bi.a;
+      const f = pickB ? bi.fb : bi.fa;
+      const u = rng.next();
       // Tall and thick along the verge, thinning out across the fields.
-      const p = dist < 1.9 ? 0 : dist < 8 ? 0.75 : dist < 14 ? 0.25 : dist < 60 ? 0.08 : 0.025;
-      if (rng.next() > p) continue;
-      const y = r.ground(x, z);
-      if (y < WATER + 0.4) continue;
-      const desert = r.amount(s, 'desert');
-      const meadow = r.amount(s, 'meadow') + r.amount(s, 'pasture') * 0.5;
-      if (desert > 0.5 && rng.chance(0.75)) continue;
-      const big = dist < 8 ? rng.range(0.4, 0.8) : rng.range(0.35, 0.7);
-      const dry = desert > 0.3 || r.amount(s, 'farm') > 0.5;
-      const cell = dry ? rng.pick([2, 4, 0]) : rng.pick([0, 1, 3, 5, 0, 1]);
-      grass.push({ x, y, z, s: big, cell, k: rng.next() });
-      if (meadow > 0.3 && dist > 3 && rng.chance(0.12 * meadow)) flowers.push({ x: x + rng.range(-0.4, 0.4), y, z: z + rng.range(-0.4, 0.4), s: rng.range(0.35, 0.6), cell: rng.int(0, 3), k: rng.next() });
+      const pg = dist < 1.9 ? 0 : dist < 8 ? 0.75 : dist < 14 ? 0.25 * f.lush : dist < 60 ? 0.08 * f.lush : 0.025 * f.lush;
+      const forestLine = bi.forest > 0.6 && nd > 18 && nd < 30;
+      if (u < pg) {
+        // Ploughed and cropped fields stay clear of tufts beyond the verge; stubble is dry.
+        let dry = false;
+        if (biome === 'farm' && dist > 8) {
+          const crop = c.land.field(x, z).kind % 7;
+          if (crop === 2 || (crop !== 0 && crop !== 4 && rng.chance(0.7))) continue;
+          dry = true;
+        }
+        const y = ground(x, z);
+        if (y < WATER + 0.25 || flooded(x, z)) continue;
+        const k = dry ? (rng.chance(0.6) ? 4 : 5) : pickN(rng, f.grass);
+        const big = dist < 8 ? rng.range(0.5, 0.95) : rng.range(0.4, 0.8);
+        grass.push({ x, y, z, h: big * (k === 3 ? 0.8 : 1), cell: k, r: rng.next(), w: 1.3 });
+        if (dist > 3 && rng.chance(f.flowers * 2.2)) flowers.push({ x: x + rng.range(-0.4, 0.4), y, z: z + rng.range(-0.4, 0.4), h: rng.range(0.35, 0.6), cell: rng.int(0, FLOWER_KINDS - 1), r: rng.next() });
+        continue;
+      }
+      if (dist > SPLIT || dist < 4) continue;
+      // Shrubs, bushes, rocks: from the verge out; hedgerows along field edges.
+      const v2 = rng.next();
+      const g = grove(x, z, f);
+      const hedge = f.hedges > 0 && dist > 11 && rng.chance(0.06 * f.hedges) && edge(x, z);
+      if (hedge || v2 < f.shrubP * g * (dist < 12 ? 0.5 : 1)) {
+        const y = ground(x, z);
+        if (y < WATER + 0.3 || flooded(x, z)) continue;
+        const cell = hedge ? FLORA.hedge : pickW(rng, f.shrubs);
+        if (steep(x, z) && cell !== FLORA.boulder && cell !== FLORA.juniper) continue;
+        plants.push({ x, y, z, h: size(cell, rng), cell, r: rng.next() });
+        // A hedgerow has the odd tree standing in it.
+        if (hedge && rng.chance(0.08) && clearOfLines(s, nd)) {
+          const tc = pickW(rng, f.trees);
+          const h = size(tc, rng);
+          plants.push({ x, y, z, h, cell: tc, r: rng.next() });
+          if (DECIDUOUS.has(tc)) tileCrowns.push({ x, y: y + h * 0.6, z, r: h * 0.35 });
+        }
+        continue;
+      }
+      // Trees: in woods and copses, a few alone in the fields; none by the verge.
+      if (dist < 9 || forestLine) continue;
+      if (rng.next() < f.treeP * g * (dist < 25 ? 0.6 : 1)) {
+        if (!clearOfLines(s, nd)) continue;
+        const y = ground(x, z);
+        if (y < WATER + 0.5 || steep(x, z) || flooded(x, z)) continue;
+        // Willows by the water, cattails at its edge.
+        let cell = pickW(rng, f.trees);
+        if (y < WATER + 2.5 && biome !== 'desert' && biome !== 'canyon') cell = rng.chance(0.6) ? FLORA.willow : cell;
+        const h = size(cell, rng);
+        plants.push({ x, y, z, h, cell, r: rng.next() });
+        if (DECIDUOUS.has(cell) && dist < 70) tileCrowns.push({ x, y: y + h * 0.6, z, r: h * 0.35 });
+      }
     }
-    const build = (list: typeof grass, mat: THREE.Material, wide: number) => {
-      if (!list.length) return;
-      const im = new THREE.InstancedMesh(geo, mat, list.length);
-      const cells = new Float32Array(list.length);
-      list.forEach((g, i) => {
-        e.set(0, g.k * Math.PI, 0);
-        q.setFromEuler(e);
-        m4.compose(v.set(g.x, g.y - 0.04, g.z), q, sc.set(g.s * wide, g.s, g.s * wide));
-        im.setMatrixAt(i, m4);
-        cells[i] = g.cell;
-        im.setColorAt(i, tint.setScalar(0.85 + g.k * 0.3));
+    // Reeds and cattails along lake and river shores.
+    for (let i = 0; i < 260; i++) {
+      const x = t.x0 + rng.next() * t.size;
+      const z = t.z0 + rng.next() * t.size;
+      const y = ground(x, z);
+      if (y < WATER - 0.4 || y > WATER + 0.9) continue;
+      if (near(x, z).dist < 6) continue;
+      plants.push({ x, y, z, h: size(FLORA.cattail, rng), cell: rng.chance(0.7) ? FLORA.cattail : FLORA.miscanthus, r: rng.next() });
+    }
+    rows(t, plants, near, ground, steep, flooded);
+    billboards(t.group, plants);
+    tufts(t.group, grass, grassMat);
+    tufts(t.group, flowers, flowerMat);
+    if (tileCrowns.length) {
+      const key = `${t.x0},${t.z0}`;
+      crowns.set(key, { crowns: tileCrowns, seen: frame });
+      t.tick(() => {
+        const e2 = crowns.get(key);
+        if (e2) e2.seen = frame;
       });
-      // Each mesh needs its own aCell, so it gets its own copy of the (tiny) card geometry.
-      const own = geo.clone();
-      own.setAttribute('aCell', new THREE.InstancedBufferAttribute(cells, 1));
-      im.geometry = own;
-      im.receiveShadow = true;
-      im.castShadow = false;
-      im.computeBoundingSphere();
-      im.userData.dynamic = true;
-      t.group.add(im);
-    };
-    build(grass, grassMat, 1.3);
-    build(flowers, flowerMat, 1);
+    }
+  }));
+
+  /**
+   * Planted rows: vines in the vineyards, apple orchards and sunflowers on some
+   * farm plots, tea on the hills by the paddies. Rows follow the plot's furrows.
+   */
+  type At = (x: number, z: number) => boolean;
+  const rows = (t: TileCtx, out: Plant[], near: (x: number, z: number) => NearC, ground: (x: number, z: number) => number, steep: At, flooded: At) => {
+    const cx = t.x0 + t.size / 2;
+    const cz = t.z0 + t.size / 2;
+    const n0 = r.near(cx, cz);
+    if (n0.dist > SPLIT + 40 || n0.dist === Infinity) return;
+    const s = Math.max(0, n0.s);
+    const vine = r.amount(s, 'vineyard');
+    const farm = r.amount(s, 'farm') + r.amount(s, 'meadow') * 0.5;
+    const tea = r.amount(s, 'paddy') + r.amount(s, 'bamboo');
+    if (vine < 0.5 && farm < 0.5 && tea < 0.5) return;
+    const fc = c.land.field(cx, cz);
+    // Which crop this plot grows (fixed per plot).
+    const h = fc.kind % 11;
+    let cell = -1;
+    let along = 2.6;
+    let across = 3.2;
+    if (vine >= 0.5 && h < 8) (cell = h < 6 ? FLORA.vine : FLORA.lavender), (along = h < 6 ? 3.1 : 1.5), (across = h < 6 ? 2.8 : 2.6);
+    else if (tea >= 0.5 && h < 4) (cell = FLORA.tea), (along = 1.7), (across = 2.4);
+    else if (farm >= 0.5 && (h === 6 || h === 9)) (cell = FLORA.apple), (along = 7), (across = 7);
+    else if (farm >= 0.5 && h === 3) (cell = FLORA.sunflower), (along = 1.9), (across = 2.2);
+    if (cell < 0) return;
+    // Row direction from the plot's furrows.
+    const du = c.land.field(cx + 1, cz).u - fc.u;
+    const dv = c.land.field(cx, cz + 1).u - fc.u;
+    const ang = Math.atan2(dv, du) + Math.PI / 2;
+    const ax = Math.cos(ang), az = Math.sin(ang);
+    const rng = new RNG(hash3(seed, t.x0, t.z0 + 9));
+    const half = t.size * 0.75;
+    for (let a = -half; a <= half; a += across)
+      for (let b = -half; b <= half; b += along) {
+        const x = cx + ax * b - az * a + rng.range(-0.15, 0.15);
+        const z = cz + az * b + ax * a + rng.range(-0.15, 0.15);
+        if (x < t.x0 || x >= t.x0 + t.size || z < t.z0 || z >= t.z0 + t.size) continue;
+        if (c.land.field(x, z).kind !== fc.kind) continue;
+        const n = near(x, z);
+        if (n.dist < 12 || n.dist > SPLIT + 60) continue;
+        const y = ground(x, z);
+        if (y < WATER + 0.5 || steep(x, z) || flooded(x, z)) continue;
+        out.push({ x, y, z, h: size(cell, rng), cell, r: rng.next() * 0.3 + 0.35 });
+      }
+  };
+
+  // ---- Far tiles: woods and copses out to the horizon ----
+  c.land.decorateFar(timed('far', (t: TileCtx) => {
+    const rng = t.rng;
+    const list: Plant[] = [];
+    const G = 14;
+    const near = nearSampler(r, t.x0, t.z0, t.size, 16, SPLIT + 40);
+    for (let gx = 0; gx < t.size; gx += G)
+      for (let gz = 0; gz < t.size; gz += G) {
+        const x = t.x0 + gx + rng.next() * G;
+        const z = t.z0 + gz + rng.next() * G;
+        const n = near(x, z);
+        const dist = n.dist;
+        if (dist < SPLIT) continue;
+        const s = dist < Infinity ? Math.max(0, n.s) : -1;
+        const f = s >= 0 ? variant(r, s, r.biomeAt(s).a) : MEADOW;
+        const p = Math.min(0.85, (f.treeP * 196 * 0.7 + 0.01) * grove(x, z, f) * (f.groves > 0.5 ? 1.4 : 1));
+        if (rng.next() > p) continue;
+        const y = r.ground(x, z);
+        if (y < WATER + 0.6) continue;
+        const cell = pickW(rng, f.trees);
+        list.push({ x, y, z, h: size(cell, rng, 1.15), cell, r: rng.next() });
+      }
+    billboards(t.group, list);
+  }));
+
+  // ---- The tree line the hand can follow in a forest: trees at treeD, their tops on route.treeY ----
+  c.strips.decorate(timed('strip', (sc2: StripCtx) => {
+    if (sc2.far) return;
+    const list: Plant[] = [];
+    const rng = sc2.rng;
+    for (let s = sc2.s0; s < sc2.s1; s += rng.range(4.5, 7)) {
+      if (r.amount(s, 'forest') <= 0.6 || r.crossingAt(s, 40)) continue;
+      if (!clearOfLines(s, r.treeD)) continue;
+      const d = r.treeD + rng.range(-0.8, 0.8);
+      const p = r.worldOf(s, d);
+      const y = r.groundAt(s, d);
+      const f = F.forest;
+      const cell = pickW(rng, f.trees);
+      // The crown's top sits near the top of its cell: size the tree so its top is on the guide.
+      const h = clamp((r.treeY(s) - y) / 0.95, 6, 30);
+      list.push({ x: p.x, y, z: p.z, h, cell, r: rng.next() });
+    }
+    billboards(sc2.group, list);
+  }));
+
+  const poi = pointsOfInterest(c);
+  const leaves = fallingLeaves(c, () => {
+    const all: Crown[] = [];
+    for (const [k, e2] of crowns) {
+      if (frame - e2.seen > 3) crowns.delete(k);
+      else all.push(...e2.crowns);
+    }
+    return all;
+  });
+
+  const windAng = (hash3(seed, 9, 99) % 6283) / 1000;
+  const sunDir = new THREE.Vector3();
+  const camRight = new THREE.Vector3();
+  let sun: THREE.DirectionalLight | null = null;
+  let amb: THREE.AmbientLight | null = null;
+  c.scene.traverse((o) => {
+    if ((o as THREE.DirectionalLight).isDirectionalLight && !sun) sun = o as THREE.DirectionalLight;
+    if ((o as THREE.AmbientLight).isAmbientLight && !amb) amb = o as THREE.AmbientLight;
   });
 
   return {
-    update(_dt, t, car) {
-      wind.value = t;
-      // Trees take the day's light: full by day, warm at sunset, dark blue at night.
-      const n = car.night;
-      treeLight.value.setRGB(1.0 - n * 0.82, 0.96 - n * 0.8, 0.9 - n * 0.7);
-      ORIGIN.value.set(car.x, car.z);
+    update(dt, t, car) {
+      frame++;
+      const U = floraU;
+      U.uTime.value = t;
+      U.uSeason.value = ((env.season % 4) + 4) % 4;
+      U.uSnow.value = env.snowCover;
+      U.uWind.value = env.wind;
+      U.uOrigin.value.set(car.x % 4096, car.z % 4096);
+      // Light for billboards: the sky's fill plus most of the sun (keys are in Lambert units, so divide by pi).
+      const L = U.uLight.value;
+      const sl = sun as THREE.DirectionalLight | null;
+      const al = amb as THREE.AmbientLight | null;
+      if (sl && al) {
+        sunDir.copy(sl.position).sub(sl.target.position).normalize();
+        const k = Math.max(sunDir.y, 0.35) * 0.85;
+        L.setRGB((al.color.r + sl.color.r * k) / Math.PI, (al.color.g + sl.color.g * k) / Math.PI, (al.color.b + sl.color.b * k) / Math.PI);
+        // (Sprites keep their painted light from the upper left: mirroring them all when the sun
+        // crosses the view would pop every one at once.)
+        U.uFlip.value = 0;
+        void camRight;
+      } else L.setRGB(1 - car.night * 0.82, 0.96 - car.night * 0.8, 0.9 - car.night * 0.7);
+      // The gusts roll on at the wind's speed; their direction is the drive's own (plane waves can't turn).
+      U.uWindPhase.value = (U.uWindPhase.value + dt * (0.9 + env.wind * 1.5)) % 6283.1853;
+      U.uWindDir.value.set(Math.cos(windAng), Math.sin(windAng));
+      groundU.uTime.value = t;
+      groundU.uSeason.value = U.uSeason.value;
+      groundU.uSnow.value = env.snowCover;
+      groundU.uWet.value = env.wet;
+      updateWater(c, car, t, sl, al);
+      poi.update(dt, t, car);
+      leaves.update(dt, t, car);
     },
   };
 }
