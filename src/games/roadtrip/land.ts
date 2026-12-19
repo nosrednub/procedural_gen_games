@@ -8,6 +8,8 @@
 import * as THREE from 'three';
 import { RNG, hash3, clamp, lerp, smoothstep } from '../../engine/rng';
 import { freeGeometry } from './free';
+import { paintedGround } from './ground-shade';
+import { makeWater } from './water';
 import { Route, Biome, WATER, ROAD } from './route';
 
 export const NEAR_TILE = 64;
@@ -46,44 +48,6 @@ export type TileDecorator = (c: TileCtx) => void;
 const GROUND_MAT = paintedGround(new THREE.MeshLambertMaterial({ vertexColors: true }));
 const FAR_MAT = paintedGround(new THREE.MeshLambertMaterial({ vertexColors: true, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 6 }));
 
-/**
- * The ground's painted look: texture fixed in the world (tufts, worn patches,
- * long bands of warm light across the fields), strong up close and fading with
- * distance so far fields stay calm.
- */
-function paintedGround(m: THREE.MeshLambertMaterial): THREE.MeshLambertMaterial {
-  m.onBeforeCompile = (sh) => {
-    sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vWorld;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWorld = position;');
-    sh.fragmentShader = sh.fragmentShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        varying vec3 vWorld;
-        float gh(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-        float gn(vec2 p) {
-          vec2 i = floor(p), f = fract(p);
-          f = f * f * (3.0 - 2.0 * f);
-          return mix(mix(gh(i), gh(i + vec2(1, 0)), f.x), mix(gh(i + vec2(0, 1)), gh(i + vec2(1, 1)), f.x), f.y);
-        }`,
-      )
-      .replace(
-        '#include <color_fragment>',
-        `#include <color_fragment>
-        {
-          float dd = length(vViewPosition);
-          float near = 1.0 - smoothstep(18.0, 220.0, dd);
-          vec2 p = vWorld.xz;
-          float n1 = gn(p * 1.4), n2 = gn(p * 4.3 + 7.0), n3 = gn(p * 0.09 + 3.0);
-          float band = gn(p * vec2(0.035, 0.012) + 11.0);
-          diffuseColor.rgb *= 0.88 + n3 * 0.24 + (n1 - 0.5) * 0.3 * near + (n2 - 0.5) * 0.22 * near;
-          diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.24, 1.13, 0.8), smoothstep(0.52, 0.72, band) * 0.65);
-        }`,
-      );
-  };
-  return m;
-}
 
 interface Tile {
   key: string;
@@ -101,7 +65,7 @@ export class Land {
 
   constructor(private route: Route, private seed: number) {
     // One sheet of water at the water line, following the car: it shows wherever the land dips under it.
-    this.water = new THREE.Mesh(new THREE.PlaneGeometry(FAR_R * 2.2, FAR_R * 2.2).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ color: 0x4a7a9a }));
+    this.water = new THREE.Mesh(new THREE.PlaneGeometry(FAR_R * 2.2, FAR_R * 2.2, 64, 64).rotateX(-Math.PI / 2), makeWater());
     this.water.position.y = WATER;
     this.water.receiveShadow = true;
     this.root.add(this.water);
@@ -289,6 +253,9 @@ export class Land {
         return c.copy(GRASS).lerp(MEADOW, 0.4).lerp(GRASS_DARK, n(x * 0.04, z * 0.04) * 0.5);
       case 'desert':
         return c.copy(DESERT).lerp(DESERT_RED, smoothstep(0.45, 0.75, n(x * 0.006, z * 0.006))).lerp(SCRUB, n(x * 0.09, z * 0.09) > 0.7 ? 0.5 : 0);
+      default:
+        // New landscapes start from meadow colours until the terrain work paints them.
+        return c.copy(MEADOW).lerp(GRASS_SUN, n(x * 0.02, z * 0.02) * 0.4);
     }
   }
 

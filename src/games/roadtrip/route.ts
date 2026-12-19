@@ -18,7 +18,17 @@
 // steers the autopilot hand and scores the player, so they can never disagree.
 import { RNG, Noise2D, makeNoise2D, hash3, lerp, smoothstep, clamp } from '../../engine/rng';
 
-export type Biome = 'farm' | 'pasture' | 'forest' | 'lake' | 'desert' | 'meadow';
+/**
+ * Landscapes the road passes through, from around the world. The terrain agent owns how each
+ * one is generated (route.ts, land.ts); scenery, weather and traffic read the name.
+ */
+export type Biome =
+  | 'farm' | 'pasture' | 'meadow' | 'prairie' // open farmland and grassland
+  | 'forest' | 'pine' | 'birch' // woods: mixed broadleaf, conifer, birch
+  | 'lake' | 'wetland' | 'coast' // water
+  | 'desert' | 'canyon' // dry: sagebrush flats and mesas, red-rock canyon
+  | 'mountain' // a mountain pass: climbing, switchbacks, snow up high
+  | 'vineyard' | 'paddy' | 'bamboo'; // Europe's vine hills, Asia's rice terraces and bamboo
 export type FenceKind = 'rail' | 'wire' | 'stone';
 export type GuideKind = 'wire' | 'bridge' | 'fence' | 'trees' | 'clouds';
 
@@ -96,7 +106,10 @@ export interface FenceRun {
 }
 
 /** A river crossing: the land dips into a valley and the road crosses on a truss bridge. */
+/** How big a river crossing is: a creek (one short span), a river, or a wide river (many spans). */
+export type CrossingSize = 'creek' | 'river' | 'wide';
 export interface Crossing {
+  size: CrossingSize;
   /** Where the river crosses the road. */
   s: number;
   /** The deck, from s0 to s1, in spans of `span`. */
@@ -129,14 +142,30 @@ export interface Guide {
 export const RANK: Record<GuideKind, number> = { bridge: 0, wire: 1, fence: 2, trees: 3, clouds: 4 };
 
 const NEXT: Record<Biome, Biome[]> = {
-  farm: ['pasture', 'meadow', 'forest', 'lake', 'desert'],
-  pasture: ['farm', 'meadow', 'forest', 'lake'],
-  forest: ['lake', 'pasture', 'meadow', 'farm'],
-  lake: ['forest', 'meadow', 'pasture', 'farm'],
-  desert: ['farm', 'desert', 'meadow'],
-  meadow: ['pasture', 'forest', 'farm', 'lake'],
+  farm: ['pasture', 'meadow', 'forest', 'lake', 'desert', 'prairie', 'vineyard'],
+  pasture: ['farm', 'meadow', 'forest', 'lake', 'mountain', 'birch'],
+  meadow: ['pasture', 'forest', 'farm', 'lake', 'mountain', 'vineyard'],
+  prairie: ['farm', 'desert', 'pasture', 'wetland'],
+  forest: ['lake', 'pasture', 'meadow', 'pine', 'mountain', 'birch'],
+  pine: ['mountain', 'lake', 'forest', 'birch'],
+  birch: ['pine', 'lake', 'meadow', 'forest'],
+  lake: ['forest', 'meadow', 'pasture', 'pine', 'wetland'],
+  wetland: ['lake', 'farm', 'paddy', 'forest'],
+  coast: ['meadow', 'pine', 'farm', 'wetland'],
+  desert: ['canyon', 'prairie', 'desert', 'mountain'],
+  canyon: ['desert', 'mountain', 'prairie'],
+  mountain: ['pine', 'forest', 'meadow', 'canyon'],
+  vineyard: ['farm', 'meadow', 'forest', 'coast'],
+  paddy: ['bamboo', 'wetland', 'farm', 'mountain'],
+  bamboo: ['paddy', 'forest', 'mountain'],
 };
-const HILLS: Record<Biome, [number, number]> = { farm: [3, 7], pasture: [5, 11], forest: [6, 14], lake: [3, 8], desert: [2, 6], meadow: [8, 16] };
+const HILLS: Record<Biome, [number, number]> = {
+  farm: [3, 7], pasture: [5, 11], meadow: [8, 16], prairie: [1, 4],
+  forest: [6, 14], pine: [10, 22], birch: [5, 12],
+  lake: [3, 8], wetland: [1, 3], coast: [6, 14],
+  desert: [2, 6], canyon: [4, 10], mountain: [24, 40],
+  vineyard: [10, 20], paddy: [6, 16], bamboo: [10, 22],
+};
 
 export interface RoadPoint {
   x: number;
@@ -223,6 +252,15 @@ export class Route {
     let dh = this.H[i + 1] - h0;
     dh = Math.atan2(Math.sin(dh), Math.cos(dh));
     return { x: lerp(this.X[i], this.X[i + 1], f), z: lerp(this.Z[i], this.Z[i + 1], f), h: h0 + dh * f };
+  }
+
+  /**
+   * Height of the road at s. Flat (0) today; the terrain work makes it climb over
+   * mountain passes. Everything placed on the road uses this; the world is shifted
+   * down by it so the car stays at the origin.
+   */
+  roadY(_s: number): number {
+    return 0;
   }
 
   /** Curvature at s (1/m, positive = bending right). */
@@ -348,14 +386,15 @@ export class Route {
       }
       if (!made.river && here > riverAt - 300) {
         made.river = true;
-        const spans = r.int(2, 4);
-        const span = r.range(34, 42);
+        const size: Crossing['size'] = r.pick(['creek', 'creek', 'river', 'river', 'wide'] as const);
+        const spans = size === 'creek' ? 1 : size === 'river' ? r.int(2, 4) : r.int(5, 9);
+        const span = size === 'creek' ? r.range(14, 22) : r.range(32, 46);
         const lead = r.range(120, 200);
         this.addPiece(lead + spans * span + 80, 0);
         const s0b = here + lead;
         const s1b = s0b + spans * span;
         const mid = this.at((s0b + s1b) / 2);
-        const c: Crossing = { s: (s0b + s1b) / 2, s0: s0b, s1: s1b, span, water: ((s1b - s0b) / 2) * r.range(0.45, 0.7), d: 4.2, low: 1.9, high: r.range(3.2, 3.7), x: mid.x, z: mid.z, h: mid.h };
+        const c: Crossing = { size, s: (s0b + s1b) / 2, s0: s0b, s1: s1b, span, water: ((s1b - s0b) / 2) * r.range(0.45, 0.7), d: 4.2, low: 1.9, high: r.range(3.2, 3.7), x: mid.x, z: mid.z, h: mid.h };
         crossings.push(c);
         this.crossings.push(c);
         quiet.push([s0b - 30, s1b + 30]);
@@ -375,7 +414,7 @@ export class Route {
     const isQuiet = (s: number, pad = 0) => quiet.some(([a, b]) => s > a - pad && s < b + pad);
 
     // Power lines: most landscapes have them, in runs with gaps; forests rarely.
-    const poleChance: Record<Biome, number> = { farm: 0.95, pasture: 0.8, forest: 0.3, lake: 0.55, desert: 0.95, meadow: 0.6 };
+    const poleChance: Record<Biome, number> = { farm: 0.95, pasture: 0.8, meadow: 0.6, prairie: 0.95, forest: 0.3, pine: 0.35, birch: 0.4, lake: 0.55, wetland: 0.7, coast: 0.6, desert: 0.95, canyon: 0.6, mountain: 0.45, vineyard: 0.7, paddy: 0.85, bamboo: 0.5 };
     let s = s0 + (i === 0 ? 20 : r.range(0, 200));
     while (s < st.s1 - 300) {
       const runLen = r.range(800, 2000);
@@ -396,8 +435,8 @@ export class Route {
     }
 
     // Fences: pasture always, farms and meadows often; broken at bridges and junctions.
-    const fenceChance: Record<Biome, number> = { farm: 0.6, pasture: 1, forest: 0.1, lake: 0.25, desert: 0.5, meadow: 0.7 };
-    const kinds: Record<Biome, FenceKind[]> = { farm: ['wire', 'rail'], pasture: ['rail', 'rail', 'wire'], forest: ['rail'], lake: ['rail'], desert: ['wire'], meadow: ['stone', 'rail', 'wire'] };
+    const fenceChance: Record<Biome, number> = { farm: 0.6, pasture: 1, meadow: 0.7, prairie: 0.7, forest: 0.1, pine: 0.1, birch: 0.15, lake: 0.25, wetland: 0.2, coast: 0.4, desert: 0.5, canyon: 0.3, mountain: 0.3, vineyard: 0.5, paddy: 0.1, bamboo: 0.1 };
+    const kinds: Record<Biome, FenceKind[]> = { farm: ['wire', 'rail'], pasture: ['rail', 'rail', 'wire'], meadow: ['stone', 'rail', 'wire'], prairie: ['wire'], forest: ['rail'], pine: ['rail'], birch: ['rail'], lake: ['rail'], wetland: ['wire'], coast: ['stone', 'rail'], desert: ['wire'], canyon: ['wire'], mountain: ['stone', 'rail'], vineyard: ['stone', 'wire'], paddy: ['wire'], bamboo: ['rail'] };
     s = s0 + r.range(30, 200);
     while (s < st.s1 - 200) {
       const runLen = r.range(500, 1400);
@@ -602,7 +641,7 @@ export class Route {
     this.ensure(b + 100);
     const out: Guide[] = [];
     for (const run of this.poles) if (run.s1 > a && run.s0 < b) out.push({ kind: 'wire', s0: run.s0, s1: run.s1, d: run.d, y: (s) => this.wireY(run, s) });
-    for (const c of this.crossings) if (c.s1 > a && c.s0 < b) out.push({ kind: 'bridge', s0: c.s0, s1: c.s1, d: c.d, y: (s) => this.bridgeY(c, s) });
+    // Bridges give their own line (crossings.ts: each bridge style has its own shape).
     for (const f of this.fences) if (f.s1 > a && f.s0 < b) out.push({ kind: 'fence', s0: f.s0, s1: f.s1, d: f.d, y: (s) => this.fenceY(f, s) });
     out.push({ kind: 'trees', s0: a, s1: b, d: this.treeD, y: (s) => (this.amount(s, 'forest') > 0.6 && !this.crossingAt(s, 40) ? this.treeY(s) : null) });
     return out;

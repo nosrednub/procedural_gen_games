@@ -288,7 +288,7 @@ function step(dt: number) {
   route.ensure(drive.s + 7000);
   const p = route.at(drive.s);
   Object.assign(view, { x: p.x, z: p.z, s: drive.s, h: p.h, speed: drive.v, night: sky.night });
-  world.position.set(-p.x, 0, -p.z);
+  world.position.set(-p.x, -route.roadY(drive.s), -p.z);
   car.group.rotation.y = -p.h;
   car.update(dt, t, drive.v, route.curve(drive.s), drive.brake, extra.bump(drive.s));
   land.update(dt, t, view);
