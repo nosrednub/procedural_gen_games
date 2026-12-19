@@ -23,7 +23,7 @@ import { Strips } from './strips';
 import { Car, LOOK } from './car';
 import { Compose } from './compose';
 import { paintInterior } from './interior';
-import { Hand2D, REST_TIP, REST_ANGLE } from './hand2d';
+import { Hand2D, REST_TIP, REST_LIFT, handAngle as aim } from './hand2d';
 import { REF_W, REF_H } from './paint';
 import { Sky, START } from './sky';
 import { Drive, CRUISE } from './drive';
@@ -149,7 +149,7 @@ try {
 let tracks: Track[] = [];
 let hits: Hit[] = [];
 const handTip: [number, number] = [REST_TIP[0], REST_TIP[1]];
-let handAngle = REST_ANGLE;
+let handLift = REST_LIFT;
 const NAMES: Record<string, string> = { wire: 'power line', bridge: 'bridge', fence: 'fence', trees: 'tree tops', clouds: 'clouds' };
 
 function chooseLine(dt: number): Hit | null {
@@ -191,7 +191,8 @@ function moveHand(dt: number, t: number) {
   // The painted hand: fingertips on the line, tilted a little with it.
   const slope = line && Math.abs(line.y - handY) < 0.15 ? line.slope : 0;
   handTip[1] = ((1 - handY) / 2) * REF_H;
-  handAngle += (REST_ANGLE + clamp(Math.atan(slope) * 0.5, -0.18, 0.18) + clamp(handV * 0.1, -0.08, 0.08) - handAngle) * Math.min(1, dt * 6);
+  // The hand points left (forward), so a line rising to the left (negative slope) lifts the fingers.
+  handLift += (REST_LIFT + clamp(-Math.atan(slope) * 0.6, -0.25, 0.25) + clamp(handV * 0.1, -0.08, 0.08) - handLift) * Math.min(1, dt * 6);
 }
 
 // ---- Input ----
@@ -250,6 +251,8 @@ function step(dt: number) {
   t += dt;
   idle += dt;
   drive.update(dt, t);
+  // Plan the road well past the farthest land, so no hill is ever built over where the road will go.
+  route.ensure(drive.s + 7000);
   const p = route.at(drive.s);
   Object.assign(view, { x: p.x, z: p.z, s: drive.s, h: p.h, speed: drive.v, night: sky.night });
   world.position.set(-p.x, 0, -p.z);
@@ -319,7 +322,7 @@ function draw() {
   const o = pass.octx;
   o.clearRect(0, 0, lowW, lowH);
   o.drawImage(interior, 0, 0);
-  hand2d.draw(o, lowW / REF_W, lowH / REF_H, handTip, handAngle);
+  hand2d.draw(o, lowW / REF_W, lowH / REF_H, handTip, aim(handLift));
   // Inside the car the light follows the sky: warm in the evening, dim and blue at night.
   const n = sky.night;
   const h = sky.horizon;
@@ -332,6 +335,7 @@ function draw() {
 }
 
 // Build what's around the start before the first frame, so it doesn't appear piece by piece.
+route.ensure(drive.s + 7000);
 for (let k = 0; k < 400 && !land.settled; k++) land.update(0, 0, { ...view, ...{ x: route.at(drive.s).x, z: route.at(drive.s).z, h: route.at(drive.s).h } }, 50);
 requestAnimationFrame(frame);
 if (params.has('play')) begin('play');

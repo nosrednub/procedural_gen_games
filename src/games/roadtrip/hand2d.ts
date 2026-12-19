@@ -7,11 +7,18 @@
 // (hard edges, stepped colours), then laid onto the overlay.
 import type { Pt } from './paint';
 
-/** The reference pose: fingertips here, hand pointing this many radians above level. */
-export const REST_TIP: Pt = [1015, 390];
-export const REST_ANGLE = 0.42;
+/**
+ * The reference pose (the second picture): the forearm rising from the bottom
+ * right, the hand reaching forward into the wind (to the left on screen), a
+ * little up, palm down, thumb underneath. Fingertips here; the hand points this
+ * many radians above level, toward the left.
+ */
+export const REST_TIP: Pt = [600, 430];
+export const REST_LIFT = 0.42;
+/** Screen angle of the hand for a lift (pointing left): what `draw` takes. */
+export const handAngle = (lift: number) => Math.PI - lift;
 /** The forearm's direction from the wrist down to the elbow (as in the reference): it keeps this angle wherever the hand is. */
-const ARM_DIR: Pt = [-0.51, 0.86];
+const ARM_DIR: Pt = [0.5, 0.866];
 /** Wrist to the tip of the middle finger. */
 const HAND_LEN = 205;
 const REF_BOTTOM = 756;
@@ -45,7 +52,7 @@ export class Hand2D {
     const W = out.canvas.width;
     const H = out.canvas.height;
     // A scratch canvas the size of the overlay's lower-right part, where the arm can be.
-    const x0 = Math.floor(W * 0.3);
+    const x0 = Math.floor(W * 0.2);
     const y0 = 0;
     const cw = W - x0;
     const ch = H;
@@ -128,13 +135,13 @@ export class Hand2D {
     const back = blob([[-10, -30], [30, -38], [72, -42], [112, -36], [130, -20], [133, 2], [126, 24], [98, 36], [52, 38], [12, 36], [-10, 32]]);
     const thumb = blob([[40, -32], [58, -50], [74, -64], [88, -74], [98, -75], [101, -67], [92, -52], [82, -40], [72, -33]]);
     const fingers: [number, number, number][] = [
-      [-24, 200, 18],
-      [-7, 207, 18],
-      [9, 200, 17],
-      [24, 184, 15],
+      [-26, 198, 17],
+      [-8, 207, 17.5],
+      [10, 200, 16.5],
+      [27, 182, 14.5],
     ];
     const shapes = fingers.map(([y, len, w], k) => {
-      const droop = 1 + k * 0.6;
+      const droop = -(2 + (3 - k) * 1.4); // the tips curl down a little (screen-down is the thumb side now)
       return { y, len, w, droop, p: blob([[96, y - w / 2], [150, y - w / 2], [len - 10, y - w / 2 + droop], [len, y + droop], [len - 8, y + w / 2 + droop], [150, y + w / 2], [96, y + w / 2]]) };
     });
     c.fillStyle = hg;
@@ -200,8 +207,8 @@ export class Hand2D {
     // ---- Crisp it: hard edges and stepped colours, like the rest of the picture ----
     c.setTransform(1, 0, 0, 1, 0, 0);
     // Only the box around the arm and hand needs finishing.
-    const bx0 = Math.max(0, Math.floor(Math.min(e1[0], e2[0], wrist[0] - 80) * kx - x0) - 4);
-    const bx1 = Math.min(cw, Math.ceil((tip[0] + 60) * kx - x0) + 4);
+    const bx0 = Math.max(0, Math.floor((Math.min(e1[0], e2[0], wrist[0], tip[0]) - 80) * kx - x0) - 4);
+    const bx1 = Math.min(cw, Math.ceil((Math.max(e1[0], e2[0], wrist[0], tip[0]) + 80) * kx - x0) + 4);
     const by0 = Math.max(0, Math.floor((Math.min(tip[1], wrist[1]) - 150) * ky) - 4);
     const bw = Math.max(1, bx1 - bx0);
     const bh = Math.max(1, ch - by0);

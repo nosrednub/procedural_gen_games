@@ -12,7 +12,7 @@ import type { Tick, CarView } from './land';
 export const STRIP = 80;
 /** Road kept this far behind and ahead of the car (metres of s). */
 const BEHIND = 260;
-const AHEAD = 1300;
+const AHEAD = 2400;
 /** Poles, fences and roadside things only this far ahead (they're small at a distance). */
 export const DETAIL_AHEAD = 900;
 
