@@ -33,6 +33,7 @@ import { decorations } from './decor';
 import { Play } from './score';
 import { env } from './env';
 import { progress } from './progress';
+import { animalsNear } from './animals';
 import type { StyleId } from '../../engine/audio';
 
 wireBack();
@@ -277,6 +278,7 @@ function tipFor(text: string, secs: number) {
 
 // Awards go to the interface (ui.ts) as toasts, with a quiet chime.
 let hintId = '';
+play.onEvent = (e) => progress.emit(e);
 play.onAward = (pts, x, y) => {
   progress.emit({ kind: 'toast', text: `+${pts}`, at: [x / REF_W, y / REF_H] });
   audio.sfx('chime', clamp((x / REF_W) * 2 - 1, -1, 1) * 0.6);
@@ -338,6 +340,8 @@ function step(dt: number) {
     if (hint) progress.emit({ kind: 'prompt', id: hint.id, key: hint.key, label: hint.label });
     hintId = hid;
   }
+  trackSun();
+  seen();
   progress.score = play.score;
   progress.streak = play.streak;
   progress.best = Math.max(best, play.score);
@@ -378,6 +382,38 @@ function pickStyle(biome: string) {
   curStyle = w;
   styleN++;
   audio.setStyle(w);
+}
+
+// ---- Things seen, for the journal: each landscape, animal kind, bridge size, junction kind, and the hour ----
+const seenIds = new Set<string>();
+const ANIMALS: Record<string, string> = { cow: 'Cows', sheep: 'Sheep', lamb: 'Lambs', horse: 'Horses', goat: 'Goats' };
+let seenN = 0;
+function see(id: string, title: string) {
+  if (seenIds.has(id)) return;
+  seenIds.add(id);
+  progress.emit({ kind: 'seen', id, title });
+}
+function seen() {
+  if (mode === 'title' || ++seenN % 6) return;
+  const s = drive.s;
+  const b = route.stretchAt(s).biome;
+  see(`biome:${b}`, b[0].toUpperCase() + b.slice(1));
+  const near = route.crossings.find((c) => s > c.s0 - 250 && s < c.s1);
+  if (near) see(`bridge:${near.size}`, near.size === 'creek' ? 'A creek bridge' : near.size === 'wide' ? 'A wide river bridge' : 'A river bridge');
+  const j = route.junctions.find((q) => q.s > s - 5 && q.s < s + 150);
+  if (j) see(`junction:${j.kind}`, j.kind === 'light' ? 'A traffic light' : 'A stop sign');
+  for (const a of animalsNear(route.at(s).x, route.at(s).z, 70)) see(`animal:${a.sp}`, ANIMALS[a.sp] ?? a.sp);
+  const n = sky.night;
+  if (n > 0.9) see('time:night', 'Night');
+  else if (n < 0.1) return;
+  else if (n > 0.3 && n < 0.7) see(sunRising ? 'time:sunrise' : 'time:sunset', sunRising ? 'Sunrise' : 'Sunset');
+}
+let sunRising = false;
+let prevNight = 0;
+function trackSun() {
+  const d = sky.night - prevNight;
+  if (Math.abs(d) > 1e-5) sunRising = d < 0;
+  prevNight = sky.night;
 }
 
 function sounds(_dt: number) {

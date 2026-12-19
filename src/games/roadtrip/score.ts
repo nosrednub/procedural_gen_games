@@ -8,6 +8,7 @@ import type { Hit } from './track';
 import type { HandIntent, HandPose } from './hand-intent';
 import { animalsNear } from './animals';
 import { REF_W, REF_H } from './paint';
+import type { GameEvent } from './progress';
 import { clamp } from '../../engine/rng';
 
 /** Keys that make the hand do something in play mode. Space pinches, or grips a bridge. */
@@ -60,6 +61,22 @@ export interface PlayOut {
 const NAME: Record<string, string> = { wire: 'power line', bridge: 'bridge', fence: 'fence', trees: 'tree tops', clouds: 'clouds' };
 const WAVES: Record<string, HandPose> = { cow: 'wave', sheep: 'wave', lamb: 'wave', horse: 'point', goat: 'point' };
 const P = new THREE.Vector3();
+type Act = 'wire' | 'fence' | 'post' | 'bridge' | 'water' | 'animal' | 'other';
+const COMBO: Record<Act, string> = { wire: 'Wind Riding', fence: 'Fence Hopping', post: 'Fence Hopping', bridge: 'Truss Gripping', water: 'River Skimming', animal: 'Friendly Waves', other: 'Sky Gazing' };
+const OBJ: { id: Act; title: string; goal: number; unit?: string }[] = [
+  { id: 'wire', title: 'Tracing the wires', goal: 500, unit: 'm' },
+  { id: 'post', title: 'Pluck fence posts', goal: 10 },
+  { id: 'animal', title: 'Wave at the animals', goal: 5 },
+  { id: 'bridge', title: 'Cross bridges', goal: 3 },
+  { id: 'water', title: 'Skim the water', goal: 300, unit: 'm' },
+];
+function actOf(tg: Target): Act {
+  if (tg.id.startsWith('post:')) return 'post';
+  if (tg.id.startsWith('a:')) return 'animal';
+  if (tg.id === 'water') return 'water';
+  const n = tg.name;
+  return n === 'power line' ? 'wire' : n === 'fence' ? 'fence' : n === 'bridge' ? 'bridge' : 'other';
+}
 
 export class Play {
   score = 0;
@@ -70,6 +87,18 @@ export class Play {
   pose: HandPose = 'flat';
   /** The gesture worth making now, for the key prompt (null for none). */
   hint: { id: string; key: string; label: string } | null = null;
+  /** Objectives and combos go out here (to progress.emit). */
+  onEvent: (e: GameEvent) => void = () => {};
+  private obj: (typeof OBJ)[number] | null = null;
+  private objValue = 0;
+  private objSent = 0;
+  private objWait = 0;
+  private objN = 0;
+  private objLast = -1;
+  private lastS = -1;
+  private beats = 0;
+  private lastAct: Act = 'wire';
+  private bridgeIds = new Map<string, number>();
   onAward: (pts: number, x: number, y: number) => void = () => {};
   private keys = new Set<string>();
   private spaceDown = false;
@@ -85,6 +114,10 @@ export class Play {
     this.pend = this.pendT = 0;
     this.engaged.clear();
     this.done.clear();
+    this.obj = null;
+    this.objValue = this.objN = this.beats = 0;
+    this.objWait = 1;
+    this.bridgeIds.clear();
   }
 
   /** Feed key events; returns true if the key is one of ours. */
@@ -162,6 +195,9 @@ export class Play {
 
   private award(i: PlayIn, pose: HandPose, near: Target | undefined): void {
     const { dt, t } = i;
+    const ds = this.lastS < 0 ? 0 : clamp(i.s - this.lastS, 0, 10);
+    this.lastS = i.s;
+    const prevMult = this.mult;
     let engaged = false;
     for (const tg of this.targets) {
       const m = tg.poses[pose] ?? 0;
@@ -177,12 +213,15 @@ export class Play {
           this.done.set(tg.id, t + 30);
           this.give(Math.round(tg.once * m * (0.6 + 0.4 * q) * this.mult), tg.aim, 2.5);
           engaged = true;
+          this.credit(actOf(tg), 1, 0, dt);
         }
       } else if (pose !== 'flat' || q > 0.25) {
         engaged = true;
         // The closer the better; the best line gets the share, not every line at once.
         if (tg !== near && near && (near.poses[pose] ?? 0) > 0) continue;
         const pts = dt * 10 * m * q * q * this.mult;
+        this.credit(actOf(tg), 0, ds, dt, tg.id);
+        this.lastAct = actOf(tg);
         this.pend += pts;
         this.score += pts;
         if (q > 0.5) this.streak += dt;
@@ -190,8 +229,12 @@ export class Play {
     }
     if (!engaged) this.decay(dt);
     this.mult = 1 + Math.min(4, Math.floor(this.streak / 5));
+    if (this.mult > prevMult) this.onEvent({ kind: 'combo', name: COMBO[this.lastAct], n: this.beats });
+    if (this.streak === 0) this.beats = 0;
+    this.objective(dt);
     this.pendT += dt;
     if (this.pendT > 2.2) {
+      if (this.pend >= 8) this.beats++;
       if (this.pend >= 8) this.onAward(Math.round(this.pend), i.tip[0], i.tip[1]);
       this.pend = 0;
       this.pendT = 0;
@@ -200,8 +243,50 @@ export class Play {
     if (this.done.size > 60) for (const [k, v] of this.done) if (v < t) this.done.delete(k);
   }
 
+  /** Count progress toward the current objective. */
+  private credit(a: Act, n: number, metres: number, dt: number, id = ''): void {
+    if (a === 'post' || a === 'animal') this.lastAct = a;
+    if (!this.obj || this.obj.id !== a) return;
+    if (a === 'bridge') {
+      const e = (this.bridgeIds.get(id) ?? 0) + dt;
+      this.bridgeIds.set(id, e);
+      if (e > 1.5 && e - dt <= 1.5) this.objValue += 1;
+    } else this.objValue += n + metres;
+  }
+  private objective(dt: number): void {
+    if (this.obj) {
+      this.objSent -= dt;
+      const done = this.objValue >= this.obj.goal;
+      const v = Math.floor(this.objValue);
+      if (done || (this.objSent <= 0 && v !== this.objLast)) {
+        this.objSent = 0.4;
+        this.objLast = v;
+        this.onEvent({ kind: 'objective', id: `${this.obj.id}${this.objN}`, title: this.obj.title, value: Math.min(this.obj.goal, Math.floor(this.objValue)), goal: this.obj.goal, unit: this.obj.unit, done });
+      }
+      if (done) {
+        this.obj = null;
+        this.objWait = 4;
+      }
+      return;
+    }
+    if ((this.objWait -= dt) > 0) return;
+    // Choose from what's around, else the next in turn.
+    const around = new Set(this.targets.map(actOf));
+    const pool = OBJ.filter((o) => around.has(o.id) && o.id !== this.lastObj);
+    if (!pool.length) return;
+    this.obj = pool[this.objN % pool.length];
+    this.lastObj = this.obj.id;
+    this.objN++;
+    this.objValue = 0;
+    this.objLast = -1;
+    this.objSent = 0;
+    this.bridgeIds.clear();
+  }
+  private lastObj: Act | '' = '';
   private give(pts: number, at: [number, number], streak: number): void {
     this.score += pts;
+    this.beats++;
+    this.lastAct = 'animal';
     this.streak += streak;
     this.onAward(pts, at[0], at[1]);
   }
