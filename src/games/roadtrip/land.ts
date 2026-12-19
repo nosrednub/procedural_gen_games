@@ -7,7 +7,7 @@
 // patchwork of fields fixed in the world.
 import * as THREE from 'three';
 import { RNG, hash3, clamp, lerp, smoothstep } from '../../engine/rng';
-import { disposeTree } from '../../engine/kit';
+import { freeGeometry } from './free';
 import { Route, Biome, WATER, ROAD } from './route';
 
 export const NEAR_TILE = 64;
@@ -43,8 +43,47 @@ export interface CarView {
 }
 export type TileDecorator = (c: TileCtx) => void;
 
-const GROUND_MAT = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
-const FAR_MAT = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 6 });
+const GROUND_MAT = paintedGround(new THREE.MeshLambertMaterial({ vertexColors: true }));
+const FAR_MAT = paintedGround(new THREE.MeshLambertMaterial({ vertexColors: true, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 6 }));
+
+/**
+ * The ground's painted look: texture fixed in the world (tufts, worn patches,
+ * long bands of warm light across the fields), strong up close and fading with
+ * distance so far fields stay calm.
+ */
+function paintedGround(m: THREE.MeshLambertMaterial): THREE.MeshLambertMaterial {
+  m.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWorld;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWorld = position;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vWorld;
+        float gh(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float gn(vec2 p) {
+          vec2 i = floor(p), f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(gh(i), gh(i + vec2(1, 0)), f.x), mix(gh(i + vec2(0, 1)), gh(i + vec2(1, 1)), f.x), f.y);
+        }`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          float dd = length(vViewPosition);
+          float near = 1.0 - smoothstep(18.0, 220.0, dd);
+          vec2 p = vWorld.xz;
+          float n1 = gn(p * 1.4), n2 = gn(p * 4.3 + 7.0), n3 = gn(p * 0.09 + 3.0);
+          float band = gn(p * vec2(0.035, 0.012) + 11.0);
+          diffuseColor.rgb *= 0.88 + n3 * 0.24 + (n1 - 0.5) * 0.3 * near + (n2 - 0.5) * 0.22 * near;
+          diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.24, 1.13, 0.8), smoothstep(0.52, 0.72, band) * 0.65);
+        }`,
+      );
+  };
+  return m;
+}
 
 interface Tile {
   key: string;
@@ -71,6 +110,12 @@ export class Land {
   decorate(fn: TileDecorator): void {
     this.decorators.push(fn);
   }
+
+  /** Dress the far tiles (the horizon) too: only big, sparse things. */
+  decorateFar(fn: TileDecorator): void {
+    this.farDecorators.push(fn);
+  }
+  private farDecorators: TileDecorator[] = [];
 
   /** Keep tiles around world (x, z); build a few per call, nearest (and ahead) first. */
   update(dt: number, t: number, car: CarView, budgetMs = 6): void {
@@ -105,7 +150,7 @@ export class Land {
       for (const [key, tile] of map)
         if (!keep.has(key)) {
           tile.group.removeFromParent();
-          disposeTree(tile.group);
+          freeGeometry(tile.group);
           map.delete(key);
         }
       this.queue = this.queue.filter((q) => q.far !== far || keep.has(q.key));
@@ -143,7 +188,10 @@ export class Land {
     const m = this.groundMesh(ix * S, iz * S, S, FAR_RES, FAR_MAT);
     m.castShadow = false;
     group.add(m);
-    this.far.set(key, { key, group, ticks: [] });
+    const tile: Tile = { key, group, ticks: [] };
+    const ctx: TileCtx = { route: this.route, x0: ix * S, z0: iz * S, size: S, group, rng: new RNG(hash3(this.seed, ix * 104729 + 5, iz * 3 + 1)), tick: (f) => tile.ticks.push(f) };
+    for (const d of this.farDecorators) d(ctx);
+    this.far.set(key, tile);
     this.root.add(group);
   }
 
@@ -160,24 +208,24 @@ export class Land {
         H.push(this.route.ground(x, z));
         C.push(this.colour(x, z, res));
       }
-    // Two triangles per cell; each face takes the colour of its first corner (flat, painterly).
+    // A smooth grid: per-vertex colour and normals, so fields blend softly into each other.
+    for (let k = 0; k < H.length; k++) {
+      pos.push(x0 + (k % (n + 1)) * res, H[k], z0 + Math.floor(k / (n + 1)) * res);
+      col.push(C[k].r, C[k].g, C[k].b);
+    }
+    const idx: number[] = [];
     for (let j = 0; j < n; j++)
       for (let i = 0; i < n; i++) {
         const a = j * (n + 1) + i;
         const b = a + 1;
         const c = a + n + 1;
         const d = c + 1;
-        for (const [p, q, r] of [[a, c, b], [b, c, d]]) {
-          const ci = C[p];
-          for (const v of [p, q, r]) {
-            pos.push(x0 + (v % (n + 1)) * res, H[v], z0 + Math.floor(v / (n + 1)) * res);
-            col.push(ci.r, ci.g, ci.b);
-          }
-        }
+        idx.push(a, c, b, b, c, d);
       }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    g.setIndex(idx);
     g.computeVertexNormals();
     const m = new THREE.Mesh(g, mat);
     m.receiveShadow = true;
@@ -261,17 +309,17 @@ export class Land {
 }
 
 const hex = (h: number) => new THREE.Color(h);
-const GRASS = hex(0x7a9a48);
-const GRASS_DARK = hex(0x5a7a36);
-const GRASS_SUN = hex(0x9ab45a);
-const VERGE = hex(0x8aa452);
-const MEADOW = hex(0x7cae4c);
-const MEADOW_DEEP = hex(0x6a9a40);
+const GRASS = hex(0xa89e5e);
+const GRASS_DARK = hex(0x8a8648);
+const GRASS_SUN = hex(0xc4b874);
+const VERGE = hex(0x949050);
+const MEADOW = hex(0x9aa45a);
+const MEADOW_DEEP = hex(0x7e8a48);
 const FOREST_FLOOR = hex(0x4e6230);
 const EARTH = hex(0x8a6a4a);
 const SAND = hex(0xcfc08e);
 const DESERT = hex(0xd6ae7c);
 const DESERT_RED = hex(0xc0805a);
 const SCRUB = hex(0x9a9060);
-const CROPS = [hex(0xd8b45a), hex(0x88a845), hex(0x8a6a48), hex(0xb0a058), hex(0xc8b070), hex(0x6f9a3f), hex(0xa8b850)];
+const CROPS = [hex(0xc8b05a), hex(0x96a04a), hex(0x8e6e4c), hex(0xb0a05a), hex(0xc4ae6c), hex(0x84944a), hex(0xaab25a)];
 export { ROAD };

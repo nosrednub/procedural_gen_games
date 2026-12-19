@@ -14,14 +14,17 @@
 // is shifted by the car's position, so numbers stay small however far it drives.
 import * as THREE from 'three';
 import { RNG, clamp, smoothstep } from '../../engine/rng';
-import { PixelPass } from '../../engine/pixel';
 import { Ambience, Volumes } from '../../engine/audio';
 import type { Mood } from '../../engine/scene';
 import { wireBack } from '../../engine/home';
 import { Route } from './route';
 import { Land, CarView } from './land';
 import { Strips } from './strips';
-import { Car, HAND_X, LOOK } from './car';
+import { Car, LOOK } from './car';
+import { Compose } from './compose';
+import { paintInterior } from './interior';
+import { Hand2D, REST_TIP, REST_ANGLE } from './hand2d';
+import { REF_W, REF_H } from './paint';
 import { Sky, START } from './sky';
 import { Drive, CRUISE } from './drive';
 import { roadTracks, crossings, Track, Hit } from './track';
@@ -55,16 +58,23 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPrefer
 renderer.setPixelRatio(1);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.BasicShadowMap;
-const pass = new PixelPass(renderer, params.get('dither') === '0' ? 0 : 1);
+const pass = new Compose(renderer);
+const interior = document.createElement('canvas');
+const hand2d = new Hand2D();
+// The picture is always 16:9, like the reference, and covers the window (cropping
+// whatever doesn't fit). Pixels: 2 screen pixels each on a big screen, 1 on a small one.
 let lowW = 1;
 let lowH = 1;
 let scale = 1;
 function measure() {
   const px = num('px');
-  scale = px && px > 0 ? Math.round(px) : Math.min(8, Math.max(2, Math.round(innerHeight / 300)));
-  lowW = Math.ceil(innerWidth / scale);
-  lowH = Math.ceil(innerHeight / scale);
+  scale = px && px > 0 ? Math.round(px) : innerHeight >= 900 ? 2 : 1;
+  const cssW = Math.max(innerWidth, (innerHeight * 16) / 9);
+  lowW = Math.round(cssW / scale);
+  lowH = Math.round((lowW * 9) / 16);
 }
+/** The hand's column on screen (normalised x), from the reference: the fingertips. */
+const HAND_X = (REST_TIP[0] / REF_W) * 2 - 1;
 
 // ---- The world ----
 const rng = new RNG(seed);
@@ -86,8 +96,15 @@ const extra = decorations({ route, land, strips, scene, world, car, rng: rng.for
 
 function resize() {
   measure();
-  pass.setSize(lowW, lowH, scale);
-  car.resize(lowW / lowH);
+  const cssW = lowW * scale;
+  const cssH = lowH * scale;
+  pass.setSize(lowW, lowH, cssW, cssH);
+  canvas.style.left = `${(innerWidth - cssW) / 2}px`;
+  canvas.style.top = `${(innerHeight - cssH) / 2}px`;
+  car.resize(16 / 9);
+  interior.width = lowW;
+  interior.height = lowH;
+  paintInterior(interior, seed);
 }
 resize();
 addEventListener('resize', resize);
@@ -131,8 +148,8 @@ try {
 } catch {}
 let tracks: Track[] = [];
 let hits: Hit[] = [];
-const tip = new THREE.Vector3();
-const eye = new THREE.Vector3();
+const handTip: [number, number] = [REST_TIP[0], REST_TIP[1]];
+let handAngle = REST_ANGLE;
 const NAMES: Record<string, string> = { wire: 'power line', bridge: 'bridge', fence: 'fence', trees: 'tree tops', clouds: 'clouds' };
 
 function chooseLine(dt: number): Hit | null {
@@ -171,12 +188,10 @@ function moveHand(dt: number, t: number) {
     const mult = 1 + Math.min(4, Math.floor(streak / 4));
     score += dt * 10 * q * q * mult;
   }
-  // Put the fingertips on the screen point, half a metre out from the eye.
-  car.camera.getWorldPosition(eye);
-  tip.set(HAND_X, handY, 0.5).unproject(car.camera).sub(eye).normalize().multiplyScalar(0.46).add(eye);
-  car.body.worldToLocal(tip);
+  // The painted hand: fingertips on the line, tilted a little with it.
   const slope = line && Math.abs(line.y - handY) < 0.15 ? line.slope : 0;
-  car.hand.aim(tip, clamp(Math.atan(slope) * 0.9, -0.6, 0.6), clamp(handV * 0.3, -0.4, 0.4));
+  handTip[1] = ((1 - handY) / 2) * REF_H;
+  handAngle += (REST_ANGLE + clamp(Math.atan(slope) * 0.5, -0.18, 0.18) + clamp(handV * 0.1, -0.08, 0.08) - handAngle) * Math.min(1, dt * 6);
 }
 
 // ---- Input ----
@@ -246,7 +261,7 @@ function step(dt: number) {
   // Light: the day goes on, and the shadow box sits where the child is looking.
   const day = fixedTime ?? (START + t / cycle) % 1;
   const look = p.h + LOOK;
-  sky.apply(day, new THREE.Vector3(Math.cos(look) * 14, 0, Math.sin(look) * 14));
+  sky.apply(day, new THREE.Vector3(Math.cos(look) * 14, 0, Math.sin(look) * 14), t);
   scene.updateMatrixWorld();
   // The lines in view, and the hand on them.
   tracks = [...roadTracks(route, drive.s, p.x, p.z), ...extra.tracks(view)];
@@ -296,6 +311,23 @@ function frame(now: number) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
   step(dt);
+  draw();
+}
+
+/** The painted car and hand over the world, the light inside for the time of day. */
+function draw() {
+  const o = pass.octx;
+  o.clearRect(0, 0, lowW, lowH);
+  o.drawImage(interior, 0, 0);
+  hand2d.draw(o, lowW / REF_W, lowH / REF_H, handTip, handAngle);
+  // Inside the car the light follows the sky: warm in the evening, dim and blue at night.
+  const n = sky.night;
+  const h = sky.horizon;
+  pass.u.tint.value.setRGB(
+    (1 - n * 0.82) * (0.9 + h.r * 0.14),
+    (1 - n * 0.8) * (0.9 + h.g * 0.1),
+    (1 - n * 0.7) * (0.88 + h.b * 0.1),
+  );
   pass.render(scene, car.camera);
 }
 
@@ -321,7 +353,7 @@ Object.assign(window, {
     },
     step(n: number, dt = 1 / 60) {
       for (let k = 0; k < n; k++) step(dt);
-      pass.render(scene, car.camera);
+      draw();
     },
     jump(s: number) {
       drive.s = s;

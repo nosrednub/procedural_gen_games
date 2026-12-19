@@ -4,8 +4,9 @@
 // junctions, things by the roadside) through `decorate`.
 import * as THREE from 'three';
 import { RNG, hash3, lerp } from '../../engine/rng';
-import { batchStatic, disposeTree, lam, mesh, boxGeo } from '../../engine/kit';
-import { Route, ROAD, PoleRun, FenceRun } from './route';
+import { batchStatic, lam, mesh, boxGeo } from '../../engine/kit';
+import { freeGeometry } from './free';
+import { Route, ROAD, EDGE, PoleRun, FenceRun } from './route';
 import type { Tick, CarView } from './land';
 
 export const STRIP = 80;
@@ -35,8 +36,20 @@ interface Strip {
   detailed: boolean;
 }
 
-const ASPHALT = new THREE.MeshLambertMaterial({ color: 0x55565c });
-const GRAVEL = new THREE.MeshLambertMaterial({ color: 0x9a8f7e });
+const ASPHALT = paved(new THREE.MeshLambertMaterial({ color: 0x5e5c60 }), 0.22);
+const GRAVEL = paved(new THREE.MeshLambertMaterial({ color: 0xa8957a }), 0.4);
+
+/** Asphalt and gravel with grain (fixed in the world), worn lighter along the wheel tracks. */
+function paved(m: THREE.MeshLambertMaterial, grain: number): THREE.MeshLambertMaterial {
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uGrain = { value: grain };
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vW;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvW = position;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vW;\nuniform float uGrain;\nfloat ph(vec2 p) { return fract(sin(dot(p, vec2(12.99, 78.23))) * 43758.55); }')
+      .replace('#include <color_fragment>', '#include <color_fragment>\nfloat g1 = ph(floor(vW.xz * 9.0));\nfloat g2 = ph(floor(vW.xz * 2.3) + 5.0);\ndiffuseColor.rgb *= 1.0 + (g1 - 0.5) * uGrain + (g2 - 0.5) * uGrain * 0.5;');
+  };
+  return m;
+}
 const PAINT_Y = new THREE.MeshBasicMaterial({ color: 0xd8b040 });
 const PAINT_W = new THREE.MeshBasicMaterial({ color: 0xd8d8d0 });
 export const WIRE = new THREE.LineBasicMaterial({ color: 0x2a2420 });
@@ -61,7 +74,7 @@ export class Strips {
     for (const [i, st] of this.strips)
       if (i < a || i > b) {
         st.group.removeFromParent();
-        disposeTree(st.group);
+        freeGeometry(st.group);
         this.strips.delete(i);
       }
     const t0 = performance.now();
@@ -73,7 +86,7 @@ export class Strips {
       // A far strip becomes a detailed one as the car comes near.
       if (st) {
         st.group.removeFromParent();
-        disposeTree(st.group);
+        freeGeometry(st.group);
       }
       this.build(i, detailed);
     }
@@ -117,7 +130,7 @@ export class Strips {
           pos.push(p.x, y, p.z);
         }
       }
-      idx.push(v, v + 2, v + 1, v + 1, v + 2, v + 3);
+      idx.push(v, v + 1, v + 2, v + 1, v + 3, v + 2); // counter-clockwise seen from above
       v += 4;
     }
     if (!v) return null;
@@ -133,10 +146,10 @@ export class Strips {
   private road(group: THREE.Group, s0: number, s1: number): void {
     const add = (m: THREE.Mesh | null) => m && group.add(m);
     add(this.ribbon(s0, s1, ROAD.far - 1.1, ROAD.far, 0.02, GRAVEL));
-    add(this.ribbon(s0, s1, ROAD.near, ROAD.near + 1.1, 0.02, GRAVEL));
+    add(this.ribbon(s0, s1, ROAD.near, ROAD.shoulder, 0.02, GRAVEL));
     add(this.ribbon(s0, s1, ROAD.far, ROAD.near, 0.03, ASPHALT));
     // Paint: white edge lines, a dashed yellow centre line. No passing near junctions: solid.
-    add(this.ribbon(s0, s1, ROAD.near - 0.2, ROAD.near - 0.08, 0.035, PAINT_W));
+    add(this.ribbon(s0, s1, EDGE + 0.05, EDGE + 0.2, 0.035, PAINT_W));
     add(this.ribbon(s0, s1, ROAD.far + 0.08, ROAD.far + 0.2, 0.035, PAINT_W));
     const j = this.route.junctionAfter(s0 - 120);
     const solid = j && s1 > j.s - 120 && s0 < j.s + 40;
@@ -161,7 +174,7 @@ export class Strips {
       pole.rotation.y = -h; // local x runs along the road, local z across it
       pole.rotation.x = lean;
       const H = run.height + 0.7;
-      mesh(new THREE.CylinderGeometry(0.12, 0.16, H, 6).translate(0, H / 2, 0), POLE, 0, 0, 0, pole);
+      mesh(new THREE.CylinderGeometry(0.15, 0.2, H, 8).translate(0, H / 2, 0), POLE, 0, 0, 0, pole);
       // Crossarm across the road (local z), the two wires at its ends, a brace.
       // The wires rest on the insulators' tops, exactly at run.height.
       mesh(boxGeo(0.12, 0.12, 2.1), POLE_DARK, 0, run.height - 0.3, 0, pole);
@@ -186,6 +199,8 @@ export class Strips {
           pts.push(new THREE.Vector3(p.x, lerp(ya, yb, u) - run.sag * sagK * 4 * u * (1 - u) * ((next - ps) / run.spacing) ** 2, p.z));
         }
         group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), WIRE));
+        // A second strand a hair below: wires read about two pixels thick, like the pictures.
+        group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts.map((v) => v.clone().setY(v.y - 0.045))), WIRE));
       };
       // The road-side wire is the guide: it uses exactly the route's own curve (wireY).
       wire(run.d, 0, 1);

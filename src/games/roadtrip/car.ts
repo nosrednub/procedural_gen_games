@@ -11,7 +11,7 @@ import { lam, boxGeo } from '../../engine/kit';
 /** The child's eye. */
 export const EYE = new THREE.Vector3(-0.72, 1.18, 0.36);
 /** How far right of straight ahead the child looks (radians). */
-export const LOOK = 44 * (Math.PI / 180);
+export const LOOK = 39 * (Math.PI / 180);
 /** Where across the screen the fingertips stay (normalised device x, -1..1). */
 export const HAND_X = 0.22;
 
@@ -45,11 +45,14 @@ export class Car {
     this.group.add(this.body);
     this.camera = new THREE.PerspectiveCamera(60, aspect, 0.03, 6000);
     this.camera.position.copy(EYE);
-    this.camera.rotation.set(-0.02, -Math.PI / 2 - LOOK, 0, 'YXZ');
+    this.camera.rotation.set(-0.105, -Math.PI / 2 - LOOK, 0, 'YXZ'); // as in the reference: the road's vanishing point 16% across, the horizon 42% down
     this.body.add(this.camera);
     this.paint = rng.pick([0x8a2a2a, 0x2e4a6a, 0x4a6a3a, 0xc8c0b0, 0x6a5a8a]);
     this.swing = this.build();
     this.hand = new Hand(this.body, rng);
+    // The inside of the car and the hand are painted (interior.ts, hand2d.ts): the 3D
+    // ones stay only as a fallback for testing (?boxes).
+    if (!new URLSearchParams(location.search).has('boxes')) for (const o of this.body.children) if (o !== this.camera) o.visible = false;
   }
 
   private build(): THREE.Object3D {
@@ -213,11 +216,14 @@ export class Hand {
       m.castShadow = m.receiveShadow = true;
       this.palm.add(m);
     };
-    part(0.062, 0.02, 0.07, 0, 0, 0.035, SKIN);
-    part(0.056, 0.014, 0.075, 0, 0.002, 0.105, SKIN, -0.08);
-    part(0.06, 0.006, 0.05, 0, -0.008, 0.09, SKIN_SHADE); // fingers' undersides, a touch darker
-    part(0.018, 0.016, 0.05, -0.036, -0.004, 0.04, SKIN_SHADE, 0.3); // thumb
-    part(0.05, 0.022, 0.03, 0, 0, -0.005, SKIN); // wrist
+    part(0.07, 0.022, 0.075, 0, 0, 0.038, SKIN); // palm
+    // Four fingers, a little apart and of different lengths, curving down at the tips.
+    [[-0.026, 0.062], [-0.009, 0.072], [0.009, 0.07], [0.026, 0.058]].forEach(([x, len]) => {
+      part(0.014, 0.016, len * 0.6, x, 0.001, 0.076 + len * 0.3, SKIN);
+      part(0.013, 0.014, len * 0.45, x, -0.002, 0.076 + len * 0.6 + len * 0.2, SKIN_SHADE, 0.18);
+    });
+    part(0.016, 0.018, 0.055, -0.044, -0.004, 0.035, SKIN_SHADE, 0.35); // thumb
+    part(0.054, 0.024, 0.035, 0, 0, -0.008, SKIN); // wrist
   }
 
   /**
@@ -235,7 +241,7 @@ export class Hand {
     this.basis.makeBasis(side, u, f);
     this.palm.quaternion.setFromRotationMatrix(this.basis);
     // The wrist sits behind the fingertips along the hand.
-    this.palm.position.copy(tip).addScaledVector(f, -0.14);
+    this.palm.position.copy(tip).addScaledVector(f, -0.15);
     const wrist = this.palm.position;
     // Elbow: down and back toward the child, so the forearm rises to the hand.
     const elbow = this.e.copy(this.shoulder).lerp(wrist, 0.5);

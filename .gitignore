@@ -8,3 +8,4 @@ artifact
 .saver-build.lock
 .saver-build.again
 .saver-build.log
+ref/

@@ -23,7 +23,9 @@ export type FenceKind = 'rail' | 'wire' | 'stone';
 export type GuideKind = 'wire' | 'bridge' | 'fence' | 'trees' | 'clouds';
 
 /** Lane layout across the road (d, metres). The car's lane is centred on d = 0. */
-export const ROAD = { near: 1.8, far: -5.4, centre: -1.8, shoulder: 3, verge: 6.5 };
+export const ROAD = { near: 2.6, far: -5.4, centre: -1.8, shoulder: 4.2, verge: 7 };
+/** The white edge line on the passenger side (the lane is 3.6 m; a paved shoulder beyond it). */
+export const EDGE = 1.8;
 /** Height of the water in rivers and lakes. */
 export const WATER = -5;
 /** Road samples every STEP metres. */
@@ -310,7 +312,7 @@ export class Route {
     const crossings: Crossing[] = [];
     const quiet: [number, number][] = []; // stretches of road with no poles or fences (corners, junction mouths)
     const rivers = biome === 'desert' ? 0 : r.chance(biome === 'forest' || biome === 'lake' ? 0.8 : 0.45) ? 1 : 0;
-    const junctionAt = i > 0 && r.chance(0.55) ? s0 + len * r.range(0.25, 0.75) : Infinity;
+    const junctionAt = i > 0 && r.chance(0.85) ? s0 + len * r.range(0.25, 0.75) : Infinity;
     const riverAt = rivers ? s0 + len * r.range(0.2, 0.8) : Infinity;
     let made = { junction: false, river: false };
     while (this.planned < st.s1) {
@@ -322,7 +324,7 @@ export class Route {
         this.addPiece(Math.max(80, junctionAt - here), 0);
         const stopS = this.planned;
         const off = this.wander(e.h);
-        let turn: -1 | 0 | 1 = r.pick([-1, 0, 0, 1] as const);
+        let turn: -1 | 0 | 1 = r.pick([-1, 0, 1, 1, -1] as const);
         // Keep to the overall direction: never turn further away from it.
         if (turn !== 0 && Math.abs(off + turn * (Math.PI / 2)) > 1.45) turn = 0;
         const centre = this.pieceAt(this.pieces[this.pieces.length - 1], this.pieces[this.pieces.length - 1].len);
@@ -378,7 +380,7 @@ export class Route {
     while (s < st.s1 - 300) {
       const runLen = r.range(800, 2000);
       if (r.chance(poleChance[biome])) {
-        const run: PoleRun = { s0: s, s1: Math.min(s + runLen, st.s1 + 300), d: r.range(23, 28), spacing: r.range(86, 104), height: r.range(8.2, 9.4), sag: r.range(2.8, 3.8), poles: [] };
+        const run: PoleRun = { s0: s, s1: Math.min(s + runLen, st.s1 + 300), d: r.range(24, 28), spacing: r.range(88, 104), height: r.range(7.6, 8.2), sag: r.range(2.8, 3.4), poles: [] };
         for (let p = run.s0; p <= run.s1; p += run.spacing * r.range(0.95, 1.05)) {
           if (!isQuiet(p, 20)) run.poles.push(p);
           else if (run.poles.length >= 3) break;
