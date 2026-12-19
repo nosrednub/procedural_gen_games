@@ -15,6 +15,8 @@ import animals from './animals';
 import crossings from './crossings';
 import skylife from './skylife';
 import traffic from './traffic';
+import wildlife from './wildlife';
+import soundscape from './soundscape';
 
 export interface DecorCtx {
   route: Route;
@@ -40,7 +42,7 @@ export interface Decor {
 }
 
 /** The modules, in order. Each is `(ctx) => Decor`. */
-const MODULES: ((c: DecorCtx) => Decor)[] = [scenery, animals, crossings, skylife, traffic];
+const MODULES: ((c: DecorCtx) => Decor)[] = [scenery, animals, crossings, skylife, traffic, wildlife, soundscape];
 
 export function decorations(c: DecorCtx) {
   const mods = MODULES.map((m) => m(c));
