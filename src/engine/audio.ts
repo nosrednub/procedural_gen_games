@@ -1449,6 +1449,47 @@ export class Ambience {
     this.night = clamp(n, 0, 1);
   }
 
+  // ---- hooks for a scene that makes its own layers (Road Trip's soundscape)
+
+  private scapeBus: GainNode | null = null;
+  private bedFx: { lp: BiquadFilterNode; g: GainNode } | null = null;
+
+  /**
+   * A bus under the ambience fader, the audio context and the shared noise buffer, for a scene's own
+   * layers. Null before start() (and with ?silent). Created on first use; other scenes never call it.
+   */
+  scapeRig(): { ctx: AudioContext; out: GainNode; noise: AudioBuffer } | null {
+    const ctx = this.ctx;
+    if (!this.started || !ctx || !this.noise) return null;
+    if (!this.scapeBus) {
+      this.scapeBus = gain(ctx, 1);
+      this.scapeBus.connect(this.ambienceGain);
+    }
+    return { ctx, out: this.scapeBus, noise: this.noise };
+  }
+
+  /**
+   * Muffle the bed (the road's tyres and rushing air) like a closed window: `closed` 0..1 darkens and
+   * quiets it, `hush` 0..1 thins it further (snow). The filter is wedged in front of the ambience fader
+   * the first time this is called; scenes that never call it are untouched.
+   */
+  setBedMuffle(closed: number, hush = 0): void {
+    const ctx = this.ctx;
+    if (!this.started || !ctx) return;
+    if (!this.bedFx) {
+      const lp = filter(ctx, 'lowpass', 20000, 0.5);
+      const g = gain(ctx, 1);
+      this.bedBus.disconnect(this.ambienceGain);
+      this.bedBus.connect(lp).connect(g).connect(this.ambienceGain);
+      this.bedFx = { lp, g };
+    }
+    const c = clamp(closed, 0, 1);
+    const h = clamp(hush, 0, 1);
+    const t = ctx.currentTime;
+    this.bedFx.lp.frequency.setTargetAtTime(12000 * Math.pow(0.07, c), t, 0.25);
+    this.bedFx.g.gain.setTargetAtTime((1 - 0.5 * c) * (1 - 0.45 * h), t, 0.4);
+  }
+
   // ---- sound effects
 
   sfx(kind: Sfx, pan: number): void {
