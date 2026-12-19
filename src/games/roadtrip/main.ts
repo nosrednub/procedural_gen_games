@@ -23,6 +23,7 @@ import { Land, CarView } from './land';
 import { Strips } from './strips';
 import { Car, LOOK } from './car';
 import { Compose } from './compose';
+import { ui } from './ui';
 import { paintInterior, LAYOUT } from './interior';
 import { Hand2D, REST_TIP, REST_LIFT, handAngle as aim } from './hand2d';
 import { REF_W, REF_H } from './paint';
@@ -319,7 +320,7 @@ function step(dt: number) {
     t,
     play: mode === 'play',
     auto: mode === 'ride' && idle >= 5,
-    shut: env.window > 0.3,
+    shut: env.window > 0.3 || (env as { windowWant?: number }).windowWant === 1,
     hits,
     following,
     tip: handTip,
@@ -458,6 +459,7 @@ function frame(now: number) {
   requestAnimationFrame(frame);
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
+  if (ui.paused) return void draw(); // the tablet is up: the trip waits
   step(dt);
   draw();
 }
@@ -488,6 +490,7 @@ if (params.has('play')) begin('play');
 // ---- Testing aids: __rt.step(n) runs n frames at once; __rt.drive.s jumps along the road ----
 Object.assign(window, {
   __rt: {
+    audio,
     route,
     drive,
     car,

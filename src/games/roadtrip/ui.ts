@@ -1,0 +1,289 @@
+// Road Trip's interface. Self-installing: importing this module builds its own layer and
+// styles over the game canvas, listens to progress.ts, and watches the drive (window.__rt)
+// for the journal and the badges. Nothing stays on screen: pop-ups appear for a moment and
+// fade, and the tablet (P or Tab) is lifted into view only when asked for.
+//
+// main.ts cooperates by one check in frame(): `if (ui.paused) return void draw();`
+
+import { progress, type GameEvent } from './progress';
+import { env } from './env';
+import { ACHIEVEMENTS, BIOMES, BIOME_NAMES, type AchievementDef } from './ui-achievements';
+import { store } from './ui-store';
+import { CSS } from './ui-style';
+import { Popups } from './ui-popups';
+import { Tablet } from './ui-tablet';
+import { iconEl } from './ui-icons';
+
+const REF_W = 1344;
+const REF_H = 756;
+
+/** What the interface tells the game. */
+export const ui = {
+  /** True while the tablet is up: the game should stop stepping (but keep drawing). */
+  paused: false,
+  /** Open or close the tablet from code. */
+  toggleTablet: (_open?: boolean) => {},
+};
+
+// What main.ts exposes for testing; read loosely, so the interface never breaks the game.
+interface Rt {
+  drive?: { s: number };
+  route?: { stretchAt(s: number): { biome: string }; crossingAt(s: number, pad?: number): object | null };
+  sky?: { night: number };
+  hand?: { tip: [number, number]; score: number; mode: string };
+  audio?: { sfx(k: string, pan?: number): void };
+}
+const rt = (): Rt | undefined => (window as unknown as { __rt?: Rt }).__rt;
+
+/** The game's mode: progress.mode, else what __rt reports (refreshed four times a second). */
+let modeSeen = 'title';
+const mode = () => (progress.mode !== 'title' ? progress.mode : modeSeen);
+
+declare global {
+  interface Window {
+    __rtui?: typeof ui;
+  }
+}
+
+function install(): typeof ui {
+  if (window.__rtui) return window.__rtui;
+  window.__rtui = ui;
+
+  const style = document.createElement('style');
+  style.id = 'rtui-style';
+  style.textContent = CSS;
+  document.head.appendChild(style);
+  const root = document.createElement('div');
+  root.id = 'rtui';
+  document.body.appendChild(root);
+
+  const chime = () => {
+    try {
+      rt()?.audio?.sfx('chime', 0);
+    } catch {}
+  };
+  const pops = new Popups(root, chime);
+  store.set('tripM', 0);
+  const tripSeen = new Set<string>();
+  const tripStats = { nightSeenFull: false, prevNight: -1, dark: false, cross: null as object | null, lastS: NaN };
+  const objLast = new Map<string, number>();
+
+  const scoreNow = () => ({
+    score: Math.max(progress.score, rt()?.hand?.score ?? 0),
+    best: Math.max(progress.best, progress.score, +(localStorage.getItem('road-trip-best') ?? 0) || 0),
+    streak: progress.streak,
+    mode: mode(),
+    tripM: store.stat('tripM'),
+  });
+  const tablet = new Tablet(root, scoreNow);
+
+  // The corner affordance: shows while the mouse moves, fades after 2 s.
+  const corner = document.createElement('button');
+  corner.type = 'button';
+  corner.className = 'rtui-corner';
+  corner.title = 'Tablet (P)';
+  corner.appendChild(iconEl('tablet'));
+  const ck = document.createElement('span');
+  ck.className = 'rtui-key';
+  ck.textContent = 'P';
+  corner.appendChild(ck);
+  corner.addEventListener('click', () => toggle());
+  root.appendChild(corner);
+  let cornerT = 0;
+  addEventListener('mousemove', () => {
+    cornerT = 2;
+    corner.classList.add('on');
+  });
+
+  function toggle(open = !tablet.open) {
+    tablet.toggle(open);
+    ui.paused = open;
+    root.classList.toggle('hush', open || mode() === 'title');
+    if (open) corner.classList.remove('on');
+  }
+  ui.toggleTablet = toggle;
+
+  // Keys: in the capture phase, before main.ts sees them. While the tablet is up it keeps the keys.
+  addEventListener(
+    'keydown',
+    (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && (t as HTMLInputElement).type === 'text'))) return;
+      const k = e.key;
+      const toggleKey = k === 'p' || k === 'P' || (k === 'Tab' && (tablet.open || mode() !== 'title'));
+      if (toggleKey) {
+        if (e.repeat) return void e.preventDefault();
+        toggle();
+      } else if (tablet.open) {
+        if (k === 'Escape') toggle(false);
+        else tablet.key(k);
+      } else return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    },
+    { capture: true },
+  );
+
+  // ---- Achievements ----
+  const iconFor = (id: string) => ACHIEVEMENTS.find((a) => a.id === id)?.icon ?? 'medal';
+  function earn(a: AchievementDef | { id: string; title: string; text?: string }) {
+    if (store.data.earned[a.id]) return;
+    store.data.earned[a.id] = Date.now();
+    store.dirty = true;
+    store.save();
+    pops.achievement(a.title, a.text, iconFor(a.id));
+  }
+  function check() {
+    for (const a of ACHIEVEMENTS) if (!store.data.earned[a.id] && store.stat(a.stat) >= a.goal) earn(a);
+  }
+
+  // ---- Seen things go in the journal ----
+  function see(id: string, title: string) {
+    const first = !tripSeen.has(id);
+    tripSeen.add(id);
+    const ever = store.see(id, title, first);
+    if (id.startsWith('biome:')) store.max('biomes', BIOMES.filter((b) => store.data.journal[`biome:${b}`]).length);
+    if (id === 'time:sunrise') store.max('sunrises', 1);
+    if (id.includes('snow')) store.max('snow', 1);
+    // A quiet note the first time ever, for landscapes and animals.
+    if (ever && /^(biome|animal|bridge):/.test(id) && mode() !== 'title') pops.note('New in the journal', title, 'journal');
+  }
+
+  // ---- Events from the game ----
+  progress.on((e: GameEvent) => {
+    const quiet = tablet.open || mode() === 'title';
+    switch (e.kind) {
+      case 'toast': {
+        if (quiet) break;
+        const xy: [number, number] = e.at ? [e.at[0] * frame.cw + frame.ox, e.at[1] * frame.ch + frame.oy] : handXY() ?? [frame.w * 0.6, frame.h * 0.5];
+        pops.toast(e.text, e.sub, xy);
+        break;
+      }
+      case 'objective': {
+        const kind = /^[a-z]+/.exec(e.id)?.[0] ?? '';
+        // A value lower than last time means the objective started over.
+        const prev = objLast.get(e.id) ?? 0;
+        const d = e.value >= prev ? e.value - prev : e.value;
+        objLast.set(e.id, e.value);
+        if (kind === 'post') store.add('posts', d);
+        else if (kind === 'animal') store.add('waves', d);
+        else if (kind === 'wire') store.max('wireBest', e.value);
+        if (!quiet) pops.objective(e);
+        break;
+      }
+      case 'combo':
+        if (!quiet) pops.comboEvent(e.name, e.n);
+        break;
+      case 'prompt':
+        if (!quiet || e.off) pops.promptEvent(e as typeof e & { value?: number });
+        break;
+      case 'achievement':
+        earn({ id: e.id.startsWith('game:') || ACHIEVEMENTS.some((a) => a.id === e.id) ? e.id : `game:${e.id}`, title: e.title, text: e.text });
+        break;
+      case 'seen':
+        see(e.id, e.title);
+        break;
+    }
+    check();
+  });
+
+  // ---- Watching the drive: distance, landscapes, bridges, night and morning, snow ----
+  function watch() {
+    const r = rt();
+    modeSeen = r?.hand?.mode ?? 'title';
+    if (mode() === 'title' || !r?.drive) {
+      tripStats.lastS = NaN;
+      return;
+    }
+    const s = r.drive.s;
+    const d = s - tripStats.lastS;
+    // Only real driving counts (a debug jump moves far in one look).
+    if (d > 0 && d < 200) {
+      store.add('tripM', d);
+      store.add('lifeM', d);
+      const n = r.sky?.night ?? 0;
+      if (n > 0.9) tripStats.nightSeenFull = true;
+    }
+    tripStats.lastS = s;
+    if (r.route) {
+      const b = r.route.stretchAt(s).biome as keyof typeof BIOME_NAMES;
+      if (BIOME_NAMES[b]) see(`biome:${b}`, BIOME_NAMES[b]);
+      const c = r.route.crossingAt(s);
+      if (tripStats.cross && c !== tripStats.cross) store.add('bridges', 1);
+      tripStats.cross = c;
+    }
+    if (r.sky) {
+      const n = r.sky.night;
+      // Sunrise: from dark back to light. Through the night: a full night first.
+      if (n > 0.6) tripStats.dark = true;
+      else if (n < 0.3 && tripStats.dark) {
+        tripStats.dark = false;
+        store.add('sunrises', 1);
+        if (tripStats.nightSeenFull) store.max('throughNight', 1);
+      }
+    }
+    if (env.snow > 0.25 || env.snowCover > 0.6) store.max('snow', 1);
+    check();
+    store.save();
+  }
+
+  // ---- The frame we draw over: the game canvas's box on screen ----
+  // The layer covers the part of the canvas that is on screen (the canvas may be cropped to
+  // cover the window); ox/oy is where the canvas's own corner sits relative to the layer.
+  const frame = { w: innerWidth, h: innerHeight, u: 1, ox: 0, oy: 0, cw: innerWidth, ch: innerHeight };
+  function measure() {
+    const c = document.getElementById('view');
+    const b = c?.getBoundingClientRect();
+    const box = b && b.width > 10 ? b : { left: 0, top: 0, width: innerWidth, height: (innerWidth * REF_H) / REF_W };
+    const l = Math.max(0, box.left);
+    const t = Math.max(0, box.top);
+    const r = Math.min(innerWidth, box.left + box.width);
+    const btm = Math.min(innerHeight, box.top + box.height);
+    root.style.left = `${l}px`;
+    root.style.top = `${t}px`;
+    root.style.width = `${r - l}px`;
+    root.style.height = `${btm - t}px`;
+    frame.w = r - l;
+    frame.h = btm - t;
+    frame.ox = box.left - l;
+    frame.oy = box.top - t;
+    frame.cw = box.width;
+    frame.ch = box.height;
+    frame.u = box.width / REF_W;
+    root.style.setProperty('--u', frame.u.toFixed(4));
+  }
+  function handXY(): [number, number] | null {
+    const tip = rt()?.hand?.tip;
+    return tip ? [tip[0] * frame.u + frame.ox, tip[1] * frame.u + frame.oy] : null;
+  }
+  measure();
+  addEventListener('resize', measure);
+
+  let last = performance.now();
+  let watchT = 0;
+  let measureT = 0;
+  function tick(now: number) {
+    requestAnimationFrame(tick);
+    const dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    if ((measureT -= dt) <= 0) {
+      measureT = 0.5;
+      measure();
+    }
+    pops.quiet = tablet.open || mode() === 'title';
+    root.classList.toggle('hush', pops.quiet);
+    pops.update(dt, handXY, frame);
+    tablet.update(dt);
+    if ((cornerT -= dt) <= 0 && corner.classList.contains('on') && document.activeElement !== corner) corner.classList.remove('on');
+    if ((watchT -= dt) <= 0) {
+      watchT = 0.25;
+      if (!ui.paused) watch();
+    }
+  }
+  requestAnimationFrame(tick);
+  addEventListener('pagehide', () => store.save());
+  return ui;
+}
+
+install();

@@ -226,8 +226,11 @@ export class HandMotion {
       for (let c = 0; c < N; c++) goal[c] += wi * (c === PITCH || c === YAW || c === OX || c === OY || c === PINCH || c === TUCK || c === KNUCKLE || c === ROLL ? T[c] : T[c] - slow[c]);
     }
     // The window going up: the arm comes in, the fingers loosen and curl a little.
+    // Come in as soon as the window is wanted up (before the glass moves), so the rising
+    // edge never crosses the arm; go back out once it is wanted down and mostly open.
     const win = E.window;
-    if (win > 0.3) this.wantIn = true;
+    const wantUp = (E as { windowWant?: number }).windowWant ?? (win > 0.3 ? 1 : 0);
+    if (wantUp > 0.5 || win > 0.3) this.wantIn = true;
     else if (win < 0.2) this.wantIn = false;
     // Springs, in small steps so a long frame can't make them ring.
     const steps = Math.max(1, Math.ceil(dt / (1 / 120)));

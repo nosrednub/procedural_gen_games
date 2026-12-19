@@ -1,0 +1,263 @@
+// The tablet the child lifts into view: score, badges, the trip journal and the volume.
+// A teal foam kid's case, two thumbs holding it, big friendly tabs. Keyboard first:
+// ←/→ or 1–4 change page; on Settings ↑/↓ choose a slider and ←/→ move it.
+
+import { ACHIEVEMENTS, BIOMES, BIOME_NAMES } from './ui-achievements';
+import { iconEl, type Icon } from './ui-icons';
+import { store } from './ui-store';
+
+type Page = 'score' | 'badges' | 'journal' | 'settings';
+const PAGES: { id: Page; label: string; icon: Icon }[] = [
+  { id: 'score', label: 'Score', icon: 'star' },
+  { id: 'badges', label: 'Badges', icon: 'medal' },
+  { id: 'journal', label: 'Journal', icon: 'journal' },
+  { id: 'settings', label: 'Sound', icon: 'gear' },
+];
+const VOLS: { id: string; label: string }[] = [
+  { id: 'v-master', label: 'Volume' },
+  { id: 'v-music', label: 'Music' },
+  { id: 'v-ambience', label: 'Road' },
+];
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', parent?: HTMLElement, text?: string): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  parent?.appendChild(e);
+  return e;
+}
+const km = (m: number) => (m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(m < 10000 ? 1 : 0)} km`);
+
+export class Tablet {
+  open = false;
+  private wrap: HTMLDivElement;
+  private tabs: HTMLButtonElement[] = [];
+  private body: HTMLDivElement;
+  private page = 0;
+  private row = -1;
+  private live = 0;
+
+  constructor(root: HTMLElement, private score: () => { score: number; best: number; streak: number; mode: string; tripM: number }) {
+    this.wrap = el('div', 'rtui-tab', root);
+    this.wrap.setAttribute('aria-hidden', 'true');
+    this.wrap.addEventListener('pointerdown', (e) => {
+      if (e.target === this.wrap) this.toggle(false);
+    });
+    const dev = el('div', 'rtui-dev', this.wrap);
+    dev.setAttribute('role', 'dialog');
+    dev.setAttribute('aria-label', 'Tablet');
+    const bezel = el('div', 'rtui-bezel', dev);
+    const screen = el('div', 'rtui-screen', bezel);
+    const bar = el('div', 'rtui-tabs', screen);
+    PAGES.forEach((p, i) => {
+      const b = el('button', '', bar);
+      b.type = 'button';
+      b.appendChild(iconEl(p.icon));
+      b.append(p.label);
+      b.addEventListener('click', () => this.go(i));
+      this.tabs.push(b);
+    });
+    this.body = el('div', 'rtui-page', screen);
+    // Stickers on the case, and the child's thumbs holding it.
+    const s1 = el('img', 'rtui-sticker', dev);
+    s1.src = iconEl('star', '', 24).src;
+    Object.assign(s1.style, { right: 'calc(4px * var(--u))', top: 'calc(-8px * var(--u))', transform: 'rotate(14deg)' });
+    const s2 = el('img', 'rtui-sticker', dev);
+    s2.src = iconEl('car', '', 24).src;
+    Object.assign(s2.style, { left: 'calc(-6px * var(--u))', top: 'calc(40px * var(--u))', transform: 'rotate(-12deg)' });
+    el('div', 'rtui-thumb l', dev);
+    el('div', 'rtui-thumb r', dev);
+    this.go(0);
+  }
+
+  toggle(open = !this.open): void {
+    this.open = open;
+    this.wrap.classList.toggle('open', open);
+    this.wrap.setAttribute('aria-hidden', String(!open));
+    if (open) this.render();
+  }
+
+  go(i: number): void {
+    this.page = (i + PAGES.length) % PAGES.length;
+    this.row = -1;
+    this.tabs.forEach((b, k) => b.classList.toggle('on', k === this.page));
+    this.render();
+  }
+
+  /** Keys while open. Returns true if used. */
+  key(k: string): boolean {
+    const settings = PAGES[this.page].id === 'settings';
+    if (k >= '1' && k <= String(PAGES.length)) return this.go(+k - 1), true;
+    if (settings && (k === 'ArrowDown' || k === 'ArrowUp')) {
+      this.row = Math.max(-1, Math.min(VOLS.length - 1, this.row + (k === 'ArrowDown' ? 1 : -1)));
+      this.render();
+      return true;
+    }
+    if (k === 'ArrowLeft' || k === 'ArrowRight') {
+      const d = k === 'ArrowRight' ? 1 : -1;
+      if (settings && this.row >= 0) this.nudge(VOLS[this.row].id, d * 0.05);
+      else this.go(this.page + d);
+      return true;
+    }
+    if (k === 'ArrowUp' || k === 'ArrowDown') {
+      this.body.scrollBy({ top: k === 'ArrowDown' ? 60 : -60, behavior: 'smooth' });
+      return true;
+    }
+    return false;
+  }
+
+  /** Refresh the live numbers now and then while it's open. */
+  update(dt: number): void {
+    if (!this.open) return;
+    if ((this.live += dt) > 1 && PAGES[this.page].id === 'score') {
+      this.live = 0;
+      this.render();
+    }
+  }
+
+  private nudge(id: string, d: number): void {
+    const inp = document.getElementById(id) as HTMLInputElement | null;
+    if (!inp) return;
+    inp.value = String(Math.max(0, Math.min(1, +inp.value + d)));
+    inp.dispatchEvent(new Event('input', { bubbles: true }));
+    this.render();
+  }
+
+  private render(): void {
+    const b = this.body;
+    const top = b.scrollTop;
+    b.replaceChildren();
+    const id = PAGES[this.page].id;
+    if (id === 'score') this.scorePage(b);
+    else if (id === 'badges') this.badgesPage(b);
+    else if (id === 'journal') this.journalPage(b);
+    else this.settingsPage(b);
+    b.scrollTop = top;
+  }
+
+  private scorePage(b: HTMLElement): void {
+    const s = this.score();
+    const big = el('div', 'rtui-big', b);
+    big.appendChild(iconEl('star', 'rtui-ico', 40));
+    const col = el('div', '', big);
+    el('div', 'num', col, String(Math.floor(s.score)));
+    el('div', 'lbl', col, s.mode === 'play' ? 'points this trip' : 'points — choose Play on the title card to score');
+    const g = el('div', 'rtui-stats', b);
+    const stat = (v: string, l: string) => {
+      const d = el('div', 'rtui-stat', g);
+      el('b', '', d, v);
+      el('span', '', d, l);
+    };
+    const earned = ACHIEVEMENTS.filter((a) => store.data.earned[a.id]).length;
+    stat(String(Math.floor(s.best)), 'best ever');
+    stat(km(s.tripM), 'driven this trip');
+    stat(`${earned} / ${ACHIEVEMENTS.length}`, 'badges');
+    stat(String(Math.floor(s.streak)), 'streak');
+    stat(km(store.stat('lifeM')), 'driven, all trips');
+    stat(String(Object.keys(store.data.journal).length), 'things in the journal');
+    el('div', 'rtui-hint', b, 'The trip waits while you look. P, Tab or Esc to put the tablet away.');
+  }
+
+  private badgesPage(b: HTMLElement): void {
+    const earned = ACHIEVEMENTS.filter((a) => store.data.earned[a.id]).length;
+    const h = el('h3', '', b);
+    h.append('Badges');
+    el('span', '', h, `${earned} of ${ACHIEVEMENTS.length}`);
+    const g = el('div', 'rtui-grid', b);
+    for (const a of ACHIEVEMENTS) {
+      const got = !!store.data.earned[a.id];
+      const d = el('div', `rtui-badge${got ? '' : ' locked'}`, g);
+      d.title = a.text;
+      d.appendChild(iconEl(a.icon, 'rtui-ico', 40, !got));
+      if (!got) d.appendChild(iconEl('lock', 'lock', 24));
+      el('b', '', d, a.title);
+      el('span', '', d, got ? new Date(store.data.earned[a.id]).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : a.text);
+      if (!got && a.goal > 1) {
+        const m = el('div', 'mini', d);
+        const i = el('i', '', m);
+        i.style.width = `${Math.min(100, (store.stat(a.stat) / a.goal) * 100).toFixed(0)}%`;
+      }
+    }
+    // Badges the game hands out itself, beyond the starter set.
+    const extra = Object.keys(store.data.earned).filter((k) => k.startsWith('game:'));
+    if (extra.length) {
+      el('h3', '', b, 'Special');
+      const c = el('div', 'rtui-chips', b);
+      for (const k of extra) el('span', 'rtui-chip', c, store.data.journal[k]?.title ?? k.slice(5));
+    }
+  }
+
+  private journalPage(b: HTMLElement): void {
+    const j = store.data.journal;
+    const section = (title: string, count: string) => {
+      const h = el('h3', '', b);
+      h.append(title);
+      el('span', '', h, count);
+      return el('div', 'rtui-chips', b);
+    };
+    const seenB = BIOMES.filter((x) => j[`biome:${x}`]);
+    const lc = section('Landscapes', `${seenB.length} of ${BIOMES.length}`);
+    for (const x of BIOMES) {
+      const e = j[`biome:${x}`];
+      const c = el('span', `rtui-chip${e ? '' : ' no'}`, lc, e ? BIOME_NAMES[x] : '?');
+      if (e && e.n > 1) el('i', '', c, `×${e.n}`);
+    }
+    const list = (prefix: string, title: string, empty: string) => {
+      const items = Object.values(j).filter((e) => e.id.startsWith(prefix));
+      const c = section(title, String(items.length));
+      if (!items.length) el('span', 'rtui-chip no', c, empty);
+      for (const e of items) {
+        const s = el('span', 'rtui-chip', c, e.title);
+        if (e.n > 1) el('i', '', s, `×${e.n}`);
+      }
+    };
+    list('animal:', 'Animals', 'none yet — watch the fields');
+    const br = section('Bridges', `${store.stat('bridges')} crossed`);
+    const kinds = Object.values(j).filter((e) => e.id.startsWith('bridge:'));
+    if (!kinds.length) el('span', 'rtui-chip no', br, 'none yet');
+    for (const e of kinds) el('span', 'rtui-chip', br, e.title);
+    list('time:', 'Sky', 'keep driving');
+    list('junction:', 'Along the road', 'nothing yet');
+    const other = Object.values(j).filter((e) => !/^(biome|animal|bridge|time|junction|game):/.test(e.id));
+    if (other.length) {
+      const c = section('Other things', String(other.length));
+      for (const e of other) el('span', 'rtui-chip', c, e.title);
+    }
+    const d = section('Distance', '');
+    el('span', 'rtui-chip', d, `${km(this.score().tripM)} this trip`);
+    el('span', 'rtui-chip', d, `${km(store.stat('lifeM'))} all trips`);
+  }
+
+  private settingsPage(b: HTMLElement): void {
+    el('h3', '', b, 'Sound');
+    VOLS.forEach((v, i) => {
+      const src = document.getElementById(v.id) as HTMLInputElement | null;
+      const r = el('div', `rtui-row${i === this.row ? ' sel' : ''}`, b);
+      el('label', '', r, v.label);
+      const inp = el('input', '', r);
+      inp.type = 'range';
+      inp.min = '0';
+      inp.max = '1';
+      inp.step = '0.01';
+      inp.value = src?.value ?? '0.5';
+      inp.disabled = !src;
+      const out = el('output', '', r, `${Math.round(+inp.value * 100)}%`);
+      inp.addEventListener('input', () => {
+        if (!src) return;
+        src.value = inp.value;
+        src.dispatchEvent(new Event('input', { bubbles: true }));
+        out.textContent = `${Math.round(+inp.value * 100)}%`;
+      });
+    });
+    const k = el('div', 'rtui-keys', b);
+    const line = (keys: string[], text: string) => {
+      const d = el('div', '', k);
+      for (const x of keys) el('span', 'rtui-key', d, x);
+      d.append(` ${text}`);
+    };
+    line(['P', 'Tab'], 'bring up or put away the tablet');
+    line(['←', '→'], 'change page (or move a chosen slider)');
+    line(['↑', '↓'], 'choose a slider');
+    line(['Esc'], 'put it away');
+  }
+}
