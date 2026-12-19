@@ -695,17 +695,6 @@ export default function traffic(c: DecorCtx): Decor {
       updateCross(t, dt, car.night);
     },
   };
-  /** Testing aid: park a vehicle of this kind on the shoulder at road position s (a tractor with a wagon if asked). */
-  const debugPark = (kind: VehicleKind, s: number, wagon = false) => {
-    const v = mk(kind, 'lead', new RNG(5), wagon ? 'wagon' : undefined);
-    v.s = s;
-    v.d = 4.5;
-    v.pull = 1;
-    v.runLeft = -1;
-    v.hazard = true;
-    road.push(v);
-    return v;
-  };
-  (window as unknown as Record<string, unknown>).__rtTraffic = { ...api, road, cross, sites, active, stopLog, events, debugPark };
+  (window as unknown as Record<string, unknown>).__rtTraffic = { ...api, road, cross, sites, active, stopLog, events };
   return api;
 }

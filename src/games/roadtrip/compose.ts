@@ -5,7 +5,7 @@
 // light inside the car for the time of day, a warm grade, and a fine ordered
 // dither with stepped colour, the pixel-art finish.
 import * as THREE from 'three';
-import { LAYOUT } from './interior';
+import { LAYOUT, TABLET_BOX } from './interior';
 import { env } from './env';
 import { clock } from './weather';
 
@@ -17,6 +17,11 @@ const L = LAYOUT as typeof LAYOUT & { glassFront?: P2[]; divider?: P2[] };
 const FRAG = /* glsl */ `
   uniform sampler2D world;
   uniform sampler2D over;
+  // The cabin's own lights (premultiplied), added untinted: the dash at night, the tablet when it wakes.
+  uniform sampler2D glowT;
+  uniform float glowK;
+  uniform float tabK;
+  uniform vec4 tabBox;
   uniform vec3 tint;
   uniform float levels;
   uniform float warm;
@@ -89,20 +94,15 @@ const FRAG = /* glsl */ `
     // of the divider post; its front top corner is rounded. The quarter light behind is fixed glass.
     // (The front edge slides up its channel, so it stays on the same line as the pane rises.)
     float fx = lineX(gf0, gf1, r.y);
-    float R = 10.0;
+    float R = 9.0;
     vec2 k = vec2(r.x - fx, r.y - edge);
     bool corner = k.x < R && k.y < R && length(vec2(R) - k) > R;
     bool inPane = r.x > leftX && r.y > edge && r.x > fx && r.x < lineX(dv0, dv1, r.y) + 6.0 && !corner;
     bool inQuar = inPoly(r, quarP, quarN);
     bool side = inPane || inQuar;
     float lightK = clamp(dot(tint, vec3(0.333)), 0.15, 1.0);
-    // The baked edges of the lowered glass go with the pane once it starts rising.
-    float ofx = lineX(gf0, gf1, r.y);
-    bool nearOld = (r.x > ofx - 4.0 && abs(r.y - oldEdge) < 2.5 * rp + 3.0) || (abs(r.x - ofx) < 2.5 * rp + 3.0 && r.y > gf0.y - 12.0 && r.y < oldEdge + 14.0);
-    if (win > 0.01 && nearOld && r.x > leftX) {
-      if (distance(o.rgb, vec3(0.62, 0.863, 0.918)) < 0.14 || distance(o.rgb, vec3(0.91, 0.984, 1.0)) < 0.12 || (o.a < 0.97 && o.a > 0.3))
-        o = vec4(0.667, 0.784, 0.839, 0.16);
-    }
+    // (Once the window moves, the frame is given the cabin painted without its lowered glass,
+    // and the whole pane, edges and all, is drawn here.)
     if (side) {
       // Pane coordinates in screen pixels: they rise with the glass, so drops ride it.
       // Drops are drawn on a grid of whole art pixels (2 when the picture is at full size, 1 at half).
@@ -132,8 +132,8 @@ const FRAG = /* glsl */ `
         w = mix(w, b, sf);
       }
       w = mix(w, vec3(0.78, 0.82, 0.86) * (0.35 + 0.65 * lightK), m * 0.55);
-      // Above where the baked lowered glass ends, the pane's own tint and long reflections.
-      if (inPane && r.y < oldEdge) {
+      // The moving pane's own tint and long reflections (while it's down, the painted cabin has them).
+      if (inPane && win > 0.01) {
         w = mix(w, vec3(0.667, 0.784, 0.839), 0.16 * (0.5 + 0.5 * lightK));
         float band = fract((pane.y * rp - r.x * 0.3) / 34.0);
         float bi = floor((pane.y * rp - r.x * 0.3) / 34.0);
@@ -214,18 +214,21 @@ const FRAG = /* glsl */ `
       }
       // ---- The pane's top edge, catching the light ----
       if (win > 0.01 && inPane) {
-        float px = max(rp, 1.5);
-        // Distance in from the edge: the top, the front, and round the corner.
+        // Distance in from the edge (reference px): the top, the front, and round the corner.
+        // As painted on the lowered glass (cabin-side's paintPane): a bright 2.5 px edge, a dark line inside.
         float e = min(r.y - edge, r.x - fx);
         if (k.x < R && k.y < R) e = R - length(vec2(R) - k);
-        e /= px;
-        if (e < 1.0) w = mix(w, vec3(0.62, 0.863, 0.918) * (0.35 + 0.65 * lightK), 0.85);
-        else if (e < 2.0) w = mix(w, vec3(0.165, 0.235, 0.267), 0.6);
+        if (e < max(2.5, rp)) w = mix(w, vec3(0.62, 0.863, 0.918) * (0.35 + 0.65 * lightK), 0.95);
+        else if (e < max(4.5, 2.0 * rp)) w = mix(w, vec3(0.165, 0.235, 0.267), 0.55);
       }
     }
     // Lightning: a faint flicker on everything outside.
     w += vec3(0.05, 0.055, 0.07) * flash;
-    vec3 c = mix(w, o.rgb * tint, o.a);
+    vec4 gl = texture2D(glowT, vUv);
+    float gk = (r.x > tabBox.x && r.x < tabBox.z && r.y > tabBox.y && r.y < tabBox.w) ? max(glowK, tabK) : glowK;
+    vec3 L = gl.rgb * gk;
+    // The light falls on the painted surfaces (and a little glows on its own, over the open glass too).
+    vec3 c = mix(w, o.rgb * (tint + L * 1.5), o.a) + L * 0.3;
     c = floor(c * levels + 0.5 + (bayer4(gl_FragCoord.xy) - 0.5) * 0.9) / levels;
     gl_FragColor = vec4(c, 1.0);
   }`;
@@ -240,12 +243,20 @@ export class Compose {
   readonly target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
   readonly overlay = document.createElement('canvas');
   readonly octx: CanvasRenderingContext2D;
+  /** The cabin's own lights (see paintGlow): repaint it, then call glowChanged(). */
+  readonly glow = document.createElement('canvas');
+  readonly gctx: CanvasRenderingContext2D;
   private tex: THREE.CanvasTexture;
+  private gtex: THREE.CanvasTexture;
   private quadScene = new THREE.Scene();
   private quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   readonly u = {
     world: { value: this.target.texture as THREE.Texture },
     over: { value: null as THREE.Texture | null },
+    glowT: { value: null as THREE.Texture | null },
+    glowK: { value: 0 },
+    tabK: { value: 0 },
+    tabBox: { value: new THREE.Vector4(...TABLET_BOX) },
     tint: { value: new THREE.Color(1, 1, 1) },
     levels: { value: 44 },
     warm: { value: 0.3 },
@@ -283,6 +294,13 @@ export class Compose {
     this.tex.generateMipmaps = false;
     this.tex.flipY = true;
     this.u.over.value = this.tex;
+    this.gctx = this.glow.getContext('2d')!;
+    this.gtex = new THREE.CanvasTexture(this.glow);
+    this.gtex.colorSpace = THREE.NoColorSpace;
+    this.gtex.minFilter = this.gtex.magFilter = THREE.NearestFilter;
+    this.gtex.generateMipmaps = false;
+    this.gtex.premultiplyAlpha = true;
+    this.u.glowT.value = this.gtex;
     const [g0, g1] = LAYOUT.glass;
     const lineY = (x: number) => g0[1] + ((x - g0[0]) * (g1[1] - g0[1])) / (g1[0] - g0[0]);
     this.full = Math.max(...LAYOUT.rear.map(([x, y]) => lineY(x) - y)) + 16;
@@ -306,7 +324,14 @@ export class Compose {
     this.target.setSize(w, h);
     this.overlay.width = w;
     this.overlay.height = h;
+    this.glow.width = w;
+    this.glow.height = h;
     this.u.res.value.set(w, h);
+  }
+
+  /** The glow layer was repainted: upload it once (it doesn't change frame to frame). */
+  glowChanged(): void {
+    this.gtex.needsUpdate = true;
   }
 
   /** The glass follows the weather: water and snow gather on it while it's up, and dry off after. */

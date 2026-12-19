@@ -13,7 +13,7 @@ import { paintRoof, paintWindscreen, paintAPillar, paintDash, paintFrontDoor, pa
 import { paintBPillar, paintFrame, paintPane, paintRearDoor, paneFrontX, GLASS_TOP } from './cabin-side';
 export { paneShape } from './cabin-side';
 import { paintFrontBelt, paintFrontSeat, paintChildSeat } from './cabin-seat';
-export { paintLight } from './cabin-light';
+export { paintLight, paintGlow, TABLET_BOX } from './cabin-light';
 export type { SunInCar } from './cabin-light';
 
 /** Where things are, in reference coordinates (shared with the hand, the camera and the weather). */

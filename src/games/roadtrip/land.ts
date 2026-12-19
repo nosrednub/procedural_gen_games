@@ -14,6 +14,7 @@ import { freeGeometry } from './free';
 import { paintedGround } from './ground-shade';
 import { makeWater } from './water';
 import { env } from './env';
+import { floraU } from './flora-mat';
 import { Route, Biome, BIOMES, BIOME_INDEX, WATER, ROAD, TerrainSample } from './route';
 
 export const NEAR_TILE = 64;
@@ -60,7 +61,7 @@ export type TileDecorator = (c: TileCtx) => void;
  * Altitude is position.y (tiles are in world coordinates).
  */
 const terrainU = {
-  uSnowLine: { value: 700 },
+  uSnowLine: floraU.uSnowLine,
   uFlood: { value: 0.5 },
   uCar: { value: new THREE.Vector2() },
   uHole: { value: NEAR_R - 24 },

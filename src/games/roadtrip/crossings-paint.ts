@@ -10,6 +10,7 @@
 import * as THREE from 'three';
 import { RNG } from '../../engine/rng';
 import { WATER } from './route';
+import { waterU } from './water';
 
 /** Face kinds for the steel. */
 export const K = { riveted: 0, laced: 1, edge: 2, gusset: 3, lattice: 4, plain: 5, plate: 6 } as const;
@@ -167,55 +168,77 @@ CONCRETE.onBeforeCompile = (sh) => {
 
 // ---- The river ------------------------------------------------------------------------
 
-/** Shared by every river: time, sparkle colour, sky tint (set each frame). */
+/** Shared by every river and its reeds: time (set each frame). The colours come from the water (waterU). */
 export const river = {
   time: { value: 0 },
-  spark: { value: new THREE.Color(1, 0.9, 0.7) },
-  sky: { value: new THREE.Color(0.2, 0.24, 0.28) },
 };
 
-/** River water: uv is metres (x across the river, y downstream). */
-export const WATER_MAT = new THREE.MeshLambertMaterial({ color: 0xffffff, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
-WATER_MAT.onBeforeCompile = (sh) => {
-  sh.uniforms.uTime = river.time;
-  sh.uniforms.uSpark = river.spark;
-  sh.uniforms.uSky = river.sky;
-  withLocal(sh);
-  sh.vertexShader = sh.vertexShader
-    .replace('#include <common>', '#include <common>\nattribute float aFade;\nvarying float vFade;')
-    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFade = aFade;');
-  sh.fragmentShader = sh.fragmentShader
-    .replace('#include <common>', `#include <common>\nuniform float uTime;\nuniform vec3 uSpark;\nuniform vec3 uSky;\nvarying float vFade;\n${COMMON}`)
-    .replace(
-      '#include <color_fragment>',
-      `#include <color_fragment>
+/**
+ * The current, drawn over the water sheet (water.ts) under a bridge: no colour of
+ * its own, so the river is the same water as the lakes, only long sky-coloured
+ * glints drawn out downstream and sparkles riding the current. uv is metres
+ * (x across the river, y downstream); `aFade` fades it out at the plane's edges.
+ */
+export const WATER_MAT: THREE.Material = new THREE.ShaderMaterial({
+  uniforms: Object.assign(THREE.UniformsUtils.clone(THREE.UniformsLib.fog), {
+    uTime: river.time,
+    uHor: waterU.uHor,
+    uTop: waterU.uTop,
+    uLight: waterU.uLight,
+    uSunCol: waterU.uSunCol,
+    uIce: waterU.uIce,
+  }),
+  vertexShader: /* glsl */ `
+    attribute float aFade;
+    varying float vFade;
+    varying vec2 vSt;
+    #include <fog_pars_vertex>
+    void main() {
+      vSt = uv;
+      vFade = aFade;
+      vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+      gl_Position = projectionMatrix * mvPosition;
+      #include <fog_vertex>
+    }`,
+  fragmentShader: /* glsl */ `
+    uniform float uTime, uIce;
+    uniform vec3 uHor, uTop, uLight, uSunCol;
+    varying float vFade;
+    ${COMMON.replace('varying vec2 vSt;', '').replace('varying vec3 vL;', '')}
+    varying vec2 vSt;
+    #include <fog_pars_fragment>
+    void main() {
       vec2 wp = vSt;
       float flow = bn(vec2(wp.x * 0.3, (wp.y - uTime * 0.7) * 0.045));
-      float rip = bn(vec2(wp.x * 1.7, (wp.y - uTime * 1.0) * 0.38));
-      // The same water as the lakes (land.water), with the current drawn in it.
-      vec3 still = vec3(0.069, 0.195, 0.32);
-      vec3 wc = still * (0.8 + 0.45 * (flow * 0.7 + rip * 0.3)) + vec3(0.02, 0.03, 0.02) * flow;
-      // Long glints of sky drawn out by the current.
+      // Long glints of sky drawn out by the current, and darker slicks between them.
       float gl = bn(vec2(wp.x * 2.4, (wp.y - uTime * 1.15) * 0.1));
-      wc = mix(wc, vec3(0.42, 0.5, 0.56), smoothstep(0.74, 0.86, gl) * 0.5);
-      diffuseColor.rgb *= mix(still, wc, vFade);`,
-    )
-    .replace(
-      '#include <emissivemap_fragment>',
-      `#include <emissivemap_fragment>
-      {
-        totalEmissiveRadiance += uSky * vFade;
-        // Sparkles riding downstream, each winking on and off.
-        vec2 sc = vec2(vSt.x * 3.0, (vSt.y - uTime * 1.3) * 1.6);
-        vec2 ci = floor(sc);
-        float hs = bh(ci);
-        vec2 f = fract(sc) - 0.5;
-        float tw = max(0.0, sin(uTime * 5.0 + hs * 60.0));
-        float sp = step(0.975, hs) * bar(length(f * vec2(1.0, 1.6)), 0.12) * tw;
-        totalEmissiveRadiance += uSpark * sp * 1.4 * vFade;
-      }`,
-    );
-};
+      float streak = smoothstep(0.74, 0.86, gl);
+      vec3 skyC = mix(uHor, uTop, 0.35);
+      // Sparkles riding downstream, each winking on and off.
+      vec2 sc = vec2(vSt.x * 3.0, (vSt.y - uTime * 1.3) * 1.6);
+      vec2 ci = floor(sc);
+      float hs = bh(ci);
+      vec2 f = fract(sc) - 0.5;
+      float tw = max(0.0, sin(uTime * 5.0 + hs * 60.0));
+      float sp = step(0.975, hs) * bar(length(f * vec2(1.0, 1.6)), 0.12) * tw;
+      float k = (1.0 - uIce) * vFade;
+      float slick = smoothstep(0.55, 0.8, flow) * 0.18;
+      vec3 c = mix(skyC * 0.55, skyC * 1.05 + uSunCol * 0.4, step(0.01, streak + sp));
+      c += uSunCol * sp * 2.0;
+      float a = max(streak * 0.35, max(sp, slick)) * k;
+      if (a < 0.01) discard;
+      gl_FragColor = vec4(c, a);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+      #include <fog_fragment>
+    }`,
+  fog: true,
+  transparent: true,
+  depthWrite: false,
+  polygonOffset: true,
+  polygonOffsetFactor: -2,
+  polygonOffsetUnits: -4,
+});
 
 // ---- Reeds -------------------------------------------------------------------------------
 

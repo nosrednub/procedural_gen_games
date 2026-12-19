@@ -29,6 +29,46 @@ Where Seeded Pixel Worlds stood when work paused (2026-12-01), and what to pick 
 - `saver/harness.swift` loads a built `.saver` in a window and saves a snapshot, for testing without the real screensaver host.
 - Not yet: an options sheet (pick scenes, minutes per scene, sound), and checking that the host process goes idle after the screensaver is dismissed.
 
+## Road Trip
+
+The back seat of a family car on an endless drive, looking out of the right side window, a child's hand riding the lines going by. `roadtrip.html` plus `src/games/roadtrip/`.
+
+**Run it:** `npm run dev`, then `http://localhost:5180/roadtrip.html`. Add `&sound` for sound in the dev build (it's quiet otherwise).
+
+**URL options:**
+- `?seed=7`: the world (random if left out).
+- `?biome=desert`: start in that landscape (farm, pasture, meadow, prairie, forest, pine, birch, lake, wetland, coast, desert, canyon, mountain, vineyard, paddy, bamboo).
+- `?region=alps`: start in that part of the world (american-west, midwest, new-england, pacific-northwest, alps, mediterranean, wine-country, scandinavia, southern-china, tibetan-plateau, southwest).
+- `?weather=rain`: hold one weather (clear, fair, overcast, drizzle, rain, storm, fog, snow, blizzard, clearing).
+- `?season=0..4`: hold the time of year (0 spring, 1 summer, 2 autumn, 3 winter; fractions blend).
+- `?time=0..1`: freeze the hour (0.15 day, 0.36 sunset, 0.6 night, 0.92 sunrise). `?cycle=` seconds per day (1800 by default).
+- `?s=`: start further along the road (metres).
+- `?bridge=through-truss`: every bridge one style (stone-arch, slab, trestle, culvert, pony-truss, through-truss, concrete-arch, girder, suspension, viaduct, cable-stayed).
+- `?play`: skip the title card and start playing. `?px=1`: one screen pixel per art pixel (the default is 2 on screens 900 px tall or more). `?silent`: no sound.
+
+**Controls:** arrow keys or WASD move the hand anywhere in the window. In play: space pinches or grips, Z points, X turns the palm over, C makes a fist, V waves. P (or Tab) brings up the tablet with the score and badges (the trip pauses). Esc goes back to the title.
+
+**Testing hooks (dev):** `__rt.step(n)` runs n frames at once, `__rt.jump(s)` moves along the road, `__rt.route.stretches` lists the landscapes ahead, `__rt.land.settled` says the land near the car is built. `__wx.set('rain')` eases into a weather (`__wx.set('rain', true)` at once, `'auto'` resumes). `__hand.force(intent)` holds a hand pose.
+
+**Which file does what:**
+- `main.ts`: the frame (drive, land, light, hand, score, draw), input, music choice, the hooks.
+- The road and the world: `route.ts` (the endless road, landscapes, terrain, guides for the hand), `terrain-regions.ts` and `terrain-relief.ts` (regions and land shapes), `land.ts` (terrain tiles, snow line, the water sheet), `strips.ts` (road, poles, wires, fences), `track.ts` (where a line crosses the hand's column).
+- Plants and places: `scenery.ts` (planting), `flora-paint.ts` and `flora-mat.ts` (painted trees, shrubs, grass; seasons, snow, wind), `scenery-poi*.ts` (buildings, windows lit at night, the tractor), `scenery-leaves.ts` (falling leaves), `ground-shade.ts` (painted ground), `water.ts` (lakes, rivers and sea).
+- Bridges: `crossings.ts`, `crossings-pick.ts` (style by size), `crossings-small/span/truss/cable.ts` (the 12 styles), `crossings-paint.ts` and `crossings-mat.ts` (steel, stone, concrete, the river's current), `crossings-geo.ts` and `crossings-lib.ts` (shared parts).
+- Traffic and stops: `traffic*.ts` (cars, tractors, herds, road works, junctions), `drive.ts` (speed and stops, each with a reason), `animals*.ts`, `wildlife*.ts`.
+- Sky and weather: `sky.ts` (sun, moon, haze), `skylife.ts` and `weather.ts` (weather, seasons, rain and snow, the window going up), `env.ts` (shared weather state).
+- The car: `car.ts` (camera and bumps), `interior.ts` (the cabin layout, `LAYOUT`) with `cabin-front/side/seat/kit.ts` (the painting) and `cabin-light.ts` (sun patches, and the dashboard and tablet glow), `compose.ts` (world plus cabin, the rising glass with drops and frost, the night tint, the dither).
+- The hand: `hand2d.ts`, `hand-paint.ts`, `hand-motion.ts`, `hand-intent.ts`.
+- Game and interface: `score.ts` (gestures and points), `progress.ts` (events), `ui*.ts` (pop-ups, the tablet, badges), `soundscape*.ts` (road and weather sounds).
+
+**What's left:**
+- Speed (average of stepped frames, measured while other tabs were busy, so rough): about 8 ms at 1344×756 on the start road and up to about 15 ms in thick grass (paddy, pasture). At 1080p (2-px art) it's about 7 ms in pasture and 5 ms in a meadow in rain. With `?px=1` at 1080p it's about 11 ms. Most of it is the painted overlay: the cabin and hand are drawn on a 2D canvas and uploaded every frame (the hand alone is 1.3 to 3 ms). Drawing the hand in WebGL, or uploading only the part that changes, would cut it a lot.
+- The hand's left limit follows the window's straight front edge. In the rounded top corner, the fingertips can still reach about 50 px over the frame.
+- With the window up in rain, the hand stays on the glass until the game draws it in. Check that this reads well.
+- Buildings are dimmed at night (walls about a third as bright, lit windows unchanged). Check this on more seeds; a red barn may now be too dark.
+- The tablet screen in the back seat wakes for a few seconds when a badge or a new sight comes in. It might be nice to show the actual badge on it.
+- "The road disappears" didn't come back in this pass. A scan of the ground mesh against the road over 80 km of seed 7 and 60 km of seeds 42 and 1 (Alps) found no ground above the road, and a stepped drive (about 3 km through night and sunrise, seed 11) showed none. If it comes back, note the seed, `__rt.drive.s` and the landscape.
+
 ## The rule
 
 This is a framework for pixel ambient scenes and some games. Everything new plugs in through its extension points:

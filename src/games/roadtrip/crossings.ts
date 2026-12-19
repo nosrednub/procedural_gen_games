@@ -121,7 +121,8 @@ function buildBridge(ctx: StripCtx, c: Crossing, index: number): void {
     wg.setAttribute('aFade', new THREE.BufferAttribute(fade, 1));
     const water = new THREE.Mesh(wg, WATER_MAT);
     water.position.y = WATER + 0.06 - r.roadY(c.s);
-    water.receiveShadow = true;
+    // Drawn after the water sheet (land.ts), which it rides on.
+    water.renderOrder = 1;
     water.userData.dynamic = true;
     g.add(water);
     reeds(g, r, c, rng, half);
@@ -201,9 +202,6 @@ export default function crossings(c: DecorCtx): Decor {
   return {
     update(_dt, t, car) {
       river.time.value = t;
-      const n = car.night;
-      river.spark.value.setRGB(1.0 - n * 0.9, 0.86 - n * 0.78, 0.62 - n * 0.5);
-      river.sky.value.setRGB(0.12 - n * 0.1, 0.15 - n * 0.12, 0.18 - n * 0.12);
       // A knock as each axle crosses a joint (not when the car jumps along the road).
       const ds = car.s - lastS;
       if (ds > 0 && ds < 5) {

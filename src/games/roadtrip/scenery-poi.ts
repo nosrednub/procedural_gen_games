@@ -14,7 +14,7 @@
 // Sprites (scenery-poi-paint.ts) stand on cards that face the road, turning a
 // little toward the car as it passes (never more), so a house never swivels.
 import * as THREE from 'three';
-import { RNG, hash3 } from '../../engine/rng';
+import { RNG, hash3, smoothstep } from '../../engine/rng';
 import type { DecorCtx } from './decor';
 import type { TileCtx, CarView } from './land';
 import { WATER, Biome } from './route';
@@ -33,6 +33,8 @@ const ALL = 15;
 
 const poiU = {
   uGlow: { value: 0 },
+  /** 0..1 how deep the night is (the walls dim with it; the windows light earlier, at dusk). */
+  uDim: { value: 0 },
 };
 
 interface Item {
@@ -116,7 +118,7 @@ function poiMaterial(map: THREE.Texture, glow: THREE.Texture): THREE.MeshBasicMa
         '#include <common>',
         `#include <common>
         uniform vec3 uLight;
-        uniform float uSnow, uGlow, uTime;
+        uniform float uSnow, uGlow, uDim, uTime;
         uniform sampler2D uGlowMap;
         varying vec2 vCellUv;
         varying float vRnd, vShow, vLit;
@@ -133,7 +135,12 @@ function poiMaterial(map: THREE.Texture, glow: THREE.Texture): THREE.MeshBasicMa
           float lum = dot(c.rgb, vec3(0.3, 0.55, 0.15));
           c.rgb = mix(c.rgb, vec3(0.86, 0.9, 0.98) * (0.75 + lum * 0.8), up * smoothstep(ph(tex) * 0.4, ph(tex) * 0.4 + 0.3, uSnow));
           c.a = step(0.5, c.a);
-          diffuseColor = vec4(c.rgb * uLight, c.a);
+          // At night the painted walls (often pale) would glow against the dark land: dim them,
+          // the brighter pixels most, so the lit windows (added below) carry the house.
+          vec3 lit = c.rgb * uLight;
+          float bl = dot(lit, vec3(0.3, 0.55, 0.15));
+          lit *= 1.0 - uDim * (0.2 + 0.3 * smoothstep(0.03, 0.2, bl));
+          diffuseColor = vec4(lit, c.a);
         }`,
       )
       .replace(
@@ -553,6 +560,7 @@ export function pointsOfInterest(c: DecorCtx) {
     update(_dt: number, _t: number, car: CarView) {
       // Lights come on at dusk and go out at dawn.
       poiU.uGlow.value = Math.min(1, Math.max(0, (car.night - 0.08) / 0.4));
+      poiU.uDim.value = smoothstep(0.55, 0.95, car.night);
     },
   };
 }

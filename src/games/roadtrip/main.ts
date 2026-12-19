@@ -24,7 +24,7 @@ import { Strips } from './strips';
 import { Car, LOOK } from './car';
 import { Compose } from './compose';
 import { ui } from './ui';
-import { paintInterior, paintLight, LAYOUT } from './interior';
+import { paintInterior, paintLight, paintGlow, LAYOUT } from './interior';
 import { Hand2D, REST_TIP, REST_LIFT, handAngle as aim } from './hand2d';
 import { REF_W, REF_H } from './paint';
 import { Sky, START } from './sky';
@@ -67,6 +67,8 @@ renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.BasicShadowMap;
 const pass = new Compose(renderer);
 const interior = document.createElement('canvas');
+/** The same cabin without its lowered glass: the frame draws the pane itself once the window moves. */
+const interiorBare = document.createElement('canvas');
 const hand2d = new Hand2D();
 // The picture is always 16:9, like the reference, and covers the window (cropping
 // whatever doesn't fit). Pixels: 2 screen pixels each on a big screen, 1 on a small one.
@@ -110,9 +112,14 @@ function resize() {
   canvas.style.left = `${(innerWidth - cssW) / 2}px`;
   canvas.style.top = `${(innerHeight - cssH) / 2}px`;
   car.resize(16 / 9);
-  interior.width = lowW;
-  interior.height = lowH;
+  for (const cv of [interior, interiorBare]) {
+    cv.width = lowW;
+    cv.height = lowH;
+  }
   paintInterior(interior, seed);
+  paintInterior(interiorBare, seed, { glass: false });
+  paintGlow(pass.gctx, interior);
+  pass.glowChanged();
 }
 resize();
 addEventListener('resize', resize);
@@ -179,8 +186,15 @@ let handOn = 0;
 // glass, at most a little over the pillar toward the front window.
 const [G0, G1] = LAYOUT.glass;
 const glassY = (x: number) => G0[1] + ((x - G0[0]) * (G1[1] - G0[1])) / (G1[0] - G0[0]);
-const rearLeft = (y: number) => 604 + ((y - 500) * 56) / 420 - 40;
-const rearRight = (y: number) => 1086 + (y * 86) / 684 - 160;
+/** x on the line through a and b at height y. */
+const xOn = (a: readonly number[], b: readonly number[], y: number) => a[0] + ((y - a[1]) * (b[0] - a[0])) / (b[1] - a[1]);
+// The window opening's front edge is the glass's front edge (just inside the frame); the fingertips
+// may reach a little over the frame toward the front window. At the back, they stay well short of the
+// divider (the hand and wrist trail behind the tips).
+const OVER_FRONT = 40;
+const SHORT_OF_DIVIDER = 160;
+const rearLeft = (y: number) => xOn(LAYOUT.glassFront[0], LAYOUT.glassFront[1], y) - OVER_FRONT;
+const rearRight = (y: number) => xOn(LAYOUT.divider[0], LAYOUT.divider[3], y) - SHORT_OF_DIVIDER;
 const TIP_TOP = 56;
 
 function moveHand(dt: number, t: number) {
@@ -471,8 +485,10 @@ const carQ = new THREE.Quaternion();
 /** The painted car and hand over the world, the light inside for the time of day. */
 function draw() {
   const o = pass.octx;
-  o.clearRect(0, 0, lowW, lowH);
-  o.drawImage(interior, 0, 0);
+  // 'copy' replaces every pixel (the open windows too), so no separate clear is needed.
+  o.globalCompositeOperation = 'copy';
+  o.drawImage(env.window > 0.01 ? interiorBare : interior, 0, 0);
+  o.globalCompositeOperation = 'source-over';
   // Light inside the car: sun patches through the windows (moving as the road turns), dust in the beams.
   const sunL = sky.light.sun;
   sunDir.copy(sunL.position).sub(sunL.target.position).normalize().applyQuaternion(carQ.copy(car.group.quaternion).invert());
@@ -487,8 +503,19 @@ function draw() {
     (1 - n * 0.8) * (0.9 + h.g * 0.1),
     (1 - n * 0.7) * (0.88 + h.b * 0.1),
   );
+  // The cabin's own lights: the dash glows as night falls; the tablet's screen wakes for a while
+  // when there's news (an achievement, something new seen) and while it's up.
+  pass.u.glowK.value = smoothstep(0.35, 0.9, n);
+  tabWake = Math.max(ui.paused ? 1 : 0, tabWake - (performance.now() - tabLast) / 1000 / 6);
+  tabLast = performance.now();
+  pass.u.tabK.value = Math.min(1, tabWake * 1.5) * (0.35 + 0.65 * n);
   pass.render(scene, car.camera);
 }
+let tabWake = 0;
+let tabLast = performance.now();
+progress.on((e) => {
+  if (e.kind === 'achievement' || e.kind === 'seen') tabWake = 1;
+});
 
 // Build what's around the start before the first frame, so it doesn't appear piece by piece.
 route.ensure(drive.s + 7000);
@@ -525,4 +552,3 @@ Object.assign(window, {
     },
   },
 });
-void smoothstep;

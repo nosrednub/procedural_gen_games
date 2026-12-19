@@ -242,6 +242,30 @@ export default function scenery(c: DecorCtx): Decor {
   const seed = c.route.seed;
   const r = c.route;
   const floraCanvas = floraAtlas(seed);
+  // Where each tree's crown tops out in its cell (fraction of the card's height, the tallest season),
+  // read from the painting itself, so trees can be sized to put their tops exactly on a line.
+  const crownTop: number[] = (() => {
+    const g = floraCanvas.getContext('2d')!;
+    const out: number[] = [];
+    for (let col = 0; col < FCOLS; col++) {
+      let top = CELL;
+      for (let sn = 0; sn < 4; sn++) {
+        const a = g.getImageData(col * CELL, sn * CELL, CELL, CELL).data;
+        for (let y = 0; y < top; y++) {
+          let hit = false;
+          for (let x = 0; x < CELL; x++) if (a[(y * CELL + x) * 4 + 3] >= 128) (hit = true), (x = CELL);
+          if (hit) {
+            top = y;
+            break;
+          }
+        }
+      }
+      out.push(Math.max(0.3, 1 - top / CELL));
+    }
+    return out;
+  })();
+  /** Billboards are sunk by 3% of their height (see billboards): a tree of height h tops out this far above its foot. */
+  const topOf = (cell: number) => (crownTop[cell] ?? 0.95) - 0.03;
   const floraMat = floraMaterial(pixelTexture(floraCanvas), FCOLS, 2, CELL);
   const grassCanvas = grassAtlas(seed);
   const flowerCanvas = flowerAtlas(seed);
@@ -353,7 +377,7 @@ export default function scenery(c: DecorCtx): Decor {
     const steep = (x: number, z: number) => (upN ? upN(x, z) < 0.72 : false);
     const flooded = (x: number, z: number) => (wetV ? wetV(x, z) > 0.35 : false);
     // Biome lookups are the same for metres at a time: remember them by 8 m of road.
-    const fl = new Map<number, { a: Biome; b: Biome; w: number; fa: Flora; fb: Flora; forest: number }>();
+    const fl = new Map<number, { a: Biome; b: Biome; w: number; fa: Flora; fb: Flora; forest: number; mountain: number; eye: number; guide: number }>();
     for (let i = 0; i < tries; i++) {
       const x = t.x0 + rng.next() * t.size;
       const z = t.z0 + rng.next() * t.size;
@@ -366,7 +390,7 @@ export default function scenery(c: DecorCtx): Decor {
       let bi = fl.get(sk);
       if (!bi) {
         const ab = r.biomeAt(sk * 8 + 4);
-        bi = { ...ab, fa: variant(r, sk * 8 + 4, ab.a), fb: variant(r, sk * 8 + 4, ab.b), forest: r.amount(sk * 8 + 4, 'forest') };
+        bi = { ...ab, fa: variant(r, sk * 8 + 4, ab.a), fb: variant(r, sk * 8 + 4, ab.b), forest: r.amount(sk * 8 + 4, 'forest'), mountain: r.amount(sk * 8 + 4, 'mountain'), eye: r.roadY(sk * 8 + 4) + 1.2, guide: r.treeY(sk * 8 + 4) };
         fl.set(sk, bi);
       }
       const pickB = rng.next() < bi.w;
@@ -421,7 +445,22 @@ export default function scenery(c: DecorCtx): Decor {
         // Willows by the water, cattails at its edge.
         let cell = pickW(rng, f.trees);
         if (y < WATER + 2.5 && biome !== 'desert' && biome !== 'canyon') cell = rng.chance(0.6) ? FLORA.willow : cell;
-        const h = size(cell, rng);
+        let h = size(cell, rng);
+        // Mountain passes: on the view side, trees standing on the slope below the road whose tops
+        // would rise into the view are mostly left out, so the valley and the range open up
+        // (a position hash decides, so the rest of the planting doesn't change).
+        if (bi.mountain > 0.3 && nd > 0 && y + h * topOf(cell) > bi.eye) {
+          const below = y < bi.eye - 3.2;
+          const keep = below ? 0.12 : steep(x, z) || (upN && upN(x, z) < 0.86) ? 0.45 : 1;
+          if (keep < 1 && (hash3(seed, Math.floor(x * 7), Math.floor(z * 7)) % 1000) / 1000 > keep * (1 - bi.mountain * 0.5)) continue;
+        }
+        // In a forest, the trees behind the tree line stay under it as seen from the car,
+        // so the line the hand rides (route.treeY) is the forest's own skyline.
+        if (bi.forest > 0.6 && nd > 30 && nd < 90) {
+          const maxTop = bi.eye + (bi.guide - bi.eye) * (nd / r.treeD) * 0.94;
+          h = Math.min(h, (maxTop - y) / topOf(cell));
+          if (h < 4) continue;
+        }
         plants.push({ x, y, z, h, cell, r: rng.next() });
         if (DECIDUOUS.has(cell) && dist < 70) tileCrowns.push({ x, y: y + h * 0.6, z, r: h * 0.35 });
       }
@@ -534,8 +573,8 @@ export default function scenery(c: DecorCtx): Decor {
       const y = r.groundAt(s, d);
       const f = F.forest;
       const cell = pickW(rng, f.trees);
-      // The crown's top sits near the top of its cell: size the tree so its top is on the guide.
-      const h = clamp((r.treeY(s) - y) / 0.95, 6, 30);
+      // Size the tree so its crown's top (measured from the painting) is on the guide.
+      const h = clamp((r.treeY(s) - y) / topOf(cell), 6, 30);
       list.push({ x: p.x, y, z: p.z, h, cell, r: rng.next() });
     }
     billboards(sc2.group, list);

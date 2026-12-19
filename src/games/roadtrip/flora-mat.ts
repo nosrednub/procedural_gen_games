@@ -11,6 +11,8 @@ export const floraU = {
   /** 0..4 the year: 0 spring, 1 summer, 2 autumn, 3 winter. */
   uSeason: { value: 1.3 },
   uSnow: { value: 0 },
+  /** The terrain's snow line (metres; land.ts sets it): plants above it are snowy too. */
+  uSnowLine: { value: 700 },
   /** 0..1 wind strength, and its direction across the world (x, z). */
   uWind: { value: 0.3 },
   uWindDir: { value: new THREE.Vector2(0.8, 0.6) },
@@ -36,6 +38,20 @@ export const WIND_GLSL = /* glsl */ `
     float ph = along * 0.055 - uWindPhase + sin(across * 0.011 + along * 0.003) * 2.6 + sin(across * 0.037) * 0.8;
     float w = smoothstep(0.25, 1.0, sin(ph)) * (0.65 + 0.35 * sin(across * 0.021 + uTime * 0.2));
     return w * (0.25 + uWind);
+  }`;
+
+/** The terrain's ragged snow line at a plant's base (the same line as the ground's, land.ts): 0 below, 1 above. */
+const ALT_GLSL = /* glsl */ `
+  float alH(vec2 p) { p = mod(p, 4096.0); p = fract(p * vec2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
+  float alN(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(alH(i), alH(i + vec2(1, 0)), f.x), mix(alH(i + vec2(0, 1)), alH(i + vec2(1, 1)), f.x), f.y);
+  }
+  float aboveSnowLine(vec3 base) {
+    vec2 tp = mod(base.xz, 4096.0);
+    float line = uSnowLine + (alN(tp * 0.004) - 0.5) * 140.0 + (alN(tp * 0.03) - 0.5) * 40.0;
+    return smoothstep(line - 20.0, line + 60.0, base.y);
   }`;
 
 /** Season rows a and b and the blend between them, offset per instance (r 0..1). */
@@ -81,10 +97,11 @@ export function floraMaterial(map: THREE.Texture, cols: number, bands: number, c
         `#include <common>
         attribute float aCell;
         attribute float aRnd;
-        uniform float uCols, uRows, uTime, uSeason, uWind, uFlip, uWindPhase;
+        uniform float uCols, uRows, uTime, uSeason, uWind, uFlip, uWindPhase, uSnowLine;
         uniform vec2 uWindDir;
         varying vec2 vUvA, vUvB;
-        varying float vF, vRnd;
+        varying float vF, vRnd, vAlt;
+        ${ALT_GLSL}
         ${SEASON_GLSL}
         ${WIND_GLSL}`,
       )
@@ -100,6 +117,8 @@ export function floraMaterial(map: THREE.Texture, cols: number, bands: number, c
           vUvB = vec2((col + ux) / uCols, 1.0 - (band * 4.0 + sr.y + 1.0 - uv.y) / uRows);
           vF = sr.z;
           vRnd = aRnd;
+          // Above the snow line the plant is snowy too, whatever the season's cover.
+          vAlt = aboveSnowLine(instanceMatrix[3].xyz);
         }`,
       )
       .replace(
@@ -122,7 +141,7 @@ export function floraMaterial(map: THREE.Texture, cols: number, bands: number, c
         uniform vec3 uLight;
         uniform float uSnow, uRows, uCols;
         varying vec2 vUvA, vUvB;
-        varying float vF, vRnd;
+        varying float vF, vRnd, vAlt;
         ${HASH_GLSL}
         ${SNOW_GLSL}`,
       )
@@ -134,7 +153,7 @@ export function floraMaterial(map: THREE.Texture, cols: number, bands: number, c
           vec4 ca = texture2D(map, vUvA);
           vec4 cb = texture2D(map, vUvB);
           vec4 c = fh(tex + vRnd * 91.0) < vF ? cb : ca;
-          c = withSnow(c, uSnow, fh(tex * 0.37 + 3.1));
+          c = withSnow(c, max(uSnow, vAlt), fh(tex * 0.37 + 3.1));
           diffuseColor = vec4(c.rgb * uLight * (0.92 + vRnd * 0.16), c.a);
         }`,
       );
@@ -158,10 +177,11 @@ export function tuftMaterial(map: THREE.Texture, kinds: number, key: string): TH
         `#include <common>
         attribute float aCell;
         attribute float aRnd;
-        uniform float uKinds, uTime, uSeason, uWind, uWindPhase;
+        uniform float uKinds, uTime, uSeason, uWind, uWindPhase, uSnowLine;
         uniform vec2 uWindDir;
         varying vec2 vUvA, vUvB;
-        varying float vF, vRnd, vGust;
+        varying float vF, vRnd, vGust, vAlt;
+        ${ALT_GLSL}
         ${SEASON_GLSL}
         ${WIND_GLSL}`,
       )
@@ -174,6 +194,8 @@ export function tuftMaterial(map: THREE.Texture, kinds: number, key: string): TH
           vUvB = vec2((uv.x + aCell) / uKinds, 1.0 - (sr.y + 1.0 - uv.y) / 4.0);
           vF = sr.z;
           vRnd = aRnd;
+          // Above the snow line the plant is snowy too, whatever the season's cover.
+          vAlt = aboveSnowLine(instanceMatrix[3].xyz);
         }`,
       )
       .replace(
@@ -198,7 +220,7 @@ export function tuftMaterial(map: THREE.Texture, kinds: number, key: string): TH
         `#include <common>
         uniform float uSnow, uKinds;
         varying vec2 vUvA, vUvB;
-        varying float vF, vRnd, vGust;
+        varying float vF, vRnd, vGust, vAlt;
         ${HASH_GLSL}
         ${SNOW_GLSL}`,
       )
@@ -209,7 +231,7 @@ export function tuftMaterial(map: THREE.Texture, kinds: number, key: string): TH
           vec4 ca = texture2D(map, vUvA);
           vec4 cb = texture2D(map, vUvB);
           vec4 c = fh(tex + vRnd * 53.0) < vF ? cb : ca;
-          c = withSnow(c, uSnow, fh(tex * 0.41 + 1.7));
+          c = withSnow(c, max(uSnow, vAlt), fh(tex * 0.41 + 1.7));
           // Bent grass shows its paler side in a gust.
           c.rgb *= 1.0 + vGust * 0.16;
           diffuseColor *= c;
