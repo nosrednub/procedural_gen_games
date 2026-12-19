@@ -191,8 +191,8 @@ const ROLL: Record<Biome, number> = {
 };
 /** Chance of a river crossing in a stretch (only where the road runs at the water line). */
 const RIVER: Record<Biome, number> = {
-  farm: 0.5, pasture: 0.5, meadow: 0.5, prairie: 0.35, forest: 0.8, pine: 0.6, birch: 0.6, lake: 0.8, wetland: 0.5, coast: 0.45,
-  desert: 0, canyon: 0.4, mountain: 0, vineyard: 0.4, paddy: 0.6, bamboo: 0.5,
+  farm: 0.8, pasture: 0.8, meadow: 0.8, prairie: 0.6, forest: 0.95, pine: 0.85, birch: 0.85, lake: 0.95, wetland: 0.8, coast: 0.6,
+  desert: 0.1, canyon: 0.6, mountain: 0, vineyard: 0.7, paddy: 0.85, bamboo: 0.75,
 };
 /** Ordinary ramps between levels (rise per metre), and the climb over a pass. */
 const RAMP = 0.045;
@@ -530,7 +530,7 @@ export class Route {
       if (i > 0 && r.chance(0.85)) junctionAt = flat[0] + 100 + room * r.range(0, 0.4);
       if (rivers && room > 900) riverAt = flat[0] + room * r.range(0.55, 0.8) - 300;
       if (Math.abs(riverAt - junctionAt) < 700) {
-        if (r.chance(0.5)) riverAt = Infinity;
+        if (r.chance(0.2)) riverAt = Infinity;
         else junctionAt = Infinity;
       }
     }
