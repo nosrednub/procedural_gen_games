@@ -185,7 +185,7 @@ export class Land {
   private buildFar(ix: number, iz: number, key: string): void {
     const S = FAR_TILE;
     const group = new THREE.Group();
-    const m = this.groundMesh(ix * S, iz * S, S, FAR_RES, FAR_MAT);
+    const m = this.groundMesh(ix * S, iz * S, S, FAR_RES, FAR_MAT, true);
     m.castShadow = false;
     group.add(m);
     const tile: Tile = { key, group, ticks: [] };
@@ -195,7 +195,7 @@ export class Land {
     this.root.add(group);
   }
 
-  private groundMesh(x0: number, z0: number, size: number, res: number, mat: THREE.Material): THREE.Mesh {
+  private groundMesh(x0: number, z0: number, size: number, res: number, mat: THREE.Material, far = false): THREE.Mesh {
     const n = Math.round(size / res);
     const pos: number[] = [];
     const col: number[] = [];
@@ -205,7 +205,14 @@ export class Land {
       for (let i = 0; i <= n; i++) {
         const x = x0 + i * res;
         const z = z0 + j * res;
-        H.push(this.route.ground(x, z));
+        let h = this.route.ground(x, z);
+        if (far) {
+          // Coarse land would ride over the road between its corners: sink it along any road,
+          // so the road (drawn on top) never vanishes into a hillside in the distance.
+          const d = this.route.near(x, z).dist;
+          h = lerp(Math.min(h, -1.4), h, smoothstep(10, 70, d));
+        }
+        H.push(h);
         C.push(this.colour(x, z, res));
       }
     // A smooth grid: per-vertex colour and normals, so fields blend softly into each other.
