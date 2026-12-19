@@ -1,254 +1,587 @@
-// The child's arm and hand, painted each frame in the pose of the reference: the
-// forearm rising from the bottom of the picture, the hand flat with its back to
-// us, fingers together and pointing up and to the right, the thumb lifted. It
-// moves by its fingertips; the hand tilts with the line it rides.
+// The child's arm and hand, painted each frame as in the reference (ref/roadtrip/5.webp):
+// the forearm rising from the bottom right, the hand reaching forward into the
+// wind (left on screen), a little up, palm down so we see the back of it, the
+// fingers relaxed and slightly apart with their tips curling down, the thumb
+// hanging below, toward us.
 //
-// Drawn in reference coordinates (1344 × 756) onto a small canvas, made crisp
-// (hard edges, stepped colours), then laid onto the overlay.
+// It is a jointed figure: forearm, palm, three segments for each finger and the
+// thumb, all traced from the reference in its own coordinates (1344 × 756). Zero
+// joint angles give the reference pose; animation turns the joints a little.
+// Painted in flat, hard-edged tones (cel-shaded like the reference): a dark
+// contour, a shadow tone, a lit plane, a rim of light and a few accents, drawn back
+// to front so each finger outlines itself over the one behind.
 import type { Pt } from './paint';
 
-/**
- * The reference pose (the second picture): the forearm rising from the bottom
- * right, the hand reaching forward into the wind (to the left on screen), a
- * little up, palm down, thumb underneath. Fingertips here; the hand points this
- * many radians above level, toward the left.
- */
-export const REST_TIP: Pt = [600, 430];
-export const REST_LIFT = 0.42;
-/** Screen angle of the hand for a lift (pointing left): what `draw` takes. */
-export const handAngle = (lift: number) => Math.PI - lift;
-/** The forearm's direction from the wrist down to the elbow (as in the reference): it keeps this angle wherever the hand is. */
-const ARM_DIR: Pt = [0.5, 0.866];
-/** Wrist to the tip of the middle finger. */
-const HAND_LEN = 205;
-const REF_BOTTOM = 756;
+// ---- The reference pose (5.webp coordinates) ----
 
-const C = {
-  outline: '#7a3a2a',
-  crease: '#a85a42',
-  shade: '#c97f5c',
-  base: '#e9a679',
-  light: '#f5bd8f',
-  glow: '#fcd2a8',
-  nail: '#f6cdb0',
-  knuckle: '#d4886a',
+/** The wrist's centre: the hand turns about it. */
+const W0: Pt = [733, 540];
+/** Fingers, front (index, lowest on screen) to back (little finger): knuckle, middle joint, last joint, tip; widths at each. */
+const FINGERS: { j: Pt[]; w: number[] }[] = [
+  { j: [[628, 455], [593, 436], [566, 425], [542, 421]], w: [24, 21.5, 19, 16] },
+  { j: [[646, 445], [607, 424], [580, 415], [558, 413]], w: [22, 20, 18, 15.5] },
+  { j: [[667, 440], [638, 426], [616, 419], [598, 419]], w: [20, 18, 16.5, 14] },
+  { j: [[694, 447], [676, 439], [662, 435], [650, 436]], w: [17, 15, 13.5, 12] },
+];
+/** The thumb: its base in the palm, knuckle, joint, tip (it is nearest us, so broad). */
+const THUMB = { j: [[654, 542], [612, 516], [577, 500], [542, 492]] as Pt[], w: [44, 38, 31, 22] };
+/** The back of the hand, from the little finger's knuckle round by the wrist to the web of the thumb and up the knuckles. */
+const PALM: Pt[] = [
+  [692, 438], [708, 452], [726, 474], [745, 500], [764, 524], [770, 550], [748, 570], [705, 571], [675, 566],
+  [652, 557], [636, 541], [626, 523], [621, 507], [615, 493], [613, 479], [617, 465], [629, 450], [647, 440], [668, 434],
+];
+/** The lit plane across the back of the hand (the terminator runs from the index knuckle down to the wrist). */
+const PALM_LIT: Pt[] = [[640, 438], [700, 436], [740, 490], [772, 530], [770, 560], [742, 552], [700, 515], [664, 478], [644, 458]];
+/** The fingertip that touches the line. */
+const TIP0: Pt = FINGERS[0].j[3];
+/** The forearm: from the wrist toward the elbow, below and right, off the picture. */
+const ARM0: Pt = [0.793, 0.609];
+const ARM_LEN = 680;
+
+/** Where the fingertip rests in the game: the reference pose moved to sit in this car's window. */
+export const REST_TIP: Pt = [660, 392];
+/** The hand's pitch at rest (radians, fingers up): what `draw` takes as `pitch`. */
+export const REST_LIFT = 0;
+/** Kept for callers: the pitch is passed through as is. */
+export const handAngle = (lift: number) => lift;
+
+/** The elbow in the game: down the reference forearm from where the wrist rests. */
+const REST_WRIST: Pt = [W0[0] + REST_TIP[0] - TIP0[0], W0[1] + REST_TIP[1] - TIP0[1]];
+const ELBOW: Pt = [REST_WRIST[0] + ARM0[0] * ARM_LEN, REST_WRIST[1] + ARM0[1] * ARM_LEN];
+const ELBOW_REF: Pt = [W0[0] + ARM0[0] * ARM_LEN, W0[1] + ARM0[1] * ARM_LEN];
+const ARM_ANGLE0 = Math.atan2(ARM0[1], ARM0[0]);
+
+export interface HandOpts {
+  /** Seconds (the simulation's clock). */
+  t: number;
+  /** Car speed as a share of cruising speed (0 stopped, 1 cruising). */
+  speed: number;
+  /** The hand's vertical speed (normalised screen heights a second, up positive). */
+  vy: number;
+  /** How closely the hand rides a line (0 none .. 1 on it). */
+  onLine: number;
+  /** Wanted pitch (radians, fingers up), from the slope of the line. */
+  pitch: number;
+  /** 0 day .. 1 night. */
+  night: number;
+  /** Direction toward the light on screen (defaults to above, a little from the window side). */
+  light?: Pt;
+  /** Draw the reference pose exactly (no motion): for checking against the picture. */
+  still?: boolean;
+  /** The player is moving the hand: no idle gestures. */
+  steer?: boolean;
+}
+
+// Day skin, re-keyed from the reference's tones (refs 1–4 for the daylight hue).
+const SKIN = {
+  line: '#5e2a1f',
+  deep: '#a95a42',
+  shade: '#c9775a',
+  mid: '#df946e',
+  lit: '#f3b285',
+  high: '#fbcda0',
+  rim: '#ffe3bf',
+  crease: '#b5664c',
+  nail: '#f4c4ab',
+  nailHi: '#fde6d6',
+  web: '#8e4a38',
 };
+const MOON = { rim: '#cfe0ff', high: '#e9c2a8' };
+
+type Part = { path: Path2D; c: Pt[]; w: number[] };
 
 export class Hand2D {
   private cv = document.createElement('canvas');
   private ctx: CanvasRenderingContext2D;
-  /** Where on the overlay the last hand was drawn (pixels), for anyone who asks. */
+  /** Where on the overlay the last hand was drawn (pixels). */
   box = { x: 0, y: 0, w: 0, h: 0 };
+  /** The bands of overlay pixels painted last frame. */
+  private rects: [number, number, number, number][] = [];
+  /** Where the contact fingertip really landed last frame (reference units), for checks. */
+  tipAt: Pt = [0, 0];
+  /** Milliseconds the last draw took. */
+  ms = 0;
+
+  // Animation state.
+  private last = -1;
+  private pitch = 0;
+  private pv = 0;
+  private tight = 0;
+  private curl = 0;
+  private spread = 0.1;
+  private calm = 0;
+  private gesture: { kind: 'spread' | 'wave'; t0: number; len: number } | null = null;
+  private nextGesture = 9;
+
+  /** Start an idle gesture now (for testing). */
+  poke(kind: 'spread' | 'wave'): void {
+    this.gesture = { kind, t0: this.last, len: 2.6 };
+  }
 
   constructor() {
     this.ctx = this.cv.getContext('2d', { willReadFrequently: true })!;
   }
 
-  /**
-   * Draw onto `out` (the overlay, kx/ky pixels per reference unit): fingertips at
-   * `tip`, the hand pointing `angle` radians above level.
-   */
-  draw(out: CanvasRenderingContext2D, kx: number, ky: number, tip: Pt, angle: number): void {
+  draw(out: CanvasRenderingContext2D, kx: number, ky: number, tip: Pt, opts: HandOpts): void {
+    const t0 = performance.now();
     const W = out.canvas.width;
     const H = out.canvas.height;
-    // A scratch canvas the size of the overlay's lower-right part, where the arm can be.
-    const x0 = Math.floor(W * 0.2);
-    const y0 = 0;
-    const cw = W - x0;
-    const ch = H;
-    if (this.cv.width !== cw || this.cv.height !== ch) {
-      this.cv.width = cw;
-      this.cv.height = ch;
+    if (this.cv.width !== W || this.cv.height !== H) {
+      this.cv.width = W;
+      this.cv.height = H;
     }
+    const pose = this.animate(opts);
+    const L = norm(opts.light ?? [0.38, -0.92]);
+
+    // ---- Pose: joint angles → points (reference units) ----
+    // The wrist, placed so the fingertip lands on `tip`; the hand turns with the forearm a little.
+    // The elbow (off the picture) follows the hand partway, as a real arm would: the forearm's angle changes only a little.
+    const elbowAt = (w: Pt): Pt => (opts.still ? ELBOW_REF : [ELBOW[0] + (w[0] - REST_WRIST[0]) * 0.55, ELBOW[1] + (w[1] - REST_WRIST[1]) * 0.6]);
+    let wrist: Pt = [W0[0] + tip[0] - TIP0[0], W0[1] + tip[1] - TIP0[1]];
+    let parts!: ReturnType<typeof build>;
+    for (let it = 0; it < 3; it++) {
+      const elbow = elbowAt(wrist);
+      const armA = Math.atan2(elbow[1] - wrist[1], elbow[0] - wrist[0]);
+      const rot = pose.pitch + clamp((armA - ARM_ANGLE0) * 0.4, -0.3, 0.3);
+      parts = build(wrist, rot, pose);
+      // Move the whole figure so the fingertip is exactly where it should be.
+      const e = parts.tip;
+      wrist = [wrist[0] + tip[0] - e[0], wrist[1] + tip[1] - e[1]];
+    }
+    // An idle wave swings from the wrist (the fingertips leave their spot; it only happens off a line).
+    parts = build(wrist, parts.rot + pose.wave, pose);
+    this.tipAt = parts.tip;
+    // The forearm: from the wrist toward the elbow.
+    const elbow = elbowAt(wrist);
+    const u = norm([elbow[0] - wrist[0], elbow[1] - wrist[1]]);
+    const arm = forearm(wrist, u);
+
+    // ---- Paint (scratch canvas, overlay pixels) ----
     const c = this.ctx;
+    const b = this.box;
     c.setTransform(1, 0, 0, 1, 0, 0);
-    c.clearRect(0, 0, cw, ch);
-    c.setTransform(kx, 0, 0, ky, -x0, -y0);
+    if (b.w) c.clearRect(b.x, b.y, b.w, b.h);
+    // Only the rows the figure covers, and in each band of rows only its span: the arm is a
+    // diagonal band, so this skips most of the box (the pixel finish reads these back).
+    const rects = (this.rects = spans(parts.all, arm, kx, ky, W, H));
+    let bx = W;
+    let by = H;
+    let bx1 = 0;
+    for (const r of rects) (bx = Math.min(bx, r[0])), (by = Math.min(by, r[1])), (bx1 = Math.max(bx1, r[0] + r[2]));
+    this.box = { x: bx, y: by, w: Math.max(0, bx1 - bx), h: H - by };
+    c.setTransform(kx, 0, 0, ky, 0, 0);
+    c.lineJoin = 'round';
+    c.lineCap = 'round';
+    const lw = 2.3;
+    const night = clamp(opts.night, 0, 1);
+    const rim = mix(SKIN.rim, MOON.rim, clamp((night - 0.3) / 0.5, 0, 1));
 
-    const ca = Math.cos(angle);
-    const sa = Math.sin(angle);
-    // Hand frame: +x toward the fingertips, +y toward the little-finger side (screen-down when level).
-    const wrist: Pt = [tip[0] - ca * HAND_LEN, tip[1] + sa * HAND_LEN];
-    const toScreen = (x: number, y: number): Pt => [wrist[0] + x * ca + y * sa, wrist[1] - x * sa + y * ca];
+    // 1. The outline of the palm and forearm, then the forearm painted.
+    c.strokeStyle = SKIN.line;
+    c.lineWidth = lw * 2;
+    c.stroke(parts.palm);
+    c.stroke(arm.path);
+    paintForearm(c, arm, L, rim);
 
-    // ---- The forearm: from the wrist down to the elbow below the picture ----
-    // The elbow: down the fixed arm direction, past the bottom of the picture.
-    const al = Math.max(200, (REF_BOTTOM + 120 - wrist[1]) / ARM_DIR[1]);
-    const ELBOW: Pt = [wrist[0] + ARM_DIR[0] * al, wrist[1] + ARM_DIR[1] * al];
-    const ux = -ARM_DIR[0];
-    const uy = -ARM_DIR[1];
-    const px = -uy; // across the arm (toward its upper-left edge... the lit side)
-    const py = ux;
-    const wTop = toScreen(-4, -31);
-    const wBot = toScreen(-4, 33);
-    // Which side of the arm the thumb edge of the wrist is on, so the outline doesn't cross.
-    const sgn = (wTop[0] - wBot[0]) * px + (wTop[1] - wBot[1]) * py > 0 ? 1 : -1;
-    const far = (k: number, side: number): Pt => [ELBOW[0] + ux * al * k + px * side * sgn, ELBOW[1] + uy * al * k + py * side * sgn];
-    const arm = new Path2D();
-    const e1 = far(0.05, 84);
-    const e2 = far(0.05, -86);
-    const m1 = far(0.55, 56);
-    const m2 = far(0.55, -58);
-    arm.moveTo(...e1);
-    arm.bezierCurveTo(m1[0], m1[1], wTop[0] - px * 4, wTop[1] - py * 4, ...wTop);
-    arm.lineTo(...wBot);
-    arm.bezierCurveTo(m2[0], m2[1], m2[0], m2[1], ...e2);
-    arm.closePath();
-    const g = c.createLinearGradient(e1[0], e1[1], e2[0], e2[1]);
-    g.addColorStop(0, C.light);
-    g.addColorStop(0.12, C.glow);
-    g.addColorStop(0.3, C.light);
-    g.addColorStop(0.62, C.base);
-    g.addColorStop(1, C.shade);
-    c.fillStyle = g;
-    c.fill(arm);
-    // A long soft highlight down the lit side, and the shadowed underside.
-    c.save();
-    c.clip(arm);
-    c.strokeStyle = C.glow;
-    c.globalAlpha = 0.55;
-    c.lineWidth = 10;
-    const h1 = far(0.25, 62);
-    c.beginPath();
-    c.moveTo(...h1);
-    c.quadraticCurveTo(...far(0.7, 40), wTop[0] + 4, wTop[1] + 8);
-    c.stroke();
-    c.globalAlpha = 0.5;
-    c.strokeStyle = '#b8704f';
-    c.lineWidth = 16;
-    c.beginPath();
-    c.moveTo(...far(0.1, -96));
-    c.quadraticCurveTo(...far(0.62, -62), wBot[0], wBot[1]);
-    c.stroke();
-    c.restore();
-
-    // ---- The hand: one silhouette (back, thumb, fingers), shaded inside; the outline comes later ----
-    c.save();
-    c.translate(...wrist);
-    c.rotate(-angle);
-    c.scale(1.1, 1.1);
-    const hg = c.createLinearGradient(0, -44, 0, 40);
-    hg.addColorStop(0, C.light);
-    hg.addColorStop(0.3, C.glow);
-    hg.addColorStop(0.62, C.base);
-    hg.addColorStop(1, C.shade);
-    const back = blob([[-10, -30], [30, -38], [72, -42], [112, -36], [130, -20], [133, 2], [126, 24], [98, 36], [52, 38], [12, 36], [-10, 32]]);
-    const thumb = blob([[40, -32], [58, -50], [74, -64], [88, -74], [98, -75], [101, -67], [92, -52], [82, -40], [72, -33]]);
-    const fingers: [number, number, number][] = [
-      [-26, 198, 17],
-      [-8, 207, 17.5],
-      [10, 200, 16.5],
-      [27, 182, 14.5],
-    ];
-    const shapes = fingers.map(([y, len, w], k) => {
-      const droop = -(2 + (3 - k) * 1.4); // the tips curl down a little (screen-down is the thumb side now)
-      return { y, len, w, droop, p: blob([[96, y - w / 2], [150, y - w / 2], [len - 10, y - w / 2 + droop], [len, y + droop], [len - 8, y + w / 2 + droop], [150, y + w / 2], [96, y + w / 2]]) };
-    });
-    c.fillStyle = hg;
-    for (const f of shapes) c.fill(f.p);
-    c.fill(thumb);
-    c.fill(back);
-    // The thumb's underside in shadow.
-    c.save();
-    c.clip(thumb);
-    c.fillStyle = C.shade;
-    c.globalAlpha = 0.55;
-    c.beginPath();
-    c.moveTo(70, -30);
-    c.lineTo(104, -70);
-    c.lineTo(110, -30);
-    c.fill();
-    c.restore();
-    // Folds between the fingers: thin, a darker skin tone, fading toward the knuckles.
-    c.strokeStyle = C.crease;
-    c.lineWidth = 1.4;
-    for (let k = 0; k < shapes.length - 1; k++) {
-      const a1 = shapes[k];
-      const a2 = shapes[k + 1];
-      const yy = (a1.y + a1.w / 2 + a2.y - a2.w / 2) / 2;
-      c.globalAlpha = 0.9;
-      c.beginPath();
-      c.moveTo(128, yy);
-      c.quadraticCurveTo(165, yy + 1, Math.min(a1.len, a2.len) - 4, yy + (a1.droop + a2.droop) / 2);
-      c.stroke();
+    // 2. The fingers, back to front, each outlined over the one behind and casting a soft shadow on it.
+    const sh: Pt = [-L[0] * 3.5, -L[1] * 3.5];
+    for (let k = parts.fingers.length - 1; k >= 0; k--) {
+      const f = parts.fingers[k];
+      if (k < parts.fingers.length - 1) castShadow(c, f.path, sh);
+      c.strokeStyle = SKIN.line;
+      c.lineWidth = lw * 2;
+      c.stroke(f.path);
+      paintFinger(c, f, L, rim, k);
     }
-    c.globalAlpha = 1;
-    // Knuckles: small rosy marks on each finger, two rows.
-    c.fillStyle = C.knuckle;
-    for (const f of shapes)
-      for (const kx2 of [140, 172]) {
-        if (kx2 > f.len - 14) continue;
-        c.globalAlpha = 0.75;
-        c.fillRect(kx2 - 3, f.y - 3 + (kx2 > 150 ? f.droop * 0.4 : 0), 5, 4);
-      }
-    for (const [x, y] of [[114, -22], [118, -6], [115, 10], [108, 24]]) {
-      c.globalAlpha = 0.6;
-      c.fillRect(x - 3, y - 2.5, 6, 5);
-    }
-    c.globalAlpha = 1;
-    // Nails, catching the light.
-    for (const f of shapes) nail(c, f.len - 8, f.y + f.droop - 1.5, 0.06, 8, f.w * 0.55);
-    nail(c, 94, -69, -0.6, 8, 9);
-    // Light across the back of the hand (tendons), and the warm glow along its top edge.
-    c.save();
-    c.clip(back);
-    c.globalAlpha = 0.4;
-    c.strokeStyle = C.glow;
-    c.lineWidth = 5;
-    for (const y of [-18, -3, 12]) {
-      c.beginPath();
-      c.moveTo(16, y * 0.5);
-      c.lineTo(110, y);
-      c.stroke();
-    }
-    c.restore();
-    c.restore();
+    c.strokeStyle = SKIN.line;
+    c.lineWidth = lw * 2;
+    c.stroke(parts.thumb.path);
+    paintFinger(c, parts.thumb, L, rim, -1);
 
-    // ---- Crisp it: hard edges and stepped colours, like the rest of the picture ----
+    // 3. The back of the hand over the fingers' roots: one shape with the forearm, no line between.
+    paintPalm(c, parts, L, rim);
+
+    // ---- Pixel finish: hard edges ----
     c.setTransform(1, 0, 0, 1, 0, 0);
-    // Only the box around the arm and hand needs finishing.
-    const bx0 = Math.max(0, Math.floor((Math.min(e1[0], e2[0], wrist[0], tip[0]) - 80) * kx - x0) - 4);
-    const bx1 = Math.min(cw, Math.ceil((Math.max(e1[0], e2[0], wrist[0], tip[0]) + 80) * kx - x0) + 4);
-    const by0 = Math.max(0, Math.floor((Math.min(tip[1], wrist[1]) - 150) * ky) - 4);
-    const bw = Math.max(1, bx1 - bx0);
-    const bh = Math.max(1, ch - by0);
-    const img = c.getImageData(bx0, by0, bw, bh);
-    const d = img.data;
-    // Skin in bands (fewer steps than elsewhere: it reads as painted pixels), hard edges.
-    const q = 255 / 26;
-    for (let i = 0; i < d.length; i += 4) {
-      if (d[i + 3] < 110) {
-        d[i + 3] = 0;
-        continue;
-      }
-      d[i + 3] = 255;
-      d[i] = Math.round(d[i] / q) * q;
-      d[i + 1] = Math.round(d[i + 1] / q) * q;
-      d[i + 2] = Math.round(d[i + 2] / q) * q;
+    for (const [x, y, w, h] of rects) {
+      const img = c.getImageData(x, y, w, h);
+      const d = img.data;
+      for (let i = 3; i < d.length; i += 4) d[i] = d[i] < 128 ? 0 : 255;
+      c.putImageData(img, x, y);
     }
-    // A dark outline, one pixel (two on big screens), just inside the silhouette.
-    const t = Math.max(1, Math.round(kx * 1.6));
-    const solid = (x: number, y: number) => x >= 0 && y >= 0 && x < bw && y < bh && d[(y * bw + x) * 4 + 3] > 0;
-    const edge: number[] = [];
-    for (let y = 0; y < bh; y++)
-      for (let x = 0; x < bw; x++) {
-        if (!solid(x, y)) continue;
-        let e = false;
-        for (let k = 1; k <= t && !e; k++) e = !solid(x - k, y) || !solid(x + k, y) || !solid(x, y - k) || (y + k < bh && !solid(x, y + k));
-        if (e) edge.push((y * bw + x) * 4);
-      }
-    for (const i of edge) {
-      d[i] = 0x7a;
-      d[i + 1] = 0x3a;
-      d[i + 2] = 0x2a;
+    const bb = this.box;
+    if (bb.w > 0 && bb.h > 0) out.drawImage(this.cv, bb.x, bb.y, bb.w, bb.h, bb.x, bb.y, bb.w, bb.h);
+    this.ms = performance.now() - t0;
+  }
+
+  /** Joint angles for this moment: the wrist following the line, the fingers in the wind, the odd idle gesture. */
+  private animate(o: HandOpts): Pose {
+    if (o.still) return { pitch: 0, wave: 0, flex: [0, 0, 0, 0].map(() => [0, 0, 0]), fan: [0, 0, 0, 0], thumb: [0, 0, 0] };
+    const dt = this.last < 0 ? 1 / 60 : clamp(o.t - this.last, 0, 0.1);
+    this.last = o.t;
+    const t = o.t;
+    const speed = clamp(o.speed, 0, 1.4);
+    // Riding a line: fingers together and straighter; resting: looser, a little curled.
+    this.tight += (clamp(o.onLine, 0, 1) - this.tight) * Math.min(1, dt * 2.5);
+    const tight = this.tight;
+    // Resting is the reference pose itself; riding a line straightens the fingers and draws them together.
+    this.curl += (0.02 - tight * 0.1 - this.curl) * Math.min(1, dt * 2);
+    this.spread += (0.1 - tight * 0.5 - this.spread) * Math.min(1, dt * 2);
+    // The wrist: springs toward the wanted pitch, banking into the rise and fall (lead from the vertical speed).
+    const want = o.pitch + clamp(o.vy * 0.22, -0.2, 0.2);
+    this.pv += ((want - this.pitch) * 60 - this.pv * 11) * dt;
+    this.pitch += this.pv * dt;
+    // Idle gestures now and then when not on a line.
+    this.calm = tight < 0.3 && !o.steer ? this.calm + dt : 0;
+    if (o.steer) this.gesture = null;
+    if (!this.gesture && this.calm > this.nextGesture) {
+      this.gesture = { kind: Math.sin(t * 12.9898) > 0 ? 'spread' : 'wave', t0: t, len: 2.6 };
+      this.calm = 0;
+      this.nextGesture = 7 + ((t * 7.31) % 9);
     }
-    c.putImageData(img, bx0, by0);
-    out.drawImage(this.cv, x0, y0);
-    this.box = { x: x0, y: y0, w: cw, h: ch };
+    let gSpread = 0;
+    let gWave = 0;
+    if (this.gesture) {
+      const g = this.gesture;
+      const p = (t - g.t0) / g.len;
+      if (p >= 1 || tight > 0.6) this.gesture = null;
+      else {
+        const env = Math.sin(Math.PI * p) ** 2;
+        if (g.kind === 'spread') gSpread = env * 2.2;
+        else gWave = env * Math.sin((t - g.t0) * 5.2) * 0.24;
+      }
+    }
+    // The fingers ripple in the airflow: more at speed, less when held together on a line.
+    const amp = (0.012 + 0.05 * speed) * (1 - tight * 0.55);
+    const flex: number[][] = [];
+    const fan: number[] = [];
+    for (let k = 0; k < 4; k++) {
+      const ph = k * 1.7;
+      const flut = Math.sin(t * (13 + k * 2.3) + ph) * 0.6 + Math.sin(t * (7.1 + k * 1.3) + ph * 2.1) * 0.4;
+      const ripple = Math.sin(t * 2.2 - k * 0.6) * 0.5 + 0.5; // a slow wave running across the fingers
+      const c = this.curl * (0.7 + k * 0.12) + (ripple - 0.5) * 0.08 * (1 - tight) - gSpread * 0.12;
+      flex.push([c * 0.35 + flut * amp * 0.6, c * 0.75 + flut * amp, c * 0.55 + flut * amp * 1.2]);
+      fan.push((this.spread + gSpread) * [-0.09, -0.02, 0.05, 0.11][k] + flut * amp * 0.3);
+    }
+    const thumbFlut = Math.sin(t * 9.3 + 0.7) * amp * 0.6;
+    return {
+      pitch: this.pitch,
+      wave: gWave,
+      flex,
+      fan,
+      thumb: [-0.06 * (1 - tight) - gSpread * 0.12 + thumbFlut, 0.08 * (1 - tight) + thumbFlut, 0.05 + thumbFlut],
+    };
   }
 }
 
-function blob(pts: Pt[]): Path2D {
+type Pose = { pitch: number; wave: number; flex: number[][]; fan: number[]; thumb: number[] };
+
+/** The figure for a wrist position and hand rotation. */
+function build(wrist: Pt, rot: number, pose: Pose) {
+  const cr = Math.cos(rot);
+  const sr = Math.sin(rot);
+  // Reference point → screen: about the wrist, by `rot` (positive turns the fingers up).
+  const place = (p: readonly number[]): Pt => {
+    const x = p[0] - W0[0];
+    const y = p[1] - W0[1];
+    return [wrist[0] + x * cr - y * sr, wrist[1] + x * sr + y * cr];
+  };
+  const all: Pt[] = [];
+  const chain = (src: { j: Pt[]; w: number[] }, fan: number, flex: number[]): Part => {
+    // Forward kinematics in reference space: each joint bends the rest of the finger down (tips down = negative turn).
+    const pts: Pt[] = [src.j[0]];
+    let ang = fan;
+    for (let i = 1; i < src.j.length; i++) {
+      ang -= flex[i - 1];
+      const dx = src.j[i][0] - src.j[i - 1][0];
+      const dy = src.j[i][1] - src.j[i - 1][1];
+      // Bending away from us shortens a segment a little (seen end-on).
+      const fs = 1 - 0.3 * (1 - Math.cos(Math.max(0, -ang + fan)));
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const p = pts[i - 1];
+      pts.push([p[0] + (dx * ca - dy * sa) * fs, p[1] + (dx * sa + dy * ca) * fs]);
+    }
+    const c = pts.map(place);
+    const path = capsule(c, src.w);
+    all.push(...c);
+    return { path, c, w: src.w };
+  };
+  const fingers = FINGERS.map((f, k) => chain(f, pose.fan[k], pose.flex[k]));
+  const thumb = chain(THUMB, 0, pose.thumb);
+  const palmPts = PALM.map(place);
+  all.push(...palmPts);
+  const tip = fingers[0].c[3];
+  return {
+    rot,
+    tip,
+    all,
+    fingers,
+    thumb,
+    palm: smooth(palmPts),
+    palmPts,
+    lit: smooth(PALM_LIT.map(place)),
+    place,
+  };
+}
+type Built = ReturnType<typeof build>;
+
+/** A finger's outline: both sides of its joints, a rounded tip; the root reaches back under the palm. */
+function capsule(c: Pt[], w: number[]): Path2D {
+  const n = c.length;
+  const left: Pt[] = [];
+  const right: Pt[] = [];
+  for (let i = 0; i < n; i++) {
+    const a = c[Math.max(0, i - 1)];
+    const b = c[Math.min(n - 1, i + 1)];
+    const d = norm([b[0] - a[0], b[1] - a[1]]);
+    // A little fuller at the knuckles.
+    const hw = w[i] / 2;
+    left.push([c[i][0] - d[1] * hw, c[i][1] + d[0] * hw]);
+    right.push([c[i][0] + d[1] * hw, c[i][1] - d[0] * hw]);
+  }
+  const d = norm([c[n - 1][0] - c[n - 2][0], c[n - 1][1] - c[n - 2][1]]);
+  const r = w[n - 1] / 2;
+  const tip = c[n - 1];
+  const cap: Pt[] = [
+    [tip[0] + d[0] * r * 0.55 - d[1] * r * 0.85, tip[1] + d[1] * r * 0.55 + d[0] * r * 0.85],
+    [tip[0] + d[0] * r * 0.95, tip[1] + d[1] * r * 0.95],
+    [tip[0] + d[0] * r * 0.55 + d[1] * r * 0.85, tip[1] + d[1] * r * 0.55 - d[0] * r * 0.85],
+  ];
+  const d0 = norm([c[1][0] - c[0][0], c[1][1] - c[0][1]]);
+  const back: Pt = [c[0][0] - d0[0] * w[0] * 0.6, c[0][1] - d0[1] * w[0] * 0.6];
+  return smooth([back, ...left.slice(0, n - 1), cap[0], cap[1], cap[2], ...right.slice(0, n - 1).reverse()]);
+}
+
+/** The forearm: tapering toward the wrist (it is close to us), the knob of the wrist bone on its upper edge. */
+function forearm(wrist: Pt, u: Pt) {
+  // `n` points to the upper (lit) edge.
+  const n: Pt = [u[1], -u[0]];
+  const at = (s: number, off: number): Pt => [wrist[0] + u[0] * s + n[0] * off, wrist[1] + u[1] * s + n[1] * off];
+  const upper: Pt[] = [];
+  const lower: Pt[] = [];
+  for (const s of [-14, 0, 14, 26, 40, 60, 100, 160, 240, 340, 460, 620, 800, 1000]) {
+    const knob = 4 * Math.exp(-(((s - 28) / 14) ** 2));
+    const sw = clamp(s, 0, 300); // it widens toward us, then stays an arm's width
+    upper.push(at(s, 31 + 0.085 * sw + knob));
+    lower.push(at(s, -(39 + 0.15 * sw - 2.5 * Math.exp(-(((s - 40) / 20) ** 2)))));
+  }
+  const path = smooth([...upper, ...lower.reverse()]);
+  return { path, upper, lower: lower.reverse(), n, u, wrist, hull: [upper[0], lower[0], upper[upper.length - 1], lower[lower.length - 1]] };
+}
+
+function paintForearm(c: CanvasRenderingContext2D, arm: ReturnType<typeof forearm>, L: Pt, rim: string): void {
+  const { upper, lower } = arm;
+  const litUp = arm.n[0] * L[0] + arm.n[1] * L[1] >= 0;
+  const band = (a: number, b: number, wob = 0) => {
+    const pts: Pt[] = [];
+    for (let i = 0; i < upper.length; i++) pts.push(lerp(upper[i], lower[i], a + wob * Math.sin(i * 1.3)));
+    for (let i = lower.length - 1; i >= 0; i--) pts.push(lerp(upper[i], lower[i], b));
+    return smooth(pts);
+  };
+  c.save();
+  c.clip(arm.path);
+  // Three tones as in the reference: the lit top, the turning middle, the underside in shadow.
+  c.fillStyle = SKIN.shade;
+  c.fill(arm.path);
+  c.fillStyle = SKIN.lit;
+  c.fill(litUp ? band(-0.2, 0.44, 0.02) : band(0.56, 1.2, 0.02));
+  c.fillStyle = SKIN.deep;
+  c.fill(litUp ? band(0.74, 1.2, 0.012) : band(-0.2, 0.26, 0.012));
+  // A little light bounced back into the very edge of the shadow.
+  c.strokeStyle = SKIN.shade;
+  c.lineWidth = 3;
+  c.beginPath();
+  lower.forEach((p, i) => (i ? c.lineTo(...offset(p, arm.n, 3)) : c.moveTo(...offset(p, arm.n, 3))));
+  c.stroke();
+  // Rim light along the lit edge, and a soft highlight down the top of the arm.
+  c.strokeStyle = rim;
+  c.lineWidth = 2.4;
+  c.beginPath();
+  upper.forEach((p, i) => (i ? c.lineTo(...offset(p, arm.n, -3)) : c.moveTo(...offset(p, arm.n, -3))));
+  c.stroke();
+  c.fillStyle = SKIN.high;
+  c.globalAlpha = 0.55;
+  c.fill(litUp ? band(0.1, 0.17, 0.008) : band(0.83, 0.9, 0.008));
+  c.globalAlpha = 1;
+  c.restore();
+}
+
+function paintFinger(c: CanvasRenderingContext2D, f: Part, L: Pt, rim: string, k: number): void {
+  const pts = f.c;
+  const n = pts.length;
+  const dirs = pts.map((_, i) => norm(sub(pts[Math.min(n - 1, i + 1)], pts[Math.max(0, i - 1)])));
+  // Normal toward the top of the finger (screen-up side).
+  const up = dirs.map((d) => (d[0] > 0 ? ([d[1], -d[0]] as Pt) : ([-d[1], d[0]] as Pt)));
+  const facing = up[1][0] * L[0] + up[1][1] * L[1];
+  const s = facing >= 0 ? 1 : -1;
+  c.save();
+  c.clip(f.path);
+  c.fillStyle = k < 0 ? SKIN.shade : SKIN.mid;
+  c.fill(f.path);
+  // The lit side (cel band), then the shadow under the finger.
+  const strip = (frac: number, width: number, colour: string, alpha = 1) => {
+    c.strokeStyle = colour;
+    c.globalAlpha = alpha;
+    for (let i = 0; i < n - 1; i++) {
+      const w = (f.w[i] + f.w[i + 1]) / 2;
+      c.lineWidth = w * width;
+      c.beginPath();
+      c.moveTo(...offset(pts[i], up[i], s * f.w[i] * frac));
+      c.lineTo(...offset(pts[i + 1], up[i + 1], s * f.w[i + 1] * frac));
+      c.stroke();
+    }
+    c.globalAlpha = 1;
+  };
+  strip(0.28, 0.5, k < 0 ? SKIN.mid : SKIN.lit);
+  strip(-0.48, 0.34, k < 0 ? SKIN.deep : SKIN.shade);
+  strip(0.4, 0.09, k < 0 ? SKIN.lit : SKIN.high, 0.75);
+  // Rim light just inside the top edge.
+  strip(0.5, 0.07, rim, 0.9);
+  // Knuckle creases across the back of the middle and last joints.
+  c.strokeStyle = SKIN.crease;
+  c.lineWidth = 1.1;
+  for (const i of [1, 2]) {
+    const p = pts[i];
+    const hw = f.w[i] * 0.22;
+    c.beginPath();
+    c.moveTo(...offset(offset(p, dirs[i], -1.5), up[i], s * hw));
+    c.quadraticCurveTo(...offset(p, up[i], s * hw * 0.2), ...offset(offset(p, dirs[i], -1.5), up[i], -s * hw * 0.6));
+    c.stroke();
+  }
+  // The nail, seen from above, near the tip on the top side.
+  const tip = pts[n - 1];
+  const d = dirs[n - 1];
+  const nw = f.w[n - 1] * (k < 0 ? 0.62 : 0.5);
+  const nl = f.w[n - 1] * (k < 0 ? 0.75 : 0.6);
+  const ctr = offset(offset(tip, d, -nl * 0.15), up[n - 1], s * f.w[n - 1] * (k < 0 ? 0.02 : 0.12));
+  c.save();
+  c.translate(...ctr);
+  c.rotate(Math.atan2(d[1], d[0]));
+  c.fillStyle = SKIN.nail;
+  roundRect(c, -nl / 2, -nw / 2, nl, nw, nw * 0.45);
+  c.fill();
+  c.strokeStyle = SKIN.crease;
+  c.lineWidth = 0.9;
+  c.stroke();
+  c.fillStyle = SKIN.nailHi;
+  roundRect(c, -nl * 0.1, -nw * 0.38 * s, nl * 0.45, nw * 0.22, nw * 0.1);
+  c.fill();
+  c.restore();
+  c.restore();
+}
+
+function paintPalm(c: CanvasRenderingContext2D, b: Built, L: Pt, rim: string): void {
+  const place = b.place;
+  c.save();
+  c.clip(b.palm);
+  c.fillStyle = SKIN.mid;
+  c.fill(b.palm);
+  // The thumb side turns away from the light.
+  c.fillStyle = SKIN.shade;
+  c.fill(smooth([[600, 470], [640, 486], [690, 540], [720, 580], [600, 600]].map(place)));
+  // The lit plane, a brighter crown on it, and the soft step between them.
+  c.fillStyle = SKIN.lit;
+  c.fill(b.lit);
+  c.fillStyle = SKIN.high;
+  c.fill(smooth([[676, 446], [702, 446], [736, 494], [756, 526], [736, 520], [704, 486], [680, 458]].map(place)));
+  // Tendons fanning from the wrist to the knuckles: faint light ridges.
+  c.strokeStyle = SKIN.high;
+  c.lineWidth = 3;
+  c.globalAlpha = 0.35;
+  for (const [x, y] of [[652, 447], [672, 442], [694, 446]] as Pt[]) {
+    const a = place([x + 9, y + 6]);
+    const m = place([x + 22, y + 20]);
+    const e = place([x + 34 - (x - 670) * 0.3, y + 42]);
+    c.beginPath();
+    c.moveTo(...a);
+    c.quadraticCurveTo(...m, ...e);
+    c.stroke();
+  }
+  c.globalAlpha = 1;
+  // Knuckles: a little highlight on each, a crease beside it.
+  for (const [x, y, r] of [[630, 453, 6], [649, 443, 6], [670, 438, 5.5], [694, 443, 5]] as [number, number, number][]) {
+    const p = place([x + 4, y + 1]);
+    c.fillStyle = SKIN.high;
+    c.globalAlpha = 0.55;
+    c.beginPath();
+    c.ellipse(p[0] + L[0] * 1.5, p[1] + L[1] * 1.5, r * 0.75, r * 0.45, b.rot + 0.5, 0, Math.PI * 2);
+    c.fill();
+    c.globalAlpha = 1;
+  }
+  // The web of the thumb in shadow, and its crease.
+  c.fillStyle = SKIN.shade;
+  c.fill(smooth([[606, 470], [626, 470], [632, 500], [646, 528], [622, 520]].map(place)));
+  c.strokeStyle = SKIN.crease;
+  c.lineWidth = 1.4;
+  c.beginPath();
+  c.moveTo(...place([630, 506]));
+  c.quadraticCurveTo(...place([646, 524]), ...place([662, 548]));
+  c.stroke();
+  // Rim light along the little-finger edge of the hand.
+  c.strokeStyle = rim;
+  c.lineWidth = 2.4;
+  c.beginPath();
+  c.moveTo(...place([694, 443]));
+  for (const p of [[710, 456], [728, 478], [748, 504], [768, 530]] as Pt[]) c.lineTo(...place(p));
+  c.stroke();
+  c.restore();
+}
+
+/** Bands of rows (overlay pixels) and the span the figure covers in each: the hand's box, and the forearm's two edges. */
+function spans(hand: Pt[], arm: ReturnType<typeof forearm>, kx: number, ky: number, W: number, H: number): [number, number, number, number][] {
+  const M = 14; // margin for outlines and shadows (reference units)
+  let hx0 = 1e9;
+  let hy0 = 1e9;
+  let hx1 = -1e9;
+  let hy1 = -1e9;
+  for (const p of hand) (hx0 = Math.min(hx0, p[0])), (hy0 = Math.min(hy0, p[1])), (hx1 = Math.max(hx1, p[0])), (hy1 = Math.max(hy1, p[1]));
+  hx0 -= 30;
+  hy0 -= 30;
+  hx1 += 30;
+  hy1 += 30;
+  const segs: [Pt, Pt][] = [];
+  for (const e of [arm.upper, arm.lower]) for (let i = 1; i < e.length; i++) segs.push([e[i - 1], e[i]]);
+  const top = Math.min(hy0, ...arm.upper.map((p) => p[1]), ...arm.lower.map((p) => p[1]));
+  const out: [number, number, number, number][] = [];
+  const band = Math.max(8, Math.round(32 * ky));
+  for (let y = clamp(Math.floor(top * ky), 0, H); y < H; y += band) {
+    const ya = y / ky - M;
+    const yb = (y + band) / ky + M;
+    let lo = 1e9;
+    let hi = -1e9;
+    if (yb >= hy0 && ya <= hy1) (lo = hx0), (hi = hx1);
+    for (const [a, b] of segs) {
+      const y0 = Math.min(a[1], b[1]);
+      const y1 = Math.max(a[1], b[1]);
+      if (y1 < ya || y0 > yb) continue;
+      const xAt = (yy: number) => (b[1] === a[1] ? a[0] : a[0] + ((b[0] - a[0]) * (yy - a[1])) / (b[1] - a[1]));
+      const xa = xAt(clamp(ya, y0, y1));
+      const xb = xAt(clamp(yb, y0, y1));
+      (lo = Math.min(lo, xa, xb)), (hi = Math.max(hi, xa, xb));
+    }
+    if (hi < lo) continue;
+    const x0 = clamp(Math.floor((lo - M) * kx), 0, W);
+    const x1 = clamp(Math.ceil((hi + M) * kx), 0, W);
+    const h = Math.min(band, H - y);
+    if (x1 > x0 && h > 0) out.push([x0, y, x1 - x0, h]);
+  }
+  return out;
+}
+
+/** A finger's shadow on what's already painted behind it. */
+function castShadow(c: CanvasRenderingContext2D, p: Path2D, off: Pt): void {
+  c.save();
+  c.globalCompositeOperation = 'source-atop';
+  c.translate(off[0], off[1]);
+  c.fillStyle = SKIN.web;
+  c.globalAlpha = 0.45;
+  c.fill(p);
+  c.restore();
+}
+
+// ---- Small geometry ----
+function smooth(pts: Pt[]): Path2D {
   const p = new Path2D();
   const n = pts.length;
   const get = (i: number) => pts[(i + n) % n];
@@ -258,23 +591,37 @@ function blob(pts: Pt[]): Path2D {
     const p1 = get(i);
     const p2 = get(i + 1);
     const p3 = get(i + 2);
-    const t = 1 / 6;
-    p.bezierCurveTo(p1[0] + (p2[0] - p0[0]) * t, p1[1] + (p2[1] - p0[1]) * t, p2[0] - (p3[0] - p1[0]) * t, p2[1] - (p3[1] - p1[1]) * t, p2[0], p2[1]);
+    const k = 1 / 6;
+    p.bezierCurveTo(p1[0] + (p2[0] - p0[0]) * k, p1[1] + (p2[1] - p0[1]) * k, p2[0] - (p3[0] - p1[0]) * k, p2[1] - (p3[1] - p1[1]) * k, p2[0], p2[1]);
   }
   p.closePath();
   return p;
 }
-
-function nail(c: CanvasRenderingContext2D, x: number, y: number, rot: number, l: number, w: number): void {
-  c.save();
-  c.translate(x, y);
-  c.rotate(rot);
-  c.fillStyle = C.nail;
+function roundRect(c: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
   c.beginPath();
-  c.ellipse(0, 0, l / 2, w / 2, 0, 0, Math.PI * 2);
-  c.fill();
-  c.strokeStyle = C.crease;
-  c.lineWidth = 1;
-  c.stroke();
-  c.restore();
+  c.moveTo(x + r, y);
+  c.arcTo(x + w, y, x + w, y + h, r);
+  c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r);
+  c.arcTo(x, y, x + w, y, r);
+  c.closePath();
+}
+/** Blend two #rrggbb colours. */
+function mix(a: string, b: string, t: number): string {
+  const pa = parseInt(a.slice(1), 16);
+  const pb = parseInt(b.slice(1), 16);
+  let out = '#';
+  for (const sh of [16, 8, 0]) {
+    const v = Math.round(((pa >> sh) & 255) * (1 - t) + ((pb >> sh) & 255) * t);
+    out += v.toString(16).padStart(2, '0');
+  }
+  return out;
+}
+const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
+const sub = (a: Pt, b: Pt): Pt => [a[0] - b[0], a[1] - b[1]];
+const lerp = (a: Pt, b: Pt, t: number): Pt => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+const offset = (p: Pt, d: Pt, k: number): Pt => [p[0] + d[0] * k, p[1] + d[1] * k];
+function norm(v: Pt): Pt {
+  const l = Math.hypot(v[0], v[1]) || 1;
+  return [v[0] / l, v[1] / l];
 }

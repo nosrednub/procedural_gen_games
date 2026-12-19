@@ -22,7 +22,7 @@ import { Land, CarView } from './land';
 import { Strips } from './strips';
 import { Car, LOOK } from './car';
 import { Compose } from './compose';
-import { paintInterior } from './interior';
+import { paintInterior, LAYOUT } from './interior';
 import { Hand2D, REST_TIP, REST_LIFT, handAngle as aim } from './hand2d';
 import { REF_W, REF_H } from './paint';
 import { Sky, START } from './sky';
@@ -73,8 +73,9 @@ function measure() {
   lowW = Math.round(cssW / scale);
   lowH = Math.round((lowW * 9) / 16);
 }
-/** The hand's column on screen (normalised x), from the reference: the fingertips. */
-const HAND_X = (REST_TIP[0] / REF_W) * 2 - 1;
+/** The fingertips' column on screen (normalised x, -1..1) and its speed: the line under them is the one that counts. */
+let handX = (REST_TIP[0] / REF_W) * 2 - 1;
+let handVX = 0;
 
 // ---- The world ----
 const rng = new RNG(seed);
@@ -165,20 +166,49 @@ function chooseLine(dt: number): Hit | null {
   return (following = top);
 }
 
+/** How closely the hand rides a line (0 none .. 1 on it): the painted hand tightens its fingers. */
+let handOn = 0;
+// Where the fingertips may go (reference units): inside the rear window, above the lowered
+// glass, at most a little over the pillar toward the front window.
+const [G0, G1] = LAYOUT.glass;
+const glassY = (x: number) => G0[1] + ((x - G0[0]) * (G1[1] - G0[1])) / (G1[0] - G0[0]);
+const rearLeft = (y: number) => 604 + ((y - 500) * 56) / 420 - 40;
+const rearRight = (y: number) => 1086 + (y * 86) / 684 - 160;
+const TIP_TOP = 56;
+
 function moveHand(dt: number, t: number) {
   const line = chooseLine(dt);
   const steering = mode === 'play' || idle < 5;
   if (steering) {
-    const dir = (held.has('arrowup') || held.has('w') ? 1 : 0) - (held.has('arrowdown') || held.has('s') ? 1 : 0);
-    const want = dir * 1.25;
-    handV += (want - handV) * Math.min(1, dt * 9);
+    const has = (a: string, b: string) => held.has(a) || held.has(b);
+    const dy = (has('arrowup', 'w') ? 1 : 0) - (has('arrowdown', 's') ? 1 : 0);
+    const dx = (has('arrowright', 'd') ? 1 : 0) - (has('arrowleft', 'a') ? 1 : 0);
+    handV += (dy * 1.25 - handV) * Math.min(1, dt * 9);
+    handVX += (dx * 0.8 - handVX) * Math.min(1, dt * 7);
   } else {
     // Autopilot: a child's hand, a little behind the line and a little loose.
-    const target = line ? line.y + Math.sin(t * 1.7) * 0.006 : -0.3 + Math.sin(t * 0.8) * 0.05;
+    const target = line ? line.y + Math.sin(t * 1.7) * 0.006 : -0.08 + Math.sin(t * 0.8) * 0.04;
     const w = line ? 7 : 2.5;
     handV += (w * w * (target - handY) - 2 * 0.85 * w * handV) * dt;
+    // ...and drifting slowly about a comfortable column.
+    const cx = REST_TIP[0] + Math.sin(t * 0.05) * 70 + Math.sin(t * 0.13 + 1) * 30;
+    const wx = 1.2;
+    handVX += (wx * wx * ((cx / REF_W) * 2 - 1 - handX) - 2 * 0.9 * wx * handVX) * dt;
   }
-  handY = clamp(handY + handV * dt, -0.85, 0.95);
+  handX += handVX * dt;
+  handY += handV * dt;
+  // Keep the fingertips in the window: stop the motion that pushes out.
+  let tx = ((handX + 1) / 2) * REF_W;
+  let ty = ((1 - handY) / 2) * REF_H;
+  if (ty < TIP_TOP) (ty = TIP_TOP), (handV = Math.min(handV, 0));
+  const x0 = rearLeft(ty);
+  const x1 = rearRight(ty);
+  if (tx < x0) (tx = x0), (handVX = Math.max(handVX, 0));
+  if (tx > x1) (tx = x1), (handVX = Math.min(handVX, 0));
+  const yMax = glassY(tx) - 12;
+  if (ty > yMax) (ty = yMax), (handV = Math.max(handV, 0));
+  handX = (tx / REF_W) * 2 - 1;
+  handY = 1 - (ty / REF_H) * 2;
   // Scoring: closeness in screen pixels.
   if (mode === 'play' && line) {
     const err = (Math.abs(handY - line.y) * lowH) / 2;
@@ -189,8 +219,11 @@ function moveHand(dt: number, t: number) {
     score += dt * 10 * q * q * mult;
   }
   // The painted hand: fingertips on the line, tilted a little with it.
-  const slope = line && Math.abs(line.y - handY) < 0.15 ? line.slope : 0;
-  handTip[1] = ((1 - handY) / 2) * REF_H;
+  const near = line ? Math.abs(line.y - handY) : 9;
+  handOn = clamp(1 - (near * REF_H) / 2 / 40, 0, 1);
+  const slope = line && near < 0.15 ? line.slope : 0;
+  handTip[0] = tx;
+  handTip[1] = ty;
   // The hand points left (forward), so a line rising to the left (negative slope) lifts the fingers.
   handLift += (REST_LIFT + clamp(-Math.atan(slope) * 0.6, -0.25, 0.25) + clamp(handV * 0.1, -0.08, 0.08) - handLift) * Math.min(1, dt * 6);
 }
@@ -198,7 +231,7 @@ function moveHand(dt: number, t: number) {
 // ---- Input ----
 addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
-  if (['arrowup', 'arrowdown', 'w', 's'].includes(k)) {
+  if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'w', 's', 'a', 'd'].includes(k)) {
     held.add(k);
     idle = 0;
     e.preventDefault();
@@ -217,7 +250,7 @@ function begin(m: Mode) {
   $('hud').classList.toggle('gone', m !== 'play');
   document.body.classList.toggle('riding', true);
   if (m === 'play') (score = 0), (streak = 0);
-  tipFor(m === 'play' ? '↑ ↓ to keep your hand on the line' : 'the hand follows on its own; ↑ ↓ to take it', 6);
+  tipFor(m === 'play' ? 'arrow keys move your hand: keep it on the line' : 'the hand follows on its own; arrow keys to take it', 6);
 }
 function showCard() {
   if (mode === 'play') saveBest();
@@ -268,7 +301,7 @@ function step(dt: number) {
   scene.updateMatrixWorld();
   // The lines in view, and the hand on them.
   tracks = [...roadTracks(route, drive.s, p.x, p.z), ...extra.tracks(view)];
-  hits = crossings(tracks, car.camera, HAND_X, lowW / lowH);
+  hits = crossings(tracks, car.camera, handX, lowW / lowH);
   moveHand(dt, t);
   sounds(dt);
   hud(dt);
@@ -322,7 +355,7 @@ function draw() {
   const o = pass.octx;
   o.clearRect(0, 0, lowW, lowH);
   o.drawImage(interior, 0, 0);
-  hand2d.draw(o, lowW / REF_W, lowH / REF_H, handTip, aim(handLift));
+  hand2d.draw(o, lowW / REF_W, lowH / REF_H, handTip, { t, speed: drive.v / CRUISE, vy: handV, onLine: handOn, pitch: aim(handLift), night: sky.night, steer: mode === 'play' || idle < 5 });
   // Inside the car the light follows the sky: warm in the evening, dim and blue at night.
   const n = sky.night;
   const h = sky.horizon;
@@ -353,7 +386,7 @@ Object.assign(window, {
       return hits;
     },
     get hand() {
-      return { handY, following, score, mode };
+      return { handX, handY, tip: [...handTip], drawn: hand2d.tipAt, ms: hand2d.ms, gesture: (k: 'spread' | 'wave') => hand2d.poke(k), following, score, mode };
     },
     step(n: number, dt = 1 / 60) {
       for (let k = 0; k < n; k++) step(dt);
