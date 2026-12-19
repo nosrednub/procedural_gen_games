@@ -19,7 +19,21 @@ export const env = {
   wet: 0,
   /** 0..1 how far up the side window is (0 down as in the pictures, 1 closed). */
   window: 0,
+  /** 0 or 1: where the window is headed. Turns 1 the moment rain or snow starts, a few seconds before the glass moves (the hand should come in on this). */
+  windowWant: 0,
   /** 0..1 how much the weather should slow the car (the driving reads this). */
   caution: 0,
+  /** The weather state's name (clear, fair, overcast, drizzle, rain, storm, fog, snow, blizzard, clearing). */
+  weather: 'fair' as string,
+  /** 0..1 cloud cover, and how dark and heavy the clouds are (storm). */
+  cover: 0.35,
+  storm: 0,
+  /** 0..1 a lightning flash right now (soft, distant), and its direction (radians, world azimuth). */
+  lightning: 0,
+  flashAz: 0,
+  /** 0..1 a rainbow after rain (the sky draws it opposite the sun). */
+  rainbow: 0,
+  /** 0..1 the time of day as the sky last drew it (0.3 afternoon .. 0.36 sunset .. 0.93 sunrise). */
+  day: 0.3,
 };
 export type Env = typeof env;
