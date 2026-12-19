@@ -1,0 +1,256 @@
+// Strips: what runs along the road, built in short lengths of road (s) ahead of
+// the car and dropped behind it. The road surface and its paint, the power poles
+// and their wires, the fences. Other modules add to each strip (bridges,
+// junctions, things by the roadside) through `decorate`.
+import * as THREE from 'three';
+import { RNG, hash3, lerp } from '../../engine/rng';
+import { batchStatic, disposeTree, lam, mesh, boxGeo } from '../../engine/kit';
+import { Route, ROAD, PoleRun, FenceRun } from './route';
+import type { Tick, CarView } from './land';
+
+export const STRIP = 80;
+/** Road kept this far behind and ahead of the car (metres of s). */
+const BEHIND = 260;
+const AHEAD = 1300;
+/** Poles, fences and roadside things only this far ahead (they're small at a distance). */
+export const DETAIL_AHEAD = 900;
+
+export interface StripCtx {
+  route: Route;
+  s0: number;
+  s1: number;
+  /** Add things here, in world coordinates. */
+  group: THREE.Group;
+  rng: RNG;
+  /** True when this strip is far ahead: skip small details. */
+  far: boolean;
+  tick(fn: Tick): void;
+}
+export type StripDecorator = (c: StripCtx) => void;
+
+interface Strip {
+  i: number;
+  group: THREE.Group;
+  ticks: Tick[];
+  detailed: boolean;
+}
+
+const ASPHALT = new THREE.MeshLambertMaterial({ color: 0x55565c });
+const GRAVEL = new THREE.MeshLambertMaterial({ color: 0x9a8f7e });
+const PAINT_Y = new THREE.MeshBasicMaterial({ color: 0xd8b040 });
+const PAINT_W = new THREE.MeshBasicMaterial({ color: 0xd8d8d0 });
+export const WIRE = new THREE.LineBasicMaterial({ color: 0x2a2420 });
+const POLE = 0x6e5a44;
+const POLE_DARK = 0x5a4a3a;
+const INSUL = 0x8aa0a8;
+
+export class Strips {
+  readonly root = new THREE.Group();
+  private strips = new Map<number, Strip>();
+  private decorators: StripDecorator[] = [];
+
+  constructor(private route: Route, private seed: number) {}
+
+  decorate(fn: StripDecorator): void {
+    this.decorators.push(fn);
+  }
+
+  update(dt: number, t: number, car: CarView, budgetMs = 4): void {
+    const a = Math.floor((car.s - BEHIND) / STRIP);
+    const b = Math.floor((car.s + AHEAD) / STRIP);
+    for (const [i, st] of this.strips)
+      if (i < a || i > b) {
+        st.group.removeFromParent();
+        disposeTree(st.group);
+        this.strips.delete(i);
+      }
+    const t0 = performance.now();
+    for (let i = Math.max(0, a); i <= b; i++) {
+      const detailed = i * STRIP < car.s + DETAIL_AHEAD;
+      const st = this.strips.get(i);
+      if (st && (st.detailed || !detailed)) continue;
+      if (performance.now() - t0 > budgetMs && st) break;
+      // A far strip becomes a detailed one as the car comes near.
+      if (st) {
+        st.group.removeFromParent();
+        disposeTree(st.group);
+      }
+      this.build(i, detailed);
+    }
+    for (const st of this.strips.values()) for (const f of st.ticks) f(dt, t, car);
+  }
+
+  private build(i: number, detailed: boolean): void {
+    const s0 = i * STRIP;
+    const s1 = s0 + STRIP;
+    const group = new THREE.Group();
+    const st: Strip = { i, group, ticks: [], detailed };
+    const rng = new RNG(hash3(this.seed, i, 11));
+    this.road(group, s0, s1);
+    if (detailed) {
+      for (const run of this.route.poles) if (run.s1 >= s0 && run.s0 < s1) this.poles(group, run, s0, s1);
+      for (const f of this.route.fences) if (f.s1 >= s0 && f.s0 < s1) this.fence(group, f, s0, s1, rng);
+    }
+    const ctx: StripCtx = { route: this.route, s0, s1, group, rng, far: !detailed, tick: (f) => st.ticks.push(f) };
+    for (const d of this.decorators) d(ctx);
+    batchStatic(group);
+    this.strips.set(i, st);
+    this.root.add(group);
+  }
+
+  // ---- The road ---------------------------------------------------------------------
+
+  /** A ribbon across the road from d0 to d1 at height y, sampled every 2 m from s0 to s1. */
+  private ribbon(s0: number, s1: number, d0: number, d1: number, y: number, mat: THREE.Material, dash?: [number, number]): THREE.Mesh | null {
+    const r = this.route;
+    const pos: number[] = [];
+    const idx: number[] = [];
+    const p = { x: 0, z: 0 };
+    let v = 0;
+    const step = 2;
+    for (let s = s0; s < s1 - 1e-6; s += step) {
+      const e = Math.min(s + step, s1);
+      if (dash && ((s % dash[0]) + dash[0]) % dash[0] >= dash[1]) continue;
+      for (const q of [s, e]) {
+        for (const d of [d0, d1]) {
+          r.worldOf(q, d, p);
+          pos.push(p.x, y, p.z);
+        }
+      }
+      idx.push(v, v + 2, v + 1, v + 1, v + 2, v + 3);
+      v += 4;
+    }
+    if (!v) return null;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setIndex(idx);
+    g.computeVertexNormals();
+    const m = new THREE.Mesh(g, mat);
+    m.receiveShadow = true;
+    return m;
+  }
+
+  private road(group: THREE.Group, s0: number, s1: number): void {
+    const add = (m: THREE.Mesh | null) => m && group.add(m);
+    add(this.ribbon(s0, s1, ROAD.far - 1.1, ROAD.far, 0.02, GRAVEL));
+    add(this.ribbon(s0, s1, ROAD.near, ROAD.near + 1.1, 0.02, GRAVEL));
+    add(this.ribbon(s0, s1, ROAD.far, ROAD.near, 0.03, ASPHALT));
+    // Paint: white edge lines, a dashed yellow centre line. No passing near junctions: solid.
+    add(this.ribbon(s0, s1, ROAD.near - 0.2, ROAD.near - 0.08, 0.035, PAINT_W));
+    add(this.ribbon(s0, s1, ROAD.far + 0.08, ROAD.far + 0.2, 0.035, PAINT_W));
+    const j = this.route.junctionAfter(s0 - 120);
+    const solid = j && s1 > j.s - 120 && s0 < j.s + 40;
+    add(this.ribbon(s0, s1, ROAD.centre - 0.07, ROAD.centre + 0.07, 0.035, PAINT_Y, solid ? undefined : [12, 4]));
+  }
+
+  // ---- Power poles and wires ------------------------------------------------------------
+
+  private poles(group: THREE.Group, run: PoleRun, s0: number, s1: number): void {
+    const r = this.route;
+    const rng = new RNG(hash3(this.seed, Math.floor(run.s0), 23));
+    const p = { x: 0, z: 0 };
+    run.poles.forEach((ps, k) => {
+      const lean = (rng.next() - 0.5) * 0.05;
+      const transformer = rng.chance(0.12);
+      if (ps < s0 || ps >= s1) return;
+      const h = r.at(ps).h;
+      r.worldOf(ps, run.d + 0.9, p);
+      const g0 = r.ground(p.x, p.z);
+      const pole = new THREE.Group();
+      pole.position.set(p.x, g0, p.z);
+      pole.rotation.y = -h; // local x runs along the road, local z across it
+      pole.rotation.x = lean;
+      const H = run.height + 0.7;
+      mesh(new THREE.CylinderGeometry(0.12, 0.16, H, 6).translate(0, H / 2, 0), POLE, 0, 0, 0, pole);
+      // Crossarm across the road (local z), the two wires at its ends, a brace.
+      // The wires rest on the insulators' tops, exactly at run.height.
+      mesh(boxGeo(0.12, 0.12, 2.1), POLE_DARK, 0, run.height - 0.3, 0, pole);
+      for (const z of [-0.9, 0.9]) mesh(boxGeo(0.07, 0.22, 0.07), INSUL, 0, run.height - 0.12, z, pole);
+      mesh(boxGeo(0.06, 0.06, 0.9).rotateX(0.7), POLE_DARK, 0, run.height - 0.35, 0.3, pole);
+      // A smaller arm lower down for the phone line.
+      mesh(boxGeo(0.1, 0.1, 0.5), POLE_DARK, 0, run.height - 1.8, 0, pole);
+      if (transformer) mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.8, 8), 0x8a9096, 0.32, run.height - 1.2, 0, pole);
+      group.add(pole);
+      // The span from this pole to the next.
+      const next = run.poles[k + 1];
+      if (next === undefined) return;
+      const wire = (d: number, drop: number, sagK: number) => {
+        const pts: THREE.Vector3[] = [];
+        const ya = r.groundAt(ps, run.d) + run.height - drop;
+        const yb = r.groundAt(next, run.d) + run.height - drop;
+        const n = Math.ceil((next - ps) / 3);
+        for (let q = 0; q <= n; q++) {
+          const u = q / n;
+          const s = lerp(ps, next, u);
+          r.worldOf(s, d, p);
+          pts.push(new THREE.Vector3(p.x, lerp(ya, yb, u) - run.sag * sagK * 4 * u * (1 - u) * ((next - ps) / run.spacing) ** 2, p.z));
+        }
+        group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), WIRE));
+      };
+      // The road-side wire is the guide: it uses exactly the route's own curve (wireY).
+      wire(run.d, 0, 1);
+      wire(run.d + 1.8, 0, 1.02);
+      wire(run.d + 0.9, 1.8, 1.25);
+    });
+  }
+
+  // ---- Fences --------------------------------------------------------------------------
+
+  private fence(group: THREE.Group, f: FenceRun, s0: number, s1: number, rng: RNG): void {
+    const r = this.route;
+    const a = Math.max(f.s0, Math.ceil((s0 - f.s0) / f.post) * f.post + f.s0);
+    const b = Math.min(f.s1, s1);
+    const p = { x: 0, z: 0 };
+    const posts: THREE.Vector3[] = [];
+    for (let s = a; s <= b + 1e-6; s += f.post) {
+      r.worldOf(s, f.d, p);
+      posts.push(new THREE.Vector3(p.x, r.ground(p.x, p.z), p.z));
+    }
+    // One more post into the next strip, so rails join up.
+    if (b < f.s1) {
+      r.worldOf(Math.min(f.s1, posts.length ? a + posts.length * f.post : b), f.d, p);
+      posts.push(new THREE.Vector3(p.x, r.ground(p.x, p.z), p.z));
+    }
+    const wood = rng.pick([0x7a6450, 0x8a735a, 0x6e5e4e, 0xa09080]);
+    if (f.kind === 'stone') {
+      // A dry stone wall: a chain of rough blocks.
+      for (let k = 0; k + 1 < posts.length; k++) {
+        const A = posts[k];
+        const B = posts[k + 1];
+        for (let layer = 0; layer < 3; layer++) {
+          const hgt = f.top / 3;
+          const m = mesh(boxGeo(1.05, hgt * 1.1, 0.55 - layer * 0.08), rng.pick([0x8a8a84, 0x9a968c, 0x7a7a76, 0xa8a49a]), 0, 0, 0, group);
+          m.position.set((A.x + B.x) / 2, (A.y + B.y) / 2 + hgt * (layer + 0.5), (A.z + B.z) / 2);
+          m.lookAt(B.x, m.position.y + (B.y - A.y), B.z);
+          m.rotateY(Math.PI / 2 + (rng.next() - 0.5) * 0.15);
+        }
+      }
+      return;
+    }
+    const postW = f.kind === 'wire' ? 0.08 : 0.13;
+    for (const P of posts.slice(0, b < f.s1 ? -1 : undefined)) mesh(boxGeo(postW, f.top + 0.12, postW), wood, P.x, P.y + (f.top + 0.12) / 2, P.z, group);
+    for (let k = 0; k + 1 < posts.length; k++) {
+      const A = posts[k];
+      const B = posts[k + 1];
+      if (f.kind === 'rail') {
+        for (const y of [f.top, f.top * 0.55]) {
+          const len = A.distanceTo(B);
+          const m = mesh(boxGeo(0.07, 0.14, len + 0.1), wood, (A.x + B.x) / 2, (A.y + B.y) / 2 + y, (A.z + B.z) / 2, group);
+          m.lookAt(B.x, B.y + y, B.z);
+        }
+      } else {
+        // Wire: three strands, each drooping a little between posts.
+        for (const [y, sag] of [[f.top, 0.08], [f.top * 0.66, 0.1], [f.top * 0.33, 0.1]]) {
+          const pts: THREE.Vector3[] = [];
+          for (let q = 0; q <= 4; q++) {
+            const u = q / 4;
+            pts.push(new THREE.Vector3(lerp(A.x, B.x, u), lerp(A.y, B.y, u) + y - sag * 4 * u * (1 - u), lerp(A.z, B.z, u)));
+          }
+          group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), WIRE));
+        }
+      }
+    }
+  }
+}
+
+export { lam };

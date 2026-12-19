@@ -13,7 +13,7 @@ export interface Mood {
   bpm: [number, number];
   lead: 'bell' | 'celesta' | 'marimba' | 'kalimba' | 'flute';
   /** The ambient sound bed under the music. */
-  bed: 'wind' | 'breeze' | 'hearth' | 'underwater' | 'village';
+  bed: 'wind' | 'breeze' | 'hearth' | 'underwater' | 'village' | 'road';
   /** Melody busyness 0..1 (default 0.5). */
   density?: number;
   /** Pad brightness as a lowpass cutoff in Hz (default 1200). */

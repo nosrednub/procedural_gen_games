@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
+<title>Road Trip</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #1a1c2c; touch-action: none; user-select: none; -webkit-user-select: none; }
+  body { font: 12px ui-monospace, Menlo, monospace; color: #eef2ff; }
+  #view { position: absolute; left: 0; top: 0; image-rendering: pixelated; }
+  body.riding { cursor: none; }
+  /* The score, only while playing. */
+  #hud { position: fixed; right: 14px; top: 10px; text-align: right; font-size: 16px; letter-spacing: 0.06em; padding: 5px 10px;
+         background: rgba(18, 20, 38, 0.36); border-radius: 4px; text-shadow: 0 1px 0 rgba(0, 0, 0, 0.4); transition: opacity 0.6s; }
+  #hud .x { font-size: 12px; opacity: 0.8; }
+  #hud.gone { opacity: 0; }
+  #line { position: fixed; right: 14px; top: 46px; font-size: 11px; opacity: 0.75; text-shadow: 0 1px 0 rgba(0, 0, 0, 0.5); transition: opacity 1s; }
+  #card { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+          background: rgba(18, 20, 38, 0.34); transition: opacity 0.6s; text-align: center; text-shadow: 0 1px 0 rgba(20, 24, 48, 0.6); }
+  #card.gone { opacity: 0; pointer-events: none; }
+  #card h1 { margin: 0 0 10px; font-size: 30px; font-weight: normal; letter-spacing: 0.32em; text-transform: uppercase; }
+  #card p { margin: 6px 0; opacity: 0.88; max-width: 460px; line-height: 1.5; }
+  #modes { display: flex; gap: 14px; margin-top: 18px; }
+  #modes button { font: inherit; font-size: 14px; color: #eef2ff; background: rgba(18, 20, 38, 0.5); border: 1px solid rgba(238, 242, 255, 0.4);
+                  border-radius: 4px; padding: 9px 18px; cursor: pointer; letter-spacing: 0.08em; }
+  #modes button:hover { background: rgba(60, 70, 120, 0.6); }
+  #modes small { display: block; font-size: 11px; opacity: 0.7; margin-top: 3px; letter-spacing: 0; }
+  #vol { margin-top: 22px; display: grid; grid-template-columns: auto 100px; gap: 5px 10px; align-items: center; font-size: 11px;
+         background: rgba(18, 20, 38, 0.35); padding: 8px 12px; border-radius: 4px; }
+  #vol input { width: 100px; accent-color: #eef2ff; margin: 0; }
+  #back { margin-top: 14px; font-size: 12px; color: #eef2ff; opacity: 0.75; }
+  #tip { position: fixed; left: 0; right: 0; bottom: 18px; text-align: center; font-size: 12px; opacity: 0; transition: opacity 1.2s;
+         text-shadow: 0 1px 0 rgba(0, 0, 0, 0.6); pointer-events: none; }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="hud" class="gone"><div id="score">0</div><div class="x" id="mult"></div></div>
+<div id="line"></div>
+<div id="tip"></div>
+<div id="card">
+  <h1>Road Trip</h1>
+  <p>The back seat on a long drive. Hold your hand to the window and ride the lines going by: power lines, fences, bridges, the clouds.</p>
+  <div id="modes">
+    <button id="ride">Ride along<small>the hand follows on its own</small></button>
+    <button id="play">Play<small>&uarr; &darr; to follow the lines</small></button>
+  </div>
+  <div id="vol">
+    <label for="v-master">volume</label><input id="v-master" type="range" min="0" max="1" step="0.01" />
+    <label for="v-music">music</label><input id="v-music" type="range" min="0" max="1" step="0.01" />
+    <label for="v-ambience">road</label><input id="v-ambience" type="range" min="0" max="1" step="0.01" />
+  </div>
+  <a id="back" href="./" data-home>&larr; back to the scenes</a>
+</div>
+<script type="module" src="/src/games/roadtrip/main.ts"></script>
+</body>
+</html>

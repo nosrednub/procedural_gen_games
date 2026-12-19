@@ -1332,6 +1332,28 @@ export class Ambience {
         });
         break;
       }
+      case 'road': {
+        // Inside a moving car with a window down: the low roll of tyres, the rush of air
+        // past the window (both rise with speed), and now and then a seam in the road.
+        const tyres = this.layer(ctx, 'lowpass', 120, 0.8, 0.03);
+        const air = this.layer(ctx, 'bandpass', 520, 0.5, 0.02, 0.9);
+        const hiss = this.layer(ctx, 'highpass', 3200, 0.7, 0.003, 2.3);
+        this.bedSet = (g) => {
+          ease(tyres.gain, 0.008 + g * 0.032);
+          ease(tyres.f.frequency, 80 + g * 70);
+          ease(air.gain, 0.004 + g * g * 0.03);
+          ease(air.f.frequency, 380 + g * 320);
+          ease(hiss.gain, 0.0005 + g * g * 0.004);
+        };
+        // Seams and patches in the road: a soft double thud, only while moving.
+        this.every(() => rng.range(3, 11), () => {
+          if (this.live.intensity < 0.3) return;
+          const k = 0.6 + this.live.intensity * 0.4;
+          this.burst({ type: 'lowpass', freq: 160, dur: 0.09, peak: 0.03 * k, attack: 0.005, pan: 0, to: this.bedBus });
+          setTimeout(() => this.burst({ type: 'lowpass', freq: 150, dur: 0.09, peak: 0.024 * k, attack: 0.005, pan: 0, to: this.bedBus }), 150);
+        });
+        break;
+      }
       case 'underwater': {
         const rumble = this.layer(ctx, 'lowpass', 180, 0.7, 0.04);
         // A very slow LFO (once per 10 s) makes the muffling cutoff drift like currents.

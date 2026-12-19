@@ -1,0 +1,331 @@
+// Road Trip: the back seat of the family car on an endless drive through the
+// country, a hand out toward the window riding the lines going by.
+//
+// Two ways to be here:
+// - Ride along: the hand follows the lines on its own (a screensaver, really).
+// - Play: up and down move the hand; points for staying on the line, more the
+//   longer you stay close.
+//
+// The pieces: route.ts plans the endless road and everything by it; land.ts
+// streams the ground and what stands on it; strips.ts the road, poles, wires and
+// fences; car.ts the inside of the car and the hand; sky.ts the light; drive.ts
+// the driving; track.ts finds where the line crosses the hand's column.
+// The world moves past the car: the car sits at the scene origin, and the world
+// is shifted by the car's position, so numbers stay small however far it drives.
+import * as THREE from 'three';
+import { RNG, clamp, smoothstep } from '../../engine/rng';
+import { PixelPass } from '../../engine/pixel';
+import { Ambience, Volumes } from '../../engine/audio';
+import type { Mood } from '../../engine/scene';
+import { wireBack } from '../../engine/home';
+import { Route } from './route';
+import { Land, CarView } from './land';
+import { Strips } from './strips';
+import { Car, HAND_X, LOOK } from './car';
+import { Sky, START } from './sky';
+import { Drive, CRUISE } from './drive';
+import { roadTracks, crossings, Track, Hit } from './track';
+import { decorations } from './decor';
+
+wireBack();
+
+const MOOD: Mood = { scale: 'major', roots: [48, 50, 53, 55], bpm: [62, 72], lead: 'kalimba', bed: 'road', padCutoff: 1100, density: 0.4 };
+const VOL_KEY = 'pixel-scenes-volume-v2';
+const BEST_KEY = 'road-trip-best';
+
+// ---- URL options: ?seed=, ?time= (0..1, frozen), ?cycle= (seconds per day), ?s= (start further along), ?play ----
+const params = new URLSearchParams(location.search);
+let seed = parseInt(params.get('seed') ?? '', 10);
+if (Number.isNaN(seed)) {
+  seed = Math.floor(Math.random() * 1e6);
+  params.set('seed', String(seed));
+  history.replaceState(null, '', `?${params}`);
+}
+const num = (k: string) => {
+  const v = parseFloat(params.get(k) ?? '');
+  return Number.isNaN(v) ? undefined : v;
+};
+const fixedTime = num('time');
+const cycle = num('cycle') ?? 1800;
+const $ = (id: string) => document.getElementById(id)!;
+
+// ---- Renderer ----
+const canvas = $('view') as HTMLCanvasElement;
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+renderer.setPixelRatio(1);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.BasicShadowMap;
+const pass = new PixelPass(renderer, params.get('dither') === '0' ? 0 : 1);
+let lowW = 1;
+let lowH = 1;
+let scale = 1;
+function measure() {
+  const px = num('px');
+  scale = px && px > 0 ? Math.round(px) : Math.min(8, Math.max(2, Math.round(innerHeight / 300)));
+  lowW = Math.ceil(innerWidth / scale);
+  lowH = Math.ceil(innerHeight / scale);
+}
+
+// ---- The world ----
+const rng = new RNG(seed);
+const scene = new THREE.Scene();
+const route = new Route(seed);
+const world = new THREE.Group(); // shifted by minus the car's position every frame
+scene.add(world);
+const land = new Land(route, seed);
+const strips = new Strips(route, seed);
+world.add(land.root, strips.root);
+const sky = new Sky(scene);
+measure();
+const car = new Car(rng.fork(), lowW / lowH);
+scene.add(car.group);
+const drive = new Drive(route, num('s') ?? 30);
+const view: CarView = { x: 0, z: 0, s: drive.s, h: 0, speed: 0, night: 0 };
+// Everything else by the road and in the fields plugs in here (decor.ts).
+const extra = decorations({ route, land, strips, scene, world, car, rng: rng.fork(), sound: (k, pan) => audio.sfx(k, pan), cue: (c) => audio.cue(c, 0.5) });
+
+function resize() {
+  measure();
+  pass.setSize(lowW, lowH, scale);
+  car.resize(lowW / lowH);
+}
+resize();
+addEventListener('resize', resize);
+
+// ---- Sound ----
+const audio = new Ambience(seed, MOOD);
+let vols: Volumes = { master: 0.2, music: 0.8, ambience: 0.8 };
+try {
+  vols = { ...vols, ...JSON.parse(localStorage.getItem(VOL_KEY) ?? '{}') };
+} catch {}
+audio.setVolumes(vols);
+for (const k of ['master', 'music', 'ambience'] as const) {
+  const input = $(`v-${k}`) as HTMLInputElement;
+  input.value = String(vols[k]);
+  input.addEventListener('input', () => {
+    vols[k] = +input.value;
+    audio.setVolumes(vols);
+    try {
+      localStorage.setItem(VOL_KEY, JSON.stringify(vols));
+    } catch {}
+  });
+}
+
+// ---- The hand ----
+type Mode = 'title' | 'ride' | 'play';
+let mode: Mode = 'title';
+/** Hand height on screen (normalised, -1 bottom .. 1 top) and its speed. */
+let handY = -0.2;
+let handV = 0;
+/** The line being followed, and since when a better one has been on offer. */
+let following: Hit | null = null;
+let betterFor = 0;
+/** Seconds since the player last touched up/down (ride mode lends the hand back after a while). */
+let idle = 99;
+const held = new Set<string>();
+let score = 0;
+let streak = 0;
+let best = 0;
+try {
+  best = parseFloat(localStorage.getItem(BEST_KEY) ?? '0') || 0;
+} catch {}
+let tracks: Track[] = [];
+let hits: Hit[] = [];
+const tip = new THREE.Vector3();
+const eye = new THREE.Vector3();
+const NAMES: Record<string, string> = { wire: 'power line', bridge: 'bridge', fence: 'fence', trees: 'tree tops', clouds: 'clouds' };
+
+function chooseLine(dt: number): Hit | null {
+  if (!hits.length) return (following = null);
+  const top = hits.reduce((a, b) => (b.rank < a.rank || (b.rank === a.rank && b.dist < a.dist) ? b : a));
+  const cur = following && hits.find((h) => h.id === following!.id);
+  if (cur) {
+    // Stay with the line we're on unless a better kind has been there a moment.
+    betterFor = top.rank < cur.rank ? betterFor + dt : 0;
+    if (betterFor < 0.8) return (following = cur);
+  }
+  betterFor = 0;
+  return (following = top);
+}
+
+function moveHand(dt: number, t: number) {
+  const line = chooseLine(dt);
+  const steering = mode === 'play' || idle < 5;
+  if (steering) {
+    const dir = (held.has('arrowup') || held.has('w') ? 1 : 0) - (held.has('arrowdown') || held.has('s') ? 1 : 0);
+    const want = dir * 1.25;
+    handV += (want - handV) * Math.min(1, dt * 9);
+  } else {
+    // Autopilot: a child's hand, a little behind the line and a little loose.
+    const target = line ? line.y + Math.sin(t * 1.7) * 0.006 : -0.3 + Math.sin(t * 0.8) * 0.05;
+    const w = line ? 7 : 2.5;
+    handV += (w * w * (target - handY) - 2 * 0.85 * w * handV) * dt;
+  }
+  handY = clamp(handY + handV * dt, -0.85, 0.95);
+  // Scoring: closeness in screen pixels.
+  if (mode === 'play' && line) {
+    const err = (Math.abs(handY - line.y) * lowH) / 2;
+    const q = clamp(1 - err / 7, 0, 1);
+    if (err < 3) streak += dt;
+    else if (err > 8) streak = Math.max(0, streak - dt * 3);
+    const mult = 1 + Math.min(4, Math.floor(streak / 4));
+    score += dt * 10 * q * q * mult;
+  }
+  // Put the fingertips on the screen point, half a metre out from the eye.
+  car.camera.getWorldPosition(eye);
+  tip.set(HAND_X, handY, 0.5).unproject(car.camera).sub(eye).normalize().multiplyScalar(0.46).add(eye);
+  car.body.worldToLocal(tip);
+  const slope = line && Math.abs(line.y - handY) < 0.15 ? line.slope : 0;
+  car.hand.aim(tip, clamp(Math.atan(slope) * 0.9, -0.6, 0.6), clamp(handV * 0.3, -0.4, 0.4));
+}
+
+// ---- Input ----
+addEventListener('keydown', (e) => {
+  const k = e.key.toLowerCase();
+  if (['arrowup', 'arrowdown', 'w', 's'].includes(k)) {
+    held.add(k);
+    idle = 0;
+    e.preventDefault();
+  }
+  if (k === 'escape' && mode !== 'title') showCard();
+});
+addEventListener('keyup', (e) => held.delete(e.key.toLowerCase()));
+addEventListener('blur', () => held.clear());
+$('ride').addEventListener('click', () => begin('ride'));
+$('play').addEventListener('click', () => begin('play'));
+
+function begin(m: Mode) {
+  audio.start().catch((e: unknown) => console.warn('audio start failed', e));
+  mode = m;
+  $('card').classList.add('gone');
+  $('hud').classList.toggle('gone', m !== 'play');
+  document.body.classList.toggle('riding', true);
+  if (m === 'play') (score = 0), (streak = 0);
+  tipFor(m === 'play' ? '↑ ↓ to keep your hand on the line' : 'the hand follows on its own; ↑ ↓ to take it', 6);
+}
+function showCard() {
+  if (mode === 'play') saveBest();
+  mode = 'title';
+  $('card').classList.remove('gone');
+  $('hud').classList.add('gone');
+  document.body.classList.remove('riding');
+}
+function saveBest() {
+  if (score <= best) return;
+  best = score;
+  try {
+    localStorage.setItem(BEST_KEY, String(Math.floor(best)));
+  } catch {}
+}
+let tipT = 0;
+function tipFor(text: string, secs: number) {
+  $('tip').textContent = text;
+  $('tip').style.opacity = '0.85';
+  tipT = secs;
+}
+
+// ---- Each frame ----
+let t = 0;
+let last = performance.now();
+let wasDark = false;
+let lastBiome = route.stretchAt(drive.s).biome;
+let poleIndex = new Map<object, number>();
+
+function step(dt: number) {
+  t += dt;
+  idle += dt;
+  drive.update(dt, t);
+  const p = route.at(drive.s);
+  Object.assign(view, { x: p.x, z: p.z, s: drive.s, h: p.h, speed: drive.v, night: sky.night });
+  world.position.set(-p.x, 0, -p.z);
+  car.group.rotation.y = -p.h;
+  car.update(dt, t, drive.v, route.curve(drive.s), drive.brake, extra.bump(drive.s));
+  land.update(dt, t, view);
+  strips.update(dt, t, view);
+  extra.update(dt, t, view);
+  // Light: the day goes on, and the shadow box sits where the child is looking.
+  const day = fixedTime ?? (START + t / cycle) % 1;
+  const look = p.h + LOOK;
+  sky.apply(day, new THREE.Vector3(Math.cos(look) * 14, 0, Math.sin(look) * 14));
+  scene.updateMatrixWorld();
+  // The lines in view, and the hand on them.
+  tracks = [...roadTracks(route, drive.s, p.x, p.z), ...extra.tracks(view)];
+  hits = crossings(tracks, car.camera, HAND_X, lowW / lowH);
+  moveHand(dt, t);
+  sounds(dt);
+  hud(dt);
+}
+
+function sounds(_dt: number) {
+  const dark = sky.night > 0.5;
+  if (dark !== wasDark) {
+    wasDark = dark;
+    audio.cue(dark ? 'dusk' : 'dawn', 0);
+  }
+  const biome = route.stretchAt(drive.s).biome;
+  if (biome !== lastBiome) {
+    lastBiome = biome;
+    audio.cue('arrive', 0.4);
+  }
+  // A soft whoosh as each pole goes past the window.
+  for (const run of route.poles) {
+    if (run.s1 < drive.s - 10 || run.s0 > drive.s + 10) continue;
+    const k = run.poles.findIndex((s) => s > drive.s - 6);
+    if (k >= 0 && poleIndex.get(run) !== k && run.poles[k] < drive.s + 2) {
+      poleIndex.set(run, k);
+      if (drive.v > 6) audio.sfx('swish', 0.8);
+    }
+  }
+  audio.setIntensity(clamp(drive.v / CRUISE, 0, 1.2));
+  audio.setNight(sky.night);
+  audio.setEnergy(0.25 + 0.2 * (drive.v / CRUISE));
+}
+
+function hud(dt: number) {
+  if (tipT > 0 && (tipT -= dt) <= 0) $('tip').style.opacity = '0';
+  if (mode === 'play') {
+    $('score').textContent = String(Math.floor(score));
+    const mult = 1 + Math.min(4, Math.floor(streak / 4));
+    $('mult').textContent = mult > 1 ? `×${mult}` : best ? `best ${Math.floor(best)}` : '';
+  }
+  ($('line') as HTMLElement).textContent = mode === 'play' && following ? NAMES[following.kind] : '';
+}
+
+function frame(now: number) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  step(dt);
+  pass.render(scene, car.camera);
+}
+
+// Build what's around the start before the first frame, so it doesn't appear piece by piece.
+for (let k = 0; k < 400 && !land.settled; k++) land.update(0, 0, { ...view, ...{ x: route.at(drive.s).x, z: route.at(drive.s).z, h: route.at(drive.s).h } }, 50);
+requestAnimationFrame(frame);
+if (params.has('play')) begin('play');
+
+// ---- Testing aids: __rt.step(n) runs n frames at once; __rt.drive.s jumps along the road ----
+Object.assign(window, {
+  __rt: {
+    route,
+    drive,
+    car,
+    land,
+    strips,
+    sky,
+    get hits() {
+      return hits;
+    },
+    get hand() {
+      return { handY, following, score, mode };
+    },
+    step(n: number, dt = 1 / 60) {
+      for (let k = 0; k < n; k++) step(dt);
+      pass.render(scene, car.camera);
+    },
+    jump(s: number) {
+      drive.s = s;
+    },
+  },
+});
+void smoothstep;
