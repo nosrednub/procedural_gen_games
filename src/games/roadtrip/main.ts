@@ -15,6 +15,7 @@
 import * as THREE from 'three';
 import { RNG, clamp, smoothstep } from '../../engine/rng';
 import { Ambience, Volumes } from '../../engine/audio';
+import type { HandIntent } from './hand-intent';
 import type { Mood } from '../../engine/scene';
 import { wireBack } from '../../engine/home';
 import { Route } from './route';
@@ -29,6 +30,10 @@ import { Sky, START } from './sky';
 import { Drive, CRUISE } from './drive';
 import { roadTracks, crossings, Track, Hit } from './track';
 import { decorations } from './decor';
+import { Play } from './score';
+import { env } from './env';
+import { progress } from './progress';
+import type { StyleId } from '../../engine/audio';
 
 wireBack();
 
@@ -141,9 +146,9 @@ let betterFor = 0;
 /** Seconds since the player last touched up/down (ride mode lends the hand back after a while). */
 let idle = 99;
 const held = new Set<string>();
-let score = 0;
-let streak = 0;
+const play = new Play();
 let best = 0;
+let prompt = '';
 try {
   best = parseFloat(localStorage.getItem(BEST_KEY) ?? '0') || 0;
 } catch {}
@@ -151,7 +156,7 @@ let tracks: Track[] = [];
 let hits: Hit[] = [];
 const handTip: [number, number] = [REST_TIP[0], REST_TIP[1]];
 let handLift = REST_LIFT;
-const NAMES: Record<string, string> = { wire: 'power line', bridge: 'bridge', fence: 'fence', trees: 'tree tops', clouds: 'clouds' };
+let intent: HandIntent | undefined;
 
 function chooseLine(dt: number): Hit | null {
   if (!hits.length) return (following = null);
@@ -209,15 +214,6 @@ function moveHand(dt: number, t: number) {
   if (ty > yMax) (ty = yMax), (handV = Math.max(handV, 0));
   handX = (tx / REF_W) * 2 - 1;
   handY = 1 - (ty / REF_H) * 2;
-  // Scoring: closeness in screen pixels.
-  if (mode === 'play' && line) {
-    const err = (Math.abs(handY - line.y) * lowH) / 2;
-    const q = clamp(1 - err / 7, 0, 1);
-    if (err < 3) streak += dt;
-    else if (err > 8) streak = Math.max(0, streak - dt * 3);
-    const mult = 1 + Math.min(4, Math.floor(streak / 4));
-    score += dt * 10 * q * q * mult;
-  }
   // The painted hand: fingertips on the line, tilted a little with it.
   const near = line ? Math.abs(line.y - handY) : 9;
   handOn = clamp(1 - (near * REF_H) / 2 / 40, 0, 1);
@@ -236,10 +232,14 @@ addEventListener('keydown', (e) => {
     idle = 0;
     e.preventDefault();
   }
+  if (mode === 'play' && play.key(k, true)) e.preventDefault();
   if (k === 'escape' && mode !== 'title') showCard();
 });
-addEventListener('keyup', (e) => held.delete(e.key.toLowerCase()));
-addEventListener('blur', () => held.clear());
+addEventListener('keyup', (e) => {
+  held.delete(e.key.toLowerCase());
+  play.key(e.key.toLowerCase(), false);
+});
+addEventListener('blur', () => (held.clear(), play.clearKeys()));
 $('ride').addEventListener('click', () => begin('ride'));
 $('play').addEventListener('click', () => begin('play'));
 
@@ -249,19 +249,21 @@ function begin(m: Mode) {
   $('card').classList.add('gone');
   $('hud').classList.toggle('gone', m !== 'play');
   document.body.classList.toggle('riding', true);
-  if (m === 'play') (score = 0), (streak = 0);
-  tipFor(m === 'play' ? 'arrow keys move your hand: keep it on the line' : 'the hand follows on its own; arrow keys to take it', 6);
+  if (m === 'play') play.reset();
+  styleDue = true;
+  tipFor(m === 'play' ? 'arrows move your hand · space pinch or grip · Z point · X turn over · C fist · V wave' : 'the hand follows on its own; arrow keys to take it', 9);
 }
 function showCard() {
   if (mode === 'play') saveBest();
+  play.clearKeys();
   mode = 'title';
   $('card').classList.remove('gone');
   $('hud').classList.add('gone');
   document.body.classList.remove('riding');
 }
 function saveBest() {
-  if (score <= best) return;
-  best = score;
+  if (play.score <= best) return;
+  best = play.score;
   try {
     localStorage.setItem(BEST_KEY, String(Math.floor(best)));
   } catch {}
@@ -272,6 +274,13 @@ function tipFor(text: string, secs: number) {
   $('tip').style.opacity = '0.85';
   tipT = secs;
 }
+
+// Awards go to the interface (ui.ts) as toasts, with a quiet chime.
+let hintId = '';
+play.onAward = (pts, x, y) => {
+  progress.emit({ kind: 'toast', text: `+${pts}`, at: [x / REF_W, y / REF_H] });
+  audio.sfx('chime', clamp((x / REF_W) * 2 - 1, -1, 1) * 0.6);
+};
 
 // ---- Each frame ----
 let t = 0;
@@ -303,8 +312,72 @@ function step(dt: number) {
   tracks = [...roadTracks(route, drive.s, p.x, p.z), ...extra.tracks(view)];
   hits = crossings(tracks, car.camera, handX, lowW / lowH);
   moveHand(dt, t);
+  const out = play.update({
+    dt,
+    t,
+    play: mode === 'play',
+    auto: mode === 'ride' && idle >= 5,
+    shut: env.window > 0.3,
+    hits,
+    following,
+    tip: handTip,
+    camera: car.camera,
+    carX: p.x,
+    carZ: p.z,
+    roadY: route.roadY(drive.s),
+    s: drive.s,
+    water: waterNear(drive.s),
+    night: sky.night,
+  });
+  intent = mode === 'title' ? undefined : out.intent;
+  prompt = out.prompt;
+  const hint = mode === 'play' ? play.hint : null;
+  const hid = hint ? hint.id : '';
+  if (hid !== hintId) {
+    if (hintId) progress.emit({ kind: 'prompt', id: hintId, key: '', label: '', off: true });
+    if (hint) progress.emit({ kind: 'prompt', id: hint.id, key: hint.key, label: hint.label });
+    hintId = hid;
+  }
+  progress.score = play.score;
+  progress.streak = play.streak;
+  progress.best = Math.max(best, play.score);
+  progress.distance = drive.s;
+  progress.mode = mode;
   sounds(dt);
   hud(dt);
+}
+
+const WET = ['lake', 'wetland', 'coast', 'paddy'] as const;
+function waterNear(s: number): number {
+  return Math.min(1, WET.reduce((a, b) => a + route.amount(s, b), 0));
+}
+
+// ---- Music: the style follows the landscape and the hour, never more often than every few minutes ----
+const STYLE_GAP = 200;
+let styleDue = true; // evaluate at the next landscape or day change
+let styleAt = -999;
+let sunUp = -999; // when the sun last came up
+let curStyle: StyleId = 'ambient';
+let styleN = 0;
+const DRY: string[] = ['mountain', 'desert', 'canyon'];
+const TOWN: string[] = ['farm', 'pasture', 'meadow', 'prairie', 'vineyard', 'paddy'];
+function wantedStyle(biome: string): StyleId {
+  const hour = Math.floor(route.stretchAt(drive.s).i);
+  if (sky.night > 0.5) return DRY.includes(biome) || hour % 2 ? 'drone' : 'ambient';
+  if (t - sunUp < 260) return 'musicbox';
+  if (DRY.includes(biome)) return 'ambient';
+  if (TOWN.includes(biome)) return hour % 2 ? 'groove' : 'lofi';
+  return biome === 'forest' || biome === 'pine' || biome === 'birch' || biome === 'bamboo' ? 'ambient' : 'lofi';
+}
+function pickStyle(biome: string) {
+  if (!styleDue || t - styleAt < STYLE_GAP) return;
+  styleDue = false;
+  styleAt = t;
+  const w = wantedStyle(biome);
+  if (w === curStyle) return;
+  curStyle = w;
+  styleN++;
+  audio.setStyle(w);
 }
 
 function sounds(_dt: number) {
@@ -312,12 +385,16 @@ function sounds(_dt: number) {
   if (dark !== wasDark) {
     wasDark = dark;
     audio.cue(dark ? 'dusk' : 'dawn', 0);
+    if (!dark) sunUp = t;
+    styleDue = true;
   }
   const biome = route.stretchAt(drive.s).biome;
   if (biome !== lastBiome) {
     lastBiome = biome;
     audio.cue('arrive', 0.4);
+    styleDue = true;
   }
+  if (mode !== 'title') pickStyle(biome);
   // A soft whoosh as each pole goes past the window.
   for (const run of route.poles) {
     if (run.s1 < drive.s - 10 || run.s0 > drive.s + 10) continue;
@@ -334,12 +411,11 @@ function sounds(_dt: number) {
 
 function hud(dt: number) {
   if (tipT > 0 && (tipT -= dt) <= 0) $('tip').style.opacity = '0';
-  if (mode === 'play') {
-    $('score').textContent = String(Math.floor(score));
-    const mult = 1 + Math.min(4, Math.floor(streak / 4));
-    $('mult').textContent = mult > 1 ? `×${mult}` : best ? `best ${Math.floor(best)}` : '';
+  if (false as boolean) {
+    $('score').textContent = String(Math.floor(play.score));
+    $('mult').textContent = play.mult > 1 ? `×${play.mult}` : best ? `best ${Math.floor(best)}` : '';
   }
-  ($('line') as HTMLElement).textContent = mode === 'play' && following ? NAMES[following.kind] : '';
+  ($('line') as HTMLElement).textContent = '';
 }
 
 function frame(now: number) {
@@ -355,7 +431,7 @@ function draw() {
   const o = pass.octx;
   o.clearRect(0, 0, lowW, lowH);
   o.drawImage(interior, 0, 0);
-  hand2d.draw(o, lowW / REF_W, lowH / REF_H, handTip, { t, speed: drive.v / CRUISE, vy: handV, onLine: handOn, pitch: aim(handLift), night: sky.night, steer: mode === 'play' || idle < 5 });
+  hand2d.draw(o, lowW / REF_W, lowH / REF_H, handTip, { t, speed: drive.v / CRUISE, vy: handV, onLine: handOn, pitch: aim(handLift), night: sky.night, steer: mode === 'play' || idle < 5, ...({ intent } as object) });
   // Inside the car the light follows the sky: warm in the evening, dim and blue at night.
   const n = sky.night;
   const h = sky.horizon;
@@ -382,11 +458,15 @@ Object.assign(window, {
     land,
     strips,
     sky,
+    play,
+    get music() {
+      return { style: curStyle, changes: styleN };
+    },
     get hits() {
       return hits;
     },
     get hand() {
-      return { handX, handY, tip: [...handTip], drawn: hand2d.tipAt, ms: hand2d.ms, gesture: (k: 'spread' | 'wave') => hand2d.poke(k), following, score, mode };
+      return { handX, handY, tip: [...handTip], drawn: hand2d.tipAt, ms: hand2d.ms, gesture: (k: 'spread' | 'wave') => hand2d.poke(k), following, score: play.score, mode, intent, pose: play.pose, targets: play.targets.map((x) => `${x.name}:${Math.round(x.err)}`) };
     },
     step(n: number, dt = 1 / 60) {
       for (let k = 0; k < n; k++) step(dt);

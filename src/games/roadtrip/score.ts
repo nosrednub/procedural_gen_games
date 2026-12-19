@@ -1,0 +1,247 @@
+// Play mode: a calm scoring game tied to the scenery. Each frame the things near
+// the hand (a power line, a fence, a bridge, a river, an animal) become targets,
+// each with the gestures that suit it. In ride mode the game picks the gesture
+// for the hand; in play mode the player does (keys), and points come from the
+// right gesture at the right moment plus closeness. No DOM in here: main.ts shows it.
+import * as THREE from 'three';
+import type { Hit } from './track';
+import type { HandIntent, HandPose } from './hand-intent';
+import { animalsNear } from './animals';
+import { REF_W, REF_H } from './paint';
+import { clamp } from '../../engine/rng';
+
+/** Keys that make the hand do something in play mode. Space pinches, or grips a bridge. */
+const KEYS: Record<string, HandPose | 'space'> = { ' ': 'space', z: 'point', x: 'palmUp', c: 'fist', v: 'wave', b: 'open' };
+
+interface Target {
+  id: string;
+  name: string;
+  /** Pose -> how well it suits (0..1+). */
+  poses: Partial<Record<HandPose, number>>;
+  aim: [number, number];
+  /** Distance from the fingertips, reference pixels. */
+  err: number;
+  /** How near counts. */
+  reach: number;
+  /** Discrete targets pay once per id; others pay by the second. */
+  once: number;
+  /** The pose the game picks in ride mode. */
+  auto: HandPose;
+}
+
+export interface PlayIn {
+  dt: number;
+  t: number;
+  /** Player steers and scores. */
+  play: boolean;
+  /** Ride mode with the hand on its own: the game picks the gesture. */
+  auto: boolean;
+  /** Window up (weather): nothing scores. */
+  shut: boolean;
+  hits: Hit[];
+  following: Hit | null;
+  tip: [number, number];
+  camera: THREE.Camera;
+  carX: number;
+  carZ: number;
+  roadY: number;
+  s: number;
+  water: number;
+  night: number;
+}
+
+export interface PlayOut {
+  /** Passed to hand2d.draw as `intent`. */
+  intent: HandIntent | undefined;
+  /** A short, quiet hint for the HUD ('' for none). */
+  prompt: string;
+}
+
+const NAME: Record<string, string> = { wire: 'power line', bridge: 'bridge', fence: 'fence', trees: 'tree tops', clouds: 'clouds' };
+const WAVES: Record<string, HandPose> = { cow: 'wave', sheep: 'wave', lamb: 'wave', horse: 'point', goat: 'point' };
+const P = new THREE.Vector3();
+
+export class Play {
+  score = 0;
+  streak = 0;
+  mult = 1;
+  /** Latest decisions, readable for testing. */
+  targets: Target[] = [];
+  pose: HandPose = 'flat';
+  /** The gesture worth making now, for the key prompt (null for none). */
+  hint: { id: string; key: string; label: string } | null = null;
+  onAward: (pts: number, x: number, y: number) => void = () => {};
+  private keys = new Set<string>();
+  private spaceDown = false;
+  private engaged = new Map<string, number>();
+  private done = new Map<string, number>();
+  private pend = 0;
+  private pendT = 0;
+  private lastAim: [number, number] = [0, 0];
+
+  reset(): void {
+    this.score = this.streak = 0;
+    this.mult = 1;
+    this.pend = this.pendT = 0;
+    this.engaged.clear();
+    this.done.clear();
+  }
+
+  /** Feed key events; returns true if the key is one of ours. */
+  key(k: string, down: boolean): boolean {
+    if (!(k in KEYS)) return false;
+    if (down) this.keys.add(k);
+    else this.keys.delete(k);
+    return true;
+  }
+  clearKeys(): void {
+    this.keys.clear();
+  }
+
+  private held(near: Target | undefined): HandPose | null {
+    // The most recently pressed is last in a Set's order.
+    let pose: HandPose | null = null;
+    for (const k of this.keys) {
+      const p = KEYS[k];
+      pose = p === 'space' ? (near && near.poses.grip ? 'grip' : 'pinch') : p;
+    }
+    return pose;
+  }
+
+  update(i: PlayIn): PlayOut {
+    const { dt, t } = i;
+    this.targets = i.shut ? [] : this.find(i);
+    const near = this.targets.filter((x) => x.err < x.reach).sort((a, b) => a.err / a.reach - b.err / b.reach)[0];
+    const pressed = i.play ? this.held(near) : null;
+    let pose: HandPose = 'flat';
+    let aim: [number, number] | undefined;
+    let strength = 0.6;
+    let prompt = '';
+    this.hint = null;
+    if (i.shut) {
+      this.pose = 'flat';
+      this.decay(dt);
+      return { intent: undefined, prompt: 'the window is up' };
+    }
+    if (i.play) {
+      pose = pressed ?? 'flat';
+      if (pressed) (strength = 1), near && (aim = near.aim);
+      if (near && !pressed) {
+        const want = this.best(near);
+        if (want !== 'flat') this.hint = { id: near.name, key: this.keyFor(want), label: `${this.verb(want)} the ${near.name}` };
+        if (want !== 'flat') prompt = `${near.name}: ${this.keyFor(want)} to ${this.verb(want)}`;
+        else prompt = near.name;
+      }
+    } else if (i.auto && near) {
+      pose = near.auto;
+      // A fence is ridden, and plucked now and then.
+      if (near.name === 'fence' && Math.floor(t / 4) % 3 === 2) pose = 'pinch';
+      aim = near.aim;
+      strength = 0.8;
+    }
+    this.pose = pose;
+    if (i.play) this.award(i, pose, near);
+    else this.decay(dt);
+    return { intent: { pose, aim, strength }, prompt };
+  }
+
+  private best(tg: Target): HandPose {
+    let b: HandPose = 'flat';
+    let v = -1;
+    for (const [p, m] of Object.entries(tg.poses) as [HandPose, number][]) {
+      if (m > v + (p === 'flat' ? 0.3 : 0)) (b = p), (v = m);
+    }
+    return tg.once ? tg.auto : b === 'flat' && tg.auto !== 'flat' ? tg.auto : b;
+  }
+  private keyFor(p: HandPose): string {
+    return { grip: 'space', pinch: 'space', point: 'Z', palmUp: 'X', fist: 'C', wave: 'V', open: 'B', flat: '' }[p];
+  }
+  private verb(p: HandPose): string {
+    return { grip: 'grip', pinch: 'pluck', point: 'point', palmUp: 'turn over', fist: 'fist', wave: 'wave', open: 'spread', flat: 'ride' }[p];
+  }
+
+  private award(i: PlayIn, pose: HandPose, near: Target | undefined): void {
+    const { dt, t } = i;
+    let engaged = false;
+    for (const tg of this.targets) {
+      const m = tg.poses[pose] ?? 0;
+      if (m <= 0 || tg.err >= tg.reach) {
+        this.engaged.delete(tg.id);
+        continue;
+      }
+      const q = clamp(1 - tg.err / tg.reach, 0, 1);
+      if (tg.once) {
+        const held = (this.engaged.get(tg.id) ?? 0) + dt;
+        this.engaged.set(tg.id, held);
+        if (held >= 0.2 && !(this.done.get(tg.id) !== undefined && this.done.get(tg.id)! > t)) {
+          this.done.set(tg.id, t + 30);
+          this.give(Math.round(tg.once * m * (0.6 + 0.4 * q) * this.mult), tg.aim, 2.5);
+          engaged = true;
+        }
+      } else if (pose !== 'flat' || q > 0.25) {
+        engaged = true;
+        // The closer the better; the best line gets the share, not every line at once.
+        if (tg !== near && near && (near.poses[pose] ?? 0) > 0) continue;
+        const pts = dt * 10 * m * q * q * this.mult;
+        this.pend += pts;
+        this.score += pts;
+        if (q > 0.5) this.streak += dt;
+      }
+    }
+    if (!engaged) this.decay(dt);
+    this.mult = 1 + Math.min(4, Math.floor(this.streak / 5));
+    this.pendT += dt;
+    if (this.pendT > 2.2) {
+      if (this.pend >= 8) this.onAward(Math.round(this.pend), i.tip[0], i.tip[1]);
+      this.pend = 0;
+      this.pendT = 0;
+    }
+    // Forget done ids that have passed.
+    if (this.done.size > 60) for (const [k, v] of this.done) if (v < t) this.done.delete(k);
+  }
+
+  private give(pts: number, at: [number, number], streak: number): void {
+    this.score += pts;
+    this.streak += streak;
+    this.onAward(pts, at[0], at[1]);
+  }
+  private decay(dt: number): void {
+    this.streak = Math.max(0, this.streak - dt * 1.5);
+    this.mult = 1 + Math.min(4, Math.floor(this.streak / 5));
+  }
+
+  private find(i: PlayIn): Target[] {
+    const out: Target[] = [];
+    const [tx, ty] = i.tip;
+    const refY = (ny: number) => ((1 - ny) / 2) * REF_H;
+    // Lines under the fingertips' column.
+    for (const h of i.hits) {
+      const y = refY(h.y);
+      const err = Math.abs(y - ty) * (i.following && h.id === i.following.id ? 0.85 : 1);
+      const base = { id: h.id, name: NAME[h.kind], aim: [tx, y] as [number, number], err, reach: 34, once: 0 };
+      if (h.kind === 'wire') out.push({ ...base, poses: { flat: 1 }, auto: 'flat' });
+      else if (h.kind === 'bridge') out.push({ ...base, poses: { grip: 1.6, flat: 0.5 }, auto: 'grip' });
+      else if (h.kind === 'fence') {
+        out.push({ ...base, poses: { flat: 0.7 }, auto: 'flat' });
+        // Each post, as it passes the fingertips, can be pinched.
+        out.push({ ...base, id: `post:${Math.floor(i.s / 4)}`, poses: { pinch: 1 }, once: 7, reach: 30, auto: 'pinch' });
+      } else if (h.kind === 'trees') out.push({ ...base, poses: { flat: 0.5, point: 0.5 }, auto: 'flat' });
+      else out.push({ ...base, poses: { flat: 0.4, open: 0.5 }, auto: 'flat' });
+    }
+    // Water below: a river from a bridge, or a lake by the road.
+    const bridge = i.hits.some((h) => h.kind === 'bridge' && h.dist < 90);
+    if (i.water > 0.5 || bridge) out.push({ id: 'water', name: 'water', poses: { palmUp: 0.7, flat: bridge ? 0 : 0.15 }, aim: [tx, REF_H * 0.8], err: 10, reach: 100, once: 0, auto: 'palmUp' });
+    // Animals in the fields.
+    for (const a of animalsNear(i.carX, i.carZ, 90)) {
+      P.set(a.x - i.carX, a.y + 0.9 - i.roadY, a.z - i.carZ).project(i.camera);
+      if (P.z >= 1 || P.z <= -1) continue;
+      const x = ((P.x + 1) / 2) * REF_W;
+      const y = refY(P.y);
+      const err = Math.hypot(x - tx, y - ty);
+      if (err > 200) continue;
+      const w = WAVES[a.sp] ?? 'wave';
+      out.push({ id: `a:${a.sp}:${Math.round(a.x)}:${Math.round(a.z)}`, name: a.sp, poses: { wave: w === 'wave' ? 1 : 0.7, point: w === 'point' ? 1 : 0.7 }, aim: [x, y], err, reach: 130, once: 25, auto: w });
+    }
+    return out;
+  }
+}

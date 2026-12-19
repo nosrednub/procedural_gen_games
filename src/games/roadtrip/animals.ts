@@ -555,6 +555,26 @@ function draw(th: TileHerds, car: CarView, first = false): void {
   sh.instanceMatrix.needsUpdate = true;
 }
 
+/** Tiles whose animals are awake, and when they were last ticked (for the read-only accessor below). */
+const awake = new Map<TileHerds, number>();
+let awakeNow = 0;
+/** Read-only: animals within r metres of (x, z), with their ground height and species. For the game's scoring. */
+export function animalsNear(x: number, z: number, r: number): { x: number; y: number; z: number; sp: string }[] {
+  const out: { x: number; y: number; z: number; sp: string }[] = [];
+  for (const [th, tm] of awake) {
+    if (tm < awakeNow - 1) {
+      awake.delete(th);
+      continue;
+    }
+    for (const a of th.animals) {
+      const dx = a.x - x;
+      const dz = a.z - z;
+      if (dx * dx + dz * dz < r * r) out.push({ x: a.x, y: th.ground(a.x, a.z), z: a.z, sp: a.sp });
+    }
+  }
+  return out;
+}
+
 export default function animals(c: DecorCtx): Decor {
   c.land.decorate((t: TileCtx) => {
     const th = spawn(t);
@@ -584,6 +604,7 @@ export default function animals(c: DecorCtx): Decor {
       const dz = t.z0 + t.size / 2 - car.z;
       if (primed && dx * dx + dz * dz > AWAKE * AWAKE) return;
       const night = car.night > 0.55;
+      awake.set(th, time);
       for (const H of th.herds) tickHerd(th, H, dt, time, car, night);
       for (const a of th.animals) tickAnimal(th, a, dt, night);
       draw(th, car, !primed);
@@ -592,7 +613,8 @@ export default function animals(c: DecorCtx): Decor {
   });
 
   return {
-    update(_dt, _t, car) {
+    update(_dt, t, car) {
+      awakeNow = t;
       // The day's light on their coats: full by day, warm at sunset, dark blue at night.
       const n = car.night;
       light.value.setRGB(1.0 - n * 0.84, 0.97 - n * 0.81, 0.92 - n * 0.7);

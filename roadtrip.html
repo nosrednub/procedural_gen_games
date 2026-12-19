@@ -15,6 +15,9 @@
   #hud .x { font-size: 12px; opacity: 0.8; }
   #hud.gone { opacity: 0; }
   #line { position: fixed; right: 14px; top: 46px; font-size: 11px; opacity: 0.75; text-shadow: 0 1px 0 rgba(0, 0, 0, 0.5); transition: opacity 1s; }
+  .pop { position: fixed; z-index: 5; pointer-events: none; font-size: 15px; letter-spacing: 0.06em; color: #fff4d8; text-shadow: 0 1px 2px rgba(0,0,0,.6); opacity: 0; transform: translate(-50%, 6px); transition: opacity .5s ease-out, transform 2s ease-out; }
+  .pop.go { opacity: 0.9; transform: translate(-50%, -26px); animation: popfade 2s forwards; }
+  @keyframes popfade { 0%,50% { opacity: .9 } 100% { opacity: 0 } }
   #card { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
           background: rgba(18, 20, 38, 0.34); transition: opacity 0.6s; text-align: center; text-shadow: 0 1px 0 rgba(20, 24, 48, 0.6); }
   #card.gone { opacity: 0; pointer-events: none; }
@@ -35,15 +38,16 @@
 </head>
 <body>
 <canvas id="view"></canvas>
-<div id="hud" class="gone"><div id="score">0</div><div class="x" id="mult"></div></div>
+<div id="hud" class="gone" style="display:none"><div id="score">0</div><div class="x" id="mult"></div></div>
 <div id="line"></div>
 <div id="tip"></div>
 <div id="card">
   <h1>Road Trip</h1>
   <p>The back seat on a long drive. Hold your hand to the window and ride the lines going by: power lines, fences, bridges, the clouds.</p>
+  <p style="font-size:13px;opacity:.7">Play: arrow keys move your hand. Ride flat along wires and rails; space to pinch a fence post or grip a bridge; Z to point, X to turn your palm up to the water, V to wave at the animals. Points come from the right gesture at the right moment.</p>
   <div id="modes">
     <button id="ride">Ride along<small>the hand follows on its own</small></button>
-    <button id="play">Play<small>arrow keys to follow the lines</small></button>
+    <button id="play">Play<small>arrows to move, space / Z X C V for gestures</small></button>
   </div>
   <div id="vol">
     <label for="v-master">volume</label><input id="v-master" type="range" min="0" max="1" step="0.01" />
