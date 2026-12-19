@@ -43,7 +43,7 @@ export function paintFrontSeat(P: Painter, seed: number): void {
   specks(P, back, '#3a3129', 0.015, seed + 22);
   // The top roll and its seam, the side bolster and its seam.
   const roll = poly(P, [[-40, 500], [40, 495], [180, 496], [270, 502], [322, 516], [334, 534], [270, 528], [180, 524], [40, 526], [-40, 530]], true, 0.4);
-  bands(P, roll, 0, 495, 0, 530, ['#a08c74', '#8e7c66', '#7a6a58'], [0, 0.35, 0.75], 2);
+  bands(P, roll, 0, 495, 0, 530, ['#96836c', '#84735f', '#716252'], [0, 0.35, 0.75], 2);
   line(P, [[-40, 532], [40, 528], [180, 526], [270, 530], [334, 538]], '#3e352d', 2, 0.9, true);
   line(P, [[-40, 535], [40, 531], [180, 529], [270, 533], [334, 541]], '#9a876f', 1, 0.6, true);
   line(P, [[304, 530], [314, 600], [318, 680], [322, 760]], '#3e352d', 2, 0.9, true);
@@ -90,7 +90,7 @@ export function paintFrontSeat(P: Painter, seed: number): void {
     P.stroke(collar, PAL.ink, 1.2);
   }
   const head = poly(P, HEADREST, true, 0.5);
-  rings(P, head, 120, 346, 190, 170, ['#94826c', '#85735f', '#756553', '#665748', '#57493d', '#483d33'], [0, 0.18, 0.36, 0.55, 0.74, 0.9]);
+  rings(P, head, 120, 346, 190, 170, ['#8a7864', '#7b6a58', '#6c5d4d', '#5e5043', '#4f4339', '#41372f'], [0, 0.18, 0.36, 0.55, 0.74, 0.9]);
   P.texture(head, 0.1, 0.5);
   specks(P, head, '#94826c', 0.015, seed + 23);
   specks(P, head, '#3a3129', 0.015, seed + 24);

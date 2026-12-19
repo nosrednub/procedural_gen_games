@@ -15,7 +15,7 @@ export const PAL = {
   trim: ['#c7ab88', '#b39878', '#9d8468', '#86705a', '#6f5d4c', '#594b3f'],
   plastic: ['#5a524c', '#48423e', '#3a3532', '#2e2a28', '#242120'],
   dash: ['#4a4644', '#3a3735', '#2e2c2b', '#242322', '#1b1a1a'],
-  cloth: ['#8c7a66', '#7d6c5a', '#6d5e4f', '#5e5145', '#4f453b', '#40382f'],
+  cloth: ['#827260', '#746452', '#665848', '#584c3f', '#4a4037', '#3c342d'],
   rubber: '#151315',
   rubberHi: '#4b4750',
   chrome: ['#e6e4de', '#b9b6b0', '#85827e', '#57554f'],
@@ -133,7 +133,19 @@ export function paintDash(P: Painter): void {
   line(P, [[190, 472], [372, 474]], '#4e4a48', 1, 0.6);
   P.fill(rrect(P, 300, 482, 30, 8, 3), '#3c3a3a');
   line(P, [[302, 482], [328, 482]], '#6c6866', 1);
-  // The windscreen's reflection of the dash is in paintWindscreen; here the dash's own seams.
+  // The edge of the centre stack peeking past the headrest: the clock's little amber display
+  // and a dial (the driver's gauges are further left, out of sight behind the seat).
+  const lcd = rrect(P, 204, 404, 44, 14, 2);
+  P.fill(lcd, '#141210');
+  for (const [x, w] of [[209, 6], [217, 6], [228, 6], [236, 6]] as Pt[]) P.fill(rrect(P, x, 407, w, 8, 1), '#c88a3a');
+  P.fill(rrect(P, 225, 408, 1.5, 2, 0.5), '#c88a3a');
+  P.fill(rrect(P, 225, 412, 1.5, 2, 0.5), '#c88a3a');
+  P.stroke(lcd, '#4a4644', 1.2);
+  const dial = oval(P, 224, 444, 11, 11);
+  bands(P, dial, 214, 434, 234, 454, ['#6a6662', '#3e3b39', '#262423'], [0, 0.4, 0.75], 1);
+  line(P, [[224, 444], [229, 437]], '#d8d4ce', 1.2);
+  P.stroke(dial, PAL.ink, 1.2);
+  // The dash's own seams.
   P.stroke(dash, PAL.ink, 2, 0.8);
 }
 

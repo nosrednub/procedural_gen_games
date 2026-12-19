@@ -183,3 +183,25 @@ export function offset(pts: Pt[], d: number): Pt[] {
     return [p[0] - (dy / L) * d, p[1] + (dx / L) * d] as Pt;
   });
 }
+
+/** A polyline smoothed through its points (Catmull-Rom), sampled densely: offset it without loops. */
+export function smoothPts(pts: Pt[], per = 12): Pt[] {
+  const out: Pt[] = [];
+  const n = pts.length;
+  const get = (i: number) => pts[Math.max(0, Math.min(n - 1, i))];
+  for (let i = 0; i < n - 1; i++) {
+    const p0 = get(i - 1);
+    const p1 = get(i);
+    const p2 = get(i + 1);
+    const p3 = get(i + 2);
+    for (let k = 0; k < per; k++) {
+      const t = k / per;
+      const t2 = t * t;
+      const t3 = t2 * t;
+      const f = (a: number, b: number, c: number, d: number) => 0.5 * (2 * b + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
+      out.push([f(p0[0], p1[0], p2[0], p3[0]), f(p0[1], p1[1], p2[1], p3[1])]);
+    }
+  }
+  out.push(pts[n - 1]);
+  return out;
+}

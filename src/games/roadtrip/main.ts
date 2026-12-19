@@ -24,7 +24,7 @@ import { Strips } from './strips';
 import { Car, LOOK } from './car';
 import { Compose } from './compose';
 import { ui } from './ui';
-import { paintInterior, LAYOUT } from './interior';
+import { paintInterior, paintLight, LAYOUT } from './interior';
 import { Hand2D, REST_TIP, REST_LIFT, handAngle as aim } from './hand2d';
 import { REF_W, REF_H } from './paint';
 import { Sky, START } from './sky';
@@ -464,11 +464,18 @@ function frame(now: number) {
   draw();
 }
 
+const sunDir = new THREE.Vector3();
+const carQ = new THREE.Quaternion();
 /** The painted car and hand over the world, the light inside for the time of day. */
 function draw() {
   const o = pass.octx;
   o.clearRect(0, 0, lowW, lowH);
   o.drawImage(interior, 0, 0);
+  // Light inside the car: sun patches through the windows (moving as the road turns), dust in the beams.
+  const sunL = sky.light.sun;
+  sunDir.copy(sunL.position).sub(sunL.target.position).normalize().applyQuaternion(carQ.copy(car.group.quaternion).invert());
+  const blue = sunL.color.b / Math.max(1e-3, sunL.color.r);
+  paintLight(o, { ahead: sunDir.x, up: sunDir.y, right: sunDir.z }, Math.min(1, Math.max(0, (0.8 - blue) / 0.55)), sky.night, t);
   hand2d.draw(o, lowW / REF_W, lowH / REF_H, handTip, { t, speed: drive.v / CRUISE, vy: handV, onLine: handOn, pitch: aim(handLift), night: sky.night, steer: mode === 'play' || idle < 5, ...({ intent } as object) });
   // Inside the car the light follows the sky: warm in the evening, dim and blue at night.
   const n = sky.night;

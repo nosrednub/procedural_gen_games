@@ -10,7 +10,8 @@
 // that moves through the car each frame).
 import { Painter, Pt } from './paint';
 import { paintRoof, paintWindscreen, paintAPillar, paintDash, paintFrontDoor, paintVisor } from './cabin-front';
-import { paintBPillar, paintFrame, paintPane, paintRearDoor, paneFrontX } from './cabin-side';
+import { paintBPillar, paintFrame, paintPane, paintRearDoor, paneFrontX, GLASS_TOP } from './cabin-side';
+export { paneShape } from './cabin-side';
 import { paintFrontBelt, paintFrontSeat, paintChildSeat } from './cabin-seat';
 export { paintLight } from './cabin-light';
 export type { SunInCar } from './cabin-light';
@@ -22,7 +23,7 @@ export const LAYOUT = {
   rear: [[548, 80], [566, 40], [600, 12], [634, 0], [1086, 0], [1172, 684], [604, 500]] as Pt[],
   quarter: [[1142, 0], [1152, 0], [1344, 188], [1344, 740], [1192, 692]] as Pt[],
   /** The top edge of the lowered glass (from its rounded front corner to the divider), and the sill. */
-  glass: [[605, 414], [1170, 616]] as Pt[],
+  glass: GLASS_TOP,
   sill: [[604, 500], [1344, 742]] as Pt[],
   /** The lowered glass's front edge, just inside the window's front channel (top, then where the door hides it). */
   glassFront: [[paneFrontX(414), 414], [paneFrontX(500), 500]] as Pt[],

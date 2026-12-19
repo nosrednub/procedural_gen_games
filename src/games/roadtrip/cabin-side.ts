@@ -4,13 +4,18 @@
 // door, and the rear door's panel (cap, seal, lock knob, handle, armrest, window
 // switch, pull cup and speaker). Reference coordinates throughout.
 import { Painter, Pt } from './paint';
-import { bands, specks, poly, line, rrect, oval, within, offset } from './cabin-kit';
+import { bands, specks, poly, line, rrect, oval, within, offset, smoothPts } from './cabin-kit';
 import { PAL } from './cabin-front';
 
 /** The rear window's front edge (the channel's centre line), top to bottom. */
+/** The lowered glass's top edge: from its rounded front corner to the divider (LAYOUT.glass). */
+export const GLASS_TOP: Pt[] = [[605, 414], [1170, 616]];
 export const SEAL: Pt[] = [[636, 0], [600, 12], [566, 40], [548, 80], [604, 500]];
 /** x of the glass's front edge at a height: just inside the front channel. */
 export const paneFrontX = (y: number) => 548 + ((y - 80) * 56) / 420 + 12;
+
+/** The pillar's open face (inside the window frame, above the lower trim): where the sun can fall on it. */
+export const PILLAR_FACE: Pt[] = [[404, 176], [412, 150], [438, 122], [484, 98], [522, 72], ...offset(smoothPts([[570, 37], [553, 70], [550, 100], [578, 300], [604, 500]], 8), 42).filter(([, y]) => y < 476), [482, 470], [478, 424], [464, 322], [432, 208]];
 
 export function paintBPillar(P: Painter, seed: number): void {
   const top: Pt[] = [[404, 176], [412, 150], [438, 122], [484, 98], [522, 72], [550, 48], [566, 40]];
@@ -57,16 +62,23 @@ export function paintBPillar(P: Painter, seed: number): void {
   P.fill(oval(P, 479, 297, 4, 4), '#5a5248');
   P.stroke(cover, PAL.ink, 1.5);
 
-  // The rear window's front channel: a fat rubber run in layers, with a pale lip inside it.
-  const S = [...SEAL, [606, 516] as Pt];
-  line(P, S, PAL.rubber, 22);
-  line(P, offset(S, -6), '#3a373d', 4);
-  line(P, offset(S, -7.5), '#64606a', 1.2, 0.9);
-  line(P, offset(S, 3), '#2a272c', 3);
-  line(P, offset(S, 7), '#7a7882', 2.5, 0.9);
-  line(P, offset(S, 6), '#a6a4ac', 1, 0.6);
-  line(P, offset(S, 11), '#0b0a0b', 1.5);
-  line(P, offset(S, -11.5), PAL.ink, 2);
+  // The rear window's frame and channel, layered as in the references: the pillar trim's edge,
+  // the door's dark window frame with a lit edge, the rubber run with a grey bead, and a pale
+  // lip right by the glass. Smooth, so the cut-out's corner reads as one rounded sweep.
+  // The channel's centre line: one rounded sweep over the cut-out's corner (whose facets it covers).
+  const S = smoothPts([[760, -3], [670, -2], [630, 2], [598, 14], [570, 37], [553, 70], [550, 100], [578, 300], [604, 500], [606, 516]], 16);
+  const L = (d: number, color: string, w: number, a = 1) => line(P, offset(S, d), color, w, a);
+  L(30, '#262428', 22);
+  L(22, '#4a4850', 1.5, 0.9);
+  L(38, '#141214', 4);
+  L(41.5, PAL.line, 2);
+  L(43, '#d8bf9a', 1, 0.4);
+  L(8, PAL.rubber, 24);
+  L(12, '#3a373d', 5);
+  L(10.5, '#64606a', 1.2, 0.9);
+  L(-5, '#2a272c', 9);
+  L(-4, '#7a7882', 1.5, 0.9);
+  L(-11.5, PAL.ink, 2);
 }
 
 export function paintFrame(P: Painter): void {
@@ -112,7 +124,7 @@ export function paintPane(P: Painter, G0: Pt, G1: Pt): void {
   const top = (x: number) => G0[1] + (x - G0[0]) * k;
   const outline = paneShape(G0, G1);
   const shape = poly(P, outline);
-  P.fill(shape, P.lin(0, G0[1], 0, 700, [[0, 'rgba(196,216,222,0.2)'], [1, 'rgba(130,156,164,0.3)']]));
+  P.fill(shape, P.lin(0, G0[1], 0, 700, [[0, 'rgba(170,200,214,0.16)'], [1, 'rgba(120,150,162,0.28)']]));
   within(P, shape, () => {
     // Broad milky reflections slanting across the pane, with a sharp narrow one beside each.
     for (const [x, w, a] of [[700, 46, 0.1], [760, 10, 0.12], [930, 60, 0.08], [1010, 8, 0.1]] as [number, number, number][]) {

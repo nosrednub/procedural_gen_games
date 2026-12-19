@@ -7,6 +7,17 @@
 // patches land only on what's painted (source-atop), never in the open windows.
 import type { Pt } from './paint';
 import { SEAT_BACK, HEADREST, CHILD_SEAT } from './cabin-seat';
+import { paneShape, GLASS_TOP, PILLAR_FACE } from './cabin-side';
+
+// The lowered glass: the light pass leaves it alone (the weather's shader recognises its edge by colour).
+const PANE: Pt[] = (() => {
+  // Only the part that shows above the sill: the corner and the top edge, then back along the sill.
+  const out = paneShape(GLASS_TOP[0], GLASS_TOP[1]);
+  const sillAt = (x: number) => 500 + ((x - 604) * (742 - 500)) / (1344 - 604);
+  const vis = out.slice(1, out.length - 2);
+  const last = vis[vis.length - 1];
+  return [[vis[0][0] + 2, sillAt(vis[0][0]) + 3], ...vis, [last[0], sillAt(last[0]) + 3]];
+})();
 
 /**
  * The direction toward the sun in the car's own frame (a unit vector):
@@ -81,7 +92,7 @@ export function paintLight(ctx: CanvasRenderingContext2D, sun: SunInCar, warmth:
   const day = clamp01(1 - night * 1.6);
   const strength = day * smooth(-0.03, 0.1, sun.up);
   // The colour of the light: pale gold at midday, deep amber low in the evening.
-  const rgb = `255,${Math.round(236 - 70 * w)},${Math.round(196 - 120 * w)}`;
+  const rgb = `255,${Math.round(236 - 46 * w)},${Math.round(200 - 84 * w)}`;
   const hx = Math.hypot(sun.right, sun.ahead) || 1;
   const sr = sun.right / hx;
   const sa = sun.ahead / hx;
@@ -124,6 +135,12 @@ export function paintLight(ctx: CanvasRenderingContext2D, sun: SunInCar, warmth:
   L.clearRect(0, 0, L.canvas.width, L.canvas.height);
 
   ctx.save();
+  // Everything but the glass.
+  ctx.beginPath();
+  ctx.rect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  PANE.forEach(([x, y], i) => (i ? ctx.lineTo(x * kx, y * ky) : ctx.moveTo(x * kx, y * ky)));
+  ctx.closePath();
+  ctx.clip('evenodd');
   ctx.globalCompositeOperation = 'source-atop';
   if (strength > 0.01) {
     // A warm cast over everything, stronger in the golden hour.
@@ -189,7 +206,7 @@ export function paintLight(ctx: CanvasRenderingContext2D, sun: SunInCar, warmth:
     // the dash top glares, and the roof by the glass takes the bounce.
     const wF = clamp01(sa * 1.3) * strength;
     if (wF > 0.01) {
-      patch([[412, 176], [440, 122], [522, 72], [548, 80], [598, 470], [540, 452], [480, 430], [464, 322], [432, 208]], 0.36 * wF * (0.6 + 0.4 * w));
+      clip(PILLAR_FACE, () => patch([[380, 60], [620, 40], [620, 470], [380, 470]], 0.36 * wF * (0.6 + 0.4 * w)));
       patch([[196, 392], [356, 392], [366, 400], [196, 400]], 0.22 * wF);
       ctx.globalAlpha = 0.16 * wF;
       const gr = ctx.createRadialGradient(170 * kx, 180 * ky, 0, 170 * kx, 180 * ky, 260 * kx);
@@ -206,10 +223,10 @@ export function paintLight(ctx: CanvasRenderingContext2D, sun: SunInCar, warmth:
     L.drawImage(ctx.canvas, 0, 0);
     L.globalCompositeOperation = 'source-over';
     ctx.globalCompositeOperation = 'overlay';
-    ctx.globalAlpha = 1;
+    ctx.globalAlpha = 0.8;
     ctx.drawImage(L.canvas, 0, 0);
     ctx.globalCompositeOperation = 'screen';
-    ctx.globalAlpha = 0.35;
+    ctx.globalAlpha = 0.3;
     ctx.drawImage(L.canvas, 0, 0);
     ctx.globalCompositeOperation = 'source-atop';
   }
