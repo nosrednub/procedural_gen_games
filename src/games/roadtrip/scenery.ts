@@ -320,14 +320,14 @@ export default function scenery(c: DecorCtx): Decor {
       if (dist < 1.6) continue;
       const s = Math.max(0, n.s);
       // Tall and thick along the verge, thinning out across the fields.
-      const p = dist < 1.9 ? 0 : dist < 8 ? 1 : dist < 14 ? 0.35 : dist < 60 ? 0.08 : 0.025;
+      const p = dist < 1.9 ? 0 : dist < 8 ? 0.75 : dist < 14 ? 0.25 : dist < 60 ? 0.08 : 0.025;
       if (rng.next() > p) continue;
       const y = r.ground(x, z);
       if (y < WATER + 0.4) continue;
       const desert = r.amount(s, 'desert');
       const meadow = r.amount(s, 'meadow') + r.amount(s, 'pasture') * 0.5;
       if (desert > 0.5 && rng.chance(0.75)) continue;
-      const big = dist < 8 ? rng.range(0.55, 1.05) : rng.range(0.45, 0.9);
+      const big = dist < 8 ? rng.range(0.4, 0.8) : rng.range(0.35, 0.7);
       const dry = desert > 0.3 || r.amount(s, 'farm') > 0.5;
       const cell = dry ? rng.pick([2, 4, 0]) : rng.pick([0, 1, 3, 5, 0, 1]);
       grass.push({ x, y, z, s: big, cell, k: rng.next() });
