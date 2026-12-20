@@ -15,6 +15,7 @@
 // (drawn over the world, under the painted cabin) and the parts inside the car (drawn
 // over the cabin), premultiplied, already in display colour.
 import * as THREE from 'three';
+import { ELBOW_X } from './hand3d-mesh';
 
 export interface SkinUniforms {
   [k: string]: THREE.IUniform;
@@ -27,6 +28,23 @@ const VERT = /* glsl */ `
   in vec4 aMat;
   in vec2 aSide;
   in vec4 aSkin;
+  // The forearm's twist (radians, from the elbow's hinge to the wrist): the radius turning about the
+  // ulna. The forearm's bones all hold the untwisted frame, and each point of the forearm is turned
+  // here about the forearm's own axis (bind x) by its share: none at the elbow, growing faster toward
+  // the wrist, where it meets the hand's turn exactly. An exact rotation, never a blend of turned
+  // bones, so the skin keeps its volume and shows no bands or ripples however far the palm turns.
+  uniform float uTwist;
+  const float TW_X0 = ${(ELBOW_X + 0.016).toFixed(4)};
+  const float TW_L = ${(-(ELBOW_X + 0.016)).toFixed(4)};
+  float twistShare(float x) {
+    float t = clamp((x - TW_X0) / TW_L, 0.0, 1.0);
+    return t * t * (1.6 - 0.6 * t);
+  }
+  /** How fast the share grows along the forearm (per metre). */
+  float twistRate(float x) {
+    float t = (x - TW_X0) / TW_L;
+    return t <= 0.0 || t >= 1.0 ? 0.0 : (3.2 * t - 1.8 * t * t) / TW_L;
+  }
   out vec4 vSkin;
   out vec3 vPos;
   out vec3 vN;
@@ -36,7 +54,26 @@ const VERT = /* glsl */ `
   out vec2 vSide;
   void main() {
     #include <skinbase_vertex>
+    {
+      float tw = uTwist * twistShare(position.x);
+      float c = cos(tw), s = sin(tw);
+      mat4 R = mat4(1.0, 0.0, 0.0, 0.0, 0.0, c, s, 0.0, 0.0, -s, c, 0.0, 0.0, 0.0, 0.0, 1.0);
+      if (skinIndex.x > 0.5 && skinIndex.x < 4.5) boneMatX = boneMatX * R;
+      if (skinIndex.y > 0.5 && skinIndex.y < 4.5) boneMatY = boneMatY * R;
+      if (skinIndex.z > 0.5 && skinIndex.z < 4.5) boneMatZ = boneMatZ * R;
+      if (skinIndex.w > 0.5 && skinIndex.w < 4.5) boneMatW = boneMatW * R;
+    }
     #include <beginnormal_vertex>
+    {
+      // (A twist that grows along the arm leans the surface a little, not only turns it: the
+      // normal tilts along the arm by the twist's rate, so the shading follows the true surface.)
+      float wf = 0.0;
+      if (skinIndex.x > 0.5 && skinIndex.x < 4.5) wf += skinWeight.x;
+      if (skinIndex.y > 0.5 && skinIndex.y < 4.5) wf += skinWeight.y;
+      if (skinIndex.z > 0.5 && skinIndex.z < 4.5) wf += skinWeight.z;
+      if (skinIndex.w > 0.5 && skinIndex.w < 4.5) wf += skinWeight.w;
+      objectNormal.x -= wf * uTwist * twistRate(position.x) * dot(vec2(-position.z, position.y), objectNormal.yz);
+    }
     #include <skinnormal_vertex>
     #include <begin_vertex>
     #include <skinning_vertex>
@@ -79,6 +116,7 @@ const FRAG = /* glsl */ `
   uniform float uWarm;
   uniform float uDim;
   uniform float uAll;
+  uniform float uFade;
   const float PI = 3.14159265;
 
   float hash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
@@ -257,8 +295,8 @@ const FRAG = /* glsl */ `
     col *= uDim;
     // Linear light, premultiplied; compose.ts grades it as it grades the world. (In the view from
     // outside the car the arm is in the world itself, all of it in the first output.)
-    outA = vec4(col, 1.0) * max(outside, uAll);
-    outB = vec4(col, 1.0) * (1.0 - outside) * (1.0 - uAll);
+    outA = vec4(col, 1.0) * max(outside, uAll) * uFade;
+    outB = vec4(col, 1.0) * (1.0 - outside) * (1.0 - uAll) * uFade;
   }`;
 
 
@@ -285,6 +323,8 @@ export function skinMaterial(): THREE.ShaderMaterial {
       uWarm: { value: 0.3 },
       uDim: { value: 1 },
       uAll: { value: 0 },
+      uTwist: { value: 0 },
+      uFade: { value: 1 },
     },
   });
 }

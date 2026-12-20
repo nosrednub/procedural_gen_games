@@ -96,8 +96,12 @@ const LEAN = 0.08;
 const POLE = new THREE.Vector3(-0.45, -0.25, 0.85).normalize();
 /** Where a hand asked too close to the shoulder is held instead: ahead and toward the window. */
 const AHEAD = new THREE.Vector3(0.75, 0.15, 0.6).normalize();
-/** How far the elbow may swivel off the pole (radians): only a little, as the palm turns. */
-const SWIVEL = 0.22;
+/**
+ * How far the elbow swivels off the pole as the palm turns right up (radians): the shoulder rolls
+ * the whole arm outward, the elbow dropping and tucking in under the line, so the forearm needn't
+ * turn past what a forearm can.
+ */
+const SWIVEL = 0.85;
 /** The wrist: flexion (palm-ward, −) and extension (+), and the side bend either way (radians). */
 const W_FLEX = -20 * DEG;
 const W_EXT = 35 * DEG;
@@ -107,6 +111,13 @@ const W_REST = 8 * DEG;
 /** The forearm's roll from palm down (0, fully pronated) to palm up (π, supinated): its range. */
 const ROLL_MIN = -0.1;
 const ROLL_MAX = 2.9;
+/**
+ * The forearm's own twist, from the elbow's hinge (0: the back of the hand away from the point of the
+ * elbow, fully pronated) to the wrist: a child's pronation and supination, about 180° in all. The
+ * hand's roll is held inside it; what the forearm can't give, the shoulder's roll (the swivel) does.
+ */
+const TW_MIN = -8 * DEG;
+const TW_MAX = 178 * DEG;
 
 const SLEEVE = [0x4a7ab0, 0xd86a5a, 0xe8d06a, 0x6aa07a, 0xe8e4dc, 0x8a6ab0];
 /** Natural spread of the fingers when held together. */
@@ -163,7 +174,7 @@ export interface Hand3DInput {
 }
 
 // ---- Testing aids: window.__hand ----
-const dbg: { intent?: HandIntent | null; tip?: Pt | null } = {};
+const dbg: { intent?: HandIntent | null; tip?: Pt | null; roll?: number } = {};
 let current: Hand3D | null = null;
 if (typeof window !== 'undefined') {
   (window as unknown as { __hand: unknown }).__hand = {
@@ -174,6 +185,12 @@ if (typeof window !== 'undefined') {
     release() {
       delete dbg.intent;
       delete dbg.tip;
+      delete dbg.roll;
+    },
+    /** Force the forearm's roll asked (0 palm down .. 1 palm up), or null to hand it back. */
+    roll(k: number | null) {
+      if (k === null) delete dbg.roll;
+      else dbg.roll = k;
     },
     /** Force where the fingertips are asked to go (reference coordinates), or null to hand it back. */
     tip(p: Pt | null) {
@@ -605,7 +622,7 @@ export class Hand3D {
    * arrives without wobbling). Nothing here hangs or sags.
    */
   private wrist(D: Float32Array, dt: number): void {
-    this.tau = clamp(D[ROLL], -0.05, 1.05) * Math.PI + this.bank;
+    this.tau = clamp(dbg.roll ?? D[ROLL], -0.05, 1.05) * Math.PI + this.bank;
     const roll = soft(this.tau, ROLL_MIN, ROLL_MAX, 0.12);
     // "Fingers up" is extension with the palm down, flexion with it turned up.
     const pitch = D[PITCH] + this.th;
@@ -614,12 +631,12 @@ export class Hand3D {
     const n = Math.max(1, Math.ceil(dt / (1 / 240)));
     const h = dt / n;
     for (let i = 0; i < n; i++) {
-      // ω 18 for the wrist (quick, firm), 12 for the forearm's roll (a turn of the whole forearm).
+      // ω 18 for the wrist (quick, firm), 16 for the forearm's roll (a turn of the whole forearm).
       this.wExtV += (324 * (ext - this.wExt) - 36 * this.wExtV) * h;
       this.wExt += this.wExtV * h;
       this.wDevV += (324 * (dev - this.wDev) - 36 * this.wDevV) * h;
       this.wDev += this.wDevV * h;
-      this.wRollV += (144 * (roll - this.wRoll) - 24 * this.wRollV) * h;
+      this.wRollV += (256 * (roll - this.wRoll) - 32 * this.wRollV) * h;
       this.wRoll += this.wRollV * h;
     }
     this.wExt = clamp(this.wExt, W_FLEX, W_EXT);
@@ -694,7 +711,8 @@ export class Hand3D {
     const ca = clamp((UPPER * UPPER + dist * dist - FORE * FORE) / (2 * UPPER * dist), -1, 1);
     const sa = Math.sqrt(1 - ca * ca);
     // The swivel: turning the palm up tucks the elbow in toward the child's side a little.
-    const sw = SWIVEL * clamp(this.wRoll / Math.PI, 0, 1);
+    // (Only once the palm is well past level: a small roll, a wave's, the forearm gives on its own.)
+    const sw = SWIVEL * smooth(0.15, 0.95, this.wRoll / Math.PI);
     const E = this.E;
     const elbow = () => {
       W.copy(S).addScaledVector(n, dist);
@@ -725,6 +743,8 @@ export class Hand3D {
           phi = sw + clamp(Math.atan2(Math.sin(phi - sw), Math.cos(phi - sw)), -1.2, 1.2);
         }
       }
+      // (Never further round than the door alone ever asked: the elbow stays below the line.)
+      phi = clamp(phi, -1.2, 1.42);
       // (As drawn, the swivel turns at most so fast: the elbow glides round rather than jumping when
       // the door starts or stops holding it in.)
       if (keep) phi = this.phiS + clamp(phi - this.phiS, -5 * this.dtC, 5 * this.dtC);
@@ -754,6 +774,10 @@ export class Hand3D {
   private leanS = 0;
   private nC = V();
   private cC = V();
+  private yeC = V();
+  /** The palm-down back's angle off the elbow's (about the forearm), and the forearm's twist as drawn (radians). */
+  private offC = 0;
+  private twC = 0;
   /** The elbow's swivel as last solved, and as drawn (radians off the pole). */
   private phiC = 0;
   private phiS = 0;
@@ -769,8 +793,14 @@ export class Hand3D {
   private orientHand(): void {
     const a = this.aC.subVectors(this.W, this.E).normalize();
     const Yn = this.palmDown(a, this.ynC);
+    // The forearm's twist this roll asks (from the elbow's hinge), held inside the forearm's range
+    // with a soft knee: past it the hand turns no further (the swivel has already taken what it can).
+    const Ye = this.elbowBack(a, this.yeC);
+    this.offC = Math.atan2(this.zbC.crossVectors(Ye, Yn).dot(a), Ye.dot(Yn));
+    this.twC = soft(this.offC + this.wRoll, TW_MIN, TW_MAX, 0.12);
+    const roll = this.twC - this.offC;
     const Zn = this.znC.crossVectors(a, Yn);
-    const Y = this.ybC.copy(Yn).multiplyScalar(Math.cos(this.wRoll)).addScaledVector(Zn, Math.sin(this.wRoll));
+    const Y = this.ybC.copy(Yn).multiplyScalar(Math.cos(roll)).addScaledVector(Zn, Math.sin(roll));
     this.fa3.makeBasis(a, Y, this.zbC.crossVectors(a, Y));
     this.q2.setFromRotationMatrix(this.fa3);
     // H = forearm · Ry(-dev) · Rz(ext)
@@ -953,23 +983,21 @@ export class Hand3D {
     const S = this.S, E = this.E, W = this.W;
     const a = V().subVectors(W, E).normalize();
     // At the elbow the forearm is fixed to the hinge (its back away from the point of the elbow, as in
-    // the bind pose); toward the wrist it rolls, a share a bone, to the back of the hand as turned.
+    // the bind pose); toward the wrist it twists to the back of the hand as turned. The bones all hold
+    // the hinge's frame; the skin shader turns each point by its share of the twist (exact, so the
+    // skin never thins or ripples). (orientHand measured the twist: the palm-down back's angle off
+    // the elbow's, within a quarter turn, plus the roll, held in the forearm's range.)
     const Ye = this.elbowBack(a, V());
-    // (The palm-down back is near the elbow's, within a quarter turn: measured there, then the roll
-    // added, so a palm turned right up never wraps round the other way.)
-    const Yp = this.palmDown(a, V());
-    const tw = Math.atan2(V().crossVectors(Ye, Yp).dot(a), Ye.dot(Yp)) + this.wRoll;
+    this.mat.uniforms.uTwist.value = this.twC;
     // The upper arm: along itself, its back matching the forearm's at the elbow.
     const ua = V().subVectors(E, S).normalize();
     const uy = Ye.clone().addScaledVector(ua, -Ye.dot(ua));
     if (uy.lengthSq() < 1e-6) uy.set(0, 1, 0);
     uy.normalize();
     set(B_UPPER, S, this.q.setFromRotationMatrix(this.m4.makeBasis(ua, uy, V().crossVectors(ua, uy))));
-    // The forearm in four bones, each carrying a share of the roll.
-    for (let i = 0; i < 4; i++) {
-      const Y = Ye.clone().applyAxisAngle(a, (tw * i) / 3);
-      set(B_FA + i, E.clone().addScaledVector(a, (FORE * i) / 3), this.q.setFromRotationMatrix(this.m4.makeBasis(a, Y, V().crossVectors(a, Y))));
-    }
+    // The forearm's four bones, all in the hinge's frame (the twist is the shader's).
+    this.q.setFromRotationMatrix(this.m4.makeBasis(a, Ye, V().crossVectors(a, Ye)));
+    for (let i = 0; i < 4; i++) set(B_FA + i, E.clone().addScaledVector(a, (FORE * i) / 3), this.q);
     set(B_HAND, W, this.handQ);
     const Hm = this.Hm.compose(W, this.handQ, ONE);
     const tmp = this.tmpM;
@@ -1026,6 +1054,8 @@ export class Hand3D {
       ext: r(this.wExt / DEG),
       dev: r(this.wDev / DEG),
       roll: r(this.wRoll / DEG),
+      twist: r(this.twC / DEG),
+      swivel: r(this.phiS / DEG),
       bend: r(bend),
       foreScreen: r(foreScreen),
       lean: r(V().subVectors(S, SHOULDER).length(), 3),
@@ -1072,8 +1102,26 @@ export class Hand3D {
     U.uEye.value.copy(this.root.worldToLocal(this.eyeW));
   }
 
+  private hideTo = 0;
+  private fade = 1;
+  private fadeAt = -1;
+  /**
+   * Hide the arm (1, or true) or show it (0, or false), fading over about a quarter second: e.g.
+   * while the view is outside the car with the window closed.
+   */
+  setHidden(k: number | boolean): void {
+    this.hideTo = clamp(+k, 0, 1);
+  }
+
   /** Draw the arm into the bound target (the hand pass), with the world's camera. */
   render(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void {
+    const now = performance.now();
+    const fdt = this.fadeAt < 0 ? 1 : clamp((now - this.fadeAt) / 1000, 0, 0.25);
+    this.fadeAt = now;
+    this.fade += (1 - this.hideTo - this.fade) * Math.min(1, fdt * 12);
+    if (Math.abs(1 - this.hideTo - this.fade) < 0.002) this.fade = 1 - this.hideTo;
+    this.mat.uniforms.uFade.value = this.fade;
+    if (this.fade <= 0) return;
     const keep = camera.layers.mask;
     camera.layers.set(HAND_LAYER);
     this.root.updateMatrixWorld(true);

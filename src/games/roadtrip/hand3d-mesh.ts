@@ -50,7 +50,10 @@ export const THUMB = {
 
 // Bone indices.
 export const B_UPPER = 0;
-/** Four forearm bones from the elbow to the wrist, carrying the forearm's twist in steps. */
+/**
+ * Four forearm bones from the elbow to the wrist. They all hold the elbow hinge's frame; the
+ * forearm's twist is applied per point in the skin shader (hand3d-mat.ts), exactly, not in steps.
+ */
 export const B_FA = 1;
 export const FA_X = [ELBOW_X, ELBOW_X * (2 / 3), ELBOW_X / 3, 0];
 export const B_HAND = 5;
@@ -514,7 +517,7 @@ export function buildArmGeometry(): ArmGeometry {
         add(B_UPPER, 1 - a);
         add(B_FA, a);
       } else {
-        // The twist steps along the forearm; the wrist hands over to the hand.
+        // Along the forearm (the twist itself is the shader's); the wrist hands over to the hand.
         const hw = ss(-0.008, 0.014, x);
         // (Starting where the elbow's blend ends, so the weights run on without a step.)
         let f = ((x - (ELBOW_X + 0.016)) / (FA_X[3] - (ELBOW_X + 0.016))) * 3;

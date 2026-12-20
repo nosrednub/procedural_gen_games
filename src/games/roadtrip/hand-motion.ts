@@ -89,7 +89,7 @@ const POSE_T: Float32Array[] = POSES.map((p) => tableTo(p, new Float32Array(N)))
 const K = new Float32Array(N);
 const Z = new Float32Array(N);
 K[PITCH] = 60; Z[PITCH] = 0.6;
-K[ROLL] = 26; Z[ROLL] = 0.72;
+K[ROLL] = 110; Z[ROLL] = 1; // (critically damped: palm down to palm up in about 0.4 s, eased, no overshoot)
 K[YAW] = 60; Z[YAW] = 0.6;
 K[TFAN] = 70; Z[TFAN] = 0.55;
 for (let i = 0; i < 3; i++) (K[TH + i] = [80, 70, 60][i]), (Z[TH + i] = [0.58, 0.5, 0.45][i]);
