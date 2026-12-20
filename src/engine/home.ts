@@ -27,8 +27,11 @@ export function wireBack(links: Iterable<HTMLAnchorElement> = document.querySele
     if (home) a.href = home;
     a.addEventListener('click', (e) => {
       if (home) return; // the remembered address
-      // No remembered address: step back if we came from the scenes, else try the folder.
-      if (document.referrer && new URL(document.referrer).origin === location.origin) {
+      // No remembered address: step back if we came from the scenes, else try the folder. (Not when
+      // we came from this same page: a game reloads itself with new choices, and stepping back would
+      // only land on it again.)
+      const ref = document.referrer ? new URL(document.referrer) : null;
+      if (ref && ref.origin === location.origin && ref.pathname !== location.pathname) {
         e.preventDefault();
         history.back();
       }
