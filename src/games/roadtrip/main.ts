@@ -182,10 +182,18 @@ const handTip: [number, number] = [REST_TIP[0], REST_TIP[1]];
 let handLift = REST_LIFT;
 let intent: HandIntent | undefined;
 
-function chooseLine(dt: number): Hit | null {
-  if (!hits.length) return (following = null);
-  const top = hits.reduce((a, b) => (b.rank < a.rank || (b.rank === a.rank && b.dist < a.dist) ? b : a));
-  const cur = following && hits.find((h) => h.id === following!.id);
+/**
+ * The band of heights (normalised screen y) the autopilot keeps the hand in: out of the window at a
+ * comfortable reach (above it the child would be straining up at the roof, below it the arm can't get
+ * out over the sill). Lines outside it (treetops high above) are left alone.
+ */
+const AUTO_TOP = 0.44;
+const AUTO_BOTTOM = -0.03;
+function chooseLine(dt: number, auto: boolean): Hit | null {
+  const pool = auto ? hits.filter((h) => h.y <= AUTO_TOP && h.y >= AUTO_BOTTOM) : hits;
+  if (!pool.length) return (following = null);
+  const top = pool.reduce((a, b) => (b.rank < a.rank || (b.rank === a.rank && b.dist < a.dist) ? b : a));
+  const cur = following && pool.find((h) => h.id === following!.id);
   if (cur) {
     // Stay with the line we're on unless a better kind has been there a moment.
     betterFor = top.rank < cur.rank ? betterFor + dt : 0;
@@ -213,8 +221,8 @@ const rearRight = (y: number) => xOn(LAYOUT.divider[0], LAYOUT.divider[3], y) - 
 const TIP_TOP = 56;
 
 function moveHand(dt: number, t: number) {
-  const line = chooseLine(dt);
   const steering = mode === 'play' || idle < 5;
+  const line = chooseLine(dt, !steering);
   if (steering) {
     const has = (a: string, b: string) => held.has(a) || held.has(b);
     const dy = (has('arrowup', 'w') ? 1 : 0) - (has('arrowdown', 's') ? 1 : 0);
@@ -224,7 +232,7 @@ function moveHand(dt: number, t: number) {
   } else {
     // Autopilot: a child's hand, a little behind the line and a little loose.
     // (Not above the middle of the window: a child's arm held up high for long looks strained.)
-    const target = Math.min(0.45, line ? line.y + Math.sin(t * 1.7) * 0.006 : 0.1 + Math.sin(t * 0.8) * 0.05);
+    const target = clamp(line ? line.y + Math.sin(t * 1.7) * 0.006 : 0.18 + Math.sin(t * 0.8) * 0.05, AUTO_BOTTOM, AUTO_TOP);
     const w = line ? 7 : 2.5;
     handV += (w * w * (target - handY) - 2 * 0.85 * w * handV) * dt;
     // ...and drifting slowly about a comfortable column.
@@ -378,6 +386,9 @@ function step(dt: number) {
   // The lines in view, and the hand on them.
   tracks = [...roadTracks(route, drive.s, p.x, p.z), ...extra.tracks(view)];
   hits = crossings(tracks, car.camera, handX, lowW / lowH);
+  // Riding along, the treetops (high above the hand's comfortable reach) are traced in miniature
+  // along the top of that reach: the hand follows the treeline's rise and fall below it.
+  if (mode === 'ride' && idle >= 5) hits = hits.map((h) => (h.kind === 'trees' && h.y > AUTO_TOP - 0.1 ? { ...h, y: AUTO_TOP - 0.16 + clamp((h.y - 0.45) / 0.6, 0, 1) * 0.14, slope: h.slope * 0.25 } : h));
   moveHand(dt, t);
   const out = play.update({
     dt,

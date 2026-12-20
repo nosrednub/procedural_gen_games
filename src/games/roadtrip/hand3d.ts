@@ -33,7 +33,7 @@ const REF_W = 1344;
 const REF_H = 756;
 
 /** Where the fingertips rest in the game (reference coordinates): the hand just out of the window. */
-export const REST_TIP: Pt = [800, 375];
+export const REST_TIP: Pt = [770, 375];
 /** The hand's pitch at rest (radians, fingers up). */
 export const REST_LIFT = 0;
 /** Kept for callers: the pitch is passed through as is. */
