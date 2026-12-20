@@ -1,0 +1,14 @@
+{
+  "name": "Road Trip",
+  "short_name": "Road Trip",
+  "start_url": "./roadtrip.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#1a1c2c",
+  "theme_color": "#1a1c2c",
+  "icons": [
+    { "src": "icons/roadtrip-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/roadtrip-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

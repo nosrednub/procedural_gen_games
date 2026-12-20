@@ -228,6 +228,8 @@ export interface PenIn {
   tip: readonly number[];
   /** Seen from outside the car (no drawing). */
   outside?: boolean;
+  /** A finger is on the picture (touch screens): the fingertip goes on the glass, as Z does in Play. */
+  finger?: boolean;
 }
 export interface PenOut {
   intent: HandIntent;
@@ -798,7 +800,8 @@ export class Glass {
 
   /**
    * Each step, after the scoring: when the window is up and the finger is on the glass (Z in Play,
-   * or a little drawing of the child's own riding along), what the hand does and where it goes.
+   * a finger on a touch screen, or a little drawing of the child's own riding along), what the hand
+   * does and where it goes.
    */
   pen(i: PenIn): PenOut | undefined {
     const shut = env.window > 0.9 && !i.outside;
@@ -813,7 +816,7 @@ export class Glass {
     }
     if (i.mode === 'play' || !i.auto) {
       this.doodle = null;
-      if (!(i.mode === 'play' && this.zHeld)) {
+      if (!((i.mode === 'play' && this.zHeld) || i.finger)) {
         this.penFor = 0;
         this.lastTip = null;
         return undefined;

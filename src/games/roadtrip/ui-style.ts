@@ -201,6 +201,19 @@ body.rt-nowords #rtui .rtui-pop, body.rt-nowords #rtui .rtui-toast { display: no
   #rtui .rtui-radio .rt-strip .h { order: 7; }
   #rtui .rtui-row { grid-template-columns: 70px 1fr 40px; gap: 8px; }
 }
+/* Under a finger: the corner clear of the notch and rounded corners, no key glyph; the quick menu below it. */
+#rtui .rtui-corner { left: max(1.6%, env(safe-area-inset-left)); top: max(2.6%, env(safe-area-inset-top)); }
+body.touch #rtui .rtui-corner .rtui-key { display: none; }
+body.touch #rtui .rtui-corner { min-width: 44px; min-height: 44px; justify-content: center; }
+body.touch #rtui .rtui-corner .rtui-ico { width: 26px; height: 26px; }
+#rtui .rtui-quick { position: absolute; z-index: 30; left: max(1.6%, env(safe-area-inset-left)); top: calc(max(2.6%, env(safe-area-inset-top)) + 52px); display: none;
+  grid-template-columns: 1fr; gap: 5px; padding: 7px; pointer-events: auto; max-height: calc(100% - max(2.6%, env(safe-area-inset-top)) - 60px - env(safe-area-inset-bottom)); overflow: auto;
+  background: rgba(252,246,230,.9); border-radius: 16px 19px 15px 18px; box-shadow: 0 3px 14px rgba(70,46,22,.25); }
+#rtui .rtui-quick.open { display: grid; }
+#rtui .rtui-quick button { font: inherit; font-size: 15px; font-weight: 600; color: #4b3a2a; text-align: left; min-height: 40px; padding: 0 14px; border: 0; border-radius: 11px;
+  background: #fff7e2; box-shadow: 0 2px 0 rgba(90,67,48,.22); cursor: pointer; white-space: nowrap; touch-action: manipulation; }
+#rtui .rtui-quick button:active { background: #e3a24f; }
+@media (max-height: 520px) { #rtui .rtui-quick { grid-template-columns: 1fr 1fr; } }
 @media (prefers-reduced-motion: reduce) {
   #rtui *, #rtui *::before { animation-duration: .01s !important; transition-duration: .2s !important; }
 }

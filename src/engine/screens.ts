@@ -11,6 +11,7 @@
 // Chrome and Edge only (the Window Management API); elsewhere it fills one screen.
 // Rotating scenes reloads only the frame, so full screen survives it.
 // `?sim=1920x1080+0+0,1920x1080+1920+0` simulates a layout in one page, for testing.
+import './mobile';
 import { wireBack } from './home';
 
 interface Screen { left: number; top: number; width: number; height: number; current: boolean; avail?: { left: number; top: number; width: number; height: number } }

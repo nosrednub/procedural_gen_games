@@ -2,7 +2,15 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<!-- Saved to a phone's home screen it opens full screen, like an app. -->
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="Scenes" />
+<meta name="theme-color" content="#1a1c2c" />
+<link rel="manifest" href="/manifest-scenes.webmanifest" />
+<link rel="apple-touch-icon" href="/icons/scenes-180.png" />
 <title>Pixel Scenes</title>
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #1a1c2c; }
@@ -10,7 +18,7 @@
   body.idle { cursor: none; }
   /* The canvas drawing buffer is tiny; CSS scales it up with hard pixel edges. */
   #view { position: absolute; left: 0; top: 0; image-rendering: pixelated; }
-  #start {
+  #start { z-index: 10; /* over the panels: the first tap always begins */
     position: fixed; inset: 0; display: flex; flex-direction: column;
     align-items: center; justify-content: center; cursor: pointer;
     background: rgba(18, 20, 38, 0.45); color: #eef2ff;
@@ -23,8 +31,31 @@
   .ui.idle { opacity: 0; pointer-events: none; }
   .panel { display: grid; grid-template-columns: auto auto; gap: 5px 8px; align-items: center;
            background: rgba(18, 20, 38, 0.45); padding: 8px 10px; border-radius: 4px; }
-  #ctl { left: 12px; }
-  #vol { right: 12px; }
+  #ctl { left: calc(12px + env(safe-area-inset-left)); bottom: calc(12px + env(safe-area-inset-bottom));
+         max-width: calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right));
+         max-height: calc(100vh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+         overflow-y: auto; box-sizing: border-box; overscroll-behavior: contain; }
+  #vol { right: calc(12px + env(safe-area-inset-right)); bottom: calc(12px + env(safe-area-inset-bottom)); }
+  /* Keys or fingers: show only the hints that apply. */
+  .hint .t { display: none; }
+  body.touch .hint .k { display: none; }
+  body.touch .hint .t { display: inline; }
+  #c-vol { display: none; }
+  /* Under a finger: bigger things to hit, and 16px text so iOS doesn't zoom into a field. */
+  body.touch .panel { gap: 8px 10px; font-size: 12px; }
+  body.touch .panel select, body.touch .panel button, body.touch .panel input[type=text] { font-size: 16px; padding: 5px 10px; min-height: 34px; box-sizing: border-box; }
+  body.touch .panel input[type=text] { width: 84px; }
+  body.touch .panel input[type=range] { width: 120px; height: 28px; }
+  body.touch .panel input[type=checkbox] { width: 22px; height: 22px; }
+  body.touch .panel label { padding: 4px 0; }
+  /* A phone, upright or on its side: the volume panel folds behind a button (top right) and the rest scrolls. */
+  @media (max-width: 600px), (max-height: 500px) {
+    #c-vol { display: inline-block; }
+    #ctl { width: 380px; max-width: calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)); grid-template-columns: auto minmax(0, 1fr); }
+    #vol { bottom: auto; top: calc(12px + env(safe-area-inset-top)); display: none; }
+    body.showvol #vol { display: grid; }
+    #ctl { max-height: calc(100vh - 24px - env(safe-area-inset-bottom)); max-height: calc(100dvh - 24px - env(safe-area-inset-bottom)); }
+  }
   .panel input[type=range] { width: 90px; accent-color: #eef2ff; margin: 0; vertical-align: middle; }
   .panel select, .panel button, .panel input[type=text] {
     font: inherit; color: #eef2ff; background: rgba(238, 242, 255, 0.08);
@@ -52,9 +83,9 @@
     <option value="90">1.5 min</option><option value="180">3 min</option><option value="360">6 min</option>
     <option value="720">12 min</option><option value="1800">30 min</option></select>
   <label for="c-style">music</label><select id="c-style"></select>
-  <label>view</label><span><button id="c-out" title="zoom out (-)">&minus;</button><button id="c-in" title="zoom in (+)">+</button> <button id="c-full" title="F">fullscreen</button> <button id="c-mute" title="M">mute</button> <button id="c-reset" title="back to the default view, time and people (volume is kept)">reset</button> <label title="after 45 s untouched, the view slowly wanders (P)"><input id="c-drift" type="checkbox" /> drift</label> <label title="drag to draw in the ground instead of moving the view (or hold Shift while dragging)"><input id="c-draw" type="checkbox" /> draw</label></span>
+  <label>view</label><span><button id="c-out" title="zoom out (-)">&minus;</button><button id="c-in" title="zoom in (+)">+</button> <button id="c-full" title="F">fullscreen</button> <button id="c-mute" title="M">mute</button> <button id="c-vol" title="volume, music, ambience, people">sound &amp; people</button> <button id="c-reset" title="back to the default view, time and people (volume is kept)">reset</button> <label title="after 45 s untouched, the view slowly wanders (P)"><input id="c-drift" type="checkbox" /> drift</label> <label title="drag to draw in the ground instead of moving the view (or hold Shift while dragging)"><input id="c-draw" type="checkbox" /> draw</label></span>
   <label>make your own</label><span><button id="c-skill" title="the pixel-scenes skill: a guide plus this whole engine as a template">download the skill (.zip)</button></span>
-  <span class="hint">arrows / drag to move · wheel to zoom · H hides this</span>
+  <span class="hint"><span class="k">arrows / drag to move · wheel to zoom · H hides this</span><span class="t">drag to move · pinch to zoom · tap empty ground to hide or show this</span></span>
 </div>
 <div id="vol" class="ui panel">
   <label for="v-master">volume</label><input id="v-master" type="range" min="0" max="1" step="0.01" />

@@ -23,6 +23,8 @@ export const env = {
   window: 0,
   /** 0 or 1: where the window is headed. Turns 1 the moment rain or snow starts, a few seconds before the glass moves (the hand should come in on this). */
   windowWant: 0,
+  /** The player's own choice for the window (the touch menu): -1 the weather decides, 0 down, 1 up. */
+  windowUser: -1,
   /** 0..1 how much the weather should slow the car (the driving reads this). */
   caution: 0,
   /** The weather state's name (clear, fair, overcast, drizzle, rain, storm, fog, snow, blizzard, clearing). */

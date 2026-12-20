@@ -2,7 +2,15 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<!-- Saved to a phone's home screen it opens full screen, like an app. -->
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="Twelve" />
+<meta name="theme-color" content="#2a1018" />
+<link rel="manifest" href="/manifest-gallery.webmanifest" />
+<link rel="apple-touch-icon" href="/icons/gallery-180.png" />
 <title>Twelve Little Scenes</title>
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #2a1018; }
@@ -26,14 +34,14 @@
   .tile:hover { box-shadow: inset 0 0 0 1px rgba(242, 213, 138, 0.35); }
   body.idle .tile .label { opacity: 0; }
   #back {
-    position: fixed; left: 12px; top: 12px; display: none; font: inherit; cursor: pointer;
+    position: fixed; left: calc(12px + env(safe-area-inset-left)); top: calc(12px + env(safe-area-inset-top)); display: none; font: inherit; cursor: pointer;
     color: #f6e6c0; background: rgba(42, 16, 24, 0.7); border: 1px solid rgba(242, 213, 138, 0.5);
     border-radius: 3px; padding: 4px 10px; transition: opacity 0.6s;
   }
   body.opened #back { display: block; }
   #back.idle { opacity: 0; pointer-events: none; }
   #open-title { margin-left: 8px; opacity: 0.75; }
-  #start {
+  #start { z-index: 10; /* over the panels: the first tap always begins */
     position: fixed; inset: 0; display: flex; flex-direction: column;
     align-items: center; justify-content: center; cursor: pointer;
     background: rgba(42, 16, 24, 0.5); color: #f6e6c0;
@@ -46,8 +54,23 @@
   .ui.idle { opacity: 0; pointer-events: none; }
   .panel { display: grid; grid-template-columns: auto auto; gap: 5px 8px; align-items: center;
            background: rgba(30, 10, 18, 0.7); padding: 8px 10px; border-radius: 4px; }
-  #ctl { left: 12px; }
-  #vol { right: 12px; }
+  #ctl { left: calc(12px + env(safe-area-inset-left)); bottom: calc(12px + env(safe-area-inset-bottom));
+         max-width: calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right));
+         max-height: calc(100vh - 24px - env(safe-area-inset-bottom)); max-height: calc(100dvh - 24px - env(safe-area-inset-bottom));
+         overflow-y: auto; box-sizing: border-box; overscroll-behavior: contain; }
+  #vol { right: calc(12px + env(safe-area-inset-right)); bottom: calc(12px + env(safe-area-inset-bottom)); }
+  .hint .t { display: none; }
+  body.touch .hint .k { display: none; }
+  body.touch .hint .t { display: inline; }
+  /* Under a finger: bigger things to hit, 16px fields (iOS zooms into smaller ones), and the way back stays reachable. */
+  body.touch .panel { gap: 8px 10px; font-size: 12px; }
+  body.touch .panel select, body.touch .panel button, body.touch .panel input[type=text] { font-size: 16px; padding: 5px 10px; min-height: 34px; box-sizing: border-box; }
+  body.touch .panel input[type=text] { width: 84px; }
+  body.touch .panel input[type=range] { width: 120px; height: 28px; }
+  body.touch .panel input[type=checkbox] { width: 22px; height: 22px; }
+  body.touch #back { padding: 8px 14px; font-size: 14px; }
+  body.touch #back.idle { opacity: 0.45; pointer-events: auto; }
+  body.touch .panel a { padding: 6px 0; display: inline-block; }
   .panel input[type=range] { width: 90px; accent-color: #f2d58a; margin: 0; vertical-align: middle; }
   .panel select, .panel button, .panel input[type=text] {
     font: inherit; color: #eef2ff; background: rgba(238, 242, 255, 0.08);
@@ -59,11 +82,11 @@
   .panel label input[type=checkbox] { vertical-align: middle; margin: 0 2px 0 0; accent-color: #f2d58a; }
   .panel a { color: #f2d58a; }
   .hint { grid-column: 1 / -1; opacity: 0.6; }
-  #stats { position: fixed; right: 12px; top: 10px; color: #f6e6c0; background: rgba(30, 10, 18, 0.7); padding: 2px 6px; }
+  #stats { position: fixed; right: calc(12px + env(safe-area-inset-right)); top: calc(10px + env(safe-area-inset-top)); color: #f6e6c0; background: rgba(30, 10, 18, 0.7); padding: 2px 6px; }
   @media (max-width: 560px) {
     .panel { font-size: 10px; } .hint { display: none; }
-    #vol { bottom: auto; top: 12px; } /* out of the controls' way on a phone */
-    body.opened #vol { top: 48px; }
+    #vol { bottom: auto; top: calc(12px + env(safe-area-inset-top)); } /* out of the controls' way on a phone */
+    body.opened #vol { top: calc(60px + env(safe-area-inset-top)); }
     #start h1 { font-size: 18px; letter-spacing: 0.2em; }
   }
 </style>
@@ -79,7 +102,7 @@
   <label for="c-style">music</label><select id="c-style"></select>
   <label>view</label><span><button id="c-full" title="F">fullscreen</button> <button id="c-mute" title="M">mute</button></span>
   <label>more</label><span><a href="./" data-home>back to the scenes</a></span>
-  <span class="hint">click a window to open it · Esc returns · H hides this</span>
+  <span class="hint"><span class="k">click a window to open it · Esc returns · H hides this</span><span class="t">tap a window to open it · tap the button top left to come back</span></span>
 </div>
 <div id="vol" class="ui panel">
   <label for="v-master">volume</label><input id="v-master" type="range" min="0" max="1" step="0.01" />

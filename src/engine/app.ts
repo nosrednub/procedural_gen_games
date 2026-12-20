@@ -1,5 +1,6 @@
 // The app shell: picks a scene from the URL, renders it through the low-res
 // pixel pipeline, runs audio, and handles keys, HUD and volume.
+import { coarse, canFullscreen, toggleFullscreen } from './mobile';
 import * as THREE from 'three';
 import { ENTRIES, SCENES } from '../scenes';
 import { rememberHome } from './home';
@@ -207,6 +208,7 @@ cycleSel.addEventListener('change', () => {
   opts.cycle = +cycleSel.value;
   saveTime();
 });
+$('c-vol').addEventListener('click', () => document.body.classList.toggle('showvol'));
 const muteBtn = $('c-mute');
 const toggleMute = () => (muteBtn.textContent = audio.toggleMute() ? 'unmute' : 'mute');
 muteBtn.addEventListener('click', toggleMute);
@@ -217,13 +219,19 @@ const setIdle = (on: boolean) => {
   if (on) canvas.style.cursor = '';
   uis.forEach((u) => u.classList.toggle('idle', on || hudHidden));
 };
+// Whether the panels were faded away just before a press: a tap on empty ground then
+// brings them back, and otherwise hides them (the touch stand-in for the H key).
+let panelsWereHidden = false;
 const activity = () => {
   setIdle(false);
   clearTimeout(idleTimer);
-  idleTimer = window.setTimeout(() => setIdle(true), 2500);
+  idleTimer = window.setTimeout(() => setIdle(true), document.body.classList.contains('touch') ? 5000 : 2500);
 };
 addEventListener('pointermove', activity);
 addEventListener('keydown', activity);
+// A finger never "moves" before it touches: any press or release counts as activity.
+addEventListener('pointerdown', () => { panelsWereHidden = uis[0].classList.contains('idle'); activity(); }, { capture: true, passive: true });
+addEventListener('pointerup', activity, { passive: true });
 activity();
 
 // ---- Input ------------------------------------------------------------------------
@@ -231,8 +239,13 @@ activity();
 // arrow keys pan instead of changing that control.
 for (const el of document.querySelectorAll<HTMLElement>('.panel select, .panel button, .panel input[type=checkbox], .panel input[type=range]'))
   el.addEventListener(el instanceof HTMLButtonElement ? 'click' : 'change', () => el.blur());
-const toggleFullscreen = () =>
-  (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {});
+if (!canFullscreen) $('c-full').hidden = true;
+const touchWords = () => coarse() || document.body.classList.contains('touch');
+if (touchWords()) startText();
+function startText() {
+  const p = document.querySelector('#start p');
+  if (p) p.textContent = 'tap to begin · sound on';
+}
 let pickedAt = -1e9; // a click that hit a character isn't half of a fullscreen double-click
 canvas.addEventListener('dblclick', () => {
   if (performance.now() - pickedAt > 600) toggleFullscreen();
@@ -244,15 +257,22 @@ const begin = () => {
   audio.start().catch((e: unknown) => console.warn('audio start failed', e));
   $('start').classList.add('gone');
 };
-$('start').addEventListener('pointerdown', begin);
+// iOS only unlocks audio on a finished gesture (touchend / click), so begin on click, not on press.
+$('start').addEventListener('click', begin);
 if (boot.started) {
   // Coming back from a reload the viewer didn't ask for (or a scene switch):
   // no start screen; sound resumes on their next click or key.
   started = true;
   $('start').classList.add('gone');
-  const resume = () => begin();
-  addEventListener('pointerdown', resume, { once: true });
-  addEventListener('keydown', resume, { once: true });
+  const resume = () => {
+    removeEventListener('click', resume);
+    removeEventListener('touchend', resume);
+    removeEventListener('keydown', resume);
+    begin();
+  };
+  addEventListener('click', resume);
+  addEventListener('touchend', resume);
+  addEventListener('keydown', resume);
 }
 /** Keys typed into a control (the seed box, a menu, a slider) belong to that control. */
 const inControl = (e: Event) => e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLButtonElement;
@@ -402,15 +422,43 @@ drawIn.addEventListener('change', () => drawIn.blur());
 const touchAt = (phase: 'tap' | 'start' | 'move' | 'end', sx: number, sy: number) => {
   if (handle.touch && view) handle.touch({ phase, ...screenToWorld(sx, sy) });
 };
+// Fingers on the glass: two of them are a pinch (zoom around their midpoint), never a pan or a tap.
+const fingers = new Map<number, { x: number; y: number }>();
+let pinch: { d: number } | null = null;
+const pinchDist = () => {
+  const [a, b] = [...fingers.values()];
+  return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+};
 canvas.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
+  if (e.pointerType === 'touch') {
+    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (fingers.size >= 2) {
+      if (drag?.drawing) touchAt('end', drag.x, drag.y);
+      drag = null;
+      pinch = { d: pinchDist().d };
+      return;
+    }
+  }
   const drawing = !!handle.touch && (drawIn.checked || e.shiftKey);
   drag = { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, at: performance.now(), panning: false, drawing };
   canvas.setPointerCapture(e.pointerId);
   if (drawing) touchAt('start', e.clientX, e.clientY);
 });
 canvas.addEventListener('pointermove', (e) => {
+  const f = fingers.get(e.pointerId);
+  if (f) {
+    f.x = e.clientX;
+    f.y = e.clientY;
+  }
+  if (pinch && fingers.size >= 2) {
+    const n = pinchDist();
+    if (Math.abs(n.d - pinch.d) > 0.5) zoomBy(n.d / pinch.d, n.mx, n.my);
+    pinch.d = n.d;
+    return;
+  }
   if (!drag) {
+    if (e.pointerType === 'touch') return;
     // Hovering: a hand cursor over anyone who can be clicked.
     if (!document.body.classList.contains('idle'))
       canvas.style.cursor = interact.hover(e.clientX, e.clientY, canvas.getBoundingClientRect()) ? 'pointer' : drawIn.checked && handle.touch ? 'crosshair' : '';
@@ -437,6 +485,8 @@ canvas.addEventListener('pointermove', (e) => {
   idleFor = 0;
 });
 canvas.addEventListener('pointerup', (e) => {
+  fingers.delete(e.pointerId);
+  if (fingers.size < 2) pinch = null;
   const d = drag;
   drag = null;
   if (d?.drawing) {
@@ -446,9 +496,19 @@ canvas.addEventListener('pointerup', (e) => {
   if (!d || d.panning || performance.now() - d.at > 600) return;
   if (Math.hypot(e.clientX - d.x0, e.clientY - d.y0) >= DRAG_PX) return; // a drawn stroke, not a click
   if (interact.click(e.clientX, e.clientY, canvas.getBoundingClientRect())) pickedAt = performance.now();
-  else touchAt('tap', e.clientX, e.clientY); // empty ground: the scene may answer
+  else {
+    touchAt('tap', e.clientX, e.clientY); // empty ground: the scene may answer
+    // Under a finger, a tap on empty ground shows the panels (when faded) or hides them (the H key).
+    if (e.pointerType === 'touch') {
+      hudHidden = !panelsWereHidden;
+      setIdle(hudHidden || document.body.classList.contains('idle'));
+      if (!hudHidden) activity();
+    }
+  }
 });
 canvas.addEventListener('pointercancel', (e) => {
+  fingers.delete(e.pointerId);
+  if (fingers.size < 2) pinch = null;
   if (drag?.drawing) touchAt('end', e.clientX, e.clientY);
   drag = null;
 });

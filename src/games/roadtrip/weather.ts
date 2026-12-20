@@ -101,6 +101,9 @@ export class Weather {
   private flashMag = 0;
   private cold = 0;
   private windBase = 0.3;
+  /** Seconds since the player asked for the window (the hand gets in before the glass moves). */
+  private userFor = 0;
+  private userWas = -1;
 
   constructor(seed: number, private route: Route, startS: number) {
     this.rng = new RNG((seed ^ 0x5eaf00d) >>> 0);
@@ -273,6 +276,13 @@ export class Weather {
     if (this.dryFor > 14) this.winTarget = 0;
     // What the window is about to do: 1 from the first drops (the hand can come in before the glass moves).
     env.windowWant = falling > 0.12 || (this.winTarget === 1 && this.dryFor <= 14) ? 1 : 0;
+    // The player wound it themselves (the touch menu): the hand comes in first, then the glass goes up.
+    if (env.windowUser === 0 || env.windowUser === 1) {
+      if (env.windowUser !== this.userWas) (this.userWas = env.windowUser), (this.userFor = 0);
+      this.userFor += dt;
+      env.windowWant = env.windowUser;
+      if (env.windowUser === 0 || this.userFor > 1.2) this.winTarget = env.windowUser;
+    }
     // A power window: steady speed (about 3 s end to end), easing at the ends.
     const d = this.winTarget - env.window;
     const v = (1 / 3) * clamp(Math.abs(d) * 14, 0.25, 1);

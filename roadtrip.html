@@ -2,7 +2,15 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<!-- Saved to a phone's home screen it opens full screen, like an app. -->
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="Road Trip" />
+<meta name="theme-color" content="#1a1c2c" />
+<link rel="manifest" href="/manifest-roadtrip.webmanifest" />
+<link rel="apple-touch-icon" href="/icons/roadtrip-180.png" />
 <title>Road Trip</title>
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #1a1c2c; touch-action: none; user-select: none; -webkit-user-select: none; }
@@ -46,7 +54,18 @@
   #keyline { margin-top: 12px; font-size: 11px; opacity: 0.7; }
   #keyline b { border: 1px solid rgba(238, 242, 255, 0.45); border-radius: 3px; padding: 0 5px; margin: 0 2px; font-weight: normal; }
   #back { margin-top: 14px; font-size: 12px; color: #eef2ff; opacity: 0.75; }
-  #tip { position: fixed; left: 0; right: 0; bottom: 18px; text-align: center; font-size: 12px; opacity: 0; transition: opacity 1.2s;
+  /* Under a finger: the card's key lists give way to touch words; the card scrolls on a short screen and keeps clear of the notch. */
+  body.touch .keys-only { display: none !important; }
+  body:not(.touch) .touch-only { display: none !important; }
+  #card { justify-content: flex-start; box-sizing: border-box; touch-action: pan-y; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+          padding: max(14px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left)); }
+  #card > :first-child { margin-top: auto; }
+  #card > :last-child { margin-bottom: auto; }
+  @media (max-height: 500px) { #card h1 { font-size: 22px; margin-bottom: 4px; } #card p { margin: 3px 0; } #modes { margin-top: 10px; } }
+  @media (max-width: 520px) { #modes { flex-direction: column; } #start .srow, #start .srow-prefs-row { grid-template-columns: 1fr; gap: 4px; } }
+  #turn { display: none; margin: 10px 0 0; font-size: 12px; opacity: 0.85; }
+  @media (orientation: portrait) { body.touch #turn { display: block; } }
+  #tip { position: fixed; left: 0; right: 0; bottom: max(18px, env(safe-area-inset-bottom)); text-align: center; font-size: 12px; opacity: 0; transition: opacity 1.2s;
          text-shadow: 0 1px 0 rgba(0, 0, 0, 0.6); pointer-events: none; }
 </style>
 </head>
@@ -58,13 +77,15 @@
 <div id="card">
   <h1>Road Trip</h1>
   <p>The back seat on a long drive. Hold your hand to the window and ride the lines going by: power lines, fences, bridges, the clouds.</p>
-  <p style="font-size:13px;opacity:.7">Arrow keys move your hand. Touch a line and it answers: the wire hums and swings, fence posts tick by, the bridge rail slides under your fingers. Riding along earns trip points; in Play, space pinches a post or grips a bridge, Z points, X turns your palm up to the water, V waves at the animals, and the right gesture scores more. N skips on to the next landscape; O steps outside the car; P opens the tablet.</p>
+  <p class="touch-only" style="font-size:13px;opacity:.7">Drag a finger over the picture and the hand follows it. Touch a line and it answers: the wire hums and swings, fence posts tick by, the bridge rail slides under your fingers. In Play, hold your finger on something and the hand makes the right gesture by itself (pinch a post, grip a bridge, point, turn over to the rain); tap with two fingers to wave. With the window up and fogged, drag to draw on the glass. The round button in the top corner opens the menu: the tablet, the map, the radio, the window, stepping outside, the next landscape.</p>
+  <p id="turn">Best with the phone turned sideways.</p>
+  <p class="keys-only" style="font-size:13px;opacity:.7">Arrow keys move your hand. Touch a line and it answers: the wire hums and swings, fence posts tick by, the bridge rail slides under your fingers. Riding along earns trip points; in Play, space pinches a post or grips a bridge, Z points, X turns your palm up to the water, V waves at the animals, and the right gesture scores more. N skips on to the next landscape; O steps outside the car; P opens the tablet.</p>
   <div id="modes">
     <button id="ride">Ride along<small>the hand follows on its own</small></button>
-    <button id="play">Play<small>arrows to move, space / Z X C V for gestures</small></button>
+    <button id="play">Play<small class="keys-only">arrows to move, space / Z X C V for gestures</small><small class="touch-only">drag to move; the gestures come by themselves</small></button>
   </div>
   <div id="start"></div>
-  <div id="keyline"><b>N</b> next landscape &nbsp; <b>M</b> map &nbsp; <b>R</b> radio &nbsp; <b>P</b> tablet &nbsp; <b>Esc</b> back to this card (the trip waits)</div>
+  <div id="keyline" class="keys-only"><b>N</b> next landscape &nbsp; <b>M</b> map &nbsp; <b>R</b> radio &nbsp; <b>P</b> tablet &nbsp; <b>Esc</b> back to this card (the trip waits)</div>
   <div id="vol">
     <label for="v-master">volume</label><input id="v-master" type="range" min="0" max="1" step="0.01" />
     <label for="v-music">music</label><input id="v-music" type="range" min="0" max="1" step="0.01" />

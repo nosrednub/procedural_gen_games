@@ -16,7 +16,7 @@ import { iconEl } from './ui-icons';
 import { installStart } from './ui-start';
 import type { Route } from './route';
 import { inWindow } from './sight';
-import { prefs } from './ui-prefs';
+import { prefs, WORDS_LABEL } from './ui-prefs';
 
 const REF_W = 1344;
 const REF_H = 756;
@@ -96,21 +96,88 @@ function install(): typeof ui {
   ck.className = 'rtui-key';
   ck.textContent = 'P';
   corner.appendChild(ck);
-  corner.addEventListener('click', () => toggle());
+  // (Under a finger the corner opens the quick menu instead: everything the keys do.)
+  const touchUI = () => document.body.classList.contains('touch');
+  corner.addEventListener('click', () => (touchUI() ? quickToggle() : toggle()));
   root.appendChild(corner);
   let cornerT = 0;
   addEventListener('mousemove', () => {
     cornerT = 2;
     corner.classList.add('on');
   });
-  // Touch screens have no keyboard and no hovering: the button stays in view (the tablet opens with a tap on it).
-  const touchy = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
-  if (touchy) corner.classList.add('on', 'stay');
-  addEventListener('touchstart', () => corner.classList.add('on', 'stay'), { passive: true, once: true });
+  // Touch screens have no keyboard and no hovering: any touch brings the button back for a few
+  // seconds (longer when setting off), and it fades again so nothing stays over the view.
+  addEventListener(
+    'pointerdown',
+    (e) => {
+      if (e.pointerType === 'mouse' || tablet.open) return;
+      cornerT = Math.max(cornerT, 4);
+      corner.classList.add('on');
+    },
+    { passive: true },
+  );
+
+  // ---- The quick menu (touch): a short list under the corner button ----
+  const quick = document.createElement('div');
+  quick.className = 'rtui-quick';
+  quick.setAttribute('role', 'menu');
+  root.appendChild(quick);
+  let quickT = 0;
+  /** As if the key were pressed: main.ts and the tablet decide what it does now. */
+  const press = (key: string) => dispatchEvent(new KeyboardEvent('keydown', { key }));
+  const outsideNow = () => document.body.classList.contains('outside') || !!document.querySelector('#rt-out-btn.show[data-k="inside"]');
+  const QUICK: { label: () => string; act: () => void }[] = [
+    { label: () => 'Tablet', act: () => toggle(true) },
+    { label: () => 'Map', act: () => openMap() },
+    { label: () => 'Radio: music / stories', act: () => press('r') },
+    { label: () => (env.window > 0.5 ? 'Wind the window down' : 'Wind the window up'), act: () => (env.windowUser = env.window > 0.5 ? 0 : 1) },
+    { label: () => (outsideNow() ? 'Back inside the car' : 'Step outside the car'), act: () => press('o') },
+    { label: () => 'Next landscape', act: () => press('n') },
+    { label: () => (localStorage.getItem('rt.pixel') === '1' ? 'Full resolution look' : 'Pixel art look'), act: () => press('k') },
+    {
+      label: () => `Words and scores: ${WORDS_LABEL.find(([k]) => k === prefs.words)?.[1] ?? ''}`,
+      act: () => prefs.setWords(WORDS_LABEL[(WORDS_LABEL.findIndex(([k]) => k === prefs.words) + 1) % WORDS_LABEL.length][0]),
+    },
+    { label: () => 'Back to the start', act: () => press('Escape') },
+  ];
+  const qbtns = QUICK.map((q) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.setAttribute('role', 'menuitem');
+    b.addEventListener('click', () => {
+      q.act();
+      // (Words cycle in place; the rest close the menu.)
+      if (q.label().startsWith('Words')) return void quickDraw();
+      quickToggle(false);
+    });
+    quick.appendChild(b);
+    return b;
+  });
+  function quickDraw() {
+    QUICK.forEach((q, i) => (qbtns[i].textContent = q.label()));
+  }
+  function quickToggle(open = !quick.classList.contains('open')) {
+    if (open) quickDraw();
+    quick.classList.toggle('open', open);
+    quickT = 10;
+    if (open) cornerT = Math.max(cornerT, 10);
+  }
+  // A touch anywhere else puts it away.
+  addEventListener(
+    'pointerdown',
+    (e) => {
+      if (!quick.classList.contains('open')) return;
+      const t = e.target as Node | null;
+      if (t && (quick.contains(t) || corner.contains(t))) return void (quickT = 10);
+      quickToggle(false);
+    },
+    { capture: true, passive: true },
+  );
 
   function toggle(open = !tablet.open) {
     tablet.toggle(open);
     ui.paused = open;
+    if (open) quick.classList.remove('open');
     root.classList.toggle('hush', open || mode() === 'title');
     corner.classList.toggle('on', !open && (corner.classList.contains('stay') || corner.classList.contains('on')));
   }
@@ -313,6 +380,7 @@ function install(): typeof ui {
   addEventListener('resize', measure);
 
   let last = performance.now();
+  let modeWas = 'title';
   let watchT = 0;
   let measureT = 0;
   function tick(now: number) {
@@ -327,6 +395,13 @@ function install(): typeof ui {
     root.classList.toggle('hush', pops.quiet);
     pops.update(dt, handXY, frame);
     tablet.update(dt);
+    // (The tablet put away by its own ✕ or a tap beside it: the trip goes on.)
+    if (ui.paused && !tablet.open) toggle(false);
+    if (quick.classList.contains('open') && (quickT -= dt) <= 0) quickToggle(false);
+    // Setting off (from the title card) under a finger: the corner shows a while, so it's found.
+    const m = mode();
+    if (m !== modeWas && modeWas === 'title' && touchUI()) (cornerT = 8), corner.classList.add('on');
+    modeWas = m;
     if ((cornerT -= dt) <= 0 && corner.classList.contains('on') && !corner.classList.contains('stay') && document.activeElement !== corner) corner.classList.remove('on');
     if ((watchT -= dt) <= 0) {
       watchT = 0.25;

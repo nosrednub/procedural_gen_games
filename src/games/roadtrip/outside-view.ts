@@ -51,7 +51,7 @@ const CSS = `
 #rt-out-hint.on { opacity: .92; }
 #rt-out-hint div { white-space: nowrap; }
 #rt-out-hint b { display: inline-block; min-width: 0; font-weight: 600; color: #fff; margin-right: 6px; }
-#rt-out-btn { position: fixed; right: 18px; bottom: 18px; z-index: 21; width: 52px; height: 52px; border-radius: 50%; border: 0; padding: 0;
+#rt-out-btn { position: fixed; right: max(18px, env(safe-area-inset-right)); bottom: max(18px, env(safe-area-inset-bottom)); z-index: 21; width: 52px; height: 52px; border-radius: 50%; border: 0; padding: 0;
   background: rgba(22,18,26,.42); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); color: #fff; font: 600 10px/1.1 ui-sans-serif, system-ui, sans-serif;
   display: none; align-items: center; justify-content: center; flex-direction: column; gap: 2px; cursor: pointer; touch-action: manipulation; box-shadow: 0 2px 8px rgba(0,0,0,.2); }
 #rt-out-btn.show { display: flex; }
@@ -292,7 +292,8 @@ export class OutsideView {
       this.cardT = 0.25;
       const card = document.getElementById('card');
       const ready = (!card || card.style.display === 'none' || getComputedStyle(card).opacity === '0') && !document.querySelector('.rtui-tab.open');
-      this.btn.classList.toggle('show', ready);
+      // (Stepping out is in the corner's quick menu (ui.ts); the round button is only the way back in.)
+      this.btn.classList.toggle('show', ready && want);
       const label = want ? 'inside' : 'outside';
       if (this.btn.dataset.k !== label) {
         this.btn.dataset.k = label;

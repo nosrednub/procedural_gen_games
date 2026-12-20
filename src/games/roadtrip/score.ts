@@ -155,6 +155,11 @@ export class Play {
   clearKeys(): void {
     this.keys.clear();
   }
+  /**
+   * Gestures by themselves (touch screens: set while a finger steers the hand). With no key held,
+   * the hand makes the gesture that suits what it's on: the one the prompt would ask for.
+   */
+  autoGesture = false;
 
   private held(near: Target | undefined): HandPose | null {
     // The most recently pressed is last in a Set's order.
@@ -170,7 +175,8 @@ export class Play {
     const { dt, t } = i;
     this.targets = i.shut ? [] : this.find(i);
     const near = this.targets.filter((x) => x.err < x.reach).sort((a, b) => a.err / a.reach - b.err / b.reach)[0];
-    const pressed = i.play ? this.held(near) : null;
+    const auto = this.autoGesture && near ? this.best(near) : 'flat';
+    const pressed = i.play ? this.held(near) ?? (auto !== 'flat' ? auto : null) : null;
     let pose: HandPose = 'flat';
     let aim: [number, number] | undefined;
     let strength = 0.6;

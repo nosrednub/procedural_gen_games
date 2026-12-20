@@ -12,6 +12,7 @@
 // the driving; track.ts finds where the line crosses the hand's column.
 // The world moves past the car: the car sits at the scene origin, and the world
 // is shifted by the car's position, so numbers stay small however far it drives.
+import '../../engine/mobile';
 import * as THREE from 'three';
 import { RNG, clamp, smoothstep } from '../../engine/rng';
 import { Ambience, Volumes } from '../../engine/audio';
@@ -24,6 +25,7 @@ import { Strips } from './strips';
 import { Car, LOOK } from './car';
 import { Compose } from './compose';
 import { ui } from './ui';
+import { touch, touchStep } from './touch-input';
 import { paintInterior, paintLight, paintGlow } from './interior';
 import { Head } from './head';
 import { Hand3D, REST_TIP, REST_LIFT, handAngle as aim } from './hand3d';
@@ -229,7 +231,12 @@ let handOn = 0;
 function moveHand(dt: number, t: number) {
   const steering = mode === 'play' || idle < 5;
   const line = chooseLine(dt, !steering);
-  if (steering) {
+  if (steering && touch.target) {
+    // A finger on the picture (touch-input.ts): the hand goes to it, quick and without overshoot.
+    const w = 9;
+    handVX += (w * w * ((touch.target[0] / REF_W) * 2 - 1 - handX) - 2 * w * handVX) * dt;
+    handV += (w * w * (1 - (touch.target[1] / REF_H) * 2 - handY) - 2 * w * handV) * dt;
+  } else if (steering) {
     const has = (a: string, b: string) => held.has(a) || held.has(b);
     const dy = (has('arrowup', 'w') ? 1 : 0) - (has('arrowdown', 's') ? 1 : 0);
     const dx = (has('arrowright', 'd') ? 1 : 0) - (has('arrowleft', 'a') ? 1 : 0);
@@ -323,6 +330,7 @@ addEventListener('keyup', (e) => {
   play.key(e.key.toLowerCase(), false);
 });
 addEventListener('blur', () => (held.clear(), play.clearKeys()));
+touch.enabled = () => mode !== 'title' && !outside.want && !ui.paused;
 $('ride').addEventListener('click', () => begin('ride'));
 $('play').addEventListener('click', () => begin('play'));
 
@@ -334,6 +342,7 @@ function begin(m: Mode) {
   document.body.classList.toggle('riding', true);
   if (m === 'play') play.reset();
   styleDue = true;
+  if (document.body.classList.contains('touch')) return void tipFor(m === 'play' ? 'drag to move your hand · it reaches for what it touches · two fingers wave' : 'the hand follows on its own; drag to take it', 9);
   tipFor(m === 'play' ? 'arrows move your hand · space pinch or grip · Z point · X turn over · C fist · V wave' : 'the hand follows on its own; arrow keys to take it', 9);
 }
 function showCard() {
@@ -379,6 +388,15 @@ let poleIndex = new Map<object, number>();
 function step(dt: number) {
   t += dt;
   idle += dt;
+  // Touch screens: a finger down steers like a held arrow key; in Play the gestures come by themselves; two fingers wave.
+  touchStep(dt);
+  if (touch.down) idle = 0;
+  play.autoGesture = touch.down || touch.since < 0.8;
+  if (touch.wave) {
+    touch.wave = false;
+    if (mode === 'play') (play.key('v', true), setTimeout(() => play.key('v', false), 900));
+    else arm.poke('wave');
+  }
   drive.update(dt, t);
   // Plan the road well past the farthest land, so no hill is ever built over where the road will go.
   route.ensure(drive.s + 7000);
@@ -431,7 +449,7 @@ function step(dt: number) {
   });
   intent = mode === 'title' ? undefined : out.intent;
   // The window up and fogged: one finger draws on the glass (Z in Play; now and then on its own riding along: glass.ts).
-  const pen = pass.glass.pen({ dt, t, mode, auto: mode === 'ride' && idle >= 5, tip: arm.penAt, outside: outside.active });
+  const pen = pass.glass.pen({ dt, t, mode, auto: mode === 'ride' && idle >= 5, tip: arm.penAt, outside: outside.active, finger: touch.down });
   if (pen) {
     intent = pen.intent;
     if (pen.goto) {

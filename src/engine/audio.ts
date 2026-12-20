@@ -1100,6 +1100,18 @@ export class Ambience {
   private async init(): Promise<void> {
     const ctx = new AudioContext();
     this.ctx = ctx;
+    // Phones: a press alone doesn't let sound start (a finger lifting does), and iOS
+    // interrupts the sound when the phone locks or another app plays. The next touch
+    // wakes it (and takes the sound back from any other tab, as starting does).
+    addEventListener(
+      'touchend',
+      () => {
+        if (ctx.state === 'running') return;
+        Ambience.channel?.postMessage('take');
+        void ctx.resume();
+      },
+      { passive: true },
+    );
     this.buildGraph(ctx);
     await ctx.resume();
     this.buildBed(ctx);

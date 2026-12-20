@@ -2,6 +2,7 @@
 // Each box is its own small world (see diorama.ts); all twelve are drawn into
 // one low-res frame with PixelPass.renderCells, so they share one pixel grid,
 // palette and dither. Click a box to open it large; Esc or "back" returns.
+import { coarse, canFullscreen, toggleFullscreen } from '../engine/mobile';
 import * as THREE from 'three';
 import { Ambience, Volumes, STYLES, StyleId } from '../engine/audio';
 import { PixelPass } from '../engine/pixel';
@@ -260,8 +261,11 @@ autoIn.addEventListener('change', () => (moving = autoIn.checked));
 const muteBtn = $('c-mute');
 const toggleMute = () => (muteBtn.textContent = audio.toggleMute() ? 'unmute' : 'mute');
 muteBtn.addEventListener('click', toggleMute);
-const toggleFullscreen = () =>
-  (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {});
+if (!canFullscreen) $('c-full').hidden = true;
+if (coarse()) {
+  const p = document.querySelector('#start p');
+  if (p) p.textContent = 'tap to begin · sound on';
+}
 $('c-full').addEventListener('click', toggleFullscreen);
 for (const el of document.querySelectorAll<HTMLElement>('.panel select, .panel button, .panel input[type=checkbox], .panel input[type=range]'))
   el.addEventListener(el instanceof HTMLButtonElement ? 'click' : 'change', () => el.blur());
@@ -276,10 +280,13 @@ const setIdle = (on: boolean) => {
 const activity = () => {
   setIdle(false);
   clearTimeout(idleTimer);
-  idleTimer = window.setTimeout(() => setIdle(true), 2500);
+  idleTimer = window.setTimeout(() => setIdle(true), document.body.classList.contains('touch') ? 5000 : 2500);
 };
 addEventListener('pointermove', activity);
 addEventListener('keydown', activity);
+// A finger never "moves" before it touches: any press or release counts as activity.
+addEventListener('pointerdown', activity, { capture: true, passive: true });
+addEventListener('pointerup', activity, { passive: true });
 activity();
 
 const begin = () => {
@@ -287,13 +294,20 @@ const begin = () => {
   audio.start().catch((e: unknown) => console.warn('audio start failed', e));
   $('start').classList.add('gone');
 };
-$('start').addEventListener('pointerdown', begin);
+// iOS only unlocks audio on a finished gesture, so begin on click, not on press.
+$('start').addEventListener('click', begin);
 if (boot.started) {
   started = true;
   $('start').classList.add('gone');
-  const resume = () => begin();
-  addEventListener('pointerdown', resume, { once: true });
-  addEventListener('keydown', resume, { once: true });
+  const resume = () => {
+    removeEventListener('click', resume);
+    removeEventListener('touchend', resume);
+    removeEventListener('keydown', resume);
+    begin();
+  };
+  addEventListener('click', resume);
+  addEventListener('touchend', resume);
+  addEventListener('keydown', resume);
 }
 const inControl = (e: Event) => e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLButtonElement;
 addEventListener('keydown', (e) => {

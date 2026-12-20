@@ -3,6 +3,7 @@
 // input, camera, light, sound, score, tricks feedback and the HUD. The
 // mountain is in slope.ts, the skiers in skier.ts, the chasers in
 // avalanche.ts and yeti.ts, hill life in folk.ts, secrets in secrets.ts.
+import { canFullscreen, toggleFullscreen } from '../../engine/mobile';
 import * as THREE from 'three';
 import { RNG, makeNoise2D, smoothstep, clamp, lerp } from '../../engine/rng';
 import { PixelCamera, DayCycle, Glows, Lamps, LightKey, OFF, PPU } from '../../engine/kit';
@@ -575,7 +576,7 @@ addEventListener('keydown', (e) => {
       audio.toggleMute();
       break;
     case 'f':
-      (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {});
+      toggleFullscreen();
       break;
   }
 });
@@ -598,14 +599,14 @@ document.addEventListener('visibilitychange', () => document.hidden && away());
 // Touch (and mouse): hold the left or right half to steer that way (or spin in
 // the air); drag sideways for finer steps; drag down to tuck; flick up to jump;
 // a second finger grabs.
-let touch: { id: number; x: number; y: number; ax: number; t: number } | null = null;
+let touch: { id: number; x: number; y: number; ax: number; t: number; jumped: boolean } | null = null;
 canvas.addEventListener('pointerdown', (e) => {
   if (state !== 'play') return begin();
   if (touch) {
     player.grab = true;
     return;
   }
-  touch = { id: e.pointerId, x: e.clientX, y: e.clientY, ax: e.clientX, t: performance.now() };
+  touch = { id: e.pointerId, x: e.clientX, y: e.clientY, ax: e.clientX, t: performance.now(), jumped: false };
   const side = e.clientX < innerWidth / 2 ? -1 : 1;
   held.left = side < 0;
   held.right = side > 0;
@@ -621,22 +622,42 @@ addEventListener('pointermove', (e) => {
     touch.ax = e.clientX;
   }
   held.down = e.clientY - touch.y > 30;
+  // A quick flick up jumps at once; keeping the finger up in the air is the flip key.
+  const up = touch.y - e.clientY > 40;
+  if (up && !player.air && !touch.jumped && performance.now() - touch.t < 350) {
+    touch.jumped = true;
+    player.jump();
+  }
+  player.flipKey = up && player.air;
 });
 addEventListener('pointerup', (e) => {
   if (!touch || e.pointerId !== touch.id) {
     player.grab = false;
     return;
   }
-  if (touch.y - e.clientY > 40 && performance.now() - touch.t < 350) player.jump();
+  if (!touch.jumped && touch.y - e.clientY > 40 && performance.now() - touch.t < 350) player.jump();
   touch = null;
   held.left = held.right = held.down = false;
   player.grab = false;
+  player.flipKey = false;
 });
-$('card').addEventListener('pointerdown', (e) => {
-  if ((e.target as HTMLElement).closest('#vol')) return;
+// The card begins on click (the end of a tap), not on press: iOS only unlocks audio on a finished gesture.
+$('card').addEventListener('click', (e) => {
+  const t = e.target as HTMLElement;
+  const act = t.closest<HTMLElement>('[data-act]')?.dataset.act;
+  if (act) {
+    if (act === 'restart') startRestart();
+    else if (act === 'new') newSeed();
+    else if (act === 'mute') audio.toggleMute();
+    else if (act === 'full') toggleFullscreen();
+    return;
+  }
+  if (t.closest('#vol, a')) return;
   if (state === 'paused') pause(false);
   else begin();
 });
+// While skiing, a small button (touch only) is the Esc key.
+$('pausebtn').addEventListener('click', () => pause(state === 'play'));
 
 // ---- UI: HUD, cards, combo text, secrets, chaser warnings ----------------------------
 const hud = $('hud');
@@ -665,18 +686,24 @@ function toast(text: string, secret = false) {
   toastEl.classList.toggle('secret', secret);
   toastT = secret ? 3.5 : 2.2;
 }
+// Touch-only buttons on the cards: the keys that have no gesture.
+const act = (a: string, label: string) => `<button data-act="${a}">${label}</button>`;
+const ACTS = `<p class="acts">${act('new', 'new mountain')}${act('mute', 'mute')}${canFullscreen ? act('full', 'fullscreen') : ''}</p>`;
+const ACTS_PAUSED = `<p class="acts">${act('restart', 'restart')}${act('new', 'new mountain')}${act('mute', 'mute')}${canFullscreen ? act('full', 'fullscreen') : ''}</p>`;
 function ui(dt = 0) {
   const view = state === 'caught' ? '' : state;
   if (view !== shown) {
     shown = view;
+    document.body.classList.toggle('playing', view === 'play');
     card.classList.toggle('gone', view === 'play' || view === '');
     if (view === 'title')
       msg.innerHTML = `<h1>Powder Run</h1><p class="sub">An endless mountain. An avalanche behind you. Keep moving, and show off a little.</p>
-        <p class="keys">← → steer &nbsp;·&nbsp; ↓ tuck &nbsp;·&nbsp; space jump<br>in the air: ← → spin &nbsp;·&nbsp; X grab &nbsp;·&nbsp; ↑ flip (big jumps)<br>
-        land on benches, rails and logs to slide them<br>P pause &nbsp;·&nbsp; R restart &nbsp;·&nbsp; N new mountain &nbsp;·&nbsp; M mute</p>
+        <p class="keys"><span class="k">← → steer &nbsp;·&nbsp; ↓ tuck &nbsp;·&nbsp; space jump<br>in the air: ← → spin &nbsp;·&nbsp; X grab &nbsp;·&nbsp; ↑ flip (big jumps)<br>
+        land on benches, rails and logs to slide them<br>P pause &nbsp;·&nbsp; R restart &nbsp;·&nbsp; N new mountain &nbsp;·&nbsp; M mute</span>
+        <span class="t">hold the left or right side to steer<br>drag down to tuck &nbsp;·&nbsp; flick up to jump<br>in the air: hold a side to spin<br>keep your finger up to flip<br>a second finger grabs<br>slide benches, rails and logs<br>the II button pauses</span></p>
         <p class="sub">${secrets.found.size} of ${TOTAL} secrets found</p>
-        <p class="go">press a key or tap to start</p>`;
-    else if (view === 'paused') msg.innerHTML = `<h1>Paused</h1><p class="go">P or tap to carry on</p>`;
+        <p class="go"><span class="k">press a key or tap to start</span><span class="t">tap to start</span></p>${ACTS}`;
+    else if (view === 'paused') msg.innerHTML = `<h1>Paused</h1><p class="go"><span class="k">P or tap to carry on</span><span class="t">tap to carry on</span></p>${ACTS_PAUSED}`;
     else if (view === 'over') {
       const s = score();
       const record = s > bestBefore;
@@ -687,7 +714,7 @@ function ui(dt = 0) {
         <p class="big">${s}</p><p class="sub">${Math.floor(metres)} m + ${tricks} trick points · ${record ? 'a new best!' : `best ${Math.floor(best)}`}</p>
         ${bestTrick.pts ? `<p class="sub">best trick: ${bestTrick.label} (+${bestTrick.pts})</p>` : ''}
         <p class="sub">${secrets.found.size} of ${TOTAL} secrets found${found ? `<br>this run: ${found}` : ''}</p>
-        <p class="go">R or tap to ski again &nbsp;·&nbsp; N new mountain</p>`;
+        <p class="go"><span class="k">R or tap to ski again &nbsp;·&nbsp; N new mountain</span><span class="t">tap to ski again</span></p>${ACTS}`;
     }
   }
   const txt = `${Math.floor(metres)} m · ★ ${score()}${best ? ` · best ${Math.floor(best)}` : ''}`;

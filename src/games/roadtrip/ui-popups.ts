@@ -217,7 +217,8 @@ export class Popups {
       return;
     }
     if (!e.label) return;
-    const k = e.key === ' ' ? 'Space' : e.key.length === 1 ? e.key.toUpperCase() : e.key;
+    // (Under a finger there are no keys: holding the finger on the thing makes the gesture, score.ts autoGesture.)
+    const k = document.body.classList.contains('touch') ? 'hold' : e.key === ' ' ? 'Space' : e.key.length === 1 ? e.key.toUpperCase() : e.key;
     this.promptKey.textContent = k;
     this.promptLab.textContent = e.label;
     const v = typeof e.value === 'number' ? Math.max(0, Math.min(1, e.value)) : null;
