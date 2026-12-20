@@ -24,6 +24,7 @@ const FRAG = /* glsl */ `
   uniform vec4 tabBox;
   uniform vec3 tint;
   uniform float levels;
+  uniform float dith;
   uniform float warm;
   uniform vec2 res;
   // The glass: its top edge line (reference coordinates), how far it has risen, and the window openings.
@@ -229,7 +230,7 @@ const FRAG = /* glsl */ `
     vec3 L = gl.rgb * gk;
     // The light falls on the painted surfaces (and a little glows on its own, over the open glass too).
     vec3 c = mix(w, o.rgb * (tint + L * 1.5), o.a) + L * 0.3;
-    c = floor(c * levels + 0.5 + (bayer4(gl_FragCoord.xy) - 0.5) * 0.9) / levels;
+    c = floor(c * levels + 0.5 + (bayer4(gl_FragCoord.xy) - 0.5) * dith) / levels;
     gl_FragColor = vec4(c, 1.0);
   }`;
 
@@ -259,6 +260,7 @@ export class Compose {
     tabBox: { value: new THREE.Vector4(...TABLET_BOX) },
     tint: { value: new THREE.Color(1, 1, 1) },
     levels: { value: 44 },
+    dith: { value: 0.9 },
     warm: { value: 0.3 },
     res: { value: new THREE.Vector2(1, 1) },
     g0: { value: new THREE.Vector2(...LAYOUT.glass[0]) },
@@ -314,6 +316,12 @@ export class Compose {
     const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
     quad.frustumCulled = false;
     this.quadScene.add(quad);
+  }
+
+  /** Pixel art (stepped colour, strong dither) or full resolution (fine grain only). */
+  setLook(pixel: boolean): void {
+    this.u.levels.value = pixel ? 44 : 160;
+    this.u.dith.value = pixel ? 0.9 : 0.6;
   }
 
   setSize(w: number, h: number, cssW: number, cssH: number): void {

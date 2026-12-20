@@ -75,9 +75,11 @@ const hand2d = new Hand2D();
 let lowW = 1;
 let lowH = 1;
 let scale = 1;
+/** The look: full resolution with a painted grade (default), or chunky pixel art (?pixel, or K). */
+let pixelLook = params.has('pixel') || localStorage.getItem('rt.pixel') === '1';
 function measure() {
   const px = num('px');
-  scale = px && px > 0 ? Math.round(px) : innerHeight >= 900 ? 2 : 1;
+  scale = px && px > 0 ? Math.round(px) : pixelLook ? (innerHeight >= 900 ? 2 : 1) : 1;
   const cssW = Math.max(innerWidth, (innerHeight * 16) / 9);
   lowW = Math.round(cssW / scale);
   lowH = Math.round((lowW * 9) / 16);
@@ -109,6 +111,7 @@ function resize() {
   const cssW = lowW * scale;
   const cssH = lowH * scale;
   pass.setSize(lowW, lowH, cssW, cssH);
+  pass.setLook(pixelLook);
   canvas.style.left = `${(innerWidth - cssW) / 2}px`;
   canvas.style.top = `${(innerHeight - cssH) / 2}px`;
   car.resize(16 / 9);
@@ -250,6 +253,12 @@ addEventListener('keydown', (e) => {
   }
   if (mode === 'play' && play.key(k, true)) e.preventDefault();
   if (k === 'escape' && mode !== 'title') showCard();
+  if (k === 'k') {
+    pixelLook = !pixelLook;
+    localStorage.setItem('rt.pixel', pixelLook ? '1' : '0');
+    resize();
+    tipFor(pixelLook ? 'pixel art look' : 'full resolution look', 3);
+  }
 });
 addEventListener('keyup', (e) => {
   held.delete(e.key.toLowerCase());
