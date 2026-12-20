@@ -2,7 +2,7 @@
 // the same way. Planned a little ahead of the car as it goes; it never ends.
 //
 // The road is a curve on the ground, measured by `s` (metres driven). Its pieces
-// are long straights, long gentle bends, and now and then a crossroads where the
+// are straights and bends, laid in a character chosen with the landscape (see RoadKind), and now and then a crossroads where the
 // car stops (a stop light or a stop sign) and either drives on or turns a corner.
 // Over mountain passes it winds, and climbs the steepest slopes in a stack of
 // hairpins. The road wanders but keeps an overall direction, so (hairpins aside)
@@ -74,7 +74,58 @@ export interface Stretch {
   level: number;
   /** A coast with cliffs (the road up on the clifftop) rather than beaches. */
   cliff: boolean;
+  /** The road's main character through this landscape (it varies within it: see Route.characters). */
+  road: RoadKind;
 }
+
+/**
+ * How the road is laid, a stretch at a time, chosen with the landscape: dead straight over
+ * prairie and desert (rising and dipping over crests), lazy sweepers through farmland,
+ * S-curves along rivers and lakeshores, winding through woods, swinging round headlands
+ * on the coast, and over a pass the mountain road with its hairpins.
+ */
+export type RoadKind = 'straight' | 'sweep' | 'esses' | 'winding' | 'headland' | 'pass';
+export interface RoadCharacter {
+  s0: number;
+  s1: number;
+  kind: RoadKind;
+}
+/** How often each landscape lays its road each way (one is the main one; others come and go). */
+const CHARACTER: Record<Biome, Partial<Record<RoadKind, number>>> = {
+  farm: { sweep: 0.45, straight: 0.35, esses: 0.2 },
+  pasture: { sweep: 0.4, esses: 0.3, winding: 0.2, straight: 0.1 },
+  meadow: { sweep: 0.35, winding: 0.35, esses: 0.3 },
+  prairie: { straight: 0.65, sweep: 0.25, esses: 0.1 },
+  forest: { winding: 0.6, esses: 0.2, sweep: 0.2 },
+  pine: { winding: 0.55, sweep: 0.25, esses: 0.2 },
+  birch: { winding: 0.5, esses: 0.3, sweep: 0.2 },
+  bamboo: { winding: 0.6, esses: 0.3, sweep: 0.1 },
+  lake: { esses: 0.55, sweep: 0.3, straight: 0.15 },
+  wetland: { straight: 0.4, esses: 0.4, sweep: 0.2 },
+  coast: { headland: 0.55, esses: 0.25, sweep: 0.2 },
+  desert: { straight: 0.6, sweep: 0.2, esses: 0.2 },
+  canyon: { esses: 0.5, winding: 0.25, straight: 0.25 },
+  mountain: { pass: 1 },
+  vineyard: { winding: 0.45, esses: 0.35, sweep: 0.2 },
+  paddy: { straight: 0.35, esses: 0.35, sweep: 0.3 },
+};
+/**
+ * The bends of each character: radius range, how far (radians) the road swings either side of the
+ * way it is heading, whether bends alternate (S-curves), and the straights between bends.
+ * (The car keeps cruising down to about 200 m radius; tighter, it slows a little: see drive.ts.)
+ */
+const SHAPE: Record<Exclude<RoadKind, 'straight' | 'pass'>, { R: [number, number]; lim: number; alt: number; gap: number; gaps: [number, number] }> = {
+  sweep: { R: [450, 1100], lim: 0.5, alt: 0.3, gap: 0.45, gaps: [150, 600] },
+  esses: { R: [190, 360], lim: 0.42, alt: 1, gap: 0.3, gaps: [20, 110] },
+  winding: { R: [125, 240], lim: 0.6, alt: 0.75, gap: 0.4, gaps: [30, 160] },
+  headland: { R: [160, 300], lim: 0.85, alt: 1, gap: 0.5, gaps: [60, 220] },
+};
+/** Landscapes whose long straights rise and fall over crests (the road ahead dips out of sight). */
+const CRESTS: Partial<Record<Biome, [number, number]>> = { prairie: [5, 9], desert: [4, 8], farm: [3, 5.5], pasture: [3.5, 6], canyon: [3, 5] };
+/** The road's slow drift on the map: how often it changes where it's heading, how often it swings back the other way, by how much, and the most (radians). */
+const AIM = { chance: 0.65, flip: 0.2, swing: [0.35, 0.8] as [number, number], max: 1.2 };
+/** Easing into and out of a bend (metres each side; the curvature steps up and down in between). */
+const EASE = 45;
 
 /** One piece of road: constant curvature k (1/radius; positive turns right). */
 interface Piece {
@@ -307,6 +358,11 @@ export class Route {
   readonly switchbacks: Switchbacks[] = [];
   readonly railways: Railway[] = [];
   readonly tunnels: Tunnel[] = [];
+  /** How the road is laid, piece by piece of the journey (in order of s). */
+  readonly characters: RoadCharacter[] = [];
+  /** Where the road is heading now, against its overall direction (radians): it drifts now and then, so the trip wanders on the map. */
+  private aim = 0;
+  private aimDir = 1;
   /** Railway samples by 32 m cell (railway index * 1e6 + sample), and the 256 m cells any rail passes. */
   private railCells = new Map<number, number[]>();
   private railBig = new Set<number>();
@@ -318,6 +374,8 @@ export class Route {
   private H: number[] = [];
   /** Road height at each sample (filled a stretch at a time, once the stretch is laid). */
   private Y: number[] = [];
+  /** The land's swell across the road at each sample (long straights over crests), for the land either side. */
+  private SW: number[] = [];
   /** Road samples by cell, for "where is the nearest road": fine near the road, coarser further out. */
   private tiers = TIERS.map((t) => ({ ...t, cells: new Map<number, number[]>() }));
   /** Side roads at junctions (straight arms), by the same cells. */
@@ -425,6 +483,14 @@ export class Route {
     return this.yAt(s);
   }
 
+  /** The land's swell at road position s (see profile). */
+  private swellAt(s: number): number {
+    const W = this.SW;
+    const i = Math.floor(s / STEP);
+    if (i < 0 || i + 1 >= W.length) return 0;
+    return lerp(W[i], W[i + 1], s / STEP - i);
+  }
+
   /** roadY without planning (the samples must exist). */
   private yAt(s: number): number {
     const Y = this.Y;
@@ -441,11 +507,16 @@ export class Route {
 
   /** Curvature at s (1/m, positive = bending right). */
   curve(s: number): number {
-    for (let k = this.pieces.length - 1; k > 0; k--) {
-      const p = this.pieces[k];
-      if (s >= p.s0) return p.k;
+    // (The last piece starting at or before s; the first is a zero-length start.)
+    const P = this.pieces;
+    let lo = 0;
+    let hi = P.length - 1;
+    while (lo < hi) {
+      const m = (lo + hi + 1) >> 1;
+      if (P[m].s0 <= s) lo = m;
+      else hi = m - 1;
     }
-    return 0;
+    return lo > 0 ? P[lo].k : 0;
   }
 
   /** World (x, z) of road coordinates (s, d). */
@@ -559,7 +630,7 @@ export class Route {
     const len = mountain ? r.range(3800, 5000) : i === 0 ? r.range(1200, 1600) : r.range(1300, 2300);
     const yin = this.Y.length ? this.Y[this.Y.length - 1] : 0;
     const cliff = biome === 'coast' && r.chance(0.5);
-    const st: Stretch = { i, biome, s0, s1: s0 + len, hills: r.range(...HILLS[biome]), region, level: 0, cliff };
+    const st: Stretch = { i, biome, s0, s1: s0 + len, hills: r.range(...HILLS[biome]), region, level: 0, cliff, road: 'pass' };
     this.stretches.push(st);
 
     // ---- The road's height: up (or down) to this landscape's level, then on to the next's.
@@ -619,6 +690,39 @@ export class Route {
     const stacks = mountain ? [s0 + len * r.range(0.14, 0.24), ...(r.chance(0.6) ? [s0 + len * r.range(0.62, 0.7)] : [])] : [];
     const made = { junction: false, river: false, stack: 0 };
     const armsHere: number[] = [];
+    // ---- The road's character: chosen with the landscape (its own dice, so nothing else moves).
+    const cr = new RNG(hash3(this.seed, i, 7001));
+    // A railway is coming alongside (the same dice planRailway rolls): keep to gentle bends it can follow.
+    const railish = RAILISH[biome];
+    const railed = railish !== undefined && (RAIL_ALL || (i > 0 && new RNG(hash3(this.seed, i, 6007)).chance(railish)));
+    // (A river to cross: the road often follows it in S-curves down to the bridge and away again.)
+    const choices = Object.entries(CHARACTER[biome])
+      .filter(([k]) => !railed || k === 'straight' || k === 'sweep')
+      .map(([k, w]): [RoadKind, number] => [k as RoadKind, k === 'esses' && riverAt < Infinity ? w + 0.5 : w]);
+    const pickKind = (not?: RoadKind): RoadKind => {
+      const opts = choices.filter(([k]) => k !== not);
+      if (!opts.length) return choices[0]?.[0] ?? 'sweep';
+      let u = cr.range(0, opts.reduce((t, [, w]) => t + w, 0));
+      for (const [k, w] of opts) if ((u -= w) <= 0) return k;
+      return opts[opts.length - 1][0];
+    };
+    // A dead-straight road often runs on into the next landscape that has them (prairie into desert).
+    const before = this.characters[this.characters.length - 1]?.kind;
+    const main = !choices.length ? 'sweep' : before === 'straight' && (CHARACTER[biome].straight ?? 0) >= 0.35 && cr.chance(0.6) ? 'straight' : pickKind();
+    st.road = main;
+    // Now and then the way the road is heading drifts (not over a pass, nor where it runs dead straight), so the
+    // trip wanders on the map. It tends to keep swinging the same way for a while (long arcs, not a zig-zag), and
+    // never more than about 70° off, so over a long drive the road still goes on and never comes back near itself.
+    if (!mountain && main !== 'straight' && i > 0 && cr.chance(AIM.chance)) {
+      if (cr.chance(AIM.flip)) this.aimDir = -this.aimDir;
+      let swing = this.aimDir * cr.range(...AIM.swing);
+      if (Math.abs(this.aim + swing) > AIM.max) (this.aimDir = -this.aimDir), (swing = -swing);
+      this.aim = clamp(this.aim + swing, -AIM.max, AIM.max);
+    }
+    const seg = { kind: main, until: s0, side: cr.chance(0.5) ? 1 : -1, bent: false };
+    const segLen = (k: RoadKind) => (k === 'straight' ? cr.range(1500, 3500) : k === 'pass' ? Infinity : cr.range(600, 1500));
+    seg.until = s0 + segLen(main);
+    this.markCharacter(s0, main);
     while (this.planned < st.s1) {
       const here = this.planned;
       const e = this.end;
@@ -630,7 +734,8 @@ export class Route {
         const off = this.wander(e.h);
         let turn: -1 | 0 | 1 = r.pick([-1, 0, 1, 1, -1] as const);
         // Keep to the overall direction: never turn further away from it.
-        if (turn !== 0 && Math.abs(off + turn * (Math.PI / 2)) > 1.45) turn = 0;
+        // (Against the overall direction, so a drift and a corner never point it back.)
+        if (turn !== 0 && Math.abs(off + this.aim + turn * (Math.PI / 2)) > 1.45) turn = 0;
         const centre = this.pieceAt(this.pieces[this.pieces.length - 1], this.pieces[this.pieces.length - 1].len);
         const h = centre.h;
         const cx = centre.x + Math.cos(h) * 9 - Math.sin(h) * ROAD.centre;
@@ -649,6 +754,8 @@ export class Route {
         // The side roads: the arms the car doesn't take.
         const armsH = [h + Math.PI / 2, h - Math.PI / 2, h].filter((a, k) => !(turn === 1 && k === 0) && !(turn === -1 && k === 1) && !(turn === 0 && k === 2));
         for (const a of armsH) armsHere.push(this.addArm(cx + Math.cos(a) * 7, cz + Math.sin(a) * 7, a, r.range(350, 600)));
+        // Round a corner the road goes on the new way for a while (it drifts back later), so the map shows the turn.
+        if (turn !== 0) this.aim = clamp(this.aim + turn * (Math.PI / 2) * 0.7, -AIM.max, AIM.max);
         if (turn === 0) this.addPiece(30, 0);
         else {
           // Right turns hug the corner; left turns swing wide across the far lane.
@@ -700,21 +807,65 @@ export class Route {
         quiet.push([a - 60, this.planned + 60]);
         continue;
       }
-      // An ordinary piece: a straight, or a bend that leans back toward the overall direction.
-      // Over a pass the bends are tighter and come one after another.
-      const nextEvent = Math.min(junctionAt - 400, riverAt - 300, made.stack < stacks.length ? stacks[made.stack] - 150 : Infinity) - here;
-      const cap = Math.max(60, nextEvent + 40);
-      if (r.chance(mountain ? 0.3 : biome === 'canyon' ? 0.35 : 0.5)) this.addPiece(Math.min(mountain ? r.range(80, 300) : r.range(250, 900), cap), 0);
-      else {
-        const R = mountain ? r.range(110, 320) : biome === 'canyon' ? r.range(220, 600) : r.range(320, 900);
-        let ang = mountain ? r.range(0.4, 1.1) : r.range(0.2, 0.75);
-        const off = this.wander(e.h);
-        const lim = mountain ? 0.7 : 0.5;
-        const dir = Math.abs(off) > lim ? -Math.sign(off) : r.chance(0.5) ? 1 : -1;
-        ang = Math.min(ang, cap / R);
-        if (ang * R < 20) this.addPiece(Math.max(20, Math.min(cap, 60)), 0);
-        else this.addPiece(R * ang, dir / R);
+      // An ordinary piece, in the road's character here: a straight, or a bend.
+      // (Only events still to come: once a crossroads or bridge is behind, the road is free to run on.)
+      const nextEvent = Math.min(made.junction ? Infinity : junctionAt - 400, made.river ? Infinity : riverAt - 300, made.stack < stacks.length ? stacks[made.stack] - 150 : Infinity) - here;
+      // (Not far past the landscape's end: the next one lays its own road.)
+      const cap = Math.max(60, Math.min(nextEvent + 40, st.s1 - here + 60));
+      if (here >= seg.until) {
+        // Now and then the character changes within a landscape; mostly it keeps to its main one.
+        const k = cr.chance(0.6) ? main : pickKind(seg.kind);
+        seg.until = here + segLen(k);
+        if (k !== seg.kind) (seg.kind = k), this.markCharacter(here, k);
       }
+      const off = this.wander(e.h);
+      if (seg.kind === 'pass') {
+        // Over a pass the bends are tighter and come one after another.
+        if (r.chance(0.3)) this.addPiece(Math.min(r.range(80, 300), cap), 0);
+        else {
+          const R = r.range(110, 320);
+          let ang = r.range(0.4, 1.1);
+          const dir = Math.abs(off) > 0.7 ? -Math.sign(off) : r.chance(0.5) ? 1 : -1;
+          ang = Math.min(ang, cap / R);
+          if (ang * R < 20) this.addPiece(Math.max(20, Math.min(cap, 60)), 0);
+          else this.bend(R, ang, dir);
+        }
+        continue;
+      }
+      if (seg.kind === 'straight') {
+        // Dead straight for a long way; if it has drifted off the way it's heading, one long, easy bend round first.
+        if (Math.abs(off) > 0.12) {
+          const R = cr.range(1000, 2000);
+          const ang = Math.min(Math.abs(off) * cr.range(0.85, 1), cap / R);
+          if (ang * R < 40) this.addPiece(Math.min(cap, 200), 0);
+          else this.bend(R, ang, -Math.sign(off));
+        } else if (cr.chance(0.15)) {
+          // A slight kink (a survey line's correction): reads as straight from the car, shows on the map.
+          const R = cr.range(2500, 5000);
+          const ang = Math.min(cr.range(0.04, 0.12), cap / R);
+          if (ang * R < 40) this.addPiece(Math.min(cap, 200), 0);
+          else this.bend(R, ang, Math.abs(off) > 0.05 ? -Math.sign(off) : cr.chance(0.5) ? 1 : -1);
+        } else this.addPiece(Math.min(cr.range(900, 2600), cap), 0);
+        seg.bent = false;
+        continue;
+      }
+      const sh = SHAPE[seg.kind];
+      if (seg.bent && cr.chance(sh.gap)) {
+        this.addPiece(Math.min(cr.range(...sh.gaps), cap), 0);
+        seg.bent = false;
+        continue;
+      }
+      // A bend from where the road points now to a point the other side of the way it's heading (S-curves
+      // alternate; sweepers go either way), never swinging further off than the character allows.
+      let side = cr.chance(sh.alt) ? -seg.side : cr.chance(0.5) ? 1 : -1;
+      if (Math.abs(off) > sh.lim) side = -Math.sign(off);
+      const target = side * sh.lim * cr.range(0.45, 1);
+      const R = cr.range(...sh.R);
+      const ang = Math.min(Math.abs(target - off), cap / R);
+      seg.side = side;
+      seg.bent = true;
+      if (ang < 0.08 || ang * R < 25) this.addPiece(Math.min(cap, cr.range(...sh.gaps) + 20), 0);
+      else this.bend(R, ang, Math.sign(target - off));
     }
     st.s1 = this.planned;
     // A railway alongside, now and then (its own dice: no road changes for it). Its level crossings keep the road level.
@@ -801,6 +952,18 @@ export class Route {
     const p2 = r.range(0, 7);
     const end = keys[keys.length - 1][0];
     const outside = (s: number, [a, b]: [number, number]) => (s < a ? a - s : s > b ? s - b : 0);
+    // Long straights over open country rise and fall over crests, so the road ahead dips out of sight and comes back.
+    const cresty = CRESTS[st.biome];
+    const cq = new RNG(hash3(this.seed, st.i, 7003));
+    const crestA = cresty ? cq.range(...cresty) : 0;
+    const crestL = cq.range(560, 900);
+    const crestP = cq.range(0, 7);
+    const straights = this.characters.filter((c) => c.kind === 'straight' && c.s1 > st.s0 && c.s0 < st.s1);
+    const crestW = (s: number) => {
+      let w = 0;
+      for (const c of straights) w = Math.max(w, smoothstep(c.s0, c.s0 + 250, s) * (1 - smoothstep(Math.min(c.s1, st.s1 + 400) - 250, Math.min(c.s1, st.s1 + 400), s)));
+      return w;
+    };
     const raw = new Float64Array(n);
     for (let k = 0; k < n; k++) {
       const s = (i0 + k) * STEP;
@@ -819,7 +982,11 @@ export class Route {
       for (const z of ramps) m *= smoothstep(0, 220, outside(s, z));
       for (const z of zones) m *= smoothstep(0, 220, outside(s, z));
       const roll = amp * (Math.sin((s / l1) * Math.PI * 2 + p1) * 0.6 + Math.sin((s / l2) * Math.PI * 2 + p2) * 0.4 + 0.4);
-      raw[k] = Math.max(0, y + roll * m);
+      // (The land swells with it, ridges across the road: the swell is the crest less its mean, which the regional land already has.)
+      const cw = crestA * crestW(s) * m;
+      const swell = cw ? -0.5 * cw * Math.cos((s / crestL) * Math.PI * 2 + crestP) : 0;
+      this.SW.push(swell);
+      raw[k] = Math.max(0, y + roll * m + 0.5 * cw + swell);
     }
     // Long vertical curves: a box filter, twice (it never steepens a grade).
     const box = (src: Float64Array, w: number) => {
@@ -1203,10 +1370,47 @@ export class Route {
     return null;
   }
 
-  /** How far heading h has wandered from the road's overall direction (radians, signed). */
+  /** How far heading h has wandered from where the road is heading now (radians, signed). */
   private wander(h: number): number {
-    const d = h - this.mean;
+    const d = h - this.mean - this.aim;
     return Math.atan2(Math.sin(d), Math.cos(d));
+  }
+
+  /**
+   * A bend of radius R turning through ang (dir 1 right, -1 left), eased in and out: the curvature
+   * steps up over the first EASE metres and down over the last, so the wheel turns in gradually.
+   */
+  private bend(R: number, ang: number, dir: number): void {
+    const k = dir / R;
+    const le = Math.min(EASE, 0.35 * ang * R);
+    const n = 3;
+    if (le < 6) return this.addPiece(R * ang, k);
+    // (Each easing turns through k·le/2, so the middle turns through the rest.)
+    for (let j = 1; j <= n; j++) this.addPiece(le / n, (k * j) / (n + 1));
+    this.addPiece(R * ang - le, k);
+    for (let j = n; j >= 1; j--) this.addPiece(le / n, (k * j) / (n + 1));
+  }
+
+  private markCharacter(s: number, kind: RoadKind): void {
+    const last = this.characters[this.characters.length - 1];
+    if (last) {
+      if (last.kind === kind) return;
+      last.s1 = s;
+    }
+    this.characters.push({ s0: s, s1: Infinity, kind });
+  }
+
+  /** How the road is laid at s (straight, sweepers, S-curves, winding, round headlands, over a pass). */
+  characterAt(s: number): RoadKind {
+    const c = this.characters;
+    let lo = 0;
+    let hi = c.length - 1;
+    while (lo < hi) {
+      const m = (lo + hi + 1) >> 1;
+      if (c[m].s0 <= s) lo = m;
+      else hi = m - 1;
+    }
+    return c[lo]?.kind ?? 'sweep';
   }
 
   private addArm(x: number, z: number, h: number, len: number): number {
@@ -1343,6 +1547,11 @@ export class Route {
     const tread = this.relief.tread;
     const away = smoothstep(ROAD.verge - ROAD.near, ROAD.verge + 40, dist);
     let h = base + relief * away + (n(x * 0.05, z * 0.05 + 9) - 0.5) * 0.5 * smoothstep(1, 5, dist);
+    // Over crests the land either side rises and falls with the road (not a causeway over a flat plain).
+    if (known && dist < 500) {
+      const sw = this.swellAt(s);
+      if (sw !== 0) h += sw * smoothstep(10, 55, dist) * (1 - smoothstep(250, 500, dist));
+    }
     // Hills never sink below the water by chance: only rivers, lakes, the sea and marsh pools go that low.
     const marsh = T.w[BIOME_INDEX.wetland];
     h = Math.max(h, WATER + 1.5 - marsh * 2.6);
