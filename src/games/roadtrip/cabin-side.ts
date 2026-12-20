@@ -8,9 +8,13 @@ import { bands, specks, poly, line, rrect, oval, within, offset, smoothPts } fro
 import { PAL } from './cabin-front';
 import { B_EDGE, B_CREASE } from './cabin-geom';
 
-/** The rear window's front edge (the channel's centre line), top to bottom. */
-/** The lowered glass's top edge: from its rounded front corner to the divider (LAYOUT.glass). */
-export const GLASS_TOP: Pt[] = [[605, 414], [1170, 616]];
+/**
+ * The lowered glass's top edge: from its rounded front corner to the divider (LAYOUT.glass). Wound
+ * nearly all the way down: a lip of glass a few pixels above the door's seal (LAYOUT.sill, about
+ * 0.9 m up), so the child's arm can lie low across the door top (ref/roadtrip/5.webp). Kept above
+ * the sill along its whole length (cabin-light's pane runs between the two).
+ */
+export const GLASS_TOP: Pt[] = [[605, 486], [1170, 675]];
 export const SEAL: Pt[] = [[636, 0], [600, 12], [566, 40], [548, 80], [604, 500]];
 /** x of the glass's front edge at a height: just inside the front channel. */
 export const paneFrontX = (y: number) => 548 + ((y - 80) * 56) / 420 + 12;

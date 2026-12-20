@@ -51,8 +51,11 @@ export const belt = (x: number) => 0.86 - (x - 0.115) * 0.071;
 export const sideZ = (y: number) => 0.88 - (y - 0.86) * 0.127;
 /** A point on the right side's glass plane. */
 export const onSide = (x: number, y: number, inset = 0): Pt => pr(x, y, sideZ(y) - inset);
-/** The right side's window plane as one z (the glass at mid-opening): where the child's arm passes from in the car to out of it (hand3d.ts). */
-export const WINDOW_Z = sideZ(1.0);
+/**
+ * The right side's window plane as one z: where the child's arm passes from in the car to out of it
+ * (hand3d.ts). Taken a little above the beltline, where the arm crosses the wound-down glass's lip.
+ */
+export const WINDOW_Z = sideZ(0.94);
 
 /** The B-pillar: its rear edge is the rear window's front channel; its trim stands in from the glass. */
 export const B = { rear: 0.115, front: 0.27, trim: 0.1, top: 1.62 };

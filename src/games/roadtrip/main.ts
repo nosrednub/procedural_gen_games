@@ -193,12 +193,18 @@ let intent: HandIntent | undefined;
 /**
  * The band of heights (normalised screen y) the autopilot keeps the hand in: out of the window at a
  * comfortable reach (above it the child would be straining up at the roof, below it the arm can't get
- * out over the sill). Lines outside it (treetops high above) are left alone.
+ * out over the glass's lip). Lines outside it (treetops high above) are left alone. Within it, lines in
+ * the lower, restful band (the arm low along the door, ref/roadtrip/5.webp) are ridden when there are any.
  */
 const AUTO_TOP = 0.44;
-const AUTO_BOTTOM = -0.03;
+const AUTO_BOTTOM = -0.12;
+const COMFY_TOP = 0.22;
+const COMFY_BOTTOM = -0.1;
 function chooseLine(dt: number, auto: boolean): Hit | null {
-  const pool = auto ? hits.filter((h) => h.y <= AUTO_TOP && h.y >= AUTO_BOTTOM) : hits;
+  const wide = auto ? hits.filter((h) => h.y <= AUTO_TOP && h.y >= AUTO_BOTTOM) : hits;
+  // (Not the treeline, which riding along is traced in miniature down in that band anyway.)
+  const low = auto ? wide.filter((h) => h.kind !== 'trees' && h.y <= COMFY_TOP && h.y >= COMFY_BOTTOM) : wide;
+  const pool = low.length ? low : wide;
   if (!pool.length) return (following = null);
   const top = pool.reduce((a, b) => (b.rank < a.rank || (b.rank === a.rank && b.dist < a.dist) ? b : a));
   const cur = following && pool.find((h) => h.id === following!.id);
@@ -223,7 +229,7 @@ const xOn = (a: readonly number[], b: readonly number[], y: number) => a[0] + ((
 // may reach a little over the frame toward the front window. At the back, they stay well short of the
 // divider (the hand and wrist trail behind the tips).
 const OVER_FRONT = 40;
-const SHORT_OF_DIVIDER = 320;
+const SHORT_OF_DIVIDER = 345;
 const rearLeft = (y: number) => xOn(LAYOUT.glassFront[0], LAYOUT.glassFront[1], y) - OVER_FRONT;
 const rearRight = (y: number) => xOn(LAYOUT.divider[0], LAYOUT.divider[3], y) - SHORT_OF_DIVIDER;
 const TIP_TOP = 56;
@@ -242,7 +248,7 @@ function moveHand(dt: number, t: number) {
     // (Not above the middle of the window: a child's arm held up high for long looks strained.)
     // (No line: reach for the nearest thing coming that can be touched, a mailbox, a fisherman, the smoke: sights.ts.)
     const reach = line ? null : sightAim();
-    const target = clamp(line ? line.y + Math.sin(t * 1.7) * 0.006 : reach ?? 0.18 + Math.sin(t * 0.8) * 0.05, AUTO_BOTTOM, AUTO_TOP);
+    const target = clamp(line ? line.y + Math.sin(t * 1.7) * 0.006 : reach ?? 1 - (REST_TIP[1] / REF_H) * 2 + Math.sin(t * 0.8) * 0.05, AUTO_BOTTOM, AUTO_TOP);
     const w = line ? 7 : reach !== null ? 4 : 2.5;
     handV += (w * w * (target - handY) - 2 * 0.85 * w * handV) * dt;
     // ...and drifting slowly about a comfortable column.
@@ -272,8 +278,9 @@ function moveHand(dt: number, t: number) {
   const x1 = rearRight(ty);
   if (tx < x0) (tx = x0), (handVX = Math.max(handVX, 0));
   if (tx > x1) (tx = x1), (handVX = Math.min(handVX, 0));
-  // (Toward the back, not right down by the sill: there the arm can't get out through the window.)
-  const yMax = glassY(tx) - 12 - Math.max(0, tx - 740) * 0.8;
+  // (Not right down by the glass's lip, and less so toward the back: there the arm, lying along the
+  // door, can't get the hand out through the window.)
+  const yMax = glassY(tx) - 70 - Math.max(0, tx - 740) * 1.2;
   if (ty > yMax) (ty = yMax), (handV = Math.max(handV, 0));
   handX = (tx / REF_W) * 2 - 1;
   handY = 1 - (ty / REF_H) * 2;
@@ -401,9 +408,9 @@ function step(dt: number) {
   tracks = [...roadTracks(route, drive.s, p.x, p.z), ...extra.tracks(view)];
   // (Only what the child can see: in a window, near enough, not behind the land.)
   hits = visibleHits(crossings(tracks, car.camera, handX, lowW / lowH), car.camera, handX, route, world);
-  // Riding along, the treetops (high above the hand's comfortable reach) are traced in miniature
-  // along the top of that reach: the hand follows the treeline's rise and fall below it.
-  if (mode === 'ride' && idle >= 5) hits = hits.map((h) => (h.kind === 'trees' && h.y > AUTO_TOP - 0.1 ? { ...h, y: AUTO_TOP - 0.16 + clamp((h.y - 0.45) / 0.6, 0, 1) * 0.14, slope: h.slope * 0.25 } : h));
+  // Riding along, the treetops (high above the hand's restful band) are traced in miniature
+  // along the top of that band: the hand follows the treeline's rise and fall below it.
+  if (mode === 'ride' && idle >= 5) hits = hits.map((h) => (h.kind === 'trees' && h.y > COMFY_TOP ? { ...h, y: COMFY_TOP - 0.12 + clamp((h.y - COMFY_TOP) / 0.5, 0, 1) * 0.12, slope: h.slope * 0.25 } : h));
   moveHand(dt, t);
   const out = play.update({
     dt,

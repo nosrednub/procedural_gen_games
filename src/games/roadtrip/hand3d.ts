@@ -42,8 +42,8 @@ type Pt = [number, number];
 const REF_W = 1344;
 const REF_H = 756;
 
-/** Where the fingertips rest in the game (reference coordinates): the hand just out of the window. */
-export const REST_TIP: Pt = [770, 375];
+/** Where the fingertips rest in the game (reference coordinates): the hand just out of the window, a little below the horizon, the arm low along the door (ref/roadtrip/5.webp). */
+export const REST_TIP: Pt = [705, 388];
 /** The hand's pitch at rest (radians, fingers up). */
 export const REST_LIFT = 0;
 /** Kept for callers: the pitch is passed through as is. */
@@ -54,13 +54,15 @@ export const WIN_Z = WINDOW_Z;
 /** The render layer the arm lives on (the world pass leaves it out). */
 export const HAND_LAYER = 7;
 /**
- * The right shoulder (car coordinates): the child sat turned a little toward the window, the right
- * shoulder toward it (about a shoulder's half-width outboard of the eye, car.ts EYE), the head
- * leaning forward and down over it to look out, so the shoulder is below the eye and behind it,
- * about level with the eye's plane. Seen from the eye the arm then comes in from the bottom right
- * of the picture, the upper arm out of sight, as in ref/roadtrip/5.webp.
+ * The right shoulder (car coordinates): the child sat turned toward the window, the right shoulder
+ * by the door (about a shoulder's half-width outboard of the eye, car.ts EYE), the head leaning
+ * forward and down over it to look out, so the shoulder is below the eye and a little behind it.
+ * The glass is wound down to a lip just above the door (cabin-side.ts GLASS_TOP), so the arm lies
+ * low along the door top, the elbow resting on it and the forearm running forward out of the
+ * window: seen from the eye it comes in from the bottom right and rises gently to the hand, the
+ * forearm at about 27-30° on screen, as in ref/roadtrip/5.webp.
  */
-const SHOULDER = new THREE.Vector3(EYE.x - 0.13, EYE.y - 0.13, EYE.z + 0.19);
+const SHOULDER = new THREE.Vector3(EYE.x - 0.08, EYE.y - 0.16, EYE.z + 0.19);
 const DEG = Math.PI / 180;
 /** The elbow's bend (0 straight): never locked straight, never folded tight. */
 const FLEX_MIN = 15 * DEG;
@@ -72,16 +74,21 @@ const D_MIN = span(FLEX_MAX);
 /** How far above the glass's top edge the arm's middle line crosses it (m): the arm resting on the edge. */
 const GLASS_CLEAR = 0.024;
 /** The elbow's bend out in the air, when the arm can choose: long, a little bent. */
-const COMFY = 28 * DEG;
+const COMFY = 34 * DEG;
+/** How far past the window plane (m) the arm may carry the hand out along the eye's ray: not far, so the forearm runs forward along the door rather than straight out. */
+const OUT_MAX = 0.14;
+/** How far out over the lowered glass (m, past the plane) the elbow may rest, when it is clear above the lip. */
+const ELBOW_OUT = 0.06;
 /** The upper arm at most this far above horizontal. */
 const RISE_MAX = 30 * DEG;
 /** How far the shoulder leans toward the hand when it reaches past the arm (m): the child leaning over. */
 const LEAN = 0.08;
 /**
- * The elbow's pole: where it points, about the shoulder-to-wrist line. Down and a little back, by
- * the child's side: a child's arm out of a window, never winged up.
+ * The elbow's pole: where it points, about the shoulder-to-wrist line. Out toward the door, back and
+ * down: the elbow rests on the door top below the line, never winged up (the arm out of the window
+ * lies along the door, as a child's does).
  */
-const POLE = new THREE.Vector3(-0.3, -1, 0).normalize();
+const POLE = new THREE.Vector3(-0.45, -0.25, 0.85).normalize();
 /** Where a hand asked too close to the shoulder is held instead: ahead and toward the window. */
 const AHEAD = new THREE.Vector3(0.75, 0.15, 0.6).normalize();
 /** How far the elbow may swivel off the pole (radians): only a little, as the palm turns. */
@@ -408,7 +415,7 @@ export class Hand3D {
       this.qKeep.copy(this.handQ);
       const rc = span(COMFY);
       let lo = dZ;
-      let hi = Math.max(dZ, (WIN_Z + 0.26 - r.o.z) / uz);
+      let hi = Math.max(dZ, (WIN_Z + OUT_MAX - r.o.z) / uz);
       this.place(r, hi, anchor, null, false);
       if (this.W.distanceTo(this.S) < rc) lo = hi;
       else
@@ -659,10 +666,12 @@ export class Hand3D {
       const C = this.cC.copy(S).addScaledVector(n, UPPER * ca);
       const rr = UPPER * sa;
       let phi = sw;
-      // The elbow stays in the car, off the door's trim (out over the glass only when it's above the
-      // glass's edge): where the pole would put it further out (a hand held high and close), it
-      // swivels in just as far as it must.
-      const zMax = WIN_Z - 0.04 + 0.1 * smooth(0, 0.06, C.y - rr * 0.5 - this.sillY(C.x) - GLASS_CLEAR);
+      // The elbow stays in the car, off the door's trim, unless it can rest out over the lowered
+      // glass's lip (its circle's centre clear above the lip), and never further out than the wrist
+      // (no elbow out of the window with the hand back in the car): where the pole would put it
+      // further out, it swivels in just as far as it must.
+      const over = WIN_Z - 0.04 + (0.1 + ELBOW_OUT) * smooth(-0.03, 0.03, C.y - this.sillY(C.x) - GLASS_CLEAR);
+      const zMax = Math.max(WIN_Z - 0.04, Math.min(over, W.z - 0.01));
       if (C.z + rr * (Math.cos(phi) * pole.z + Math.sin(phi) * side.z) > zMax) {
         // A cos φ + B sin φ = k: the solution nearest the swivel asked.
         const A = rr * pole.z;
