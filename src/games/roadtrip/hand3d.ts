@@ -134,13 +134,13 @@ const POLE = new THREE.Vector3(-0.45, -0.25, 0.85).normalize();
  * between `near` and `far` (m) from the shoulder by moving the shoulder (the torso leaning forward or
  * back along the seat, toward or away from the door, a little up or down), within bodyMin..bodyMax
  * (car x, y, z), followed by a critically damped spring of rate bodyW, slower than the arm (Hand3D
- * body / lean); the body does the leaning then (lean: the arm's own reach-lean, none). While the view
- * stays where it is (the eye doesn't move with the body yet: hideShoulder), the lean goes only as far
- * as keeps the shoulder out of the picture: leaning forward it would come into view below the glass,
- * the arm's end showing. With the window down none of this applies: the limits above are used exactly as
+ * body / lean); the body does the leaning then (lean: the arm's own reach-lean, none). The head rides
+ * the torso (head.ts), so the shoulder stays where it is under the eye and the whole lean is taken;
+ * (hideShoulder, off: for a view that doesn't move, the lean only as far as keeps the shoulder out of
+ * the picture, leaning forward it would come into view below the glass). With the window down none of this applies: the limits above are used exactly as
  * they are and the shoulder is where it always was.
  */
-const IN = { flex: 140 * DEG, rise: 65 * DEG, lean: 0, hideShoulder: true, touch: 0.013, pole: new THREE.Vector3(0.1, -1, -0.25).normalize(), relax: 0.3, rounds: 12, pivot: new THREE.Vector3(0.06, -0.22, -0.05), toward: 0.6, near: 0.4, far: 0.5, bodyMin: new THREE.Vector3(-0.06, -0.14, -0.15), stoop: 0.8, bodyMax: new THREE.Vector3(0.25, 0.08, 0.06), bodyW: 5 };
+const IN = { flex: 140 * DEG, rise: 65 * DEG, lean: 0, hideShoulder: false, touch: 0.013, pole: new THREE.Vector3(0.1, -1, -0.25).normalize(), relax: 0.3, rounds: 12, pivot: new THREE.Vector3(0.06, -0.22, -0.05), toward: 0.6, near: 0.4, far: 0.5, bodyMin: new THREE.Vector3(-0.06, -0.14, -0.15), stoop: 0.8, bodyMax: new THREE.Vector3(0.25, 0.08, 0.06), bodyW: 5 };
 /** Where a hand asked too close to the shoulder is held instead: ahead and toward the window. */
 const AHEAD = new THREE.Vector3(0.75, 0.15, 0.6).normalize();
 /**
@@ -305,6 +305,8 @@ export interface Hand3DInput {
   sun: THREE.DirectionalLight;
   ambient: THREE.Light;
   camera: THREE.PerspectiveCamera;
+  /** The eye as it is now, the head moved (head.ts, car.view): the light's view direction. The rig is solved through `camera`, the rest eye. */
+  view?: THREE.PerspectiveCamera;
   /** 0..1 how far the view has stepped outside the car (outside-view.ts): the same rig, reaching further out. */
   outsideK?: number;
 }
@@ -344,7 +346,8 @@ if (typeof window !== 'undefined') {
     },
     reach: { open: REACH_OPEN, up: REACH_UP, in: REACH_IN, shut: REACH_SHUT },
     /** Tune the window-up drawing posture (IN): flex, rise (degrees), lean, touch (m), pole. */
-    inPose(o: { flex?: number; rise?: number; lean?: number; touch?: number; pole?: [number, number, number]; relax?: number; rounds?: number; pivot?: [number, number, number]; toward?: number; near?: number; far?: number; bodyW?: number; stoop?: number; bodyMin?: [number, number, number]; bodyMax?: [number, number, number] }) {
+    inPose(o: { flex?: number; rise?: number; lean?: number; touch?: number; pole?: [number, number, number]; relax?: number; rounds?: number; pivot?: [number, number, number]; toward?: number; near?: number; far?: number; bodyW?: number; stoop?: number; bodyMin?: [number, number, number]; bodyMax?: [number, number, number]; hideShoulder?: boolean }) {
+      if (o.hideShoulder !== undefined) IN.hideShoulder = o.hideShoulder;
       if (o.flex !== undefined) IN.flex = o.flex * DEG;
       if (o.rise !== undefined) IN.rise = o.rise * DEG;
       if (o.lean !== undefined) IN.lean = o.lean;
@@ -411,6 +414,9 @@ export class Hand3D {
   readonly mat: THREE.ShaderMaterial;
   /** Where the fingertips (the pose's anchor) really are on screen (reference coordinates). */
   tipAt: Pt = [REST_TIP[0], REST_TIP[1]];
+  /** Where a stroke on the fogged glass goes (reference coordinates): the glass just behind the fingertip, as seen now. */
+  penAt: Pt = [REST_TIP[0], REST_TIP[1]];
+  private penC = V();
   /** 0 the hand in the car .. 1 out in the air. */
   outside = 0;
   /** Where the fingertips are held, the wind's push aside (short of the target when out of reach). */
@@ -768,6 +774,18 @@ export class Hand3D {
     this.outside = this.outK;
     // Where the anchor really landed.
     this.tipAt = this.toScreen(aw.copy(anchor).applyQuaternion(this.handQ).add(this.W), cam);
+    // (The spot on the glass seen right behind the fingertip from the eye as it is now: where a stroke
+    // goes. On the glass the same as tipAt; where the finger is short of it, the line still runs from
+    // under the fingertip as the child sees it, wherever the head has moved.)
+    this.penAt = [this.tipAt[0], this.tipAt[1]];
+    if (o.view && this.glassG > 0) {
+      const e = o.view.position;
+      const dz = aw.z - e.z;
+      if (dz > 1e-3) {
+        const g = this.penC.copy(aw).sub(e).multiplyScalar((WIN_Z - e.z) / dz).add(e);
+        this.penAt = this.toScreen(g, cam);
+      }
+    }
     // ...and where it would be without the wind: if that is short of the target, the arm can't reach it.
     this.reachAt = this.toScreen(aw.sub(push), cam);
     // (Seen from outside, the hand is off the back seat's ray on purpose: no holding it back for that.)
@@ -783,7 +801,7 @@ export class Hand3D {
     U.uSunDir.value.copy(o.sun.position).sub(o.sun.target.position).normalize().applyQuaternion(inv);
     U.uSunCol.value.copy(o.sun.color).multiplyScalar(o.sun.intensity);
     U.uAmb.value.copy(o.ambient.color).multiplyScalar(o.ambient.intensity);
-    U.uEye.value.copy(cam.position);
+    U.uEye.value.copy((o.view ?? cam).position);
     U.uNight.value = o.night;
     // The dash and the tablet light the hand as a screen wakes, over a moment, not in one frame (the
     // tablet wakes at once on news: an animal seen, a trip point; at night that stepped the whole hand).

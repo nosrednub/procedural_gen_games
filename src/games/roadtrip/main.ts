@@ -25,6 +25,7 @@ import { Car, LOOK } from './car';
 import { Compose } from './compose';
 import { ui } from './ui';
 import { paintInterior, paintLight, paintGlow } from './interior';
+import { Head } from './head';
 import { Hand3D, REST_TIP, REST_LIFT, handAngle as aim } from './hand3d';
 import { OutsideView } from './outside-view';
 import { setFloraCamera } from './tree-pool';
@@ -110,6 +111,10 @@ const car = new Car(rng.fork(), lowW / lowH);
 scene.add(car.group);
 // The child's arm: a lit 3D arm in the car (hand3d.ts), drawn in its own pass and laid in by compose.ts.
 const arm = new Hand3D(seed);
+// The child's head: the view rides the body (head.ts); the painting is kept on the car (view-warp.ts).
+const head = new Head(seed);
+/** Points were won since the head last looked (it gets excited). */
+let awarded = false;
 car.body.add(arm.root);
 pass.hand = arm;
 // O: the view from outside the car (outside-view.ts); its body also casts the car's shadow from inside.
@@ -358,6 +363,7 @@ function tipFor(text: string, secs: number) {
 let hintId = '';
 play.onEvent = (e) => progress.emit(e);
 play.onAward = (pts, x, y, label, id) => {
+  awarded = true;
   // (Shown on the thing that earned them, with its name: feedback.ts.)
   feel.point(pts, label, x, y, id);
   if (pts >= 12) audio.sfx('chime', clamp((x / REF_W) * 2 - 1, -1, 1) * 0.6);
@@ -425,7 +431,7 @@ function step(dt: number) {
   });
   intent = mode === 'title' ? undefined : out.intent;
   // The window up and fogged: one finger draws on the glass (Z in Play; now and then on its own riding along: glass.ts).
-  const pen = pass.glass.pen({ dt, t, mode, auto: mode === 'ride' && idle >= 5, tip: arm.tipAt, outside: outside.active });
+  const pen = pass.glass.pen({ dt, t, mode, auto: mode === 'ride' && idle >= 5, tip: arm.penAt, outside: outside.active });
   if (pen) {
     intent = pen.intent;
     if (pen.goto) {
@@ -439,7 +445,7 @@ function step(dt: number) {
       feel.point(pen.pts, 'drew on the window', pen.at[0], pen.at[1]);
     }
   }
-  feel.update({ dt, t, mode, shut: env.window > 0.3, hits, tracks, tip: handTip, handX, camera: car.camera, pose: play.pose, night: sky.night, outside: outside.active });
+  feel.update({ dt, t, mode, shut: env.window > 0.3, hits, tracks, tip: handTip, handX, camera: car.camera, view: car.view, pose: play.pose, night: sky.night, outside: outside.active });
   prompt = out.prompt;
   const hint = mode === 'play' ? play.hint : null;
   const hid = hint ? hint.id : '';
@@ -604,7 +610,10 @@ function draw() {
   tabWake = Math.max(ui.paused ? 1 : 0, tabWake - (performance.now() - tabLast) / 1000 / 6);
   tabLast = performance.now();
   pass.u.tabK.value = Math.min(1, tabWake * 1.5) * (0.35 + 0.65 * n);
-  arm.update({ t, tip: handTip, lift: aim(handLift), speed: drive.v, vy: handV, onLine: handOn, steer: mode === 'play' || idle < 5, auto: mode === 'ride' && idle >= 5, intent, night: n, glow: pass.u.glowK.value, tab: pass.u.tabK.value, sun: sky.light.sun, ambient: sky.light.ambient, camera: car.camera, outsideK: outside.reachK });
+  arm.update({ t, tip: handTip, lift: aim(handLift), speed: drive.v, vy: handV, onLine: handOn, steer: mode === 'play' || idle < 5, auto: mode === 'ride' && idle >= 5, intent, night: n, glow: pass.u.glowK.value, tab: pass.u.tabK.value, sun: sky.light.sun, ambient: sky.light.ambient, camera: car.camera, view: car.view, outsideK: outside.reachK });
+  head.update({ t, body: arm.body, lean: arm.lean, glass: arm.glassG, tip: arm.tipAt, event: awarded, busy: idle < 5, streak: play.mult > 1, night: n, outside: outside.active });
+  awarded = false;
+  head.apply(car.camera, car.view, ...pass.visX);
   // From outside: the world through the outside camera, the arm in it (drawn back in as the window winds up), no cabin.
   pass.outside = outside.active;
   arm.viewFrom(outside.active ? outside.camera : null, outside.body.window);
@@ -613,7 +622,7 @@ function draw() {
   if (fx) fx.style.visibility = outside.active ? 'hidden' : '';
   // (And the points and notes over the picture: seen from outside they'd sit on the car's glass.)
   document.body.classList.toggle('outside', outside.active);
-  pass.render(scene, outside.active ? outside.camera : car.camera);
+  pass.render(scene, outside.active ? outside.camera : car.view, outside.active ? null : { camera: car.camera, body: car.body });
 }
 let tabWake = 0;
 let tabLast = performance.now();

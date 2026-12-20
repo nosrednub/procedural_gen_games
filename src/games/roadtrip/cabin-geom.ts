@@ -18,6 +18,8 @@ import type { Pt } from './paint';
 // not a turn, so every vanishing point and the far world still sit where this painting has
 // them, and the painted cabin is not redrawn for it.
 const EYE = [-0.72, 1.18, 0.36] as const;
+/** The painting's eye (car coordinates), for placing what it shows in the car (view-warp.ts). */
+export const PAINT_EYE = EYE;
 const LOOK = (39 * Math.PI) / 180;
 const PITCH = -0.105;
 const TX = Math.tan((100 * Math.PI) / 360);

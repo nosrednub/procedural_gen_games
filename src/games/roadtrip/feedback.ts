@@ -49,6 +49,8 @@ export interface FeelIn {
   tip: [number, number];
   handX: number;
   camera: THREE.Camera;
+  /** The eye as it is now (the head moved, head.ts): what's drawn over the picture is placed through it. */
+  view?: THREE.Camera;
   /** The hand's gesture now ('flat' when none): a gesture makes the touch bigger. */
   pose?: string;
   /** 0 day .. 1 night. */
@@ -90,6 +92,8 @@ const V = new THREE.Vector3();
 const E = new THREE.Vector3();
 const A = new THREE.Vector3();
 const Q = new THREE.Vector3();
+const TV = new THREE.Vector3();
+const TQ = new THREE.Vector3();
 
 export class Feedback {
   private cv = document.createElement('canvas');
@@ -209,7 +213,8 @@ export class Feedback {
       this.show(h.pts, h.n > 1 ? `${h.label} ×${h.n}` : h.label, h.at);
     }
   }
-  private show(pts: number, label: string, at: [number, number]): void {
+  private show(pts: number, label: string, rest: [number, number]): void {
+    const at = this.toView(rest);
     const x = at[0];
     let y = at[1];
     if (!inWindow(x, y)) return;
@@ -230,6 +235,19 @@ export class Feedback {
   private now = 0;
   private lastIn: FeelIn | null = null;
   private cam: THREE.Camera | null = null;
+
+  /**
+   * A spot on the picture as the rest eye sees it (reference px) to where it is seen now, the head
+   * moved: taken as far off (the things that score are out there), so a turn of the head is exact.
+   */
+  private toView(at: readonly number[]): [number, number] {
+    const li = this.lastIn;
+    if (!li?.view || li.view === li.camera) return [at[0], at[1]];
+    li.camera.getWorldPosition(TV);
+    TQ.set((at[0] / REF_W) * 2 - 1, 1 - (at[1] / REF_H) * 2, 0.5).unproject(li.camera).sub(TV).normalize().multiplyScalar(30).add(TV);
+    const p = this.screen(li.view, TQ);
+    return p ?? [at[0], at[1]];
+  }
 
   private glint(p: THREE.Vector3, big: number): void {
     if (this.glints.length < 24) this.glints.push({ x: p.x, y: p.y, z: p.z, age: 0, life: 0.75, big });
@@ -580,7 +598,7 @@ export class Feedback {
     for (let k = 0; k <= n; k++) {
       const u = u0 + (L * k) / n;
       if (u > tr.to + 2 || !tr.at(u, A)) break;
-      const p = this.screen(i.camera, A);
+      const p = this.screen(i.view ?? i.camera, A);
       if (!p) break;
       this.streak.push(p);
     }
@@ -588,7 +606,7 @@ export class Feedback {
       const gap = kind === 'bridge' ? 1.6 : 3;
       for (let u = Math.ceil(u0 / gap) * gap; u < u0 + L * 1.4; u += gap) {
         if (!tr.at(u, A)) continue;
-        const p = this.screen(i.camera, A);
+        const p = this.screen(i.view ?? i.camera, A);
         if (p) this.dashes.push([p[0], p[1], (u - u0) / (L * 1.4)]);
       }
     }
@@ -754,7 +772,7 @@ export class Feedback {
       if (!fx && m.kind === 'spark') continue;
       A.set(m.x + wp.x, m.y + wp.y, m.z + wp.z);
       const depth = A.distanceTo(E);
-      const p = this.screen(i.camera, A);
+      const p = this.screen(i.view ?? i.camera, A);
       if (!p) continue;
       const px = Math.max(0.8, (m.r * focal) / Math.max(depth, 0.5));
       const f = m.age / m.life;
@@ -845,7 +863,7 @@ export class Feedback {
     g.globalCompositeOperation = 'lighter';
     for (const gl of fx ? this.glints : []) {
       A.set(gl.x + wp.x, gl.y + wp.y, gl.z + wp.z);
-      const p = gl.at ?? this.screen(i.camera, A);
+      const p = gl.at ? this.toView(gl.at) : this.screen(i.view ?? i.camera, A);
       if (!p) continue;
       const f = gl.age / gl.life;
       const a = Math.min(1, gl.age * 10) * (1 - f) ** 1.5;

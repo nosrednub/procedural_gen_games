@@ -11,6 +11,7 @@ import { env } from './env';
 import { clock } from './weather';
 import { GRADE, GRADE_GLSL } from './grade';
 import { Glass, WIPE_BINS } from './glass';
+import { ViewWarp } from './view-warp';
 
 const MAXP = 10;
 type P2 = [number, number];
@@ -83,6 +84,9 @@ const FRAG = /* glsl */ `
   // the full picture's uv. And 1 for the view from the back seat, 0 for the view from outside the car.
   uniform vec4 crop;
   uniform float cabin;
+  // The head moved (head.ts): where each pixel finds the painting and the glass (view-warp.ts).
+  uniform sampler2D warpT;
+  uniform float warpK;
   varying vec2 vUv;
   ${GRADE_GLSL}
   vec3 toSRGB(vec3 c) {
@@ -141,6 +145,10 @@ const FRAG = /* glsl */ `
   }
   void main() {
     vec2 fUv = crop.xy + vUv * crop.zw;
+    if (warpK > 0.5) {
+      vec4 wv = texture2D(warpT, vUv);
+      if (wv.a > 0.5) fUv = wv.xy;
+    }
     vec3 w = worldAt(vUv);
     w += (rtGradeHash(gl_FragCoord.xy + fract(time * 0.618) * 311.0) - 0.5) * grain * (1.0 - 0.6 * dot(w, vec3(0.333)));
     // The arm out in the air is part of the world out there: behind the glass, the frame, the pillar.
@@ -407,6 +415,8 @@ export class Compose {
     handB: { value: null as THREE.Texture | null },
     shadowOff: { value: new THREE.Vector2(5, 9) },
     shadowK: { value: 0.0 },
+    warpT: { value: null as THREE.Texture | null },
+    warpK: { value: 0 },
   };
   /** The child's arm, drawn in its own pass (hand3d.ts) into two layers: outside the window and inside the car. */
   hand: { render(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void } | null = null;
@@ -419,6 +429,8 @@ export class Compose {
   private full: number;
   /** Rain, snow and fog on the glass, and drawing on it (glass.ts). */
   readonly glass = new Glass();
+  /** The painting kept on the car for a moved head (view-warp.ts). */
+  readonly warp = new ViewWarp();
 
   constructor(private renderer: THREE.WebGLRenderer) {
     this.handT = this.makeHandTarget();
@@ -436,6 +448,7 @@ export class Compose {
     this.gtex.generateMipmaps = false;
     this.gtex.premultiplyAlpha = true;
     this.u.glowT.value = this.gtex;
+    this.u.warpT.value = this.warp.target.texture;
     const [g0, g1] = LAYOUT.glass;
     const lineY = (x: number) => g0[1] + ((x - g0[0]) * (g1[1] - g0[1])) / (g1[0] - g0[0]);
     this.full = Math.max(...LAYOUT.rear.map(([x, y]) => lineY(x) - y)) + 16;
@@ -498,6 +511,7 @@ export class Compose {
     this.target.setSize(visW, visH);
     this.size = [visW, visH];
     this.handT.setSize(visW, visH);
+    this.warp.setSize(visW, visH);
     this.overlay.width = w;
     this.overlay.height = h;
     this.glow.width = w;
@@ -513,6 +527,10 @@ export class Compose {
     this.u.crop.value.set(this.vis[2] / w, (h - this.vis[3] - visH) / h, visW / w, visH / h);
   }
   private whole = [1, 1];
+  /** The part of the picture across that is on screen, in reference px (left, right). */
+  get visX(): [number, number] {
+    return [(this.vis[2] / this.whole[0]) * 1344, ((this.vis[2] + this.vis[0]) / this.whole[0]) * 1344];
+  }
   /** Visible width, height, and its offset in the picture (x from the left, y from the top). */
   private vis = [1, 1, 0, 0];
   /** The view from outside the car: no cabin, no side glass, no arm layers (the arm is in the world). */
@@ -538,7 +556,12 @@ export class Compose {
     u.flash.value = env.lightning;
   }
 
-  render(scene: THREE.Scene, camera: THREE.Camera): void {
+  /**
+   * Draw the frame through `camera`. From the back seat with the head moved, `rest` is the eye the
+   * painting was drawn for and `body` the car's body they both ride in: the painting is then kept
+   * on the car (view-warp.ts).
+   */
+  render(scene: THREE.Scene, camera: THREE.Camera, rest?: { camera: THREE.PerspectiveCamera; body: THREE.Object3D } | null): void {
     this.glassUp();
     // In a tunnel the cabin takes the lamps' light (tunnel-light.ts): dim and orange (or white), each lamp sweeping through.
     const tl = tunnelLight;
@@ -566,6 +589,9 @@ export class Compose {
     r.clear(true, true, false);
     if (this.hand && !this.outside) this.hand.render(r, camera);
     r.setClearColor(this.keepC, ca);
+    const warp = !this.outside && !!rest && cam.isPerspectiveCamera;
+    this.u.warpK.value = warp ? 1 : 0;
+    if (warp) this.warp.render(r, rest.camera, cam, rest.body);
     if (crop) cam.clearViewOffset();
     this.glass.render(r, this.u.travel.value, env.window, !this.outside);
     r.setRenderTarget(null);

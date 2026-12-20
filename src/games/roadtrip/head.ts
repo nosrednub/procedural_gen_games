@@ -1,0 +1,417 @@
+// The child's head: where the view is from. The child is a whole body in the seat, not an arm on a
+// fixed camera: the head rides the torso when it leans to reach (hand3d.ts `body`), turns a little
+// toward where the hand is going, breathes, settles in the seat now and then, and shows the mood:
+// excited (something happened out there, a streak going) it bobs and leans in to the glass; bored
+// (nothing for a long while) it slumps back and looks about; sleepy at night it droops and keeps still.
+//
+// Only the view moves (car.view); car.camera stays the rest eye the painted cabin was drawn for, and
+// everything measured on the picture (the hand's target, the reach, the doodles on the glass, the
+// lines the hand rides) stays in its frame. compose.ts keeps the painting on the car's surfaces
+// for the moved eye (view-warp.ts): a turn of the head is exact everywhere, a lean is exact on the
+// side window, door and pillars and a near match on the front seat and dash.
+//
+// With the window down the arm out in the air rides lines far away: a head that moves sideways
+// would slide the hand along them (about 1 px per mm). So the window-down head mostly turns and
+// breathes; it moves by more only with the window up, where the hand is on the glass.
+import * as THREE from 'three';
+import { REST_TIP } from './hand3d';
+import { paintedAt, restRay } from './view-warp';
+
+const DEG = Math.PI / 180;
+/** How far past the painting's bottom and top edges the picture may read (reference px). */
+const GUARD_BOT = 6;
+const GUARD_TOP = 6;
+const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
+const smooth = (a: number, b: number, x: number) => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+
+/**
+ * The knobs (window.__head.tune):
+ * - follow: how much of the torso's lean the eye takes (car x, y, z), the window up: forward, up and
+ *   toward the glass; followBack: back, down and away from it (less: the eye moving away from the
+ *   door would show past the painting's edges, and the shoulder only goes further out of view);
+ * - downFollow: ...of the shoulder's own reach-lean with the window down (small: see above);
+ * - maxUp / maxDown: the most the eye moves from rest (m), window up and down (beyond them the
+ *   painted front seat and dash would drift off the car's lines: view-warp.ts);
+ * - gazeUp / gazeDown: how far the head turns toward the hand (fraction of the hand's angle off its rest spot);
+ * - breathe: the chest's rise (m) and the head's nod with it (radians);
+ * - settle: how far a shift in the seat moves the head (m) and turns it (radians);
+ * - excite / bored / sleepy: how strong each mood shows (0..1 scale);
+ * - w: the head's spring rate (per second).
+ */
+export const HEAD = {
+  follow: new THREE.Vector3(0.92, 0.9, 0.9),
+  followBack: new THREE.Vector3(0.15, 0.4, 0.1),
+  downFollow: 0.05,
+  maxUp: 0.24,
+  maxDown: 0.006,
+  gazeUp: 0.12,
+  gazeDown: 0.07,
+  breathe: 0.0025,
+  nod: 0.15 * DEG,
+  settle: 0.012,
+  settleTurn: 1.5 * DEG,
+  excite: 1,
+  bored: 1,
+  sleepy: 1,
+  w: 6,
+  on: true,
+};
+
+export interface HeadInput {
+  t: number;
+  /** The torso's lean (car space, m; hand3d.ts `body`) and the shoulder's whole offset (`lean`). */
+  body: THREE.Vector3;
+  lean: THREE.Vector3;
+  /** 0..1 the window up and the arm drawing on it (hand3d.ts glassG). */
+  glass: number;
+  /** Where the hand is going (reference coordinates). */
+  tip: readonly number[];
+  /** Something happened out there just now (a moment, points). */
+  event: boolean;
+  /** The player is steering the hand (busy: not bored). */
+  busy: boolean;
+  /** A streak going (Play's multiplier above 1). */
+  streak: boolean;
+  /** 0..1 night. */
+  night: number;
+  /** The view is outside the car (nothing to do). */
+  outside: boolean;
+}
+
+/** A slow random walk: a new target every few seconds, eased to. */
+class Drift {
+  v = 0;
+  private to = 0;
+  private next = 0;
+  constructor(private seed: number) {}
+  update(t: number, dt: number, amp: number, every: [number, number], rate: number): number {
+    if (t >= this.next) {
+      this.seed = (this.seed * 16807) % 2147483647;
+      const r = this.seed / 2147483647;
+      this.seed = (this.seed * 16807) % 2147483647;
+      const r2 = this.seed / 2147483647;
+      this.to = (r * 2 - 1) * amp;
+      this.next = t + every[0] + r2 * (every[1] - every[0]);
+    }
+    this.v += (this.to - this.v) * Math.min(1, dt * rate);
+    return this.v;
+  }
+}
+
+export class Head {
+  /** The eye's offset from rest (car space, m) and its turn (radians: yaw left +, pitch up +, roll). */
+  readonly offset = new THREE.Vector3();
+  yaw = 0;
+  pitch = 0;
+  roll = 0;
+  /** 0..1 the moods as felt now (eased). */
+  excite = 0;
+  bored = 0;
+  sleepy = 0;
+  private lastT = -1;
+  private vel = new THREE.Vector3();
+  private want = new THREE.Vector3();
+  private turnV = [0, 0, 0];
+  private quiet = 0;
+  private bounceP = 0;
+  private swingP = 0;
+  private dx: Drift;
+  private dy: Drift;
+  private dz: Drift;
+  private dyaw: Drift;
+  private dpitch: Drift;
+  private gyaw: Drift;
+  private gpitch: Drift;
+  private q = new THREE.Quaternion();
+  private e = new THREE.Euler(0, 0, 0, 'YXZ');
+
+  constructor(seed: number) {
+    const s = (k: number) => (Math.abs(seed * 7919 + k * 104729) % 2147483646) + 1;
+    this.dx = new Drift(s(1));
+    this.dy = new Drift(s(2));
+    this.dz = new Drift(s(3));
+    this.dyaw = new Drift(s(4));
+    this.dpitch = new Drift(s(5));
+    this.gyaw = new Drift(s(6));
+    this.gpitch = new Drift(s(7));
+    if (typeof window !== 'undefined')
+      (window as unknown as { __head: unknown }).__head = {
+        head: this,
+        tune(o: Partial<Record<keyof typeof HEAD, number | boolean | [number, number, number]>>) {
+          for (const [k, v] of Object.entries(o)) {
+            const cur = (HEAD as Record<string, unknown>)[k];
+            if (cur instanceof THREE.Vector3 && Array.isArray(v)) cur.set(v[0], v[1], v[2]);
+            else (HEAD as Record<string, unknown>)[k] = v;
+          }
+          return HEAD;
+        },
+        /** Force a mood for testing: excite/bored/sleepy 0..1, or null to hand back. */
+        mood(m: { excite?: number; bored?: number; sleepy?: number } | null) {
+          forced = m;
+        },
+        /** Hold the head at an offset (car space, m) and turn (degrees), for testing; null to let go. */
+        hold(p: { offset?: [number, number, number]; yaw?: number; pitch?: number; roll?: number } | null) {
+          holdPose = p;
+        },
+        state: () => ({
+          offset: this.offset.toArray().map((v) => +v.toFixed(4)),
+          yaw: +(this.yaw / DEG).toFixed(2),
+          pitch: +(this.pitch / DEG).toFixed(2),
+          roll: +(this.roll / DEG).toFixed(2),
+          excite: +this.excite.toFixed(2),
+          bored: +this.bored.toFixed(2),
+          sleepy: +this.sleepy.toFixed(2),
+          guard: +(this.guard / DEG).toFixed(2),
+          allowed: +this.allowed.toFixed(3),
+        }),
+      };
+  }
+
+  update(o: HeadInput): void {
+    const dt = this.lastT < 0 ? 1 / 60 : clamp(o.t - this.lastT, 0, 0.1);
+    this.lastT = o.t;
+    if (holdPose) {
+      this.offset.set(...(holdPose.offset ?? [0, 0, 0]));
+      this.yaw = (holdPose.yaw ?? 0) * DEG;
+      this.pitch = (holdPose.pitch ?? 0) * DEG;
+      this.roll = (holdPose.roll ?? 0) * DEG;
+      return;
+    }
+    if (!HEAD.on || o.outside) {
+      this.offset.set(0, 0, 0);
+      this.vel.set(0, 0, 0);
+      this.yaw = this.pitch = this.roll = 0;
+      this.turnV = [0, 0, 0];
+      return;
+    }
+    const t = o.t;
+    const g = clamp(o.glass, 0, 1);
+    // ---- Mood ----
+    this.quiet = o.event || o.busy ? 0 : this.quiet + dt;
+    const ex = forced?.excite ?? Math.max(o.event ? 1 : 0, o.streak ? 0.6 : 0);
+    // (Excitement comes at once and fades over some seconds.)
+    this.excite = ex > this.excite ? this.excite + (ex - this.excite) * Math.min(1, dt * 6) : this.excite + (ex - this.excite) * Math.min(1, dt * 0.25);
+    const sl = forced?.sleepy ?? smooth(0.6, 0.95, o.night);
+    this.sleepy += (sl - this.sleepy) * Math.min(1, dt * 0.3);
+    const bo = forced?.bored ?? smooth(45, 90, this.quiet) * (1 - this.sleepy) * (o.streak ? 0 : 1);
+    this.bored += (bo - this.bored) * Math.min(1, dt * 0.3);
+    const ek = this.excite * HEAD.excite;
+    const bk = this.bored * HEAD.bored * (1 - ek);
+    const sk = this.sleepy * HEAD.sleepy * (1 - ek);
+
+    // ---- Where the eye wants to be (car space) ----
+    const w = this.want.set(0, 0, 0);
+    // The torso's lean, the window up: the head goes with it.
+    const fo = (v: number, a: number, b: number) => v * (v > 0 ? a : b);
+    w.x += fo(o.body.x, HEAD.follow.x, HEAD.followBack.x);
+    w.y += fo(o.body.y, HEAD.follow.y, HEAD.followBack.y);
+    w.z += fo(o.body.z, HEAD.follow.z, HEAD.followBack.z);
+    // The shoulder's own reach-lean, the window down: a little of it.
+    const own = (1 - g) * HEAD.downFollow;
+    w.x += (o.lean.x - o.body.x) * own;
+    w.z += (o.lean.z - o.body.z) * own;
+    // Breathing: the chest rises, the head with it (slower when sleepy).
+    const br = t * (2 * Math.PI) * (0.24 - 0.07 * sk);
+    w.y += Math.sin(br) * HEAD.breathe * (1 + 0.6 * sk);
+    // Shifting in the seat now and then (more often when bored, hardly when sleepy).
+    const fid = 1 + 1.5 * bk - 0.7 * sk;
+    const every: [number, number] = bk > 0.5 ? [4, 10] : [9, 24];
+    w.x += this.dx.update(t, dt, HEAD.settle * fid, every, 1.2);
+    w.y += this.dy.update(t, dt, HEAD.settle * 0.4 * fid, every, 1.2);
+    w.z += this.dz.update(t, dt, HEAD.settle * 0.6 * fid, every, 1.2);
+    // Bored: slumped back and down a little in the seat. Sleepy: lower still, head against the side.
+    w.x -= 0.02 * bk + 0.015 * sk;
+    w.y -= 0.012 * bk + 0.02 * sk;
+    w.z += 0.012 * sk;
+    // Excited: up off the seat and in toward the glass, bouncing.
+    this.bounceP += dt * (2 * Math.PI) * 2.6;
+    const bounce = Math.max(0, Math.sin(this.bounceP)) ** 2;
+    w.x += 0.012 * ek;
+    w.z += 0.015 * ek;
+    w.y += 0.006 * ek + bounce * 0.007 * ek;
+    // The most the eye moves: far with the window up, a little with it down.
+    const max = HEAD.maxDown + (HEAD.maxUp - HEAD.maxDown) * g;
+    if (w.length() > max) w.setLength(max);
+    // Followed by a critically damped spring (quicker than the torso, which it rides).
+    {
+      const k = HEAD.w;
+      const n = Math.max(1, Math.ceil(dt / (1 / 240)));
+      const h = dt / n;
+      for (let i = 0; i < n; i++) {
+        this.vel.x += ((w.x - this.offset.x) * k * k - 2 * k * this.vel.x) * h;
+        this.vel.y += ((w.y - this.offset.y) * k * k - 2 * k * this.vel.y) * h;
+        this.vel.z += ((w.z - this.offset.z) * k * k - 2 * k * this.vel.z) * h;
+        this.offset.addScaledVector(this.vel, h);
+      }
+    }
+
+    // ---- Where it looks: a little toward the hand, plus glances ----
+    const gz = HEAD.gazeDown + (HEAD.gazeUp - HEAD.gazeDown) * g;
+    const F = 564; // reference px per radian near the middle (100° across 1344)
+    // (Turning right, back along the car, only a little: the painting ends past the window's back post.)
+    let yw = -Math.atan((o.tip[0] - REST_TIP[0]) / F) * gz;
+    if (yw < 0) yw *= 0.3;
+    // (Looking down at a low hand only a little: the painting ends below the door.)
+    let pt = -Math.atan((o.tip[1] - REST_TIP[1]) / F) * gz;
+    if (pt < 0) pt *= 0.35;
+    // Bored: looking about (ahead to the road, up, down at the seat), held a while each time.
+    yw += this.gyaw.update(t, dt, (1.2 + 5 * bk) * DEG, bk > 0.5 ? [2.5, 6] : [5, 14], 1.5);
+    pt += this.gpitch.update(t, dt, (0.8 + 2.5 * bk) * DEG, bk > 0.5 ? [3, 7] : [6, 16], 1.5);
+    yw += this.dyaw.update(t, dt, HEAD.settleTurn * fid, every, 1.2);
+    pt += this.dpitch.update(t, dt, HEAD.settleTurn * 0.5 * fid, every, 1.2);
+    // Breathing nods it; sleepy droops it and tips it onto the side; excited lifts the chin.
+    pt += Math.sin(br - 0.6) * HEAD.nod - 1.5 * DEG * sk - 1.2 * DEG * bk + 0.8 * DEG * ek;
+    // (The bounce shows as a nod too: with the window down the head may hardly move, but it may tip.)
+    pt += bounce * 0.55 * DEG * ek;
+    // Bored, the legs swing and kick the seat in front: the body sways with them, slowly.
+    this.swingP += dt * (2 * Math.PI) * 0.85;
+    const sw = Math.sin(this.swingP);
+    const rl = 1.2 * DEG * sk + sw * 0.35 * DEG * bk;
+    yw += sw * 0.25 * DEG * bk;
+    // (Each kick a small jolt up through the seat.)
+    pt += Math.max(0, Math.sin(this.swingP * 2 + 0.4)) ** 6 * 0.3 * DEG * bk;
+    // Sleepy and still: the glances fade.
+    yw *= 1 - 0.7 * sk;
+    {
+      const k = HEAD.w * 0.8;
+      const n = Math.max(1, Math.ceil(dt / (1 / 240)));
+      const h = dt / n;
+      const tv = this.turnV;
+      for (let i = 0; i < n; i++) {
+        tv[0] += ((yw - this.yaw) * k * k - 2 * k * tv[0]) * h;
+        tv[1] += ((pt - this.pitch) * k * k - 2 * k * tv[1]) * h;
+        tv[2] += ((rl - this.roll) * k * k - 2 * k * tv[2]) * h;
+        this.yaw += tv[0] * h;
+        this.pitch += tv[1] * h;
+        this.roll += tv[2] * h;
+      }
+    }
+  }
+
+  /**
+   * Put the moved eye on `view` (a camera in the car's body), from the rest camera. The painting ends
+   * at the picture's top and bottom edges (nothing is painted below the door and the seat, or above
+   * the window's frame): a head lower or tipped further down than that allows is tipped up just
+   * enough to keep the edge out of the picture (`guard`, radians), as a child stooping to the glass
+   * looks up at it, and the top likewise. Where no tip keeps both out (a head moving back or away from
+   * the door, or turned well round: the picture then wants more than was painted), the head makes only
+   * as much of its move as does (`allowed`). Leaning forward and toward the glass is always free.
+   */
+  apply(rest: THREE.PerspectiveCamera, view: THREE.PerspectiveCamera, x0 = 180, x1 = 1164): void {
+    if (view.fov !== rest.fov || view.aspect !== rest.aspect || view.near !== rest.near || view.far !== rest.far) {
+      view.fov = rest.fov;
+      view.aspect = rest.aspect;
+      view.near = rest.near;
+      view.far = rest.far;
+      view.updateProjectionMatrix();
+    }
+    // The head's move, scaled by `k` (1 all of it), tipped up by `up` more.
+    const set = (k: number, up: number) => {
+      view.position.copy(rest.position).addScaledVector(this.offset, k);
+      this.e.set(this.pitch * k + up, this.yaw * k, this.roll * k, 'YXZ');
+      view.quaternion.copy(rest.quaternion).multiply(this.q.setFromEuler(this.e));
+      view.updateMatrix();
+    };
+    set(1, 0);
+    let g = 0;
+    let k = 1;
+    if (this.offset.lengthSq() > 1e-8 || Math.abs(this.pitch) + Math.abs(this.yaw) + Math.abs(this.roll) > 1e-5) {
+      rest.updateMatrix();
+      const bot = () => this.covers(rest, view, x0, x1, 1);
+      const top = () => this.covers(rest, view, x0, x1, -1);
+      if (!bot() || !top()) {
+        // Tipping up moves both edges up the painting (monotonic): the bottom wants at least pB, the top
+        // at most pT. If no tip does both, the head moves only so far (k) as one does.
+        const solve = (kk: number, want: () => boolean, up: boolean) => {
+          let lo = -0.35;
+          let hi = 0.35;
+          for (let i = 0; i < 11; i++) {
+            const m = (lo + hi) / 2;
+            set(kk, m);
+            // (bottom: fine at m means fine above it; top: fine at m means fine below it)
+            if (want() === up) hi = m;
+            else lo = m;
+          }
+          return up ? hi : lo;
+        };
+        const range = (kk: number) => [solve(kk, bot, true), solve(kk, top, false)];
+        let [pB, pT] = range(1);
+        if (pB > pT) {
+          let lo = 0;
+          let hi = 1;
+          for (let i = 0; i < 8; i++) {
+            const m = (lo + hi) / 2;
+            const [b, t] = range(m);
+            if (b <= t) lo = m;
+            else hi = m;
+          }
+          k = lo;
+          [pB, pT] = range(k);
+        }
+        g = clamp(0, pB, Math.max(pB, pT));
+      }
+    }
+    this.guard = g;
+    this.allowed = k;
+    set(k, g);
+  }
+  /** How much of the head's move the painting's edges let it make this frame (1: all of it). */
+  allowed = 1;
+  /** 0 when the picture's edge is within the painting; the tip up (radians) applied to keep it so. */
+  guard = 0;
+  private gv = new THREE.Vector3();
+  private gu = new THREE.Vector3();
+  private m4 = new THREE.Matrix4();
+  /** The painting's edges, placed in the car as the warp places them (view-warp.ts): bottom and top rows, left and right columns. */
+  private rim: { key: string; bot: THREE.Vector3[]; top: THREE.Vector3[]; side: THREE.Vector3[] } | null = null;
+  private rimOf(rest: THREE.PerspectiveCamera) {
+    const key = `${rest.fov}:${rest.aspect}`;
+    if (this.rim?.key === key) return this.rim;
+    rest.updateProjectionMatrix();
+    const inv = new THREE.Matrix4().copy(rest.projectionMatrix).invert();
+    const at = (x: number, y: number) => paintedAt(rest.position, restRay(rest, inv, x, y, this.gu), new THREE.Vector3());
+    const bot: THREE.Vector3[] = [];
+    const top: THREE.Vector3[] = [];
+    const side: THREE.Vector3[] = [];
+    for (let i = 0; i <= 32; i++) {
+      bot.push(at((1344 * i) / 32, 756 + GUARD_BOT));
+      top.push(at((1344 * i) / 32, -GUARD_TOP));
+    }
+    for (let i = 0; i <= 16; i++) {
+      side.push(at(-GUARD_BOT, (756 * i) / 16));
+      side.push(at(1344 + GUARD_BOT, (756 * i) / 16));
+    }
+    return (this.rim = { key, bot, top, side });
+  }
+  /**
+   * Whether the painting covers the picture's bottom (side 1) or top (-1) edge, and its sides, for the
+   * view as set: its edge rows and columns, seen through the view, all outside the visible part.
+   */
+  private covers(rest: THREE.PerspectiveCamera, view: THREE.PerspectiveCamera, x0: number, x1: number, side: 1 | -1): boolean {
+    const R = this.rimOf(rest);
+    const inv = this.m4.copy(view.matrix).invert();
+    const at = (X: THREE.Vector3) => {
+      const p = this.gv.copy(X).applyMatrix4(inv);
+      if (p.z > -1e-3) return null;
+      p.applyMatrix4(view.projectionMatrix);
+      return [((p.x + 1) / 2) * 1344, ((1 - p.y) / 2) * 756];
+    };
+    for (const X of side > 0 ? R.bot : R.top) {
+      const q = at(X);
+      if (!q || q[0] < x0 || q[0] > x1) continue;
+      if (side > 0 ? q[1] < 756 : q[1] > 0) return false;
+    }
+    for (const X of R.side) {
+      const q = at(X);
+      if (!q || q[1] < 0 || q[1] > 756) continue;
+      if (q[0] > x0 && q[0] < x1) return false;
+    }
+    return true;
+  }
+}
+
+let holdPose: { offset?: [number, number, number]; yaw?: number; pitch?: number; roll?: number } | null = null;
+let forced: { excite?: number; bored?: number; sleepy?: number } | null = null;

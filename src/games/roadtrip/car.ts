@@ -37,7 +37,10 @@ const C = {
 export class Car {
   readonly group = new THREE.Group();
   readonly body = new THREE.Group(); // everything that bobs and sways
+  /** The rest eye: the one the painted cabin was drawn for; the hand, the reach and the lines are measured through it. */
   readonly camera: THREE.PerspectiveCamera;
+  /** The eye as it is now, the child's head moved (head.ts): the world and the arm are drawn through it. */
+  readonly view: THREE.PerspectiveCamera;
   readonly hand: Hand;
   /** The hanging air freshener and mirror swing a little. */
   private swing: THREE.Object3D;
@@ -52,12 +55,14 @@ export class Car {
     this.camera.position.copy(EYE);
     this.camera.rotation.set(-0.105, -Math.PI / 2 - LOOK, 0, 'YXZ'); // as in the reference: the road's vanishing point 16% across, the horizon 42% down
     this.body.add(this.camera);
+    this.view = this.camera.clone();
+    this.body.add(this.view);
     this.paint = rng.pick([0x8a2a2a, 0x2e4a6a, 0x4a6a3a, 0xc8c0b0, 0x6a5a8a]);
     this.swing = this.build();
     this.hand = new Hand(this.body, rng);
     // The inside of the car and the hand are painted (interior.ts, hand2d.ts): the 3D
     // ones stay only as a fallback for testing (?boxes).
-    if (!new URLSearchParams(location.search).has('boxes')) for (const o of this.body.children) if (o !== this.camera) o.visible = false;
+    if (!new URLSearchParams(location.search).has('boxes')) for (const o of this.body.children) if (o !== this.camera && o !== this.view) o.visible = false;
   }
 
   private build(): THREE.Object3D {
@@ -175,6 +180,9 @@ export class Car {
     const hfov = 100 * (Math.PI / 180);
     this.camera.fov = clamp((2 * Math.atan(Math.tan(hfov / 2) / aspect) * 180) / Math.PI, 48, 74);
     this.camera.updateProjectionMatrix();
+    this.view.fov = this.camera.fov;
+    this.view.aspect = aspect;
+    this.view.updateProjectionMatrix();
   }
 }
 
