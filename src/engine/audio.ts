@@ -1069,8 +1069,9 @@ export class Ambience {
     // `?sound` is in the URL, so test tabs never play over each other. The steady
     // copy (vite.still.mjs), built copies and the artifact play normally.
     const q = new URLSearchParams(location.search);
-    const quietDev = import.meta.env.DEV && !import.meta.env.VITE_SOUND;
-    if (q.has('silent') || (quietDev && !q.has('sound'))) return Promise.resolve();
+    // A page can also turn its sound on for the session when the player asks for it by hand
+    // (a click on a sound choice: `Ambience.optIn()`).
+    if (q.has('silent') || (Ambience.quietDev() && !q.has('sound'))) return Promise.resolve();
     // Only one tab plays at a time: starting here quiets every other open tab.
     Ambience.channel?.postMessage('take');
     if (Ambience.channel) Ambience.channel.onmessage = () => void this.ctx?.suspend();
@@ -1079,6 +1080,21 @@ export class Ambience {
     return this.startPromise;
   }
 
+  /** True on the development server while sound is off (no `?sound`, and the player hasn't turned it on by hand). */
+  static quietDev(): boolean {
+    if (!import.meta.env.DEV || import.meta.env.VITE_SOUND) return false;
+    try {
+      return sessionStorage.getItem('pixel-scenes-sound') !== '1';
+    } catch {
+      return true;
+    }
+  }
+  /** The player asked for sound by hand (a click): on the development server, sound stays on for this tab's session. */
+  static optIn(): void {
+    try {
+      sessionStorage.setItem('pixel-scenes-sound', '1');
+    } catch {}
+  }
   private static channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('pixel-scenes-audio') : null;
 
   private async init(): Promise<void> {

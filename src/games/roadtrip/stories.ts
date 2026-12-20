@@ -6,7 +6,7 @@
 // road and ambience duck a little, like turning up a car radio. With `?silent` (or on a dev server without
 // `?sound`) the graph is never built, so nothing plays. If the network fails, the radio says so quietly and
 // goes back to the music.
-import type { Ambience } from '../../engine/audio';
+import { Ambience } from '../../engine/audio';
 
 export type SoundChoice = 'music' | 'stories' | 'quiet';
 export interface Story {
@@ -122,7 +122,20 @@ class Radio {
 
   /** R: back and forth between Music and Stories (from Quiet, to Music). */
   toggle(): void {
-    this.set(this.choice === 'music' ? 'stories' : 'music');
+    this.pick(this.choice === 'music' ? 'stories' : 'music');
+  }
+
+  /**
+   * The player chose by hand (a click or a key, so inside a user gesture): Music or Stories turns the
+   * sound on then and there, even on the title card (and on the development server, where pages are
+   * otherwise quiet), so a story starts playing as soon as it's picked.
+   */
+  pick(c: SoundChoice): void {
+    if (c !== 'quiet' && !this.silent) {
+      Ambience.optIn();
+      this.audio?.start().then(() => this.sync()).catch(() => {});
+    }
+    this.set(c);
   }
 
   next(step = 1, keepFails = false): void {
@@ -159,7 +172,8 @@ class Radio {
       el.preload = 'none';
       el.addEventListener('ended', () => this.next());
       el.addEventListener('error', () => this.fail());
-      el.addEventListener('playing', () => ((this.fails = 0), this.failed && ((this.failed = false), this.changed())));
+      el.addEventListener('playing', () => ((this.fails = 0), (this.failed = false), this.changed()));
+      el.addEventListener('pause', () => this.changed());
       this.gain = rig.ctx.createGain();
       this.gain.gain.value = 0;
       rig.ctx.createMediaElementSource(el).connect(this.gain).connect(rig.out);
@@ -205,7 +219,7 @@ class Radio {
       const b = document.createElement('button');
       b.type = 'button';
       b.textContent = LABEL[c];
-      b.addEventListener('click', () => this.set(c));
+      b.addEventListener('click', () => this.pick(c));
       row.appendChild(b);
       return b;
     });
@@ -223,7 +237,11 @@ class Radio {
     nb.addEventListener('click', () => this.next());
     const title = document.createElement('span');
     now.append(pb, title, nb);
-    root.append(row, now);
+    // On the development server pages are quiet until asked: say how to turn the sound on.
+    const hint = document.createElement('div');
+    hint.className = 'rt-snd-hint';
+    hint.textContent = 'sound is off on this test server: pick Music or Stories to turn it on';
+    root.append(row, now, hint);
     let seenIn = false;
     const draw = () => {
       if (seenIn && !root.isConnected) return void this.subs.delete(draw); // (a page that was re-rendered drops its host)
@@ -234,6 +252,9 @@ class Radio {
       now.style.display = stories || this.failed ? '' : 'none';
       title.textContent = this.failed ? 'the radio has lost its signal' : `${s.title} · ${s.by}`;
       pb.disabled = nb.disabled = this.failed;
+      hint.style.display = !this.silent && Ambience.quietDev() ? '' : 'none';
+      // (While a story plays, a small marker; it's loading until the first sound arrives.)
+      if (stories && !this.failed) title.textContent = `${this.playing ? '▶ ' : '… '}${title.textContent}`;
     };
     this.subs.add(draw);
     draw();
@@ -254,6 +275,7 @@ function css(): void {
 .rt-snd-now { display: flex; align-items: center; gap: 8px; font-size: 0.9em; opacity: 0.9; max-width: 360px; }
 .rt-snd-now span { flex: 1; text-align: left; line-height: 1.25; }
 .rt-snd-now button { padding: 1px 8px; border-radius: 10px; }
+.rt-snd-hint { font-size: 0.85em; opacity: 0.75; font-style: italic; }
 `;
   document.head.appendChild(s);
 }
