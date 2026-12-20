@@ -21,6 +21,51 @@ export interface SkinUniforms {
   [k: string]: THREE.IUniform;
 }
 
+/**
+ * The sun's way into the car through the side window's opening (uniforms uWinX, uWinY: hand3d.ts
+ * measures them) and out through the far side: shared with the child's body (body3d.ts) and the lower cabin.
+ */
+export const WINDOW_SUN_GLSL = /* glsl */ `
+  // Is the opening at plane z = zp in the way of the light from p along L? (1 = light passes)
+  float through(vec3 p, vec3 L, float zp) {
+    if (abs(L.z) < 1e-3) return 0.0;
+    float t = (zp - p.z) / L.z;
+    if (t < 0.0) return 1.0; // the plane is behind: nothing of this side in the way
+    vec3 h = p + L * t;
+    float xr = uWinX.x + uWinX.y * h.y;
+    float xf = uWinX.z + uWinX.w * h.y;
+    float yb = uWinY.z + uWinY.w * h.x;
+    float soft = 0.025;
+    float yOK = smoothstep(-soft, soft, uWinY.x - h.y) * smoothstep(yb - soft, yb + soft, h.y);
+    float openX = smoothstep(xr - soft, xr + soft, h.x);
+    // Behind the opening: the divider post, then the fixed quarter light (glass: the sun comes through it).
+    float post = 1.0 - smoothstep(0.0, soft, abs(h.x - (xr - 0.03)) - 0.03);
+    float quarter = (1.0 - openX) * (1.0 - post) * smoothstep(xr - 0.42 - soft, xr - 0.42 + soft, h.x) * 0.85;
+    float inside = (openX + quarter) * yOK;
+    // In front of the opening: the B-pillar, then the front door's window, then the windscreen pillar.
+    float front = smoothstep(xf - soft, xf + soft, h.x);
+    float pillar = 1.0 - smoothstep(0.0, soft, abs(h.x - (xf + 0.05)) - 0.05);
+    inside *= mix(1.0, (1.0 - pillar) * smoothstep(xf + 0.75 + soft, xf + 0.75 - soft, h.x), front);
+    return inside;
+  }
+  // The light's way out of the car the other way: through the far side (its windows run its whole
+  // length, so only their height matters: between the sill and the roof), or, for a low sun from
+  // behind or ahead, out through the rear window or the windscreen if it gets there first.
+  float throughFar(vec3 p, vec3 L, float zp) {
+    if (abs(L.z) < 1e-3 && abs(L.x) < 1e-3) return 0.0;
+    float tz = abs(L.z) < 1e-3 ? 1e6 : (zp - p.z) / L.z;
+    if (tz < 0.0) tz = 1e6;
+    float tx = L.x < 0.0 ? (-1.65 - p.x) / L.x : (1.25 - p.x) / max(L.x, 1e-3);
+    if (tx < tz) {
+      float y = p.y + L.y * tx;
+      return L.x < 0.0 ? smoothstep(0.98, 1.04, y) * smoothstep(1.56, 1.5, y) * 0.8 : smoothstep(0.84, 0.9, y) * smoothstep(1.62, 1.56, y) * 0.85;
+    }
+    vec3 h = p + L * tz;
+    float yb = uWinY.z + uWinY.w * h.x;
+    return smoothstep(yb - 0.03, yb + 0.03, h.y) * smoothstep(-0.03, 0.03, uWinY.x - h.y);
+  }
+`;
+
 const VERT = /* glsl */ `
   #include <common>
   #include <skinning_pars_vertex>
@@ -98,6 +143,8 @@ const FRAG = /* glsl */ `
   in vec4 vSkin;
   layout(location = 0) out vec4 outA;
   layout(location = 1) out vec4 outB;
+  // (The third layer is the lower cabin's (cabin-lower.ts): where the arm is in front of it, nothing of it shows.)
+  layout(location = 2) out vec4 outC;
   uniform vec3 uEye;
   uniform vec3 uSunDir;
   uniform vec3 uSunCol;
@@ -126,44 +173,7 @@ const FRAG = /* glsl */ `
     return mix(mix(mix(hash(i), hash(i + vec3(1,0,0)), f.x), mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
                mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x), mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);
   }
-  // Is the opening at plane z = zp in the way of the light from p along L? (1 = light passes)
-  float through(vec3 p, vec3 L, float zp) {
-    if (abs(L.z) < 1e-3) return 0.0;
-    float t = (zp - p.z) / L.z;
-    if (t < 0.0) return 1.0; // the plane is behind: nothing of this side in the way
-    vec3 h = p + L * t;
-    float xr = uWinX.x + uWinX.y * h.y;
-    float xf = uWinX.z + uWinX.w * h.y;
-    float yb = uWinY.z + uWinY.w * h.x;
-    float soft = 0.025;
-    float yOK = smoothstep(-soft, soft, uWinY.x - h.y) * smoothstep(yb - soft, yb + soft, h.y);
-    float openX = smoothstep(xr - soft, xr + soft, h.x);
-    // Behind the opening: the divider post, then the fixed quarter light (glass: the sun comes through it).
-    float post = 1.0 - smoothstep(0.0, soft, abs(h.x - (xr - 0.03)) - 0.03);
-    float quarter = (1.0 - openX) * (1.0 - post) * smoothstep(xr - 0.42 - soft, xr - 0.42 + soft, h.x) * 0.85;
-    float inside = (openX + quarter) * yOK;
-    // In front of the opening: the B-pillar, then the front door's window, then the windscreen pillar.
-    float front = smoothstep(xf - soft, xf + soft, h.x);
-    float pillar = 1.0 - smoothstep(0.0, soft, abs(h.x - (xf + 0.05)) - 0.05);
-    inside *= mix(1.0, (1.0 - pillar) * smoothstep(xf + 0.75 + soft, xf + 0.75 - soft, h.x), front);
-    return inside;
-  }
-  // The light's way out of the car the other way: through the far side (its windows run its whole
-  // length, so only their height matters: between the sill and the roof), or, for a low sun from
-  // behind or ahead, out through the rear window or the windscreen if it gets there first.
-  float throughFar(vec3 p, vec3 L, float zp) {
-    if (abs(L.z) < 1e-3 && abs(L.x) < 1e-3) return 0.0;
-    float tz = abs(L.z) < 1e-3 ? 1e6 : (zp - p.z) / L.z;
-    if (tz < 0.0) tz = 1e6;
-    float tx = L.x < 0.0 ? (-1.65 - p.x) / L.x : (1.25 - p.x) / max(L.x, 1e-3);
-    if (tx < tz) {
-      float y = p.y + L.y * tx;
-      return L.x < 0.0 ? smoothstep(0.98, 1.04, y) * smoothstep(1.56, 1.5, y) * 0.8 : smoothstep(0.84, 0.9, y) * smoothstep(1.62, 1.56, y) * 0.85;
-    }
-    vec3 h = p + L * tz;
-    float yb = uWinY.z + uWinY.w * h.x;
-    return smoothstep(yb - 0.03, yb + 0.03, h.y) * smoothstep(-0.03, 0.03, uWinY.x - h.y);
-  }
+  ${WINDOW_SUN_GLSL}
   vec3 toSRGB(vec3 c) {
     c = clamp(c, 0.0, 1.0);
     return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
@@ -297,6 +307,7 @@ const FRAG = /* glsl */ `
     // outside the car the arm is in the world itself, all of it in the first output.)
     outA = vec4(col, 1.0) * max(outside, uAll) * uFade;
     outB = vec4(col, 1.0) * (1.0 - outside) * (1.0 - uAll) * uFade;
+    outC = vec4(0.0);
   }`;
 
 

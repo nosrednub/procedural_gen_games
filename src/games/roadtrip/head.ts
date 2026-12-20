@@ -16,11 +16,12 @@
 import * as THREE from 'three';
 import { REST_TIP } from './hand3d';
 import { paintedAt, restRay } from './view-warp';
+import { PAD } from './paint';
 
 const DEG = Math.PI / 180;
-/** How far past the painting's bottom and top edges the picture may read (reference px). */
-const GUARD_BOT = 6;
-const GUARD_TOP = 6;
+/** How far inside the wide painting's top and side edges the picture must stay (reference px: negative is inside). */
+const GUARD_TOP = -6;
+const GUARD_SIDE = -6;
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 const smooth = (a: number, b: number, x: number) => {
   const t = clamp((x - a) / (b - a), 0, 1);
@@ -58,7 +59,19 @@ export const HEAD = {
   sleepy: 1,
   w: 6,
   on: true,
+  /** The glance down at the lap (head.ts look): how far (degrees down, and left, + toward the legs). */
+  lookDown: 42,
+  lookLeft: 5,
+  /** ...and how often (seconds between, calm / bored / excited / sleepy; 0 never). */
+  lookEvery: [40, 11, 15, 30] as [number, number, number, number],
 };
+
+/**
+ * The body as the head feels it, for the legs and the torso (body3d.ts): the moods as felt, the
+ * excited bounce's and the bored swing's phases (radians: the legs kick on them, the head jolts with
+ * each kick), and 0..1 how far the head is bent to look down at them.
+ */
+export const BODY_NOW = { excite: 0, bored: 0, sleepy: 0, bounceP: 0, swingP: 0, look: 0, t: 0, offset: new THREE.Vector3() };
 
 export interface HeadInput {
   t: number;
@@ -118,6 +131,14 @@ export class Head {
   private quiet = 0;
   private bounceP = 0;
   private swingP = 0;
+  /** The glance down at the lap: when the next one comes, until when this one is held, 0..1 eased. */
+  private lookNext = 8;
+  private lookUntil = -1;
+  private lookK = 0;
+  private lookV = 0;
+  private lookSeed = 1;
+  /** A glance asked for by hand (testing): not cut short by the player steering. */
+  private lookForced = -1;
   private dx: Drift;
   private dy: Drift;
   private dz: Drift;
@@ -152,6 +173,10 @@ export class Head {
         mood(m: { excite?: number; bored?: number; sleepy?: number } | null) {
           forced = m;
         },
+        /** Look down at the lap now, for `secs` seconds (a glance, as the moods bring them). */
+        look: (secs = 2.5) => {
+          this.lookUntil = this.lookForced = this.lastT + secs;
+        },
         /** Hold the head at an offset (car space, m) and turn (degrees), for testing; null to let go. */
         hold(p: { offset?: [number, number, number]; yaw?: number; pitch?: number; roll?: number } | null) {
           holdPose = p;
@@ -165,6 +190,7 @@ export class Head {
           bored: +this.bored.toFixed(2),
           sleepy: +this.sleepy.toFixed(2),
           guard: +(this.guard / DEG).toFixed(2),
+          look: +this.lookK.toFixed(2),
           allowed: +this.allowed.toFixed(3),
         }),
       };
@@ -181,6 +207,8 @@ export class Head {
       return;
     }
     if (!HEAD.on || o.outside) {
+      this.lookK = this.lookV = 0;
+      BODY_NOW.look = 0;
       this.offset.set(0, 0, 0);
       this.vel.set(0, 0, 0);
       this.yaw = this.pitch = this.roll = 0;
@@ -223,9 +251,14 @@ export class Head {
     w.y += this.dy.update(t, dt, HEAD.settle * 0.4 * fid, every, 1.2);
     w.z += this.dz.update(t, dt, HEAD.settle * 0.6 * fid, every, 1.2);
     // Bored: slumped back and down a little in the seat. Sleepy: lower still, head against the side.
-    w.x -= 0.02 * bk + 0.015 * sk;
-    w.y -= 0.012 * bk + 0.02 * sk;
-    w.z += 0.012 * sk;
+    // (Bored, the child slides down the seat, the hips forward under the belt: the head goes back and
+    // down, as far as the wide painting lets the view go, head.ts apply; the legs then come into view.)
+    w.x -= 0.07 * bk + 0.02 * sk;
+    w.y -= 0.045 * bk + 0.025 * sk;
+    w.z += 0.012 * sk - 0.01 * bk;
+    // Looking down at the lap (below): the head comes back a little over the hips, the chin down.
+    w.x -= 0.05 * this.lookK;
+    w.y -= 0.02 * this.lookK;
     // Excited: up off the seat and in toward the glass, bouncing.
     this.bounceP += dt * (2 * Math.PI) * 2.6;
     const bounce = Math.max(0, Math.sin(this.bounceP)) ** 2;
@@ -273,6 +306,36 @@ export class Head {
     yw += sw * 0.25 * DEG * bk;
     // (Each kick a small jolt up through the seat.)
     pt += Math.max(0, Math.sin(this.swingP * 2 + 0.4)) ** 6 * 0.3 * DEG * bk;
+    // ---- Now and then a glance down at the lap: at the legs bouncing, swinging, curled up ----
+    // (Not while the player is steering the hand; more often bored or excited; sleepy, a slow droop.)
+    {
+      const ev = HEAD.lookEvery;
+      const rate = (ev[0] > 0 ? 1 / ev[0] : 0) * (1 - Math.max(bk, ek, sk)) + (ev[1] > 0 ? bk / ev[1] : 0) + (ev[2] > 0 ? ek / ev[2] : 0) + (ev[3] > 0 ? sk / ev[3] : 0);
+      if (o.busy) this.lookNext = Math.max(this.lookNext, t + 4);
+      else if (t >= this.lookNext) {
+        this.lookSeed = (this.lookSeed * 16807 + 11) % 2147483647;
+        const r = this.lookSeed / 2147483647;
+        this.lookUntil = Math.max(this.lookUntil, t + 1.4 + 1.6 * r + 2.5 * sk);
+        this.lookNext = t + (0.6 + 0.8 * r) / Math.max(1e-3, rate);
+      }
+      if (o.busy && this.lookUntil > t + 0.3 && t >= this.lookForced) this.lookUntil = t + 0.3;
+      const want = t < this.lookUntil ? 1 : 0;
+      // (A head going down quickly and coming back up a little slower; slower still when sleepy.)
+      const kL = (want > this.lookK ? 7 : 4.5) * (1 - 0.5 * sk);
+      this.lookV += ((want - this.lookK) * kL * kL - 2 * kL * this.lookV) * dt;
+      this.lookK = clamp(this.lookK + this.lookV * dt, 0, 1.05);
+      const lk = this.lookK;
+      pt -= HEAD.lookDown * DEG * lk * (1 - 0.35 * sk);
+      yw += HEAD.lookLeft * DEG * lk;
+    }
+    BODY_NOW.excite = ek;
+    BODY_NOW.bored = bk;
+    BODY_NOW.sleepy = sk;
+    BODY_NOW.bounceP = this.bounceP;
+    BODY_NOW.swingP = this.swingP;
+    BODY_NOW.look = this.lookK;
+    BODY_NOW.t = t;
+    BODY_NOW.offset.copy(this.offset);
     // Sleepy and still: the glances fade.
     yw *= 1 - 0.7 * sk;
     {
@@ -320,38 +383,40 @@ export class Head {
     let k = 1;
     if (this.offset.lengthSq() > 1e-8 || Math.abs(this.pitch) + Math.abs(this.yaw) + Math.abs(this.roll) > 1e-5) {
       rest.updateMatrix();
-      const bot = () => this.covers(rest, view, x0, x1, 1);
-      const top = () => this.covers(rest, view, x0, x1, -1);
-      if (!bot() || !top()) {
-        // Tipping up moves both edges up the painting (monotonic): the bottom wants at least pB, the top
-        // at most pT. If no tip does both, the head moves only so far (k) as one does.
-        const solve = (kk: number, want: () => boolean, up: boolean) => {
-          let lo = -0.35;
-          let hi = 0.35;
-          for (let i = 0; i < 11; i++) {
+      const fits = () => this.covers(rest, view, x0, x1, -1);
+      if (!fits()) {
+        // The top edge or a side shows past the wide painting (below it the lower cabin is built, so
+        // the bottom is always covered). Tipping the head down brings the top edge back (monotonic);
+        // a side that shows at any tip is mended only by making less of the move (k).
+        const TIP = 0.3;
+        const tipFor = (kk: number): number | null => {
+          set(kk, 0);
+          if (fits()) return 0;
+          set(kk, -TIP);
+          if (!fits()) return null;
+          let lo = -TIP;
+          let hi = 0;
+          for (let i = 0; i < 10; i++) {
             const m = (lo + hi) / 2;
             set(kk, m);
-            // (bottom: fine at m means fine above it; top: fine at m means fine below it)
-            if (want() === up) hi = m;
-            else lo = m;
+            if (fits()) lo = m;
+            else hi = m;
           }
-          return up ? hi : lo;
+          return lo;
         };
-        const range = (kk: number) => [solve(kk, bot, true), solve(kk, top, false)];
-        let [pB, pT] = range(1);
-        if (pB > pT) {
+        let t = tipFor(1);
+        if (t === null) {
           let lo = 0;
           let hi = 1;
           for (let i = 0; i < 8; i++) {
             const m = (lo + hi) / 2;
-            const [b, t] = range(m);
-            if (b <= t) lo = m;
+            if (tipFor(m) !== null) lo = m;
             else hi = m;
           }
           k = lo;
-          [pB, pT] = range(k);
+          t = tipFor(k) ?? 0;
         }
-        g = clamp(0, pB, Math.max(pB, pT));
+        g = t;
       }
     }
     this.guard = g;
@@ -360,7 +425,7 @@ export class Head {
   }
   /** How much of the head's move the painting's edges let it make this frame (1: all of it). */
   allowed = 1;
-  /** 0 when the picture's edge is within the painting; the tip up (radians) applied to keep it so. */
+  /** 0 when the picture's edge is within the painting; the tip (radians, down negative) applied to keep it so. */
   guard = 0;
   private gv = new THREE.Vector3();
   private gu = new THREE.Vector3();
@@ -376,13 +441,15 @@ export class Head {
     const bot: THREE.Vector3[] = [];
     const top: THREE.Vector3[] = [];
     const side: THREE.Vector3[] = [];
-    for (let i = 0; i <= 32; i++) {
-      bot.push(at((1344 * i) / 32, 756 + GUARD_BOT));
-      top.push(at((1344 * i) / 32, -GUARD_TOP));
-    }
+    // (The wide painting's edges: the picture and the overscan past its sides and top, paint.ts PAD.
+    // Below it the lower cabin is built (cabin-lower.ts), so the bottom is always covered.)
+    const x0 = -PAD.x - GUARD_SIDE;
+    const x1 = 1344 + PAD.x + GUARD_SIDE;
+    const y0 = -PAD.top - GUARD_TOP;
+    for (let i = 0; i <= 32; i++) top.push(at(x0 + ((x1 - x0) * i) / 32, y0));
     for (let i = 0; i <= 16; i++) {
-      side.push(at(-GUARD_BOT, (756 * i) / 16));
-      side.push(at(1344 + GUARD_BOT, (756 * i) / 16));
+      side.push(at(x0, y0 + ((756 - y0) * i) / 16));
+      side.push(at(x1, y0 + ((756 - y0) * i) / 16));
     }
     return (this.rim = { key, bot, top, side });
   }
@@ -399,7 +466,7 @@ export class Head {
       p.applyMatrix4(view.projectionMatrix);
       return [((p.x + 1) / 2) * 1344, ((1 - p.y) / 2) * 756];
     };
-    for (const X of side > 0 ? R.bot : R.top) {
+    for (const X of side > 0 ? [] : R.top) {
       const q = at(X);
       if (!q || q[0] < x0 || q[0] > x1) continue;
       if (side > 0 ? q[1] < 756 : q[1] > 0) return false;

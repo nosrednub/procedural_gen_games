@@ -8,7 +8,8 @@
 // visor, dash, front door), cabin-side (pillar, window frame, glass, rear door),
 // cabin-seat (front seat, the child's seat and things), cabin-light (the light
 // that moves through the car each frame).
-import { Painter, Pt } from './paint';
+import { Painter, Pt, type PadPlace } from './paint';
+import { paintMargins } from './cabin-wide';
 import { paintRoof, paintWindscreen, paintBonnet, paintAPillar, paintDash, paintFrontDoor, paintVisor } from './cabin-front';
 import { RNG } from '../../engine/rng';
 import { paintBPillar, paintFrame, paintPane, paintRearDoor, paneFrontX, GLASS_TOP } from './cabin-side';
@@ -39,6 +40,8 @@ export interface InteriorOptions {
   glass?: boolean;
   /** The car's paint (car.paint), for the bonnet seen through the windscreen. */
   paint?: number;
+  /** Paint the wide overscan (compose.ts): the picture placed on a bigger canvas, the cabin carried on past its edges. */
+  place?: PadPlace;
 }
 
 /** The paint car.ts picks for this seed (main.ts's first fork, then Car's first pick); pass `paint` to be sure. */
@@ -46,7 +49,7 @@ const paintFor = (seed: number) => new RNG(seed).fork().pick([0x8a2a2a, 0x2e4a6a
 
 /** Paint the whole cabin onto a canvas (any size; 16:9). Pure: the same seed always paints the same picture. */
 export function paintInterior(canvas: HTMLCanvasElement, seed: number, opts: InteriorOptions = {}): void {
-  const P = new Painter(canvas, seed);
+  const P = new Painter(canvas, seed, opts.place);
   P.ctx.clearRect(0, 0, canvas.width, canvas.height);
   P.ctx.imageSmoothingEnabled = false;
   // Back to front: the roof lining with the windows cut out of it, then what's
@@ -59,8 +62,14 @@ export function paintInterior(canvas: HTMLCanvasElement, seed: number, opts: Int
   paintAPillar(P);
   paintVisor(P);
   if (opts.glass !== false) paintPane(P, LAYOUT.glass[0], LAYOUT.glass[1]);
-  paintRearDoor(P, seed, LAYOUT.sill[0], LAYOUT.sill[1]);
+  {
+    // (The sill line carried on to the canvas's right edge: with the overscan the door runs on past the picture.)
+    const [S0, S1] = LAYOUT.sill;
+    const xr = Math.max(S1[0], P.bounds()[2] + 4);
+    paintRearDoor(P, seed, S0, [xr, S0[1] + ((xr - S0[0]) * (S1[1] - S0[1])) / (S1[0] - S0[0])]);
+  }
   paintFrame(P);
+  if (opts.place) paintMargins(P, seed);
   paintBPillar(P, seed);
   paintFrontBelt(P);
   paintFrontSeat(P, seed);

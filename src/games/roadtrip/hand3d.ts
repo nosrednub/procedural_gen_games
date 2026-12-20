@@ -40,6 +40,8 @@ import { WINDOW_Z } from './cabin-geom';
 import { EYE } from './car';
 import { env } from './env';
 import { CRUISE } from './drive';
+import { Body3D } from './body3d';
+import { CabinLower } from './cabin-lower';
 
 type Pt = [number, number];
 const REF_W = 1344;
@@ -409,6 +411,9 @@ if (typeof window !== 'undefined') {
 export class Hand3D {
   /** In car space: add it to the car's body (which the camera rides in). */
   readonly root = new THREE.Group();
+  /** The child's legs, torso and belt (body3d.ts), and the lower cabin below the painting (cabin-lower.ts). */
+  readonly body3d: Body3D;
+  readonly lower: CabinLower;
   readonly motion = new HandMotion();
   readonly mesh: THREE.SkinnedMesh;
   readonly mat: THREE.ShaderMaterial;
@@ -520,6 +525,10 @@ export class Hand3D {
     this.mesh.frustumCulled = false;
     this.root.add(this.mesh);
     this.mesh.bind(new THREE.Skeleton(this.bones, inverses), new THREE.Matrix4());
+    // The rest of the child (the legs, the torso, the belt) and the lower cabin, drawn in the same pass.
+    this.body3d = new Body3D(seed, this.mat.uniforms);
+    this.lower = new CabinLower(this.mat.uniforms);
+    this.root.add(this.body3d.root, this.lower.mesh);
     this.root.traverse((o) => o.layers.set(HAND_LAYER));
     this.thumbRot = new THREE.Quaternion().setFromRotationMatrix(frames[B_THUMB]);
     this.S.copy(SHOULDER);
@@ -813,6 +822,7 @@ export class Hand3D {
     this.tabS = ease(this.tabS, o.tab, 1.6, 3);
     U.uGlow.value = this.glowS;
     U.uTab.value = this.tabS;
+    this.body3d.update({ t: o.t, lean: this.lean, shoulder: SHOULDER, body: this.body });
     this.ms = performance.now() - t0;
   }
   /**
@@ -1641,6 +1651,9 @@ export class Hand3D {
    */
   viewFrom(cam: THREE.Camera | null, win?: { z: number; sill: number; x0: number; x1: number }): void {
     const U = this.mat.uniforms;
+    // (Seen from outside only the arm is drawn: the rest of the child and the lower cabin are the back seat's.)
+    this.body3d.root.visible = !cam;
+    this.lower.mesh.visible = !cam;
     if (!cam || !win) {
       this.root.position.set(0, 0, 0);
       U.uAll.value = 0;
@@ -1668,7 +1681,9 @@ export class Hand3D {
   }
 
   /** Draw the arm into the bound target (the hand pass), with the world's camera. */
-  render(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void {
+  render(renderer: THREE.WebGLRenderer, camera: THREE.Camera, warp?: THREE.Texture): void {
+    const rt = renderer.getRenderTarget();
+    this.lower.prepare(warp, rt ? rt.width : 1, rt ? rt.height : 1, 1);
     const now = performance.now();
     const fdt = this.fadeAt < 0 ? 1 : clamp((now - this.fadeAt) / 1000, 0, 0.25);
     this.fadeAt = now;

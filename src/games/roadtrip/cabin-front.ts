@@ -35,7 +35,9 @@ export const WS_FOOT: Pt[] = [pr(WS.footX, WS.footY, -0.4), pr(WS.footX, WS.foot
 export const WS_HEAD: Pt = pr(WS.headX, WS.headY, 0.2);
 
 export function paintRoof(P: Painter, seed: number, windows: Pt[][]): void {
-  const all = poly(P, [[0, 0], [1344, 0], [1344, 756], [0, 756]]);
+  // (The whole canvas: the picture, or with the overscan round it.)
+  const [bx0, by0, bx1, by1] = P.bounds();
+  const all = poly(P, [[bx0 - 2, by0 - 2], [bx1 + 2, by0 - 2], [bx1 + 2, by1 + 2], [bx0 - 2, by1 + 2]]);
   // Light from the windscreen and the side window: brighter low and to the right, darker up in the roof.
   rings(P, all, 300, 200, 640, 330, PAL.roof, [0, 0.3, 0.46, 0.6, 0.74, 0.88]);
   // Soft folds of the lining, running along the car (toward the road's vanishing point).

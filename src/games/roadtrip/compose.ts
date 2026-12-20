@@ -6,7 +6,8 @@
 // dither with stepped colour, the pixel-art finish.
 import { tunnelLight } from './tunnel-light';
 import * as THREE from 'three';
-import { LAYOUT, TABLET_BOX } from './interior';
+import { LAYOUT, TABLET_BOX, paintInterior } from './interior';
+import { PAD } from './paint';
 import { env } from './env';
 import { clock } from './weather';
 import { GRADE, GRADE_GLSL } from './grade';
@@ -87,6 +88,13 @@ const FRAG = /* glsl */ `
   // The head moved (head.ts): where each pixel finds the painting and the glass (view-warp.ts).
   uniform sampler2D warpT;
   uniform float warpK;
+  // The wide painting (the cabin carried on past the picture's edges, paint.ts PAD): where the
+  // lookup leaves the picture it reads this (scale and offset from the picture's uv to its own).
+  uniform sampler2D wideT;
+  uniform vec4 wideM;
+  // The lower cabin and the child's own body below the painting (cabin-lower.ts, body3d.ts):
+  // painted colour, premultiplied, already kept to where the painting ends; lit like the painting.
+  uniform sampler2D handC;
   varying vec2 vUv;
   ${GRADE_GLSL}
   vec3 toSRGB(vec3 c) {
@@ -147,14 +155,16 @@ const FRAG = /* glsl */ `
     vec2 fUv = crop.xy + vUv * crop.zw;
     if (warpK > 0.5) {
       vec4 wv = texture2D(warpT, vUv);
-      if (wv.a > 0.5) fUv = wv.xy;
+      // (Off the warp's grid is far below the picture: the lower cabin covers it.)
+      fUv = wv.a > 0.5 ? wv.xy : vec2(0.5, -1.0);
     }
     vec3 w = worldAt(vUv);
     w += (rtGradeHash(gl_FragCoord.xy + fract(time * 0.618) * 311.0) - 0.5) * grain * (1.0 - 0.6 * dot(w, vec3(0.333)));
     // The arm out in the air is part of the world out there: behind the glass, the frame, the pillar.
     vec4 ha = gradeArm(texture2D(handA, vUv) * cabin);
     w = w * (1.0 - ha.a) + ha.rgb;
-    vec4 o = texture2D(over, fUv) * cabin;
+    bool inPic = fUv.x >= 0.0 && fUv.x <= 1.0 && fUv.y >= 0.0 && fUv.y <= 1.0;
+    vec4 o = (inPic ? texture2D(over, fUv) : texture2D(wideT, fUv * wideM.xy + wideM.zw)) * cabin;
     vec2 texel = 1.0 / res;
     // Reference coordinates (1344 x 756, y down) and the size of one screen pixel in them.
     vec2 r = vec2(fUv.x * 1344.0, (1.0 - fUv.y) * 756.0);
@@ -348,6 +358,9 @@ const FRAG = /* glsl */ `
       sh = texture2D(handB, vUv - so).a * 0.4 + (texture2D(handB, vUv - so * 1.6 + vec2(texel.x * 3.0, 0.0)).a + texture2D(handB, vUv - so * 1.6 - vec2(texel.x * 3.0, 0.0)).a + texture2D(handB, vUv - so * 0.6 + vec2(0.0, texel.y * 3.0)).a) * 0.2;
     }
     vec3 c = mix(w, o.rgb * (tint + L * 1.5) * (1.0 - sh * shadowK), o.a) + L * 0.3;
+    // The lower cabin where the painting ends: painted colour, lit as the painting is.
+    vec4 lc = texture2D(handC, vUv) * cabin;
+    if (lc.a > 1e-4) c = mix(c, lc.rgb / lc.a * (tint + L * 0.6) * (1.0 - sh * shadowK * 0.5), lc.a);
     // (A tunnel lamp's light sweeping back through the cabin as it passes.)
     c += o.a * o.rgb * tunC * (1.0 - smoothstep(60.0, 420.0, abs(r.x - tunX))) * (0.6 + 0.4 * smoothstep(756.0, 200.0, r.y));
     // The arm in the car, over everything painted.
@@ -413,13 +426,16 @@ export class Compose {
     cabin: { value: 1 },
     handA: { value: null as THREE.Texture | null },
     handB: { value: null as THREE.Texture | null },
+    handC: { value: null as THREE.Texture | null },
+    wideT: { value: null as THREE.Texture | null },
+    wideM: { value: new THREE.Vector4(1, 1, 0, 0) },
     shadowOff: { value: new THREE.Vector2(5, 9) },
     shadowK: { value: 0.0 },
     warpT: { value: null as THREE.Texture | null },
     warpK: { value: 0 },
   };
   /** The child's arm, drawn in its own pass (hand3d.ts) into two layers: outside the window and inside the car. */
-  hand: { render(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void } | null = null;
+  hand: { render(renderer: THREE.WebGLRenderer, camera: THREE.Camera, warp?: THREE.Texture): void } | null = null;
   private handT: THREE.WebGLRenderTarget;
   private handSamples = 4;
   private size = [1, 1];
@@ -431,6 +447,9 @@ export class Compose {
   readonly glass = new Glass();
   /** The painting kept on the car for a moved head (view-warp.ts). */
   readonly warp = new ViewWarp();
+  /** The wide painting: the cabin past the picture's edges (paint.ts PAD), painted once a size. */
+  readonly wide = document.createElement('canvas');
+  private wtex: THREE.CanvasTexture;
 
   constructor(private renderer: THREE.WebGLRenderer) {
     this.handT = this.makeHandTarget();
@@ -449,6 +468,12 @@ export class Compose {
     this.gtex.premultiplyAlpha = true;
     this.u.glowT.value = this.gtex;
     this.u.warpT.value = this.warp.target.texture;
+    this.wtex = new THREE.CanvasTexture(this.wide);
+    this.wtex.colorSpace = THREE.NoColorSpace;
+    this.wtex.minFilter = this.wtex.magFilter = THREE.NearestFilter;
+    this.wtex.generateMipmaps = false;
+    this.wtex.flipY = true;
+    this.u.wideT.value = this.wtex;
     const [g0, g1] = LAYOUT.glass;
     const lineY = (x: number) => g0[1] + ((x - g0[0]) * (g1[1] - g0[1])) / (g1[0] - g0[0]);
     this.full = Math.max(...LAYOUT.rear.map(([x, y]) => lineY(x) - y)) + 16;
@@ -467,7 +492,7 @@ export class Compose {
   /** The arm's layers: antialiased (4 samples) in the full-resolution look, hard pixels in the pixel-art one. */
   private makeHandTarget(): THREE.WebGLRenderTarget {
     const t = new THREE.WebGLRenderTarget(this.size[0], this.size[1], {
-      count: 2,
+      count: 3,
       samples: this.handSamples,
       type: THREE.HalfFloatType,
       minFilter: THREE.NearestFilter,
@@ -477,6 +502,7 @@ export class Compose {
     for (const x of t.textures) (x.colorSpace = THREE.NoColorSpace), (x.generateMipmaps = false);
     this.u.handA.value = t.textures[0];
     this.u.handB.value = t.textures[1];
+    this.u.handC.value = t.textures[2];
     return t;
   }
 
@@ -536,6 +562,24 @@ export class Compose {
   /** The view from outside the car: no cabin, no side glass, no arm layers (the arm is in the world). */
   outside = false;
 
+  /**
+   * Paint the wide painting for this size (after setSize): the picture's own pixels, placed on a canvas
+   * reaching PAD past its left, right and top edges (whole, even pixels, so the dither stays in step).
+   */
+  setWide(seed: number, paint: number): void {
+    const [w, h] = this.whole;
+    const k = w / 1344;
+    const left = 2 * Math.round((PAD.x * k) / 2);
+    const top = 2 * Math.round((PAD.top * k) / 2);
+    this.wide.width = w + 2 * left;
+    this.wide.height = h + top;
+    paintInterior(this.wide, seed, { glass: false, paint, place: { k, left, top } });
+    this.wtex.dispose();
+    this.wtex.needsUpdate = true;
+    // (uv runs up: the picture's bottom is the canvas's bottom.)
+    this.u.wideM.value.set(w / this.wide.width, h / this.wide.height, left / this.wide.width, 0);
+  }
+
   /** The glow layer was repainted: upload it once (it doesn't change frame to frame). */
   glowChanged(): void {
     this.gtex.needsUpdate = true;
@@ -587,11 +631,14 @@ export class Compose {
     const ca = r.getClearAlpha();
     r.setClearColor(0x000000, 0);
     r.clear(true, true, false);
-    if (this.hand && !this.outside) this.hand.render(r, camera);
-    r.setClearColor(this.keepC, ca);
+    // (The painting's place first: the lower cabin is drawn only where it ends.)
     const warp = !this.outside && !!rest && cam.isPerspectiveCamera;
     this.u.warpK.value = warp ? 1 : 0;
     if (warp) this.warp.render(r, rest.camera, cam, rest.body);
+    r.setRenderTarget(this.handT);
+    // (Still clearing to nothing: the renderer clears again as it draws.)
+    if (this.hand && !this.outside) this.hand.render(r, camera, warp ? this.warp.target.texture : undefined);
+    r.setClearColor(this.keepC, ca);
     if (crop) cam.clearViewOffset();
     this.glass.render(r, this.u.travel.value, env.window, !this.outside);
     r.setRenderTarget(null);

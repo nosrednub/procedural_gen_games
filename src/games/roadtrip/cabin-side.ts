@@ -172,28 +172,30 @@ export function paintPane(P: Painter, G0: Pt, G1: Pt): void {
 }
 
 export function paintRearDoor(P: Painter, seed: number, S0: Pt, S1: Pt): void {
+  // (The door runs on past the picture's right edge into the overscan, when there is one.)
+  const XR = Math.max(1344, P.bounds()[2] + 4);
   const k = (S1[1] - S0[1]) / (S1[0] - S0[0]);
   const sy = (x: number) => S0[1] + (x - S0[0]) * k;
-  const door = poly(P, [S0, S1, [1344, 760], [574, 760], [580, 560]]);
+  const door = poly(P, [S0, S1, [XR, 760], [574, 760], [580, 560]]);
   bands(P, door, 800, 560, 770, 760, ['#4a3e38', '#3a3230', '#302a2a', '#272224', '#221e20'], [0, 0.12, 0.3, 0.55, 0.8]);
   P.texture(door, 0.08, 0.12);
 
   // The cap along the top of the door: a padded roll, lit on top from the window, turning under into shadow.
   const capH = 44;
-  const cap = poly(P, [S0, S1, [1344, sy(1344) + capH], [590, sy(590) + capH], [584, sy(584) + 20]]);
+  const cap = poly(P, [S0, S1, [XR, sy(XR) + capH], [590, sy(590) + capH], [584, sy(584) + 20]]);
   bands(P, cap, 800, sy(800), 790, sy(800) + capH, ['#8a7262', '#7a6455', '#665447', '#52443a', '#40362f'], [0, 0.14, 0.38, 0.64, 0.86], 2);
   P.texture(cap, 0.08, 0.15);
   specks(P, cap, '#9a8270', 0.01, seed + 8);
-  line(P, [[600, sy(600) + 8], [1344, sy(1344) + 8]], '#a8907a', 1.5, 0.6);
-  line(P, [[592, sy(592) + capH], [1344, sy(1344) + capH]], '#141112', 2.5);
+  line(P, [[600, sy(600) + 8], [XR, sy(XR) + 8]], '#a8907a', 1.5, 0.6);
+  line(P, [[592, sy(592) + capH], [XR, sy(XR) + capH]], '#141112', 2.5);
 
   // The upholstered insert below it, stitched along its top.
   const armTop = (x: number) => 640 + (x - 612) * 0.3;
-  const insert = poly(P, [[592, sy(592) + 44], [1344, sy(1344) + 44], [1344, armTop(1344)], [592, armTop(592)]]);
+  const insert = poly(P, [[592, sy(592) + 44], [XR, sy(XR) + 44], [XR, armTop(XR)], [592, armTop(592)]]);
   bands(P, insert, 800, sy(800) + 44, 790, armTop(800), ['#3a3234', '#322b2d', '#2a2527'], [0, 0.35, 0.7], 2);
   P.texture(insert, 0.1, 0.15);
   specks(P, insert, '#463e40', 0.01, seed + 9);
-  line(P, [[594, sy(594) + 50], [1344, sy(1344) + 50]], '#544a4c', 1, 0.5);
+  line(P, [[594, sy(594) + 50], [XR, sy(XR) + 50]], '#544a4c', 1, 0.5);
 
   // The speaker: a grille of little holes, an oval turned with the door.
   const spk = oval(P, 940, 690, 56, 26, Math.atan(0.3));
@@ -207,11 +209,11 @@ export function paintRearDoor(P: Painter, seed: number, S0: Pt, S1: Pt): void {
   P.stroke(spk, PAL.ink, 1);
 
   // The armrest: a padded top lit from the window, its face falling into shadow.
-  const arm = poly(P, [[606, armTop(606)], [1344, armTop(1344)], [1344, 800], [606, 800]]);
+  const arm = poly(P, [[606, armTop(606)], [XR, armTop(XR)], [XR, 800], [606, 800]]);
   bands(P, arm, 800, armTop(800), 794, armTop(800) + 40, ['#7a685a', '#65564a', '#4c4139', '#38302c'], [0, 0.22, 0.5, 0.8], 2);
   P.texture(arm, 0.08, 0.3);
-  line(P, [[606, armTop(606)], [1344, armTop(1344)]], '#a08a74', 2, 0.9);
-  line(P, [[606, armTop(606) - 2], [1344, armTop(1344) - 2]], PAL.ink, 1.5);
+  line(P, [[606, armTop(606)], [XR, armTop(XR)]], '#a08a74', 2, 0.9);
+  line(P, [[606, armTop(606) - 2], [XR, armTop(XR) - 2]], PAL.ink, 1.5);
   // The window switch, at the front of the armrest.
   const sw = poly(P, [[680, armTop(680) + 6], [726, armTop(726) + 6], [728, armTop(728) + 20], [682, armTop(682) + 20]]);
   P.fill(sw, '#242021');

@@ -146,6 +146,7 @@ function resize() {
   paintInterior(interiorBare, seed, { glass: false, paint: car.paint });
   paintGlow(pass.gctx, interior);
   pass.glowChanged();
+  pass.setWide(seed, car.paint);
 }
 resize();
 addEventListener('resize', resize);

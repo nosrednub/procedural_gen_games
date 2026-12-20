@@ -20,12 +20,17 @@
 // show. Where the head moves past the painting's edge the edge's own pixels are drawn on.
 import * as THREE from 'three';
 import { WINDOW_Z, SEAT, HEAD, WS, DASH, ROOF_Y, PAINT_EYE } from './cabin-geom';
+import { PAD } from './paint';
 
-/** The grid (reference px per cell) and how far past the painting's edges it reaches (fraction of the picture). */
+/**
+ * The grid (reference px per cell) and how far past the picture's edges it reaches (fraction of the
+ * picture): past the wide painting's sides and top (paint.ts PAD), and only a little below the
+ * picture, where the lower cabin is 3D (cabin-lower.ts: a pixel off the grid is below the painting).
+ */
 const CELL = 6;
-const MX = 0.12;
-const MY_TOP = 0.25;
-const MY_BOT = 0.3;
+const MX = PAD.x / 1344 + 0.04;
+const MY_TOP = PAD.top / 756 + 0.1;
+const MY_BOT = 0.08;
 
 const VERT = /* glsl */ `
   uniform mat4 restVP;

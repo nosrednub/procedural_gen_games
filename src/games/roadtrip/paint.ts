@@ -7,6 +7,19 @@ import { RNG } from '../../engine/rng';
 export const REF_W = 1344;
 export const REF_H = 756;
 export type Pt = [number, number];
+/**
+ * The painting's overscan (reference px): how far the wide painting (compose.ts) reaches past the
+ * picture's left and right edges and above its top, so a moved head (head.ts) has painted cabin to
+ * look at there. Below the picture the lower cabin is built in 3D instead (cabin-lower.ts): looking
+ * down, the picture would need more than a flat painting can hold.
+ */
+export const PAD = { x: 320, top: 240 };
+/** A painter's placement on a wide canvas: canvas px per reference px, and the picture's offset in it (whole canvas px). */
+export interface PadPlace {
+  k: number;
+  left: number;
+  top: number;
+}
 
 export class Painter {
   readonly ctx: CanvasRenderingContext2D;
@@ -15,10 +28,16 @@ export class Painter {
   private grainCanvas: HTMLCanvasElement;
   private dotCanvas: HTMLCanvasElement;
 
-  constructor(readonly canvas: HTMLCanvasElement, seed = 1) {
+  /** Where the picture's origin is on the canvas (canvas px): 0 unless painting the wide overscan. */
+  readonly ox: number;
+  readonly oy: number;
+
+  constructor(readonly canvas: HTMLCanvasElement, seed = 1, place?: PadPlace) {
     this.ctx = canvas.getContext('2d', { willReadFrequently: false })!;
-    this.kx = canvas.width / REF_W;
-    this.ky = canvas.height / REF_H;
+    this.kx = place ? place.k : canvas.width / REF_W;
+    this.ky = place ? place.k : canvas.height / REF_H;
+    this.ox = place ? place.left : 0;
+    this.oy = place ? place.top : 0;
     // Grain: per-pixel noise, used as an overlay to give flat areas a hand-made texture.
     const rng = new RNG(seed);
     this.grainCanvas = document.createElement('canvas');
@@ -47,8 +66,13 @@ export class Painter {
     d.fillRect(2, 1, 1, 1);
   }
 
-  X = (x: number) => x * this.kx;
-  Y = (y: number) => y * this.ky;
+  /** The canvas's extent in reference coordinates (left, top, right, bottom): the picture, or more with an overscan. */
+  bounds(): [number, number, number, number] {
+    return [-this.ox / this.kx, -this.oy / this.ky, (this.canvas.width - this.ox) / this.kx, (this.canvas.height - this.oy) / this.ky];
+  }
+
+  X = (x: number) => x * this.kx + this.ox;
+  Y = (y: number) => y * this.ky + this.oy;
 
   /** Trace a path through points; a point with a third value curves through it (quadratic, value = control index offset). */
   path(pts: Pt[], close = true): Path2D {
