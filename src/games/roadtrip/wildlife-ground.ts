@@ -11,11 +11,19 @@
 // - marmots sit up on the mountain rocks, then dive for their burrows.
 // Every one comes from somewhere (out of the trees, the grass, the far field)
 // and goes somewhere (back in, away, or left behind the car) and is then dropped.
+//
+// Deer, foxes, rabbits and marmots are lit 3D animals (beast-*.ts) that face and
+// step the way they go, graze, look round at the car and flag their tails; the
+// birds here (crows, ducks, herons, egrets, the roadrunner) are still sprites.
 import { RNG, clamp } from '../../engine/rng';
 import type { WildGL } from './wildlife-gl';
 import { QF, RF, GF, DF, Cell } from './wildlife-paint';
 import { Group, Wild, Creature, flat, sideDir, TAU } from './wildlife-lib';
 import { WATER } from './route';
+import { Beast } from './beast-pose';
+import { SPECS } from './beast-geo';
+import { BREED_ROW } from './beast-mesh';
+import * as THREE from 'three';
 
 type St = 'hidden' | 'enter' | 'idle' | 'alert' | 'flee' | 'walk' | 'fly' | 'gone';
 
@@ -48,7 +56,15 @@ interface Mob {
   c: Creature;
   /** Bright self-light (pale things at night). */
   glow: number;
+  /** Drawn in 3D: its pose (beast-pose.ts), species and breed. */
+  b: Beast | null;
+  sp: string;
+  breed: number;
 }
+
+/** The kinds drawn as 3D animals: species and breed (the rest are sprites). */
+const BEAST_OF: Record<string, [string, string]> = { doe: ['deer', 'doe'], stag: ['stag', 'stag'], fox: ['fox', 'fox'], rabbit: ['rabbit', 'rabbit'], marmot: ['marmot', 'marmot'] };
+const eye = new THREE.Vector3();
 
 /** A group of ground animals of one kind; the behaviour is per kind. */
 export class Critters implements Group {
@@ -63,13 +79,23 @@ export class Critters implements Group {
   add(gl: WildGL, kind: string, x: number, z: number, rng: RNG, size = 1, floor = -Infinity): Mob {
     const y = Math.max(this.w.c.route.ground(x, z), floor);
     const q = this.w.c.route.near(x, z);
-    const m: Mob = { kind, cells: gl.cells[kind], x, y, z, h: rng.next() * TAU, v: 0, st: 'idle', timer: rng.range(1, 5), clk: rng.next() * 10, frame: 0, size, s: q.s, tx: x, tz: z, vy: 0, gt: 0, gy: y, floor, rng: rng.fork(), c: { kind: KIND_NAME[kind] ?? kind, x, y, z, state: 'idle', size: SIZE[kind] ?? 0.5 }, glow: 0 };
+    const m: Mob = { kind, cells: gl.cells[kind], x, y, z, h: rng.next() * TAU, v: 0, st: 'idle', timer: rng.range(1, 5), clk: rng.next() * 10, frame: 0, size, s: q.s, tx: x, tz: z, vy: 0, gt: 0, gy: y, floor, rng: rng.fork(), c: { kind: KIND_NAME[kind] ?? kind, x, y, z, state: 'idle', size: SIZE[kind] ?? 0.5 }, glow: 0, b: null, sp: '', breed: 0 };
+    const bo = BEAST_OF[kind];
+    if (bo) {
+      m.sp = bo[0];
+      m.breed = BREED_ROW[bo[1]];
+      m.b = new Beast(SPECS[bo[0]], m.rng.next());
+      m.b.scale = size;
+    }
     this.mobs.push(m);
     return m;
   }
 
   update(dt: number, w: Wild): boolean {
     let live = 0;
+    // The child's eye (world), for the animals that look at the car.
+    const e = w.c.car.camera.matrixWorld.elements;
+    eye.set(e[12], e[13], e[14]).sub(w.origin);
     for (const m of this.mobs) {
       if (m.st === 'gone') continue;
       this.brain(m, dt, w, this);
@@ -84,13 +110,69 @@ export class Critters implements Group {
       m.c.y = m.y;
       m.c.z = m.z;
       m.c.state = m.st;
+      if (m.b && m.st !== 'hidden') this.pose(m, dt, w);
     }
     return live > 0;
+  }
+
+  /** What the 3D animal is doing, from its state and frame (the brains pick sprite frames). */
+  private pose(m: Mob, dt: number, w: Wild): void {
+    const b = m.b!;
+    b.x = m.x;
+    b.y = m.y;
+    b.z = m.z;
+    b.heading = m.h;
+    const st = m.st;
+    const kind = m.kind;
+    b.look = null;
+    b.alert = 0;
+    b.flag = 0;
+    b.graze = 0;
+    b.sit = 0;
+    if (kind === 'doe' || kind === 'stag') {
+      b.graze = st === 'idle' || (st === 'walk' && m.frame === QF.graze) ? (m.frame === QF.graze ? 1 : 0) : 0;
+      if (st === 'alert' || (st === 'walk' && m.frame === QF.alert)) {
+        b.look = eye;
+        b.alert = 1;
+      }
+      if (st === 'idle' && m.frame === QF.stand) b.look = eye;
+      if (st === 'flee') {
+        b.flag = 1;
+        b.alert = -1;
+      }
+    } else if (kind === 'fox') {
+      if (st === 'alert') {
+        b.look = eye;
+        b.alert = 1;
+      }
+    } else if (kind === 'rabbit') {
+      if (st === 'idle' || st === 'alert') {
+        b.graze = m.frame === RF.nibble ? 1 : 0;
+        b.sit = m.frame === RF.sit ? 0.35 : m.frame === RF.alert ? 0.8 : 0;
+        if (m.frame === RF.alert) {
+          b.look = eye;
+          b.alert = 1;
+        }
+      }
+      if (st === 'flee') b.alert = -1;
+    } else if (kind === 'marmot') {
+      if (st === 'idle') {
+        b.sit = m.frame === 0 ? 1.45 : 0;
+        b.graze = m.frame === 1 ? 1 : 0;
+        if (m.frame === 0) b.look = eye;
+      }
+    }
+    const R = w.c.route;
+    b.update(dt, (x, z) => Math.max(R.ground(x, z), m.floor), 0.25);
   }
 
   draw(gl: WildGL): void {
     for (const m of this.mobs) {
       if (m.st === 'gone' || m.st === 'hidden') continue;
+      if (m.b) {
+        gl.beasts.get(m.sp)?.add(m.b, m.breed, m.b.seed);
+        continue;
+      }
       gl.push(m.cells[m.frame], m.x, m.y, m.z, m.size, !gl.goesRight(Math.cos(m.h), Math.sin(m.h)), 0, m.glow);
     }
   }

@@ -6,11 +6,20 @@
 import * as THREE from 'three';
 import { paintWildlife, Cell } from './wildlife-paint';
 import { floraU } from './flora-mat';
+import { BeastMesh } from './beast-mesh';
 
 const MAX = 900;
 /** Screen pixels a metre at a metre's distance (the picture is about 1344 pixels across a 100 degree view). */
 const FOCAL = 564;
 const GLOWS = 400;
+/** The ground animals drawn in 3D (beast-mesh.ts), and how many of each at most. */
+const BEASTS: [string, number][] = [
+  ['deer', 32],
+  ['stag', 10],
+  ['fox', 8],
+  ['rabbit', 32],
+  ['marmot', 16],
+];
 
 export class WildGL {
   readonly cells: Record<string, Cell[]>;
@@ -28,6 +37,8 @@ export class WildGL {
   readonly right = new THREE.Vector3(1, 0, 0);
   readonly camUp = new THREE.Vector3(0, 1, 0);
   private gu = { uScale: { value: 1 } };
+  /** The 3D animals, by species. */
+  readonly beasts = new Map<string, BeastMesh>();
 
   constructor(parent: THREE.Object3D) {
     const { canvas, cells } = paintWildlife();
@@ -105,6 +116,11 @@ export class WildGL {
     this.glow.frustumCulled = false;
     this.glow.renderOrder = 6;
     parent.add(this.mesh, this.glow);
+    for (const [sp, n] of BEASTS) {
+      const b = new BeastMesh(sp, n);
+      this.beasts.set(sp, b);
+      parent.add(b.group);
+    }
   }
 
   /** The eye in world coordinates. */
@@ -114,6 +130,7 @@ export class WildGL {
   begin(cam: THREE.Camera, origin: THREE.Vector3): void {
     this.n = 0;
     this.gn = 0;
+    for (const b of this.beasts.values()) b.begin();
     const e = cam.matrixWorld.elements;
     this.eye.set(e[12], e[13], e[14]).sub(origin);
     this.right.set(e[0], e[1], e[2]).normalize();
@@ -175,6 +192,7 @@ export class WildGL {
   }
 
   end(): void {
+    for (const b of this.beasts.values()) b.end();
     this.mesh.count = this.n;
     this.mesh.instanceMatrix.needsUpdate = true;
     this.uv.needsUpdate = true;

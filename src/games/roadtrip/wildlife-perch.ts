@@ -14,6 +14,10 @@ import { QF, GF, Cell } from './wildlife-paint';
 import { Group, Wild, Creature, flat, onScreen, sideDir } from './wildlife-lib';
 import { moment } from './moments';
 import { limitSpeed } from './drive';
+import * as THREE from 'three';
+import { Beast } from './beast-pose';
+import { SPECS } from './beast-geo';
+import { BREED_ROW } from './beast-mesh';
 
 export type SitterKind = 'hawk' | 'crow' | 'fox';
 type St = 'sit' | 'alert' | 'leave' | 'gone';
@@ -21,6 +25,7 @@ type St = 'sit' | 'alert' | 'leave' | 'gone';
 const PTS: Record<SitterKind, number> = { hawk: 5, crow: 3, fox: 5 };
 const SIZE: Record<SitterKind, number> = { hawk: 0.6, crow: 0.45, fox: 0.9 };
 const tmp: [number, number] = [0, 0];
+const eye = new THREE.Vector3();
 
 export class Sitter implements Group {
   private x: number;
@@ -42,6 +47,8 @@ export class Sitter implements Group {
   private s: number;
   private sit: Cell[];
   private fly: Cell[];
+  /** The fox is a 3D animal (beast-pose.ts), sitting on its haunches. */
+  private b: Beast | null = null;
 
   constructor(
     w: Wild,
@@ -66,6 +73,11 @@ export class Sitter implements Group {
     this.sit = kind === 'hawk' ? gl.cells['hawk-perch'] : gl.cells[kind];
     this.fly = kind === 'hawk' ? gl.cells.hawk : gl.cells[kind];
     this.c = { kind, x: this.x, y: this.y, z: this.z, state: 'perched', size: SIZE[kind] };
+    if (kind === 'fox') {
+      this.b = new Beast(SPECS.fox, rng.next());
+      this.b.scale = rng.range(0.92, 1.05);
+      this.b.place(this.x, this.y, this.z, this.h + (this.face < 0 ? Math.PI : 0));
+    }
   }
 
   update(dt: number, w: Wild): boolean {
@@ -135,6 +147,22 @@ export class Sitter implements Group {
     this.c.y = this.y;
     this.c.z = this.z;
     this.c.state = this.st === 'sit' ? 'perched' : this.st === 'alert' ? 'alert' : this.kind === 'fox' ? 'fleeing' : 'flying';
+    if (this.b && this.st !== 'gone') {
+      // Sat at the post's foot looking about (at the car when it looks up); then up and off.
+      const b = this.b;
+      const e = w.c.car.camera.matrixWorld.elements;
+      eye.set(e[12], e[13], e[14]).sub(w.origin);
+      b.x = this.x;
+      b.y = this.y;
+      b.z = this.z;
+      const leaving = this.st === 'leave';
+      b.heading = leaving ? Math.atan2(this.vz, this.vx) : this.h + (this.face < 0 ? Math.PI : 0);
+      b.sit = leaving ? 0 : 0.85;
+      b.look = !leaving && (this.st === 'alert' || this.frame === QF.alert) ? eye : null;
+      b.alert = this.st === 'alert' ? 1 : leaving ? -1 : 0;
+      const R = w.c.route;
+      b.update(dt, (x, z) => R.ground(x, z), 0.25);
+    }
     return this.st !== 'gone';
   }
 
@@ -163,6 +191,10 @@ export class Sitter implements Group {
       const base = this.kind === 'hawk' ? 2 : GF.fly; // (the hawk's row: two seen from below, then side on)
       const f = glide ? base + 4 : base + (Math.floor(ph) % 4);
       gl.push(this.fly[f] ?? this.fly[0], this.x, this.y, this.z, 1, !gl.goesRight(this.vx, this.vz, this.vy), clamp(this.vy * 0.06, -0.3, 0.3) * (gl.goesRight(this.vx, this.vz) ? 1 : -1));
+      return;
+    }
+    if (this.b) {
+      gl.beasts.get('fox')?.add(this.b, BREED_ROW.fox, this.b.seed);
       return;
     }
     if (this.st === 'leave') {

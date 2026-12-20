@@ -497,7 +497,29 @@ export default function wildlife(c: DecorCtx): Decor {
         return n;
       },
       near: wildlifeNear,
-      seen: () => [...seen],
+      /**
+       * Testing the 3D animals: one `kind` (doe, stag, fox, rabbit, marmot) at road position car.s + ahead,
+       * d metres to the right, in a state (idle, walk, flee, alert...), walking to (ahead2, d2) if given.
+       */
+      place(kind: string, ahead: number, d: number, st = 'idle', to?: [number, number], v = 1.3) {
+        const brain = { doe: deerBrain, stag: deerBrain, fox: foxBrain, rabbit: rabbitBrain, marmot: marmotBrain } as Record<string, typeof deerBrain>;
+        const g = new Critters(w, kind, brain[kind] ?? deerBrain);
+        const p = at(w.car.s + ahead, d);
+        const m = g.add(gl, kind, p.x, p.z, new RNG(Math.floor(Math.random() * 1e6)));
+        (m as { st: string }).st = st;
+        if (to) {
+          const q = at(w.car.s + to[0], to[1]);
+          m.tx = q.x;
+          m.tz = q.z;
+          m.h = Math.atan2(q.z - p.z, q.x - p.x);
+        }
+        m.v = v;
+        m.timer = st === 'hidden' ? 9999 : 99;
+        live.push(g);
+        return g;
+      },
+      clear: () => (live = []),
+      live: () => live,
       atlas: () => gl.canvas.toDataURL(),
       cells: () => gl.cells,
       groups: () => live.length,
@@ -522,6 +544,7 @@ export default function wildlife(c: DecorCtx): Decor {
       Object.assign(w.car, car);
       frame++;
       gl.mesh.visible = gl.glow.visible = !dbg.off;
+      for (const b of gl.beasts.values()) b.group.visible = !dbg.off;
       if (dbg.off) return;
       // A jump along the road (testing, or a new trip): start afresh here.
       if (!(Math.abs(car.s - lastS) < 150)) {

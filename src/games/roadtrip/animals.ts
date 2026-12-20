@@ -10,14 +10,19 @@
 // sometimes canter along the fence with the car as it passes, then settle.
 // At night most of them lie down.
 //
-// Each animal is a painted sprite (animals-paint.ts) on a camera-facing card,
-// flipped to face the way it's going, with a soft shadow on the grass.
+// Each animal is a lit 3D animal (beast-geo.ts) that faces and walks the way it's
+// going, its feet stepping on the slope, its head down to graze or up to watch the
+// car go by, lying down with its legs folded (beast-pose.ts), with a soft shadow on
+// the grass; a herd's species in one instanced mesh per tile (beast-mesh.ts).
 import * as THREE from 'three';
 import { RNG, clamp } from '../../engine/rng';
-import type { DecorCtx, Decor } from './decor';
+import type { DecorCtx, Decor, Warm } from './decor';
 import type { TileCtx, CarView } from './land';
 import { WATER, Route, FenceRun } from './route';
-import { paintAnimals, CW, CH, PX, FOOT, COLS, ROWS, F, BREEDS, SPECIES, Species } from './animals-paint';
+import { BREEDS, Species } from './animals-paint';
+import { Beast } from './beast-pose';
+import { SPECS } from './beast-geo';
+import { BeastMesh, BREED_ROW, beastEye, beastFrame } from './beast-mesh';
 
 /** Tiles further than this from the car are left alone (metres). */
 const AWAKE = 330;
@@ -63,68 +68,57 @@ interface Animal {
   rng: RNG;
   /** A water trough: never moves. */
   fixed?: boolean;
+  /** Its 3D pose (not for a trough). */
+  b: Beast | null;
+  seed: number;
 }
 
 const SPEED: Record<Species, number> = { cow: 0.8, horse: 1.1, sheep: 0.7, lamb: 0.9, goat: 0.8 };
-const STRIDE: Record<Species, number> = { cow: 1.7, horse: 2.0, sheep: 0.9, lamb: 0.7, goat: 0.9 };
-/** Shadow size (length, width), metres at scale 1. */
-const SHADOW: Record<Species, [number, number]> = { cow: [2.3, 0.9], horse: [2.2, 0.8], sheep: [1.3, 0.65], lamb: [1.0, 0.5], goat: [1.2, 0.5] };
 const LIE: Record<Species, number> = { cow: 0.16, horse: 0.04, sheep: 0.13, lamb: 0.13, goat: 0.07 };
 const ROW = Object.fromEntries(BREEDS.map((b, i) => [b, i])) as Record<(typeof BREEDS)[number], number>;
 
-// ---- Materials (shared) ------------------------------------------------------------------
+// ---- A water trough (shared) ----------------------------------------------------------------
 
-const light = { value: new THREE.Color(1, 1, 1) };
-let spriteMat: THREE.MeshBasicMaterial | null = null;
-let shadowMat: THREE.MeshBasicMaterial | null = null;
-const card = new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0);
-const flat = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
-
-function materials(): void {
-  if (spriteMat) return;
-  const tex = new THREE.CanvasTexture(paintAnimals());
-  tex.magFilter = THREE.NearestFilter;
-  tex.minFilter = THREE.NearestMipmapNearestFilter;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  spriteMat = new THREE.MeshBasicMaterial({ map: tex, alphaTest: 0.5, side: THREE.DoubleSide });
-  spriteMat.onBeforeCompile = (sh) => {
-    sh.uniforms.uLight = light;
-    sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aCell;')
-      .replace(
-        '#include <uv_vertex>',
-        `#include <uv_vertex>
-        #ifdef USE_MAP
-        float cl = abs(aCell) - 1.0;
-        float row = floor(cl / ${COLS.toFixed(1)} + 1e-3);
-        float col = cl - row * ${COLS.toFixed(1)};
-        float fu = aCell < 0.0 ? 1.0 - uv.x : uv.x;
-        vMapUv = vec2((col + fu) / ${COLS.toFixed(1)}, 1.0 - (row + 1.0 - uv.y) / ${ROWS.toFixed(1)});
-        #endif`,
-      )
-      .replace(
-        '#include <project_vertex>',
-        `vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
-        vec2 scl = vec2(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz));
-        mvPosition.xy += position.xy * scl;
-        gl_Position = projectionMatrix * mvPosition;`,
-      );
-    sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform vec3 uLight;')
-      .replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.rgb *= uLight;');
-  };
-  // A soft shadow: an ellipse darkest at the middle.
-  const cv = document.createElement('canvas');
-  cv.width = cv.height = 64;
-  const c = cv.getContext('2d')!;
-  const g = c.createRadialGradient(32, 32, 0, 32, 32, 32);
-  g.addColorStop(0, 'rgba(255,255,255,1)');
-  g.addColorStop(0.55, 'rgba(255,255,255,0.75)');
-  g.addColorStop(1, 'rgba(255,255,255,0)');
-  c.fillStyle = g;
-  c.fillRect(0, 0, 64, 64);
-  const st = new THREE.CanvasTexture(cv);
-  shadowMat = new THREE.MeshBasicMaterial({ color: 0x1a1410, alphaMap: st, transparent: true, opacity: 0.38, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
+let troughGeo: THREE.BufferGeometry | null = null;
+let troughMat: THREE.MeshLambertMaterial | null = null;
+/** A galvanised trough on the grass, full of water: one mesh, coloured per vertex. */
+function trough(): THREE.Mesh {
+  if (!troughGeo) {
+    const parts: [THREE.BufferGeometry, string][] = [];
+    const box = (w: number, h: number, d: number, x: number, y: number, z: number, col: string) => parts.push([new THREE.BoxGeometry(w, h, d).translate(x, y, z), col]);
+    box(1.9, 0.08, 0.66, 0, 0.04, 0, '#7e8486');
+    box(1.9, 0.5, 0.05, 0, 0.29, 0.31, '#9aa0a2');
+    box(1.9, 0.5, 0.05, 0, 0.29, -0.31, '#9aa0a2');
+    box(0.05, 0.5, 0.62, 0.93, 0.29, 0, '#8e9496');
+    box(0.05, 0.5, 0.62, -0.93, 0.29, 0, '#8e9496');
+    box(1.82, 0.02, 0.58, 0, 0.44, 0, '#4a5a62');
+    const c = new THREE.Color();
+    const geos = parts.map(([g, col]) => {
+      const n = g.attributes.position.count;
+      const cols = new Float32Array(n * 3);
+      c.set(col);
+      for (let i = 0; i < n; i++) cols.set([c.r, c.g, c.b], i * 3);
+      g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+      return g.toNonIndexed();
+    });
+    const pos: number[] = [];
+    const nrm: number[] = [];
+    const col: number[] = [];
+    for (const g of geos) {
+      pos.push(...(g.attributes.position.array as Float32Array));
+      nrm.push(...(g.attributes.normal.array as Float32Array));
+      col.push(...(g.attributes.color.array as Float32Array));
+    }
+    troughGeo = new THREE.BufferGeometry();
+    troughGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    troughGeo.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+    troughGeo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    troughGeo.userData.shared = true;
+    troughMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  }
+  const m = new THREE.Mesh(troughGeo, troughMat!);
+  m.receiveShadow = true;
+  return m;
 }
 
 // ---- Placing herds ---------------------------------------------------------------------
@@ -139,9 +133,8 @@ class TileHerds {
   readonly herds: Herd[] = [];
   private hgt: Float32Array;
   private n: number;
-  sprites: THREE.InstancedMesh | null = null;
-  shadows: THREE.InstancedMesh | null = null;
-  cells: THREE.InstancedBufferAttribute | null = null;
+  /** The 3D animals, a mesh per species. */
+  meshes = new Map<string, BeastMesh>();
 
   constructor(readonly t: TileCtx) {
     this.n = Math.round(t.size / GRID) + 1;
@@ -292,7 +285,7 @@ function spawn(t: TileCtx): TileHerds | null {
 function animal(row: number, sp: Species, herd: Herd, x: number, z: number, rng: RNG): Animal {
   const r = rng.fork();
   const lying = r.chance(LIE[sp] * 1.5);
-  return {
+  const a: Animal = {
     row,
     sp,
     herd,
@@ -314,7 +307,10 @@ function animal(row: number, sp: Species, herd: Herd, x: number, z: number, rng:
     wander: false,
     delay: 0,
     rng: r,
+    b: null,
+    seed: r.next(),
   };
+  return a;
 }
 
 // ---- Behaviour --------------------------------------------------------------------------
@@ -499,60 +495,32 @@ function tickHerd(th: TileHerds, H: Herd, dt: number, t: number, car: CarView, n
 
 // ---- Drawing ---------------------------------------------------------------------------
 
-function frameOf(a: Animal): number {
-  if (a.fixed) return 0;
-  const s = a.scale;
-  switch (a.state) {
-    case 'walk':
-      return F.walk + (Math.floor((a.walked / (STRIDE[a.sp] * s)) * 4) % 4);
-    case 'canter':
-      return F.canter + (Math.floor((a.walked / (3.4 * s)) * 4) % 4);
-    case 'graze':
-      return a.tail ? F.graze2 : F.graze;
-    case 'lie':
-      return a.sleepy ? F.sleep : F.lie;
-    default:
-      return F.stand;
+/** The child's eye (world), for the animals that turn to watch the car. */
+const eye = new THREE.Vector3();
+
+/** Pose each animal from what it's doing, and fill its species' mesh. */
+function draw(th: TileHerds, dt: number): void {
+  for (const m of th.meshes.values()) m.begin();
+  const gr = (x: number, z: number) => th.ground(x, z);
+  for (const a of th.animals) {
+    const b = a.b;
+    if (!b) continue;
+    b.x = a.x;
+    b.z = a.z;
+    b.y = th.ground(a.x, a.z);
+    b.heading = a.h;
+    b.graze = a.state === 'graze' ? 1 : 0;
+    b.lie = a.state === 'lie' ? 1 : 0;
+    b.sleep = a.state === 'lie' && a.sleepy ? 1 : 0;
+    b.swish = a.state === 'graze' || a.state === 'stand' ? (a.tail ? 1 : 0.35) : 0;
+    // Standing by the road: it watches the car.
+    const near = (a.x - eye.x) ** 2 + (a.z - eye.z) ** 2 < 70 * 70;
+    b.look = a.state === 'stand' && near ? eye : null;
+    b.alert = a.state === 'canter' ? -0.4 : 0;
+    b.update(dt, gr, 0.15);
+    th.meshes.get(a.sp)?.add(b, BREED_ROW[BREEDS[a.row]] ?? 0, a.seed);
   }
-}
-
-const m4 = new THREE.Matrix4();
-const q = new THREE.Quaternion();
-const up = new THREE.Vector3(0, 1, 0);
-const pv = new THREE.Vector3();
-const sv = new THREE.Vector3();
-
-function draw(th: TileHerds, car: CarView, first = false): void {
-  const sm = th.sprites!;
-  const sh = th.shadows!;
-  const arr = sm.instanceMatrix.array as Float32Array;
-  const cells = th.cells!.array as Float32Array;
-  th.animals.forEach((a, i) => {
-    if (a.fixed && !first) return;
-    const y = th.ground(a.x, a.z);
-    const s = a.scale;
-    const o = i * 16;
-    arr[o] = (CW / PX) * s;
-    arr[o + 5] = (CH / PX) * s;
-    arr[o + 10] = 1;
-    arr[o + 12] = a.x;
-    arr[o + 13] = y - (FOOT / PX) * s + 0.02;
-    arr[o + 14] = a.z;
-    arr[o + 15] = 1;
-    // Face the way it's going, as seen from the car.
-    const lx = a.x - car.x;
-    const lz = a.z - car.z;
-    const right = Math.cos(a.h) * -lz + Math.sin(a.h) * lx > 0;
-    cells[i] = (a.row * COLS + frameOf(a) + 1) * (right || a.fixed ? 1 : -1);
-    const [L, W] = a.fixed ? [2.2, 0.8] : SHADOW[a.sp];
-    const lying = a.state === 'lie' ? 1.1 : 1;
-    q.setFromAxisAngle(up, -a.h);
-    m4.compose(pv.set(a.x, y + 0.04, a.z), q, sv.set(L * s * lying, 1, W * s * lying));
-    sh.setMatrixAt(i, m4);
-  });
-  sm.instanceMatrix.needsUpdate = true;
-  th.cells!.needsUpdate = true;
-  sh.instanceMatrix.needsUpdate = true;
+  for (const m of th.meshes.values()) m.end();
 }
 
 /** Tiles whose animals are awake, and when they were last ticked (for the read-only accessor below). */
@@ -602,29 +570,39 @@ export function animalsLook(x: number, z: number, r: number): number {
   return n;
 }
 
+/** One animal's 3D self: its species' build, its size (a lamb is already built small). */
+function beastFor(a: Animal): Beast {
+  const b = new Beast(SPECS[a.sp], a.seed);
+  b.scale = a.sp === 'lamb' ? 0.8 + (a.scale - 0.58) * 1.5 : a.scale;
+  b.place(a.x, 0, a.z, a.h);
+  return b;
+}
+
 export default function animals(c: DecorCtx): Decor {
   c.land.decorate((t: TileCtx) => {
     const th = spawn(t);
     if (!th) return;
-    materials();
-    const n = th.animals.length;
-    const geo = card.clone();
-    th.cells = new THREE.InstancedBufferAttribute(new Float32Array(n), 1);
-    th.cells.setUsage(THREE.DynamicDrawUsage);
-    geo.setAttribute('aCell', th.cells);
-    const sm = new THREE.InstancedMesh(geo, spriteMat!, n);
-    sm.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    const count = new Map<string, number>();
+    for (const a of th.animals) if (!a.fixed) count.set(a.sp, (count.get(a.sp) ?? 0) + 1);
     const centre = new THREE.Vector3(t.x0 + t.size / 2, th.ground(t.x0 + t.size / 2, t.z0 + t.size / 2), t.z0 + t.size / 2);
-    sm.boundingSphere = new THREE.Sphere(centre, t.size * 0.75 + 4);
-    sm.userData.dynamic = true;
-    const sh = new THREE.InstancedMesh(flat.clone(), shadowMat!, n);
-    sh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    sh.boundingSphere = new THREE.Sphere(centre.clone(), t.size * 0.75 + 4);
-    sh.userData.dynamic = true;
-    sh.renderOrder = 1;
-    th.sprites = sm;
-    th.shadows = sh;
-    t.group.add(sm, sh);
+    for (const [sp, n] of count) {
+      const m = new BeastMesh(sp, n);
+      // (Culled with the tile: the herd stays inside it.)
+      for (const im of [m.mesh, m.shadow]) {
+        im.frustumCulled = true;
+        im.boundingSphere = new THREE.Sphere(centre.clone(), t.size * 0.75 + 4);
+      }
+      th.meshes.set(sp, m);
+      t.group.add(m.group);
+    }
+    for (const a of th.animals) {
+      if (a.fixed) {
+        const tr = trough();
+        tr.position.set(a.x, th.ground(a.x, a.z), a.z);
+        tr.rotation.y = -a.h;
+        t.group.add(tr);
+      } else a.b = beastFor(a);
+    }
     let primed = false;
     t.tick((dt, time, car) => {
       const dx = t.x0 + t.size / 2 - car.x;
@@ -634,7 +612,7 @@ export default function animals(c: DecorCtx): Decor {
       awake.set(th, time);
       for (const H of th.herds) tickHerd(th, H, dt, time, car, night);
       for (const a of th.animals) tickAnimal(th, a, dt, night);
-      draw(th, car, !primed);
+      draw(th, primed ? dt : 0);
       primed = true;
     });
   });
@@ -645,9 +623,35 @@ export default function animals(c: DecorCtx): Decor {
       carAt.x = car.x;
       carAt.z = car.z;
       carAt.h = car.h;
-      // The day's light on their coats: full by day, warm at sunset, dark blue at night.
-      const n = car.night;
-      light.value.setRGB(1.0 - n * 0.84, 0.97 - n * 0.81, 0.92 - n * 0.7);
+      const e = c.car.camera.matrixWorld.elements;
+      eye.set(e[12], e[13], e[14]).sub(c.world.position);
+      beastEye.copy(eye);
+      beastFrame();
+    },
+    /** One of each kind, so the shaders compile under the title card (warm.ts). */
+    warm(): Warm {
+      const roots: THREE.Object3D[] = [];
+      const meshes: BeastMesh[] = [];
+      for (const sp of ['cow', 'horse', 'sheep', 'lamb', 'goat']) {
+        const m = new BeastMesh(sp, 1);
+        const b = new Beast(SPECS[sp], 0.5);
+        b.place(0, 0, 0, 0);
+        b.update(0.016, null);
+        m.begin();
+        m.add(b, BREED_ROW.holstein, 0.5);
+        m.end();
+        meshes.push(m);
+        roots.push(m.group);
+      }
+      roots.push(trough());
+      return {
+        roots,
+        done() {
+          // (Not disposed: a disposed material lets its program go.)
+          for (const r of roots) r.removeFromParent();
+          meshes.length = 0;
+        },
+      };
     },
   };
 }
