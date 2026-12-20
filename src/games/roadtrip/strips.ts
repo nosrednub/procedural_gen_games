@@ -46,6 +46,14 @@ const BEHIND = 260;
 const AHEAD = 2400;
 /** Poles, fences and roadside things only this far ahead (they're small at a distance). */
 export const DETAIL_AHEAD = 900;
+/**
+ * On hairpins the road far along (or back) in s can be close by on the ground: strips this near
+ * (metres, straight line) are detailed whatever their s, and those behind are kept while this near,
+ * looked for this far back along the road.
+ */
+const NEAR_DETAIL = 520;
+const NEAR_KEEP = 420;
+const NEAR_BACK = 1600;
 
 export interface StripCtx {
   route: Route;
@@ -266,15 +274,20 @@ export class Strips {
     roadWeather();
     const a = Math.floor((car.s - BEHIND) / STRIP);
     const b = Math.floor((car.s + AHEAD) / STRIP);
+    /** Straight-line distance from the car to the middle of strip i. */
+    const gap = (i: number) => {
+      const p = this.route.at((i + 0.5) * STRIP);
+      return Math.hypot(p.x - car.x, p.z - car.z);
+    };
     for (const [i, st] of this.strips)
-      if (i < a || i > b) {
+      if (i > b || (i < a && (i < a - NEAR_BACK / STRIP || gap(i) > NEAR_KEEP))) {
         st.group.removeFromParent();
         freeGeometry(st.group);
         this.strips.delete(i);
       }
     const t0 = performance.now();
     for (let i = Math.max(0, a); i <= b; i++) {
-      const detailed = i * STRIP < car.s + DETAIL_AHEAD;
+      const detailed = i * STRIP < car.s + DETAIL_AHEAD || gap(i) < NEAR_DETAIL;
       const st = this.strips.get(i);
       if (st && (st.detailed || !detailed)) continue;
       if (performance.now() - t0 > budgetMs && st) break;

@@ -307,11 +307,42 @@ function ribs(g: PGeo, s: number, z: number, x0: number, x1: number, step: numbe
 }
 
 const geoCache = new Map<string, THREE.BufferGeometry>();
-/** A car's geometry (cached per kind and livery; freight is coloured per car by its instance). */
+/** Trains using each cached shape, and when it was last asked for (freed once unused and beyond the spare few). */
+const geoUse = new Map<THREE.BufferGeometry, { key: string; users: number; used: number }>();
+const SPARE = 6;
+let useTick = 0;
+/**
+ * A car's geometry (cached per kind and livery; freight is coloured per car by its instance).
+ * Each call counts as a user: hand it back with releaseCarGeometry when the train goes.
+ */
 export function carGeometry(kind: CarKind, lv: Livery, row = lv.row): THREE.BufferGeometry {
   const key = `${kind}:${lv.loco}:${lv.coach}:${row}`;
-  const hit = geoCache.get(key);
-  if (hit) return hit;
+  let hit = geoCache.get(key);
+  if (!hit) {
+    hit = buildCar(kind, lv, row);
+    geoCache.set(key, hit);
+    geoUse.set(hit, { key, users: 0, used: 0 });
+  }
+  const u = geoUse.get(hit)!;
+  u.users++;
+  u.used = ++useTick;
+  return hit;
+}
+
+/** A train is gone: its car shapes may be freed once nothing uses them. */
+export function releaseCarGeometry(geo: THREE.BufferGeometry): void {
+  const u = geoUse.get(geo);
+  if (!u) return;
+  u.users = Math.max(0, u.users - 1);
+  const idle = [...geoUse].filter(([, v]) => v.users === 0).sort((a, b) => a[1].used - b[1].used);
+  for (const [g, v] of idle.slice(0, Math.max(0, idle.length - SPARE))) {
+    g.dispose();
+    geoCache.delete(v.key);
+    geoUse.delete(g);
+  }
+}
+
+function buildCar(kind: CarKind, lv: Livery, row: number): THREE.BufferGeometry {
   const g = new PGeo();
   const L = LEN[kind];
   const h = L / 2;
@@ -612,9 +643,7 @@ export function carGeometry(kind: CarKind, lv: Livery, row = lv.row): THREE.Buff
       break;
     }
   }
-  const geo = g.geometry();
-  geoCache.set(key, geo);
-  return geo;
+  return g.geometry();
 }
 
 /**

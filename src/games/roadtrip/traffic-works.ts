@@ -9,7 +9,7 @@ import * as THREE from 'three';
 import { RNG } from '../../engine/rng';
 import type { Route } from './route';
 import { PGeo, SK } from './traffic-geo';
-import { person, makeVehicle } from './traffic-veh';
+import { person, makeVehicle, Built } from './traffic-veh';
 import { releaseVehicleMaterial } from './vehicle-mat';
 
 const ORANGE = 0xe8661a;
@@ -37,6 +37,7 @@ export class Works {
   private stopPaddle: THREE.Mesh;
   private slowPaddle: THREE.Mesh;
   private beacon: THREE.Mesh | null = null;
+  private pickup: Built | null = null;
   private waited = 0;
   /** Cleared when the car has gone through (or the hold has run out). */
   constructor(private route: Route, s0: number, length: number, rng: RNG, private hold: number) {
@@ -80,6 +81,7 @@ export class Works {
     const fm = flagger.mesh(true);
     if (fm) this.group.add(fm);
     const pk = makeVehicle('pickup', rng);
+    this.pickup = pk;
     const pm = pk.mesh(true);
     pm.position.set(26, base, 6.2);
     pm.rotation.y = rng.range(-0.12, 0.12);
@@ -168,5 +170,7 @@ export class Works {
       if (!m.geometry.userData.cached) m.geometry.dispose();
       releaseVehicleMaterial(m.material as THREE.Material);
     });
+    this.pickup?.release();
+    this.pickup = null;
   }
 }

@@ -45,6 +45,8 @@ interface Veh {
   role: Role;
   kind: VehicleKind;
   built: Built;
+  /** A wagon towed behind, if any. */
+  tow: Built | null;
   len: number;
   obj: THREE.Group;
   glow: THREE.Sprite[];
@@ -341,7 +343,7 @@ export default function traffic(c: DecorCtx): Decor {
       beacon = b;
     }
     world.add(obj);
-    return { role, kind, built, len, obj, glow, spray, beam, beacon, mats, brake: 0, turn: 0, dist: 0, s: 0, d: 0, v: 0, vt: 0, dir: 1, served: -1, wait: 0, why: '', runLeft: 0, pull: 0, hazard: false, u: 0, through: false };
+    return { role, kind, built, tow: w, len, obj, glow, spray, beam, beacon, mats, brake: 0, turn: 0, dist: 0, s: 0, d: 0, v: 0, vt: 0, dir: 1, served: -1, wait: 0, why: '', runLeft: 0, pull: 0, hazard: false, u: 0, through: false };
   }
 
   function drop(v: Veh): void {
@@ -353,6 +355,9 @@ export default function traffic(c: DecorCtx): Decor {
       if (m.isMesh && m.material !== undefined && (m.material as THREE.Material).userData?.own) (m.material as THREE.Material).dispose();
     });
     if (v.beacon) ((v.beacon as THREE.Sprite).material as THREE.Material).dispose();
+    // (The shapes are shared: let the cache free them once no vehicle uses them.)
+    v.built.release();
+    v.tow?.release();
   }
 
   function place(v: Veh, night: number, t: number): void {

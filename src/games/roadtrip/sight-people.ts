@@ -296,6 +296,7 @@ export function parkedCar(kind: VehicleKind, rng: RNG, zone: Zone): { obj: THREE
     dispose() {
       obj.removeFromParent();
       releaseVehicleMaterial(mesh.material as THREE.Material);
+      built.release();
     },
   };
 }

@@ -55,7 +55,7 @@ interface Look {
   ink: number;
 }
 export interface Built {
-  /** Cached geometry (shared between vehicles of the same kind and variant: never dispose). */
+  /** Cached geometry (shared between vehicles of the same kind and variant: never dispose; call release() instead). */
   geometry: THREE.BufferGeometry;
   /** Bumper to bumper, and the front and rear lamp positions (in its frame). */
   len: number;
@@ -67,6 +67,8 @@ export interface Built {
   look: Look;
   /** A new mesh of this vehicle with its own material. */
   mesh(shadows?: boolean): THREE.Mesh;
+  /** The vehicle is gone (once is enough): its shape may be freed when nothing else uses it. */
+  release(): void;
 }
 
 export const BODY = 0xffffff; // vertex colour that takes the vehicle's paint
@@ -681,8 +683,29 @@ interface Entry {
   l: Lamps;
   look: Look;
   beacon?: V3;
+  /** Vehicles out there using it, and when it was last asked for. */
+  users: number;
+  used: number;
 }
 const cache = new Map<string, Entry>();
+/**
+ * Shapes no vehicle is using are kept for reuse, but only this many (each is a few hundred KB,
+ * and there are over a hundred kinds, zones and variants): the least recently used beyond it are freed.
+ */
+const SPARE = 10;
+let useTick = 0;
+function trimCache(): void {
+  let idle = 0;
+  for (const e of cache.values()) if (e.users <= 0) idle++;
+  if (idle <= SPARE) return;
+  const old = [...cache].filter(([, e]) => e.users <= 0).sort((a, b) => a[1].used - b[1].used);
+  for (const [k, e] of old.slice(0, idle - SPARE)) {
+    e.geometry.dispose();
+    cache.delete(k);
+  }
+}
+/** Testing: how many vehicle shapes are cached, and how many are in use. */
+export const vehicleCache = () => ({ size: cache.size, inUse: [...cache.values()].filter((e) => e.users > 0).length });
 const VARIANTS: Partial<Record<VehicleKind, number>> = { truck: 4, semi: 5, bus: 3, moto: 4, scooter: 4, tractor: 2, wagon: 2 };
 
 function build(kind: VehicleKind, z: Zone, v: number): Entry {
@@ -721,7 +744,7 @@ function build(kind: VehicleKind, z: Zone, v: number): Entry {
     ink: z === 'cn' ? 0xf2f2f2 : 0x14161c,
     ...o.look,
   };
-  const e: Entry = { geometry, len: o.L, l: o.l, look, beacon: o.beacon };
+  const e: Entry = { geometry, len: o.L, l: o.l, look, beacon: o.beacon, users: 0, used: 0 };
   cache.set(key, e);
   return e;
 }
@@ -766,6 +789,9 @@ export function applyLook(m: THREE.Material, look: Look): void {
 export function makeVehicle(kind: VehicleKind, rng: RNG, zone: Zone = 'us'): Built {
   const v = rng.int(0, (VARIANTS[kind] ?? 3) - 1);
   const e = build(kind, zone, v);
+  e.users++;
+  e.used = ++useTick;
+  let held = true;
   const paint = paintFor(kind, zone, rng);
   const dirt = Math.min(1, e.look.dirt * rng.range(0.6, 1.4));
   const look: Look = { ...e.look, dirt, metal: METALLIC.has(paint) ? 0.55 : 0 };
@@ -786,6 +812,12 @@ export function makeVehicle(kind: VehicleKind, rng: RNG, zone: Zone = 'us'): Bui
       mesh.receiveShadow = true;
       mesh.userData.dynamic = true;
       return mesh;
+    },
+    release() {
+      if (!held) return;
+      held = false;
+      e.users--;
+      trimCache();
     },
   };
 }

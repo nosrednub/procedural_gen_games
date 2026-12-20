@@ -23,7 +23,7 @@ import type { Sight, SightCtx } from './sights';
 import type { Track } from './track';
 import { RAIL_STEP, RAIL_TOP, RANK, ROAD, Railway } from './route';
 import { PGeo, SK } from './traffic-geo';
-import { CarKind, LEN, ROOF, TRUCK_IN, LIVERIES, CONTAINER_ROWS, Livery, carGeometry, engineer, trainMaterial } from './train-cars';
+import { CarKind, LEN, ROOF, TRUCK_IN, LIVERIES, CONTAINER_ROWS, Livery, carGeometry, releaseCarGeometry, engineer, trainMaterial } from './train-cars';
 import { wirePluck } from './strips';
 import { moment, rideWord } from './moments';
 import { limitSpeed } from './drive';
@@ -321,7 +321,7 @@ class Train {
 
   dispose(): void {
     this.group.removeFromParent();
-    for (const im of this.meshes.values()) im.dispose();
+    for (const im of this.meshes.values()) im.dispose(), releaseCarGeometry(im.geometry);
     this.eng.root.traverse((o) => (o as THREE.Mesh).isMesh && (o as THREE.Mesh).geometry.dispose());
   }
 }
