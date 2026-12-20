@@ -8,6 +8,8 @@ export const env = {
   season: 1.3,
   /** 0..1 snow lying on the ground. */
   snowCover: 0,
+  /** 0..1 snow on the road: it lags the ground, settles from the edges and the centre line in, the wheel tracks last. */
+  roadSnow: 0,
   /** 0..1 how hard it is raining / snowing right now. */
   rain: 0,
   snow: 0,

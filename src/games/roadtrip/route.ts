@@ -100,7 +100,16 @@ export interface Junction {
   turn: -1 | 0 | 1;
   /** Seeded phase of the light's cycle (seconds). */
   phase: number;
+  /** A small town has grown round this crossroads (houses along main street, a stop light): see sights-plan.ts. */
+  town?: boolean;
 }
+
+/** Testing: ?town makes every crossroads in open country a town with a stop light. */
+const TOWN_ALL = typeof location !== 'undefined' && new URLSearchParams(location.search).has('town');
+/** Landscapes a small town grows in. */
+const TOWNISH: ReadonlySet<Biome> = new Set<Biome>(['farm', 'prairie', 'pasture', 'meadow']);
+/** Main street: from this far before the stop line to this far after (no field fences along it). */
+export const MAIN_STREET: [number, number] = [-320, 290];
 
 /** A run of power poles beside the road. */
 export interface PoleRun {
@@ -532,6 +541,7 @@ export class Route {
     const room = flat[1] - flat[0];
     let junctionAt = Infinity;
     let riverAt = Infinity;
+    let townAt = NaN;
     if (!mountain && room > 300) {
       if (i > 0 && r.chance(0.85)) junctionAt = flat[0] + 100 + room * r.range(0, 0.4);
       if (rivers && room > 560) riverAt = flat[0] + room * r.range(0.55, 0.8) - 300;
@@ -559,7 +569,17 @@ export class Route {
         const h = centre.h;
         const cx = centre.x + Math.cos(h) * 9 - Math.sin(h) * ROAD.centre;
         const cz = centre.z + Math.sin(h) * 9 + Math.cos(h) * ROAD.centre;
-        this.junctions.push({ s: stopS, x: cx, z: cz, h, kind: r.chance(0.6) ? 'light' : 'sign', turn, phase: r.range(0, 60) });
+        const jn: Junction = { s: stopS, x: cx, z: cz, h, kind: r.chance(0.6) ? 'light' : 'sign', turn, phase: r.range(0, 60) };
+        // Now and then a small town round a crossroads with a light (its own dice, so no other road changes).
+        const tr = new RNG(hash3(this.seed, i, 5113));
+        if (TOWN_ALL ? !WOODED.has(biome) && biome !== 'canyon' : TOWNISH.has(biome) && jn.kind === 'light' && tr.chance(0.45)) {
+          jn.town = true;
+          jn.kind = 'light';
+          // Main street runs straight through.
+          jn.turn = turn = 0;
+          townAt = stopS;
+        }
+        this.junctions.push(jn);
         // The side roads: the arms the car doesn't take.
         const armsH = [h + Math.PI / 2, h - Math.PI / 2, h].filter((a, k) => !(turn === 1 && k === 0) && !(turn === -1 && k === 1) && !(turn === 0 && k === 2));
         for (const a of armsH) armsHere.push(this.addArm(cx + Math.cos(a) * 7, cz + Math.sin(a) * 7, a, r.range(350, 600)));
@@ -673,7 +693,7 @@ export class Route {
         const post = kind === 'wire' ? r.range(4.5, 6) : kind === 'rail' ? 3 : 1;
         let a = s;
         for (let p = s; p <= Math.min(s + runLen, st.s1); p += 5) {
-          const q = isQuiet(p, 10);
+          const q = isQuiet(p, 10) || (p > townAt + MAIN_STREET[0] - 20 && p < townAt + MAIN_STREET[1] + 20);
           if (q || p + 5 > Math.min(s + runLen, st.s1)) {
             if (p - a > 120) this.fences.push({ s0: a, s1: p, d, kind, post, top });
             a = p + 5;

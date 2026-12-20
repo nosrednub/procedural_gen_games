@@ -9,6 +9,36 @@ import { freeGeometry } from './free';
 import { Route, ROAD, EDGE, PoleRun, FenceRun } from './route';
 import type { Tick, CarView } from './land';
 import { groundTex } from './ground-shade';
+import { env } from './env';
+import { airLight, skyTint } from './weather';
+
+/**
+ * The weather on the road, for its materials: snow on it (env.roadSnow) and on the ground beside it
+ * (env.snowCover), how wet it is, the sky it reflects when wet, and the light in the air (for the
+ * unlit paint). Exported so other road surfaces (junctions, works) can share it: see `roadWeather`.
+ */
+export const ROAD_WX = {
+  uRS: { value: 0 },
+  uSC: { value: 0 },
+  uWet: { value: 0 },
+  uSkyT: { value: new THREE.Color(0.6, 0.64, 0.7) },
+  uAir: { value: new THREE.Color(1, 1, 1) },
+};
+/** Each frame: the road's weather from env. */
+function roadWeather(): void {
+  ROAD_WX.uRS.value = env.roadSnow;
+  ROAD_WX.uSC.value = env.snowCover;
+  ROAD_WX.uWet.value = Math.min(1, env.wet * 1.1);
+  ROAD_WX.uSkyT.value.copy(skyTint);
+  ROAD_WX.uAir.value.copy(airLight);
+}
+const WX_GLSL = /* glsl */ `
+  uniform float uRS, uSC, uWet;
+  uniform vec3 uSkyT, uAir;
+  float wxh(vec2 p) { p = mod(p, 4096.0); p = fract(p * vec2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
+  float wxn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(wxh(i), wxh(i + vec2(1, 0)), f.x), mix(wxh(i + vec2(0, 1)), wxh(i + vec2(1, 1)), f.x), f.y); }
+`;
 
 export const STRIP = 80;
 /** Road kept this far behind and ahead of the car (metres of s). */
@@ -47,7 +77,7 @@ const GRAVEL = shoulder(new THREE.MeshLambertMaterial({ color: 0x9c8c74 }));
  */
 function shoulder(m: THREE.MeshLambertMaterial): THREE.MeshLambertMaterial {
   m.onBeforeCompile = (sh) => {
-    Object.assign(sh.uniforms, { uGrassT: groundTex.uGrassT, uNorT: groundTex.uNorT });
+    Object.assign(sh.uniforms, { uGrassT: groundTex.uGrassT, uNorT: groundTex.uNorT }, ROAD_WX);
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vW;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvW = position;');
     sh.fragmentShader = sh.fragmentShader
       .replace(
@@ -55,6 +85,7 @@ function shoulder(m: THREE.MeshLambertMaterial): THREE.MeshLambertMaterial {
         `#include <common>
         varying vec3 vW;
         uniform sampler2D uGrassT, uNorT;
+        ${WX_GLSL}
         float sh1(vec2 p) { p = mod(p, 4096.0); p = fract(p * vec2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
         float sn1(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
           return mix(mix(sh1(i), sh1(i + vec2(1, 0)), f.x), mix(sh1(i + vec2(0, 1)), sh1(i + vec2(1, 1)), f.x), f.y); }`,
@@ -74,7 +105,12 @@ function shoulder(m: THREE.MeshLambertMaterial): THREE.MeshLambertMaterial {
           vec4 na = texture2D(uNorT, sA) * 2.0 - 1.0, nb = texture2D(uNorT, sB) * 2.0 - 1.0;
           vec2 nxy = mix(na.zw, nb.zw, 0.4);
           sNP = vec3(nxy.x, 0.0, -nxy.y) * 0.9;
-        }`,
+        }
+        // Snow lies on the gravel before the road (and with the fields); wet, it darkens.
+        float gThr = 0.32 + (wxn(sp * 0.5) - 0.5) * 0.45 + (gl - 1.0) * 0.15;
+        float gSk = smoothstep(gThr - 0.07, gThr + 0.07, max(uRS * 1.4, uSC * 0.95));
+        diffuseColor.rgb = mix(diffuseColor.rgb * (1.0 - 0.3 * uWet), vec3(0.9, 0.91, 0.94) * (0.94 + 0.06 * gA), gSk);
+        sNP *= 1.0 - gSk * 0.8;`,
       )
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize(normal + mat3(viewMatrix) * sNP);');
   };
@@ -86,15 +122,75 @@ function shoulder(m: THREE.MeshLambertMaterial): THREE.MeshLambertMaterial {
 function paved(m: THREE.MeshLambertMaterial, grain: number): THREE.MeshLambertMaterial {
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uGrain = { value: grain };
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vW;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvW = position;');
+    Object.assign(sh.uniforms, ROAD_WX);
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vW;\nattribute float aD;\nvarying float vD;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvW = position;\nvD = aD;');
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vW;\nuniform float uGrain;\nfloat ph(vec2 p) { return fract(sin(dot(p, vec2(12.99, 78.23))) * 43758.55); }')
-      .replace('#include <color_fragment>', '#include <color_fragment>\nfloat g1 = ph(floor(vW.xz * 9.0));\nfloat g2 = ph(floor(vW.xz * 2.3) + 5.0);\ndiffuseColor.rgb *= 1.0 + (g1 - 0.5) * uGrain + (g2 - 0.5) * uGrain * 0.5;');
+      .replace('#include <common>', `#include <common>
+        varying vec3 vW;
+        varying float vD;
+        uniform float uGrain;
+        float ph(vec2 p) { return fract(sin(dot(p, vec2(12.99, 78.23))) * 43758.55); }
+        ${WX_GLSL}`)
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        float g1 = ph(floor(vW.xz * 9.0));
+        float g2 = ph(floor(vW.xz * 2.3) + 5.0);
+        diffuseColor.rgb *= 1.0 + (g1 - 0.5) * uGrain + (g2 - 0.5) * uGrain * 0.5;
+        // Snow: first along the edges and the centre line, then between the wheel tracks, the
+        // tracks last (and packed grey even when the road is white over).
+        float nA = wxn(vW.xz * 0.3);
+        float nB = wxn(vW.xz * 1.9 + 7.0);
+        float rEdge = max(smoothstep(1.2, 2.5, vD), smoothstep(-4.2, -5.3, vD));
+        float rCen = 1.0 - smoothstep(0.12, 0.7, abs(vD + 1.8));
+        float rTrk = 1.0 - smoothstep(0.1, 0.36, min(abs(abs(vD) - 0.8), abs(abs(vD + 3.6) - 0.8)));
+        float rMid = 1.0 - smoothstep(0.1, 0.45, min(abs(vD), abs(vD + 3.6)));
+        float thr = 0.55 - 0.52 * rEdge - 0.36 * rCen - 0.18 * rMid + 0.42 * rTrk + (nA - 0.5) * 0.36 + (nB - 0.5) * 0.12;
+        float sk = smoothstep(thr - 0.05, thr + 0.05, uRS * 1.05);
+        // (What isn't white yet is grey slush.)
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.5, 0.5, 0.52) * (0.9 + 0.2 * nB), smoothstep(0.1, 0.6, uRS) * 0.6);
+        vec3 snowC = mix(vec3(0.9, 0.91, 0.94), vec3(0.6, 0.6, 0.62), rTrk * 0.75) * (0.95 + 0.1 * nB);
+        diffuseColor.rgb = mix(diffuseColor.rgb, snowC, sk);
+        // Wet: darker, a sheen of the sky (below); water lies in the wheel ruts and in patches.
+        float puddle = smoothstep(0.5, 0.78, nA + rTrk * 0.3);
+        float wetK = uWet * (1.0 - sk);
+        diffuseColor.rgb *= 1.0 - (0.4 + 0.15 * puddle) * wetK;`,
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        {
+          float fres = pow(1.0 - clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0), 4.0);
+          totalEmissiveRadiance += uSkyT * wetK * (0.05 + 0.8 * fres) * (0.45 + 0.55 * puddle) * (0.85 + 0.3 * nB);
+        }`,
+      );
   };
+  m.customProgramCacheKey = () => 'rt-paved';
   return m;
 }
-const PAINT_Y = new THREE.MeshBasicMaterial({ color: 0xd8b040 });
-const PAINT_W = new THREE.MeshBasicMaterial({ color: 0xd8d8d0 });
+const PAINT_Y = snowyPaint(new THREE.MeshBasicMaterial({ color: 0xd8b040 }));
+const PAINT_W = snowyPaint(new THREE.MeshBasicMaterial({ color: 0xd8d8d0 }));
+
+/** The road's paint (unlit) goes under the snow early: it lies along the edges and the centre line first. */
+function snowyPaint(m: THREE.MeshBasicMaterial): THREE.MeshBasicMaterial {
+  m.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, ROAD_WX);
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vW;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvW = position;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>\nvarying vec3 vW;\n${WX_GLSL}`)
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        float pThr = 0.16 + (wxn(vW.xz * 0.3) - 0.5) * 0.3 + (wxn(vW.xz * 1.9 + 7.0) - 0.5) * 0.1;
+        float pSk = smoothstep(pThr - 0.05, pThr + 0.05, uRS);
+        diffuseColor.rgb = mix(diffuseColor.rgb * (1.0 - 0.25 * uWet), vec3(0.9, 0.91, 0.94) * uAir * 0.92, pSk);`,
+      );
+  };
+  m.customProgramCacheKey = () => 'rt-paint';
+  return m;
+}
 export const WIRE = new THREE.LineBasicMaterial({ color: 0x2a2420 });
 
 // ---- The power lines can be plucked: a wave runs out along the strand from where the
@@ -167,6 +263,7 @@ export class Strips {
   }
 
   update(dt: number, t: number, car: CarView, budgetMs = 4): void {
+    roadWeather();
     const a = Math.floor((car.s - BEHIND) / STRIP);
     const b = Math.floor((car.s + AHEAD) / STRIP);
     for (const [i, st] of this.strips)
@@ -216,6 +313,7 @@ export class Strips {
   private ribbon(s0: number, s1: number, d0: number, d1: number, y: number, mat: THREE.Material, dash?: [number, number]): THREE.Mesh | null {
     const r = this.route;
     const pos: number[] = [];
+    const across: number[] = [];
     const idx: number[] = [];
     const p = { x: 0, z: 0 };
     let v = 0;
@@ -228,6 +326,7 @@ export class Strips {
         for (const d of [d0, d1]) {
           r.worldOf(q, d, p);
           pos.push(p.x, ry, p.z);
+          across.push(d);
         }
       }
       idx.push(v, v + 1, v + 2, v + 1, v + 3, v + 2); // counter-clockwise seen from above
@@ -236,6 +335,8 @@ export class Strips {
     if (!v) return null;
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    // (Across the road, metres from the car's lane centre: where snow settles on it.)
+    g.setAttribute('aD', new THREE.Float32BufferAttribute(across, 1));
     g.setIndex(idx);
     g.computeVertexNormals();
     const m = new THREE.Mesh(g, mat);

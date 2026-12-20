@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 
 /** Surface kinds (the shader switches on them). */
-export const SK = { paint: 0, glass: 1, tyre: 2, chrome: 3, head: 4, tail: 5, board: 6, shingle: 7, window: 8, plain: 9, cone: 10, ind: 11, plate: 12, rim: 13, grille: 14, rubber: 15, interior: 16 } as const;
+export const SK = { paint: 0, glass: 1, tyre: 2, chrome: 3, head: 4, tail: 5, board: 6, shingle: 7, window: 8, plain: 9, cone: 10, ind: 11, plate: 12, rim: 13, grille: 14, rubber: 15, interior: 16, log: 17, stone: 18, warm: 19 } as const;
 
 /** A station of a vehicle's hull (a cross-section at x): sill and waist height, roof height, half-width at the waist and at the roof. */
 export interface HSt {
@@ -82,6 +82,8 @@ const col = (c: number | RGB): RGB => (typeof c === 'number' ? [((c >> 16) & 255
 const tmpN = new THREE.Vector3();
 const e1 = new THREE.Vector3();
 const e2 = new THREE.Vector3();
+const tmpP = new THREE.Vector3();
+const tmpQ = new THREE.Vector3();
 
 export class PGeo {
   private pos: number[] = [];
@@ -94,6 +96,34 @@ export class PGeo {
   auxNow: [number, number, number, number] = [0, 0, 0, 0];
   /** The material mesh() uses (the painted one by default; vehicles use their own). */
   material: THREE.Material | null = null;
+  /** Where what follows is placed (a house turned to face the road): applied to every point and normal; null for none. */
+  private frame: THREE.Matrix4 | null = null;
+  private frameN = new THREE.Matrix3();
+
+  /** Build what follows in a frame: rotated by `yaw` about y (radians, three.js sense) and moved to (x, y, z). Null to stop. */
+  place(x: number | null, y = 0, z = 0, yaw = 0): void {
+    if (x === null) {
+      this.frame = null;
+      return;
+    }
+    this.frame = new THREE.Matrix4().makeRotationY(yaw).setPosition(x, y, z);
+    this.frameN.getNormalMatrix(this.frame);
+  }
+
+  private put(q: number[], n: THREE.Vector3 | number[]): void {
+    if (this.frame) {
+      tmpP.set(q[0], q[1], q[2]).applyMatrix4(this.frame);
+      this.pos.push(tmpP.x, tmpP.y, tmpP.z);
+      if (Array.isArray(n)) tmpQ.set(n[0], n[1], n[2]);
+      else tmpQ.copy(n);
+      tmpQ.applyMatrix3(this.frameN).normalize();
+      this.nor.push(tmpQ.x, tmpQ.y, tmpQ.z);
+    } else {
+      this.pos.push(q[0], q[1], q[2]);
+      if (Array.isArray(n)) this.nor.push(n[0], n[1], n[2]);
+      else this.nor.push(n.x, n.y, n.z);
+    }
+  }
 
   /** One quad, p0..p3 in order round its edge, facing the way the winding says unless `n` is given. */
   quad(p: number[][], color: number | RGB, kind: number, n?: THREE.Vector3): void {
@@ -105,14 +135,18 @@ export class PGeo {
     const flip = n && tmpN.dot(n) < 0;
     const nn = flip ? tmpN.clone().negate() : tmpN.clone();
     for (const q of p) {
-      this.pos.push(q[0], q[1], q[2]);
-      this.nor.push(nn.x, nn.y, nn.z);
+      this.put(q, nn);
       this.clr.push(c[0], c[1], c[2]);
       this.knd.push(kind);
       this.aux.push(...this.auxNow);
     }
-    if (flip) this.idx.push(base, base + 2, base + 1, base, base + 3, base + 2);
-    else this.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    // (A triangle has only its first half.)
+    if (flip) this.idx.push(base, base + 2, base + 1);
+    else this.idx.push(base, base + 1, base + 2);
+    if (p.length > 3) {
+      if (flip) this.idx.push(base, base + 3, base + 2);
+      else this.idx.push(base, base + 2, base + 3);
+    }
   }
 
   /** A box by its corners; `kinds` can give a different surface per face [+x,-x,+y,-y,+z,-z]. */
@@ -213,8 +247,7 @@ export class PGeo {
     const base = this.pos.length / 3;
     const c = col(color);
     for (let i = 0; i < 4; i++) {
-      this.pos.push(p[i][0], p[i][1], p[i][2]);
-      this.nor.push(n[i][0], n[i][1], n[i][2]);
+      this.put(p[i], n[i]);
       this.clr.push(c[0], c[1], c[2]);
       this.knd.push(kind);
       this.aux.push(...this.auxNow);
@@ -476,7 +509,22 @@ PAINTED.onBeforeCompile = (sh) => {
           float f = fract(vP.y / 0.22);
           c *= (0.78 + 0.28 * ph(vec2(floor((vP.x + vP.z) / 0.35 + row * 0.5), row))) * (0.84 + 0.16 * smoothstep(0.0, 0.3, f));
         } else if (k == 8.0) { c = mix(c * 0.55, vec3(0.95, 0.78, 0.4), uNight); }
-        else if (k == 10.0) {
+        else if (k == 17.0) {
+          // Logs: round courses about 28 cm high, a dark chink between, grain and knots along them.
+          float f = fract(vP.y / 0.28);
+          float r = sin(f * 3.14159);
+          float along = (vP.x + vP.z) * 1.7;
+          float grain = ph(vec2(floor(along * 3.0), floor(vP.y / 0.28)));
+          c *= (0.42 + 0.62 * pow(r, 0.6)) * (0.9 + 0.18 * grain) * (0.95 + 0.08 * sin(along * 2.3 + floor(vP.y / 0.28) * 7.0));
+        } else if (k == 18.0) {
+          // Fieldstone: irregular blocks with dark mortar.
+          float row = floor(vP.y / 0.32);
+          vec2 q = vec2((vP.x + vP.z) / 0.45 + row * 0.53, vP.y / 0.32);
+          vec2 cell = floor(q);
+          vec2 fq = fract(q);
+          float m = step(0.08, fq.x) * step(fq.x, 0.94) * step(0.1, fq.y) * step(fq.y, 0.92);
+          c *= (0.55 + 0.5 * ph(cell)) * (0.45 + 0.55 * m);
+        } else if (k == 10.0) {
           // Traffic cone: white reflective bands.
           float f = fract(vP.y / 0.7);
           c = mix(c, vec3(0.95), step(0.34, f) * step(f, 0.5));

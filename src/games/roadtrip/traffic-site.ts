@@ -249,7 +249,8 @@ export class Site {
   /** A gas station, store or church in the corner before the crossing on the passenger side, now and then. */
   private buildLot(rng: RNG): void {
     const roll = rng.next();
-    const kind = roll < 0.26 ? 'gas' : roll < 0.5 ? 'store' : roll < 0.64 ? 'church' : roll < 0.74 ? 'diner' : null;
+    // (A town's crossroads always has its gas station on the corner; the store and church are up main street.)
+    const kind = this.j.town ? 'gas' : roll < 0.26 ? 'gas' : roll < 0.5 ? 'store' : roll < 0.64 ? 'church' : roll < 0.74 ? 'diner' : null;
     if (!kind) return;
     const R = this.route;
     const x0 = -34 + rng.range(-3, 3);
@@ -302,7 +303,7 @@ export class Site {
 const WHITE = 0xe6e2d6;
 const SIGNS = [0xb2301f, 0x2f5f8f, 0x3c7048, 0xc89a2c];
 
-function gas(g: PGeo, rng: RNG, x0: number, z0: number, y: number): void {
+export function gas(g: PGeo, rng: RNG, x0: number, z0: number, y: number): void {
   const brand = rng.pick(SIGNS);
   // The canopy on four columns over three pumps.
   const cz = z0 + 4.2;
@@ -332,7 +333,7 @@ function gas(g: PGeo, rng: RNG, x0: number, z0: number, y: number): void {
   void rng;
 }
 
-function store(g: PGeo, rng: RNG, x0: number, z0: number, y: number, diner: boolean): void {
+export function store(g: PGeo, rng: RNG, x0: number, z0: number, y: number, diner: boolean): void {
   const wall = rng.pick([0xcfc8b4, 0xb9a98a, 0x9aaa9a, 0xd8d0c0, 0xa8624c]);
   const roof = rng.pick([0x5a3a30, 0x3e4a52, 0x6a4a3a]);
   const w = diner ? 7 : 8.5;
@@ -361,7 +362,7 @@ function store(g: PGeo, rng: RNG, x0: number, z0: number, y: number, diner: bool
   g.box(bx + 5, bx + 7, y + 0.4, y + 0.5, bz - 1.4, bz - 0.9, 0x6a4a30, SK.board);
 }
 
-function church(g: PGeo, rng: RNG, x0: number, z0: number, y: number): void {
+export function church(g: PGeo, rng: RNG, x0: number, z0: number, y: number): void {
   const wall = rng.chance(0.7) ? 0xe8e4da : 0xb9b2a0;
   const roof = rng.pick([0x4a4a50, 0x5a3a30, 0x3a4a44]);
   // The nave: a long gabled hall seen end-on from the road? No: side-on, with the tower at the front corner.

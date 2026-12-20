@@ -29,6 +29,8 @@ import { fallingLeaves, Crown } from './scenery-leaves';
 import { bladeClumps, BLADE_FADE, BLADE_FAR, Clump } from './grass-blades';
 import { GRASS_FAMILY } from './grass-colors';
 import { TreePool, Tree3, getFloraCamera } from './tree-pool';
+import { sights, HedgeSpot } from './sights';
+import { plansFor } from './sights-plan';
 
 // ---- What grows where ----------------------------------------------------------------------
 
@@ -321,6 +323,26 @@ export default function scenery(c: DecorCtx): Decor {
   const v = new THREE.Vector3();
   const sc = new THREE.Vector3();
   const crowns = new Map<string, { crowns: Crown[]; seen: number }>();
+  /** The hedges each near tile planted (for the hand brushing them: sights.ts), kept while the tile is. */
+  const hedgeTiles = new Map<string, { list: HedgeSpot[]; seen: number; x0: number; z0: number; size: number }>();
+  const hedgesNear = (x: number, z: number, r: number): HedgeSpot[] => {
+    const out: HedgeSpot[] = [];
+    for (const [k, e2] of hedgeTiles) {
+      if (frame - e2.seen > 3) {
+        hedgeTiles.delete(k);
+        continue;
+      }
+      if (x < e2.x0 - r || x > e2.x0 + e2.size + r || z < e2.z0 - r || z > e2.z0 + e2.size + r) continue;
+      for (const hd of e2.list) if (Math.abs(hd.x - x) < r && Math.abs(hd.z - z) < r) out.push(hd);
+    }
+    return out;
+  };
+  // The roadside sights (sights.ts): trees and bushes are kept out of their yards and lots.
+  const plans = plansFor(r);
+  /** Crops the fingers can brush, by their painted cell. */
+  const BRUSH = new Map<number, string>([[FLORA.vine, 'vine'], [FLORA.lavender, 'lavender'], [FLORA.tea, 'tea'], [FLORA.sunflower, 'sunflower'], [FLORA.apple, 'apple']]);
+  /** A town's lawns are mown: no tall grass in the front yards. */
+  const mown = (s: number, d: number) => (Math.abs(d) < 24 && plans.townAt(s, 5) !== null) || plans.trodden(s, d);
   let frame = 0;
 
   /** The camera the scene is drawn from: an outside view's if one is set (setFloraCamera), else the back seat's. */
@@ -516,6 +538,7 @@ export default function scenery(c: DecorCtx): Decor {
           const f = pickB ? bi.fb : bi.fa;
           const biome = pickB ? bi.b : bi.a;
           if (bi.forest > 0.6 && nd > 18 && nd < 30) continue;
+          if (!plans.clear(s, nd, x, z)) continue;
           // (lam is an upper bound: thin to this spot's own density.)
           if (u * lam > f.treeP * TG * TG * grove(x, z, f) * (dist < 25 ? 0.6 : 1)) continue;
           if (!clearOfLines(s, nd)) continue;
@@ -553,6 +576,7 @@ export default function scenery(c: DecorCtx): Decor {
     const flowers: Plant[] = [];
     const plants: Plant[] = [];
     const tileCrowns: Crown[] = [];
+    const tileHedges: HedgeSpot[] = [];
     const near = nearSampler(r, t.x0, t.z0, t.size, 16, 10);
     const hm = meshHeights(t);
     const ground = hm ?? ((x: number, z: number) => r.ground(x, z));
@@ -585,6 +609,7 @@ export default function scenery(c: DecorCtx): Decor {
       // Tall and thick along the verge, thinning out across the fields.
       const pg = dist < 1.9 ? 0 : dist < 8 ? 0.75 : dist < 14 ? 0.25 * f.lush : dist < 60 ? 0.08 * f.lush : 0.025 * f.lush;
       if (u < pg) {
+        if (dist > 4 && mown(s, nd)) continue;
         // Ploughed and cropped fields stay clear of tufts beyond the verge; stubble is dry.
         let dry = false;
         if (biome === 'farm' && dist > 8) {
@@ -610,11 +635,19 @@ export default function scenery(c: DecorCtx): Decor {
         if (y < WATER + 0.3 || flooded(x, z)) continue;
         const cell = hedge ? FLORA.hedge : pickW(rng, f.shrubs);
         if (steep(x, z) && cell !== FLORA.boulder && cell !== FLORA.juniper) continue;
-        const h = size(cell, rng);
+        let h = size(cell, rng);
+        if (!plans.clear(s, nd, x, z)) continue;
+        // Far out on the slopes boulders thin out and run smaller (a scatter of them reads as white balls under snow).
+        if (cell === FLORA.boulder && dist > 38 && bi.mountain > 0.3) {
+          const keep = (steep(x, z) ? 0.18 : 0.4) * (1 - 0.6 * smoothstep(38, 150, dist));
+          if ((hash3(seed, Math.floor(x * 3), Math.floor(z * 3)) % 1000) / 1000 > keep) continue;
+          h *= 1 - 0.35 * smoothstep(38, 120, dist);
+        }
         // A boulder on a slope sinks into it, so its downhill side doesn't float (it's about h/2 across).
         const up = upN ? upN(x, z) : 1;
         const sink = cell === FLORA.boulder ? Math.min(0.35, (Math.sqrt(Math.max(0, 1 - up * up)) / Math.max(0.3, up)) * 0.4) * h : 0;
         plants.push({ x, y, z, h, cell, r: rng.next(), sink });
+        if (hedge) tileHedges.push({ x, y, z, h, kind: 'hedge' });
         // A hedgerow has the odd tree standing in it.
         if (hedge && rng.chance(0.08) && clearOfLines(s, nd)) {
           const tc = pickW(rng, f.trees);
@@ -632,7 +665,8 @@ export default function scenery(c: DecorCtx): Decor {
       const z = t.z0 + rng.next() * t.size;
       const y = ground(x, z);
       if (y < WATER - 0.4 || y > WATER + 0.9) continue;
-      if (near(x, z).dist < 6) continue;
+      const nr = near(x, z);
+      if (nr.dist < 6 || !plans.clear(Math.max(0, nr.s), nr.d, x, z)) continue;
       plants.push({ x, y, z, h: size(FLORA.cattail, rng), cell: rng.chance(0.7) ? FLORA.cattail : FLORA.miscanthus, r: rng.next() });
     }
     // Trees in woods and copses, a few alone in the fields: planted on a world grid, so the far
@@ -645,6 +679,11 @@ export default function scenery(c: DecorCtx): Decor {
       : () => 0;
     roadsideTrees(t, near, ground, slopeN, flooded, alongRoad(), plants, tileCrowns);
     rows(t, plants, near, ground, steep, flooded);
+    // Crop rows near the road can be brushed too (vine leaves, lavender, tea, a sunflower nodding, an apple falling).
+    for (const p of plants) {
+      const kind = BRUSH.get(p.cell);
+      if (kind && near(p.x, p.z).dist < 32) tileHedges.push({ x: p.x, y: p.y, z: p.z, h: p.h, kind });
+    }
     blades(t, near, ground, steep, flooded, fl);
     // Beyond floraU.uRing the far tiles' roadside plants take over from these.
     for (const p of plants) p.ring = 1;
@@ -653,6 +692,14 @@ export default function scenery(c: DecorCtx): Decor {
     billboards(t.group, plants);
     tufts(t.group, grass, grassMat);
     tufts(t.group, flowers, flowerMat);
+    if (tileHedges.length) {
+      const key = `${t.x0},${t.z0}`;
+      hedgeTiles.set(key, { list: tileHedges, seen: frame, x0: t.x0, z0: t.z0, size: t.size });
+      t.tick(() => {
+        const e2 = hedgeTiles.get(key);
+        if (e2) e2.seen = frame;
+      });
+    }
     if (tileCrowns.length) {
       const key = `${t.x0},${t.z0}`;
       crowns.set(key, { crowns: tileCrowns, seen: frame });
@@ -682,6 +729,9 @@ export default function scenery(c: DecorCtx): Decor {
         const n = near(x, z);
         const dist = n.dist;
         if (dist < 1.9 || dist > reach) continue;
+        // A town's lawns are mown short (and kept off its sidewalks and drives).
+        const lawn = dist > 4 && mown(Math.max(0, n.s), n.d);
+        if (lawn && (rng.next() < 0.45 || (Math.abs(n.d) > 8.3 && Math.abs(n.d) < 10.5))) continue;
         const sk = Math.floor(Math.max(0, n.s) / 8);
         const bi = fl.get(sk);
         const pickB = bi ? rng.next() < bi.w : false;
@@ -692,8 +742,8 @@ export default function scenery(c: DecorCtx): Decor {
         let k = Math.floor(p) + (rng.next() < p % 1 ? 1 : 0);
         if (!k) continue;
         // Ploughed and cropped fields stay bare beyond the verge; stubble is short.
-        let short = 1;
-        if (biome === 'farm' && dist > 8) {
+        let short = lawn ? 0.3 : 1;
+        if (biome === 'farm' && dist > 8 && !lawn) {
           const crop = c.land.field(x, z).kind % 7;
           if (crop === 2 || (crop !== 0 && crop !== 4 && rng.chance(0.7))) continue;
           short = 0.55;
@@ -826,6 +876,7 @@ export default function scenery(c: DecorCtx): Decor {
       if (!clearOfLines(s, r.treeD)) continue;
       const d = r.treeD + rng.range(-0.8, 0.8);
       const p = r.worldOf(s, d);
+      if (!plans.clear(s, d, p.x, p.z)) continue;
       const y = r.groundAt(s, d);
       const f = F[wd.biome];
       const cell = pickW(rng, f.trees);
@@ -839,6 +890,7 @@ export default function scenery(c: DecorCtx): Decor {
   }));
 
   const poi = pointsOfInterest(c);
+  const sightsMod = sights(c, hedgesNear);
   const leaves = fallingLeaves(c, () => {
     const all: Crown[] = [];
     for (const [k, e2] of crowns) {
@@ -859,6 +911,7 @@ export default function scenery(c: DecorCtx): Decor {
   });
 
   return {
+    tracks: (car) => sightsMod.tracks(car),
     update(dt, t, car) {
       frame++;
       const U = floraU;
@@ -892,6 +945,7 @@ export default function scenery(c: DecorCtx): Decor {
       groundU.uWet.value = env.wet;
       updateWater(c, car, t, sl, al);
       poi.update(dt, t, car);
+      sightsMod.update(dt, t, car);
       leaves.update(dt, t, car);
       pool.update(car, floraCamera());
     },

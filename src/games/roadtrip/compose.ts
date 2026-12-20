@@ -9,6 +9,7 @@ import { LAYOUT, TABLET_BOX } from './interior';
 import { env } from './env';
 import { clock } from './weather';
 import { GRADE, GRADE_GLSL } from './grade';
+import { Glass, WIPE_BINS } from './glass';
 
 const MAXP = 10;
 type P2 = [number, number];
@@ -44,10 +45,25 @@ const FRAG = /* glsl */ `
   uniform int quarN;
   uniform float time;
   uniform float speed;
-  uniform float drops;
-  uniform float flakes;
-  uniform float mist;
   uniform float soft;
+  // The glass (glass.ts): drops and flakes (rg slope, b snow, a cover), the wiped and wet mask, the
+  // condensation's level and how wide a drop's lens sees; the windscreen and its wiper.
+  uniform sampler2D dropT;
+  uniform sampler2D maskT;
+  uniform float cond;
+  uniform float lens;
+  uniform float beads;
+  uniform vec2 wsP[4];
+  uniform vec2 wsPiv;
+  uniform vec2 wsTip;
+  uniform float wsBlade;
+  uniform vec2 wsAng;
+  uniform vec2 wsReach;
+  uniform float wsSince[${WIPE_BINS}];
+  uniform float wsSeed[${WIPE_BINS}];
+  uniform float wsRain;
+  uniform float wsSnow;
+  uniform float wsCrust;
   uniform float flash;
   // The child's arm (hand3d.ts), drawn in its own pass: the part past the window plane, and the part in the car
   // (premultiplied, display colour); and its shadow on the door and sill.
@@ -77,7 +93,21 @@ const FRAG = /* glsl */ `
   float h1(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
   float h2(vec2 p) { return fract(sin(dot(p, vec2(269.5, 183.3))) * 43758.5453); }
   float h3(vec2 p) { return fract(sin(dot(p, vec2(419.2, 371.9))) * 43758.5453); }
+  float vn(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(h1(i), h1(i + vec2(1.0, 0.0)), f.x), mix(h1(i + vec2(0.0, 1.0)), h1(i + vec2(1.0, 1.0)), f.x), f.y);
+  }
   float lineX(vec2 a, vec2 b, float y) { return a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y); }
+  bool inQuad(vec2 p, vec2 P[4]) {
+    bool c = false;
+    for (int i = 0; i < 4; i++) {
+      vec2 a = P[i];
+      vec2 b = P[int(mod(float(i + 3), 4.0))];
+      if (((a.y > p.y) != (b.y > p.y)) && (p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x)) c = !c;
+    }
+    return c;
+  }
   bool inPoly(vec2 p, vec2 P[${MAXP}], int n) {
     bool c = false;
     for (int i = 0; i < ${MAXP}; i++) {
@@ -149,10 +179,15 @@ const FRAG = /* glsl */ `
         if (k >= quarN) break;
         dq = min(dq, segD(r, quarP[k], quarP[int(mod(float(k + 1), float(quarN)))]));
       }
-      float mottle = 0.8 + 0.2 * sin(pane.x * 0.09 + sin(pane.y * 0.05) * 3.0) + 0.15 * sin(pane.y * 0.13 + pane.x * 0.02);
-      float m = mist * (1.0 - smoothstep(0.0, 90.0, min(dm, dq) * mottle));
+      // ---- Condensation: from the frame inward, unevenly; wiped clear where a finger drew or a drop ran ----
+      vec4 mk = texture2D(maskT, fUv);
+      float mott = vn(r * 0.011) * 0.6 + vn(r * 0.032 + 7.0) * 0.4;
+      // (It gathers low on the glass more than high.)
+      float reach = cond * 380.0;
+      float fd = min(dm, dq) * (1.0 - 0.35 * smoothstep(150.0, 600.0, r.y));
+      float fog0 = reach > 0.0 ? clamp((reach - fd * (0.35 + 1.3 * mott)) / (reach * 0.45 + 20.0), 0.0, 1.0) * (0.75 + 0.25 * mott) : 0.0;
       // The world softens behind closed glass in heavy weather.
-      float sf = clamp(soft + m * 0.8, 0.0, 1.0);
+      float sf = clamp(soft, 0.0, 1.0);
       if (sf > 0.0) {
         vec3 b = w * 0.36;
         b += (worldAt(vUv + vec2(texel.x, 0.0)) + worldAt(vUv - vec2(texel.x, 0.0)) + worldAt(vUv + vec2(0.0, texel.y)) + worldAt(vUv - vec2(0.0, texel.y))) * 0.12;
@@ -161,7 +196,6 @@ const FRAG = /* glsl */ `
         b = mix(b, vec3(l) * vec3(0.96, 0.99, 1.03), 0.25) + vec3(0.03) * lightK;
         w = mix(w, b, sf);
       }
-      w = mix(w, vec3(0.78, 0.82, 0.86) * (0.35 + 0.65 * lightK), m * 0.55);
       // The moving pane's own tint and long reflections (while it's down, the painted cabin has them).
       if (inPane && win > 0.01) {
         w = mix(w, vec3(0.667, 0.784, 0.839), 0.16 * (0.5 + 0.5 * lightK));
@@ -170,78 +204,59 @@ const FRAG = /* glsl */ `
         float sw = 0.04 + 0.06 * h1(vec2(bi, 3.0));
         w = mix(w, vec3(0.91, 0.957, 0.973), smoothstep(sw, 0.0, abs(band - 0.5)) * (0.05 + 0.07 * h2(vec2(bi, 1.0))) * lightK);
       }
-      // ---- Water on the glass ----
-      float sp = clamp(speed / 17.0, 0.0, 1.4);
-      vec2 dir = normalize(vec2(sp * 1.7 + 0.05, 1.0));
-      vec2 perp = vec2(-dir.y, dir.x);
-      float wetness = 0.0;
-      vec2 lens = vec2(0.0);
-      float lensR = 0.0;
-      float shade = 0.0;
-      if (drops > 0.0) {
-        // Beads sitting on the glass, coming and going.
-        vec2 cell = floor(pane / 10.0);
-        float ep = floor(time * 0.07 + h3(cell) * 9.0);
-        vec2 ck = cell + ep * 17.0;
-        if (h1(ck) < drops * 0.5) {
-          vec2 c = cell * 10.0 + 2.5 + vec2(h2(ck), h3(ck)) * 5.0;
-          float rad = 0.9 + 2.2 * h2(ck + 3.1) * h2(ck + 3.1) * (0.6 + 0.4 * drops);
-          vec2 dd = pane - c;
-          if (length(dd) < rad) { lens = dd; lensR = rad; shade = dd.y / rad; }
-        }
-        // Runners: drops blown back along the glass, a wet trail behind each.
-        float u = dot(pane, perp);
-        float v = dot(pane, dir);
-        float lane = floor(u / 9.0);
-        float lh = h1(vec2(lane, 7.7));
-        if (lh < drops * 0.75) {
-          float lc = (lane + 0.3 + 0.4 * h2(vec2(lane, 1.3))) * 9.0 + sin(v * 0.07 + lh * 30.0) * 1.3;
-          float du = u - lc;
-          float L = 120.0 + 90.0 * h3(vec2(lane, 2.0));
-          float head = mod(time * (5.0 + sp * 35.0) * (0.6 + 0.8 * lh) + lh * 900.0, L);
-          float dv = mod(head - v, L);
-          float rr = 1.3 + 1.0 * h2(vec2(lane, 9.0));
-          if (du * du + dv * dv * 0.5 < rr * rr) { lens = vec2(du, -dv) ; lensR = rr; shade = 0.2; }
-          else if (dv > 0.0 && dv < 15.0 + 35.0 * lh && abs(du) < 0.6) wetness = 1.0 - dv / (15.0 + 35.0 * lh);
+      // ---- Water and snow on the glass: each drop a tiny lens (the world upside down and squeezed),
+      // a dark rim, a bright point; flakes white, lit by the day ----
+      vec3 snowC = vec3(0.93, 0.95, 0.99) * (0.26 + 0.74 * lightK);
+      // The finest beads, too many and too small to simulate (gone where water has run).
+      if (beads > 0.01) {
+        vec2 bc = floor(vec2(r.x, r.y + (inPane ? travel : 0.0)) / 3.2);
+        if (h1(bc + 31.0) < beads * 0.5 * (1.0 - mk.g)) {
+          vec2 c0 = bc * 3.2 + 0.8 + vec2(h2(bc), h3(bc)) * 1.6 - vec2(0.0, inPane ? travel : 0.0);
+          vec2 q = (r - c0) / (0.45 + 0.6 * h2(bc + 7.0));
+          float ql = length(q);
+          if (ql < 1.0) {
+            vec3 ins = worldAt(vUv + vec2(-q.x, q.y) * 3.0 / vec2(1344.0, 756.0) / crop.zw);
+            w = mix(w, mix(ins * 1.08 + vec3(0.025) * lightK, ins * 0.6, smoothstep(0.45, 1.0, ql)), 0.3 + 0.4 * lightK);
+          }
         }
       }
-      if (lensR > 0.0) {
-        // A drop is a tiny lens: the world upside down and squeezed, a dark rim, a bright point.
-        vec3 inside = worldAt(vUv + (vec2(-lens.x, lens.y) * 2.2 + vec2(0.0, 4.0)) * texel * unit / rp);
-        inside = inside * 1.08 + vec3(0.04) * lightK;
-        float rim = smoothstep(lensR - 0.9, lensR, length(lens));
-        w = mix(inside, inside * 0.55, rim * clamp(0.4 + shade, 0.0, 1.0));
-        if (lensR > 1.2 && lens.x < 0.0 && lens.y < 0.0 && length(lens + vec2(0.5)) < 0.75) w = mix(w, vec3(1.0), 0.7 * lightK + 0.2);
+      vec4 dr = texture2D(dropT, fUv);
+      if (dr.a > 0.004) {
+        vec2 n = dr.rg / dr.a;
+        float white = clamp(dr.b / dr.a, 0.0, 1.0);
+        float nl = min(1.0, length(n));
+        vec2 off = -n * lens;
+        vec3 inside = worldAt(vUv + vec2(off.x, -off.y) / vec2(1344.0, 756.0) / crop.zw);
+        inside = inside * 1.05 + vec3(0.025) * lightK;
+        float rim = smoothstep(0.5, 1.0, nl);
+        vec3 drop = mix(inside, inside * 0.4 + vec3(0.015) * lightK, rim * 0.8);
+        vec3 n3 = vec3(n, sqrt(max(0.0, 1.0 - nl * nl)));
+        float spec = pow(max(0.0, dot(n3, normalize(vec3(-0.35, -0.6, 0.72)))), 28.0);
+        drop += vec3(1.0, 0.98, 0.95) * spec * (0.2 + 0.8 * lightK);
+        // The light it gathers, at its lower edge.
+        drop += inside * 0.3 * smoothstep(0.25, 0.85, n.y) * (1.0 - rim);
+        drop = mix(drop, snowC * (0.92 + 0.08 * h1(floor(r * 1.7))), white);
+        // (Outside the glass: the fog inside softens them.)
+        w = mix(w, drop, clamp(dr.a, 0.0, 1.0) * (1.0 - 0.3 * fog0 * (1.0 - smoothstep(0.15, 0.8, mk.r))));
       }
-      w = mix(w, w * 0.82 + vec3(0.06) * lightK, wetness * 0.6);
-      // ---- Snowflakes stuck to the glass, melting to beads ----
-      if (flakes > 0.0) {
-        vec2 cell = floor(pane / 11.0);
-        float lifeT = time / (9.0 + 6.0 * h2(cell)) + h3(cell) * 5.0;
-        vec2 ck = cell + floor(lifeT) * 13.0;
-        float life = fract(lifeT);
-        // More stick low on the glass and near the frame.
-        float bias = 0.35 + 0.65 * smoothstep(0.0, 300.0, r.y - edge) + m;
-        if (h1(ck) < flakes * 0.32 * bias) {
-          vec2 c = floor(cell * 11.0 + 2.0 + vec2(h2(ck), h3(ck)) * 7.0);
-          vec2 q = floor(pane) - c;
-          float kind = h2(ck + 5.0);
-          float aq = abs(q.x) + abs(q.y);
-          // A few shapes: a crystal, a clump, a speck, a soft blob.
-          bool on = kind < 0.18 ? (aq <= 1.0 || (abs(q.x) == abs(q.y) && abs(q.x) == 1.0 && h1(ck + q) < 0.5))
-                  : kind < 0.45 ? (q.x >= 0.0 && q.y >= 0.0 && q.x <= 1.0 && q.y <= 1.0)
-                  : kind < 0.75 ? (q.x == 0.0 && q.y == 0.0)
-                  : (aq <= 1.0 && h1(ck + q * 3.1) < 0.7);
-          bool star = kind < 0.08 && ((abs(q.x) == 2.0 && q.y == 0.0) || (abs(q.y) == 2.0 && q.x == 0.0));
-          float melt = smoothstep(0.5, 0.85, life);
-          float a = (1.0 - smoothstep(0.85, 1.0, life)) * smoothstep(0.0, 0.03, life) * (0.6 + 0.4 * h3(ck + 1.0));
-          vec3 snowC = vec3(0.95, 0.97, 1.0) * (0.3 + 0.7 * lightK);
-          if (on || star) w = mix(w, snowC, a * (1.0 - melt) * (star ? 0.55 : 0.9));
-          // Melting: a little bead of water where it was, slipping down.
-          vec2 mq = q - vec2(0.0, floor(melt * 3.0));
-          if (melt > 0.0 && mq.x == 0.0 && (mq.y == 0.0 || mq.y == 1.0)) w = mix(w, w * 0.72 + vec3(0.14) * lightK, a * melt * (mq.y == 0.0 ? 1.0 : 0.6));
-        }
+      // Where drops have run: a wet streak.
+      w *= 1.0 - 0.05 * mk.g;
+      // The fog itself: the world blurred and pale behind it, a fine grain of droplets; where a
+      // finger went through it, clear, with a little water gathered along the edges of the line.
+      float fog = fog0 * (1.0 - smoothstep(0.15, 0.8, mk.r));
+      if (fog > 0.003) {
+        vec2 s = texel * 3.5 / rp;
+        vec3 b = (worldAt(vUv + vec2(s.x, 0.0)) + worldAt(vUv - vec2(s.x, 0.0)) + worldAt(vUv + vec2(0.0, s.y)) + worldAt(vUv - vec2(0.0, s.y))) * 0.17;
+        b += (worldAt(vUv + s * 2.2) + worldAt(vUv - s * 2.2) + worldAt(vUv + vec2(s.x, -s.y) * 2.2) + worldAt(vUv + vec2(-s.x, s.y) * 2.2)) * 0.08;
+        float bl = dot(b, vec3(0.3, 0.55, 0.15));
+        vec3 fc = vec3(0.79, 0.82, 0.85) * (0.16 + 0.62 * lightK) + vec3(bl) * 0.3;
+        vec3 fogged = mix(b, fc, 0.55 + 0.3 * fog);
+        fogged += (h1(floor(r * 1.4)) - 0.5) * 0.045 * (0.3 + lightK);
+        // (The drops and flakes outside show through it, softened.)
+        w = mix(w, fogged + (w - worldAt(vUv)) * 0.6, fog * 0.95);
       }
+      float lip = fog0 * smoothstep(0.08, 0.4, mk.r) * (1.0 - smoothstep(0.45, 0.9, mk.r));
+      w += (vec3(0.07, 0.075, 0.08) * lightK - w * 0.05) * lip;
       // ---- The pane's top edge, catching the light ----
       if (win > 0.01 && inPane) {
         // Distance in from the edge (reference px): the top, the front, and round the corner.
@@ -250,6 +265,50 @@ const FRAG = /* glsl */ `
         if (k.x < R && k.y < R) e = R - length(vec2(R) - k);
         if (e < max(2.5, rp)) w = mix(w, vec3(0.62, 0.863, 0.918) * (0.35 + 0.65 * lightK), 0.95);
         else if (e < max(4.5, 2.0 * rp)) w = mix(w, vec3(0.165, 0.235, 0.267), 0.55);
+      }
+    } else if (cabin > 0.5 && inQuad(r, wsP)) {
+      // ---- The windscreen, beyond the front seat: drops and flakes gather between the wiper's
+      // passes (more the longer since the blade went by); snow crusts where it never reaches ----
+      vec2 dp = r - wsPiv;
+      float fb = (atan(dp.y, dp.x) - wsAng.x) / (wsAng.y - wsAng.x);
+      float dist = length(dp);
+      float reachD = mix(wsReach.x, wsReach.y, clamp(fb, 0.0, 1.0));
+      bool swept = fb >= 0.0 && fb <= 1.0 && dist < reachD && dist > reachD * 0.1;
+      int bi = int(clamp(floor(fb * ${WIPE_BINS}.0), 0.0, ${WIPE_BINS - 1}.0));
+      float since = 60.0;
+      float sd = 0.0;
+      for (int i = 0; i < ${WIPE_BINS}; i++) if (i == bi && swept) { since = wsSince[i]; sd = wsSeed[i]; }
+      vec2 cell = floor(r / 6.0);
+      vec2 ck = cell + sd * 13.0;
+      float dens = clamp(since * (0.02 + wsRain * 0.25), 0.0, 0.2 + 0.4 * wsRain) * step(0.02, wsRain);
+      if (h1(ck) < dens) {
+        vec2 c0 = cell * 6.0 + 1.5 + vec2(h2(ck), h3(ck)) * 3.0;
+        float rad = 0.7 + 1.6 * h2(ck + 3.1) * h2(ck + 3.1) * (0.5 + wsRain);
+        vec2 q = (r - c0) / rad;
+        float ql = length(q);
+        if (ql < 1.0) {
+          vec3 inside = worldAt(vUv + vec2(-q.x, q.y) * 5.0 / vec2(1344.0, 756.0) / crop.zw) * 1.05;
+          w = mix(inside, inside * 0.45, smoothstep(0.55, 1.0, ql) * 0.8);
+          if (q.x < -0.1 && q.y < -0.1 && ql < 0.6) w += vec3(0.35) * lightK;
+        }
+      }
+      vec3 snowC = vec3(0.93, 0.95, 0.99) * (0.26 + 0.74 * lightK);
+      vec2 fcell = floor(r / 9.0);
+      vec2 fk = fcell + sd * 7.0 + 50.0;
+      if (wsSnow > 0.02 && vn(fk * 0.37) * 0.3 + h3(fk) < clamp(since * wsSnow * 0.03, 0.0, 0.45)) {
+        vec2 c0 = fcell * 9.0 + 2.5 + vec2(h1(fk + 4.0), h2(fk + 4.0)) * 4.0;
+        float fl = length(r - c0) / (0.7 + 1.1 * h3(fk + 5.0));
+        w = mix(w, snowC, smoothstep(1.0, 0.5, fl) * 0.85);
+      }
+      // Out of the blade's reach snow lies in a crust, deepest furthest from it (the defroster works on it slowly).
+      float beyond = swept ? 0.0 : (fb >= 0.0 && fb <= 1.0 ? (dist - reachD) / 70.0 : 1.0);
+      float cr = smoothstep(0.0, 0.12, beyond + (vn(r * 0.04) - 0.5) * 0.8 + (vn(r * 0.15) - 0.5) * 0.3 - (1.0 - wsCrust) * 1.1);
+      w = mix(w, snowC * (0.92 + 0.08 * vn(r * 0.4)), cr * step(0.01, wsCrust));
+      if (wsBlade > 0.5) {
+        // The blade and its arm, sweeping.
+        vec2 b0 = wsPiv + (wsTip - wsPiv) * 0.14;
+        w = mix(w, vec3(0.03), smoothstep(2.4, 1.2, segD(r, b0, wsTip)));
+        w = mix(w, vec3(0.06), smoothstep(1.6, 0.6, segD(r, wsPiv, wsTip)));
       }
     }
     // Lightning: a faint flicker on everything outside.
@@ -317,9 +376,6 @@ export class Compose {
     quarN: { value: Math.min(MAXP, LAYOUT.quarter.length) },
     time: { value: 0 },
     speed: { value: 0 },
-    drops: { value: 0 },
-    flakes: { value: 0 },
-    mist: { value: 0 },
     soft: { value: 0 },
     flash: { value: 0 },
     exposure: { value: GRADE.exposure },
@@ -340,7 +396,8 @@ export class Compose {
   private keepC = new THREE.Color();
   /** How far the glass rises when closed (reference px): enough to fill the whole opening. */
   private full: number;
-  private lastT = -1;
+  /** Rain, snow and fog on the glass, and drawing on it (glass.ts). */
+  readonly glass = new Glass();
 
   constructor(private renderer: THREE.WebGLRenderer) {
     this.handT = this.makeHandTarget();
@@ -362,7 +419,7 @@ export class Compose {
     const lineY = (x: number) => g0[1] + ((x - g0[0]) * (g1[1] - g0[1])) / (g1[0] - g0[0]);
     this.full = Math.max(...LAYOUT.rear.map(([x, y]) => lineY(x) - y)) + 16;
     const mat = new THREE.ShaderMaterial({
-      uniforms: this.u,
+      uniforms: { ...this.u, ...this.glass.u },
       vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
       fragmentShader: FRAG,
       depthTest: false,
@@ -430,6 +487,7 @@ export class Compose {
     this.tex.needsUpdate = true;
     this.gtex.needsUpdate = true;
     this.u.res.value.set(visW, visH);
+    this.glass.setScale(w / 1344);
     // In uv the y axis runs up: the crop's offset from the bottom.
     this.u.crop.value.set(this.vis[2] / w, (h - this.vis[3] - visH) / h, visW / w, visH / h);
   }
@@ -444,11 +502,9 @@ export class Compose {
     this.gtex.needsUpdate = true;
   }
 
-  /** The glass follows the weather: water and snow gather on it while it's up, and dry off after. */
-  private glass(): void {
+  /** The pane's travel and the weather's softening of the world behind it. */
+  private glassUp(): void {
     const u = this.u;
-    const dt = this.lastT < 0 ? 0 : Math.max(0, Math.min(0.5, clock.t - this.lastT));
-    this.lastT = clock.t;
     const win = env.window;
     // The power window's travel, eased a touch at each end.
     const e = win * win * (3 - 2 * win);
@@ -456,22 +512,13 @@ export class Compose {
     u.travel.value = e * this.full;
     u.time.value = clock.t;
     u.speed.value = clock.speed;
-    if (dt === 0 && u.drops.value === 0 && u.flakes.value === 0) {
-      // First frame: start as wet as the weather already is.
-      u.drops.value = win > 0.5 ? Math.min(1, env.rain * 1.3) : 0;
-      u.flakes.value = win > 0.5 ? Math.min(1, env.snow * 1.3) : 0;
-    }
-    const toward = (v: number, to: number, up: number, down: number) => (to > v ? Math.min(to, v + up * dt) : Math.max(to, v - down * dt));
-    u.drops.value = toward(u.drops.value, Math.min(1, env.rain * 1.3 + env.snow * 0.25), 0.12, 0.012);
-    u.flakes.value = toward(u.flakes.value, Math.min(1, env.snow * 1.3), 0.1, 0.05);
-    const cold = env.snow > env.rain ? 0.25 : 0;
-    u.mist.value = win * Math.min(0.85, 0.2 + (env.rain + env.snow) * 0.45 + env.fog * 0.3 + cold);
-    u.soft.value = e * Math.min(0.7, Math.max(0, env.rain + env.snow - 0.35) * 1.1);
+    // Heavy rain blurs the world behind the glass; light rain hardly at all.
+    u.soft.value = e * Math.min(0.75, Math.max(0, env.rain * 1.15 + env.snow * 0.8 - 0.4) * 1.2);
     u.flash.value = env.lightning;
   }
 
   render(scene: THREE.Scene, camera: THREE.Camera): void {
-    this.glass();
+    this.glassUp();
     this.tex.needsUpdate = true;
     const r = this.renderer;
     const [w, h] = this.whole;
@@ -491,6 +538,7 @@ export class Compose {
     if (this.hand && !this.outside) this.hand.render(r, camera);
     r.setClearColor(this.keepC, ca);
     if (crop) cam.clearViewOffset();
+    this.glass.render(r, this.u.travel.value, env.window, !this.outside);
     r.setRenderTarget(null);
     // Only the visible part of the canvas is drawn (the rest is off screen).
     r.setViewport(ox, h - oy - vh, vw, vh);

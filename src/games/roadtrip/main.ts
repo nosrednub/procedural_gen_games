@@ -33,6 +33,7 @@ import { Sky, START } from './sky';
 import { Drive, CRUISE } from './drive';
 import { roadTracks, crossings, Track, Hit } from './track';
 import { visibleHits } from './sight';
+import { sightAim } from './sights';
 import { decorations } from './decor';
 import { Play } from './score';
 import { Feedback } from './feedback';
@@ -236,8 +237,10 @@ function moveHand(dt: number, t: number) {
   } else {
     // Autopilot: a child's hand, a little behind the line and a little loose.
     // (Not above the middle of the window: a child's arm held up high for long looks strained.)
-    const target = clamp(line ? line.y + Math.sin(t * 1.7) * 0.006 : 0.18 + Math.sin(t * 0.8) * 0.05, AUTO_BOTTOM, AUTO_TOP);
-    const w = line ? 7 : 2.5;
+    // (No line: reach for the nearest thing coming that can be touched, a mailbox, a fisherman, the smoke: sights.ts.)
+    const reach = line ? null : sightAim();
+    const target = clamp(line ? line.y + Math.sin(t * 1.7) * 0.006 : reach ?? 0.18 + Math.sin(t * 0.8) * 0.05, AUTO_BOTTOM, AUTO_TOP);
+    const w = line ? 7 : reach !== null ? 4 : 2.5;
     handV += (w * w * (target - handY) - 2 * 0.85 * w * handV) * dt;
     // ...and drifting slowly about a comfortable column.
     const cx = REST_TIP[0] + Math.sin(t * 0.05) * 70 + Math.sin(t * 0.13 + 1) * 30;
@@ -418,6 +421,21 @@ function step(dt: number) {
     night: sky.night,
   });
   intent = mode === 'title' ? undefined : out.intent;
+  // The window up and fogged: one finger draws on the glass (Z in Play; now and then on its own riding along: glass.ts).
+  const pen = pass.glass.pen({ dt, t, mode, auto: mode === 'ride' && idle >= 5, tip: arm.tipAt, outside: outside.active });
+  if (pen) {
+    intent = pen.intent;
+    if (pen.goto) {
+      [handTip[0], handTip[1]] = pen.goto;
+      handX = (pen.goto[0] / REF_W) * 2 - 1;
+      handY = 1 - (pen.goto[1] / REF_H) * 2;
+      handV = handVX = 0;
+    }
+    if (pen.pts && pen.at) {
+      play.score += pen.pts;
+      feel.point(pen.pts, 'drew on the window', pen.at[0], pen.at[1]);
+    }
+  }
   feel.update({ dt, t, mode, shut: env.window > 0.3, hits, tracks, tip: handTip, handX, camera: car.camera, pose: play.pose, night: sky.night });
   prompt = out.prompt;
   const hint = mode === 'play' ? play.hint : null;

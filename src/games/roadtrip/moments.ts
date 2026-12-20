@@ -19,14 +19,21 @@ export interface Moment {
   z: number;
   /** Seconds to ease the car for (0 or absent: don't). */
   ease?: number;
+  /** Something thrown up where it happened, besides the glint: leaves off a hedge, snow, a puff of smoke, a splash. */
+  fx?: 'leaves' | 'snow' | 'smoke' | 'splash';
 }
 
 const queue: Moment[] = [];
+/** The last few, for testing (window.__moments). */
+const log: { label: string; pts: number; at: number }[] = [];
+if (typeof window !== 'undefined') Object.assign(window, { __moments: log });
 
 /** Something happened out there because of the hand. */
 export function moment(m: Moment): void {
   queue.push(m);
   if (queue.length > 24) queue.shift();
+  log.push({ label: m.label, pts: m.pts, at: Math.round(performance.now()) });
+  if (log.length > 60) log.shift();
 }
 
 /** All moments since the last call (feedback.ts). */

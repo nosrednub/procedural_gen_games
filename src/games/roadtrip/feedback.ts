@@ -245,6 +245,11 @@ export class Feedback {
       const p = this.o.play.bonus(m.pts);
       this.glint(A, 1.3);
       this.burst(A, 'spark', 4, 0.3);
+      // What it threw up: leaves off a hedge, snow, a curl of smoke, a splash.
+      if (m.fx === 'leaves') this.burst(A, 'leaf', 9, 0.9);
+      else if (m.fx === 'snow') this.burst(A, 'snow', 10, 0.6);
+      else if (m.fx === 'smoke') this.burst(A, 'wisp', 4, 1.2);
+      else if (m.fx === 'splash') this.burst(A, 'spark', 6, 0.5);
       const sp = this.screenOfWorld(A);
       if (sp && p > 0) this.toast(p, m.label, sp);
       this.o.sound('swish', clamp(i.handX, -1, 1) * 0.6);

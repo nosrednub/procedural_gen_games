@@ -9,7 +9,7 @@ import * as THREE from 'three';
 import { DayCycle, LightKey, OFF } from '../../engine/kit';
 import { RNG, smoothstep, lerp, clamp } from '../../engine/rng';
 import { env } from './env';
-import { summerness, airLight } from './weather';
+import { summerness, airLight, skyTint } from './weather';
 import { ATMO, auditFog } from './fog';
 
 /**
@@ -469,7 +469,7 @@ export class Sky {
     // Haze: thin by day, closer at dusk and at night; fog and falling rain or snow close it right in.
     const fog = env.fog;
     // Falling snow closes the distance in more than rain does.
-    const fe = Math.max(fog, env.snow * 0.75, env.rain * 0.45);
+    const fe = Math.max(fog, env.snow * 0.75, env.rain ** 1.5 * 0.6);
     this.u.fogCol.value.copy(hor).lerp(this.a.setRGB(lum(hor), lum(hor), lum(hor) * 1.04), 0.4 * fe);
     this.fog.color.copy(fe > 0.01 ? this.u.fogCol.value : this.horizon);
     const near = lerp(260, 120, night);
@@ -482,6 +482,7 @@ export class Sky {
     this.u.fogPull.value = smoothstep(0.15, 0.85, fe) * 0.9;
     // The light in the air, for the falling rain and snow.
     airLight.setRGB(1, 1, 1).multiplyScalar(clamp(lum(hor) * 1.1 + 0.05, 0.08, 1));
+    skyTint.copy(this.fog.color);
 
     // ---- The atmosphere for every material (fog.ts): the sky's own colours, haze and height fog ----
     const A = ATMO;

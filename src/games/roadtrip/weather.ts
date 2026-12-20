@@ -11,7 +11,7 @@ import { RNG, clamp, lerp, smoothstep } from '../../engine/rng';
 import { env } from './env';
 import type { Route, Biome } from './route';
 
-export type WeatherName = 'clear' | 'fair' | 'overcast' | 'drizzle' | 'rain' | 'storm' | 'fog' | 'snow' | 'blizzard' | 'clearing';
+export type WeatherName = 'clear' | 'fair' | 'overcast' | 'drizzle' | 'lightrain' | 'rain' | 'heavyrain' | 'storm' | 'fog' | 'snow' | 'blizzard' | 'clearing';
 
 interface State {
   /** Cloud cover 0..1, and how dark/heavy the clouds are 0..1. */
@@ -34,7 +34,9 @@ export const STATES: Record<WeatherName, State> = {
   fair: { cover: 0.42, dark: 0, precip: 0, fog: 0, wind: 0.35, dur: [100, 220] },
   overcast: { cover: 0.88, dark: 0.3, precip: 0, fog: 0.12, wind: 0.4, dur: [70, 160] },
   drizzle: { cover: 0.94, dark: 0.4, precip: 0.32, fog: 0.2, wind: 0.4, dur: [70, 150] },
+  lightrain: { cover: 0.97, dark: 0.45, precip: 0.5, fog: 0.18, wind: 0.4, dur: [70, 140] },
   rain: { cover: 1, dark: 0.6, precip: 0.8, fog: 0.25, wind: 0.6, dur: [60, 130] },
+  heavyrain: { cover: 1, dark: 0.78, precip: 1, fog: 0.42, wind: 0.7, dur: [45, 100] },
   storm: { cover: 1, dark: 0.85, precip: 1, fog: 0.2, wind: 0.85, lightning: true, dur: [50, 110] },
   fog: { cover: 0.55, dark: 0.1, precip: 0, fog: 0.9, wind: 0.05, dur: [70, 150] },
   snow: { cover: 0.9, dark: 0.15, precip: 0.45, fog: 0.25, wind: 0.3, cold: true, dur: [90, 200] },
@@ -46,10 +48,12 @@ export const STATES: Record<WeatherName, State> = {
 const NEXT: Record<WeatherName, Partial<Record<WeatherName, number>>> = {
   clear: { fair: 3, clear: 0.5, fog: 0.6 },
   fair: { clear: 1.5, overcast: 2, fair: 1, fog: 0.4 },
-  overcast: { drizzle: 2, rain: 1, fair: 1.2, fog: 0.8, snow: 1.5 },
-  drizzle: { rain: 1.5, overcast: 1, clearing: 1.2 },
-  rain: { storm: 1, drizzle: 1, clearing: 1.6 },
-  storm: { rain: 1.4, clearing: 1.2 },
+  overcast: { drizzle: 2, lightrain: 1.2, rain: 0.8, fair: 1.2, fog: 0.8, snow: 1.5 },
+  drizzle: { lightrain: 1.2, rain: 1, overcast: 1, clearing: 1.2 },
+  lightrain: { rain: 1.4, drizzle: 0.8, heavyrain: 0.5, clearing: 1 },
+  rain: { storm: 1, heavyrain: 0.8, lightrain: 0.8, drizzle: 0.6, clearing: 1.4 },
+  heavyrain: { rain: 1.4, storm: 0.6, clearing: 0.6 },
+  storm: { rain: 1.2, heavyrain: 0.8, clearing: 1.2 },
   fog: { clear: 1.2, fair: 1.2, overcast: 1 },
   snow: { blizzard: 1, overcast: 1, snow: 0.6, clearing: 0.8 },
   blizzard: { snow: 2 },
@@ -63,6 +67,8 @@ const DAMP_BIOMES: Biome[] = ['coast', 'lake', 'wetland'];
 export const clock = { t: 0, speed: 0 };
 /** How bright the air is (the sky sets it), so drops and flakes match the hour. */
 export const airLight = new THREE.Color(1, 1, 1);
+/** The colour wet things reflect: the sky low down, through the haze (the sky sets it). */
+export const skyTint = new THREE.Color(0.6, 0.64, 0.7);
 
 const params = new URLSearchParams(location.search);
 const FORCED = (params.get('weather') ?? '') as string;
@@ -106,6 +112,7 @@ export class Weather {
     this.settle(startS);
     const w = winterness(env.season);
     env.snowCover = Math.max(env.snow > 0.1 ? 0.75 : 0, w > 0.6 ? r.range(0.4, 0.85) : 0);
+    env.roadSnow = this.roadSnowTarget();
   }
 
   /** Jump straight to the state's look (no easing): the start, and testing. */
@@ -121,6 +128,7 @@ export class Weather {
     env.wind = st.wind;
     env.wet = env.rain > 0.1 ? 0.9 : 0;
     if (env.snow > 0.1) env.snowCover = Math.max(env.snowCover, 0.75);
+    env.roadSnow = this.roadSnowTarget();
     env.rainbow = st.rainbow ? 1 : 0;
     this.winTarget = env.rain + env.snow > 0.12 ? 1 : 0;
     env.window = this.winTarget;
@@ -187,6 +195,7 @@ export class Weather {
       if (k === 'fog') w *= (1 + damp * 2.5) * (1 - dry * 0.9) * (1 - summer * 0.4);
       if (st.cold) w *= cold > 0.4 ? 1 + high * 1.5 + winter : 0;
       if (k === 'storm') w *= (1 + summer * 0.8) * (1 - cold * 0.8);
+      if (k === 'heavyrain') w *= (1 + summer * 0.4 + lush * 0.5) * (1 - cold * 0.6);
       if (k === 'clearing' && cold > 0.6) w *= 0.6;
       ws.push([k, Math.max(0, w)]);
     }
@@ -229,6 +238,10 @@ export class Weather {
     else env.wet = Math.max(0, env.wet - (dt / 260) * (1 + (1 - env.cover)));
     const warm = 1 - this.cold;
     env.snowCover = clamp(env.snowCover + (env.snow * dt) / 80 - (warm * warm * dt * (0.6 + (1 - env.cover))) / 200, 0, 1);
+    // The road whitens after the ground does (traffic and its warmth keep it clear a while), from its
+    // edges and the centre line in; it clears faster than the fields once it's warm.
+    const rs = this.roadSnowTarget();
+    env.roadSnow = clamp(env.roadSnow + (rs > env.roadSnow ? (rs - env.roadSnow) * Math.min(1, dt / 45) : -dt * (0.004 + warm * warm * 0.012)), 0, 1);
     // Lightning: soft, distant flashes now and then in a storm.
     this.flashT += dt;
     if (st.lightning && env.storm > 0.6 && env.rain > 0.5 && (this.nextFlash -= dt) <= 0) {
@@ -257,7 +270,13 @@ export class Weather {
     this.caution();
   }
 
+  /** How white the road would get under the snow lying now (it lags behind). */
+  private roadSnowTarget(): number {
+    return clamp((env.snowCover - 0.2) * 1.35 + env.snow * 0.25, 0, 1) * (env.snowCover > 0.05 ? 1 : 0);
+  }
+
+  /** How much the weather in the air slows the car (rain, falling snow, fog); the snow on the road slows it apart (skylife.ts). */
   private caution(): void {
-    env.caution = clamp(env.rain * 0.55 + env.snow * 0.8 + smoothstep(0.3, 0.9, env.fog) * 0.7 + env.snowCover * 0.35 + env.wet * 0.12, 0, 1);
+    env.caution = clamp(env.rain ** 1.5 * 0.4 + env.snow * 0.45 + smoothstep(0.3, 0.9, env.fog) * 0.6 + env.wet * 0.08, 0, 1);
   }
 }
