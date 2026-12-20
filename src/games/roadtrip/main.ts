@@ -299,7 +299,7 @@ addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (k === 'o' && !e.repeat && mode !== 'title') {
     outside.toggle();
-    tipFor(outside.want ? 'outside the car · arrows or drag to look round · wheel to zoom · O to get back in' : '', outside.want ? 6 : 0.01);
+    tipFor('', 0.01); // (the outside view lists its own controls in a corner: outside-view.ts)
     return;
   }
   if (outside.want && k === 'escape') return void outside.toggle(false);
@@ -401,7 +401,7 @@ function step(dt: number) {
   const day = fixedTime ?? (START + t / cycle) % 1;
   const look = p.h + LOOK;
   // (The shadows matter where the child looks, or round the car when seen from outside.)
-  outside.update(dt, drive.v, drive.brake);
+  outside.update(dt, drive.v, drive.brake, route.curve(drive.s));
   const near = 14 * (1 - outside.k);
   sky.apply(day, new THREE.Vector3(Math.cos(look) * near, 0, Math.sin(look) * near), t);
   setFloraCamera(outside.active ? outside.camera : null);
@@ -613,10 +613,11 @@ function draw() {
   tabWake = Math.max(ui.paused ? 1 : 0, tabWake - (performance.now() - tabLast) / 1000 / 6);
   tabLast = performance.now();
   pass.u.tabK.value = Math.min(1, tabWake * 1.5) * (0.35 + 0.65 * n);
-  arm.update({ t, tip: handTip, lift: aim(handLift), speed: drive.v, vy: handV, onLine: handOn, steer: mode === 'play' || idle < 5, auto: mode === 'ride' && idle >= 5, intent, night: n, glow: pass.u.glowK.value, tab: pass.u.tabK.value, sun: sky.light.sun, ambient: sky.light.ambient, camera: car.camera, outsideK: outside.k });
-  // From outside: the world through the outside camera, the arm in it, no cabin.
+  arm.update({ t, tip: handTip, lift: aim(handLift), speed: drive.v, vy: handV, onLine: handOn, steer: mode === 'play' || idle < 5, auto: mode === 'ride' && idle >= 5, intent, night: n, glow: pass.u.glowK.value, tab: pass.u.tabK.value, sun: sky.light.sun, ambient: sky.light.ambient, camera: car.camera, outsideK: outside.reachK });
+  // From outside: the world through the outside camera, the arm in it (drawn back in as the window winds up), no cabin.
   pass.outside = outside.active;
   arm.viewFrom(outside.active ? outside.camera : null, outside.body.window);
+  outside.tuck(arm.root);
   const fx = document.getElementById('rtfx');
   if (fx) fx.style.visibility = outside.active ? 'hidden' : '';
   // (And the points and notes over the picture: seen from outside they'd sit on the car's glass.)

@@ -66,6 +66,13 @@ export interface VehU {
   uSeats: { value: THREE.Vector2 };
   /** Height of the waist line (glass starts above it). */
   uBelt: { value: number };
+  /**
+   * How opaque the glass is face-on (1: the traffic's dark mirror; lower: see-through, the family car's
+   * glass, drawn by its own transparent material). Grazing angles go on toward 1 (Fresnel).
+   */
+  uGlassA: { value: number };
+  /** 0..1 snow lying on its roof, bonnet and luggage (the family car's: car-body.ts sets it from env.snowCover). */
+  uSnow: { value: number };
 }
 
 const VERT_PARS = /* glsl */ `
@@ -106,6 +113,8 @@ uniform vec3 uPlate;
 uniform vec3 uPlateInk;
 uniform vec2 uSeats;
 uniform float uBelt;
+uniform float uSnow;
+uniform float uGlassA;
 varying float vKind;
 varying vec3 vL;
 varying vec3 vLN;
@@ -137,6 +146,12 @@ float spokes(float a, float rr, float n) {
   float s = smoothstep(0.55, 0.85, cos(a * n) * 0.5 + 0.5);
   float body = step(rr, 0.92) * step(0.22, rr);
   return max(s * body, step(rr, 0.24));
+}
+// Five lug nuts on a ring between the spokes, and the centre cap: 0..1.
+float lugs(float a, float rr) {
+  float an = mod(a + 0.6283, 1.2566) - 0.6283;
+  float nut = 1.0 - smoothstep(0.035, 0.05, length(vec2(rr - 0.31, an * rr)));
+  return nut;
 }
 `;
 
@@ -175,11 +190,20 @@ float vSpecBoost = 0.0;
     c = mix(c, dirtC * (0.75 + 0.3 * dirtN), g * 0.75);
     float dust = smoothstep(0.7, 0.95, vLN.y) * uDirt * (1.0 - wetK) * (0.4 + 0.6 * dirtN);
     c = mix(c, vec3(0.62, 0.56, 0.47), dust * 0.35);
+    // Wet: the paint a shade deeper, the grime darker and run into streaks.
+    c *= 1.0 - 0.07 * wetK;
+    c = mix(c, c * (0.8 + 0.2 * vn(vec2(vL.x * 14.0, vL.y * 1.5))), wetK * g);
     vRough = 0.3 + 0.2 * vn(vL.xz * 2.0) + g * 0.5 + dust * 0.4 - wetK * 0.15;
     vMet = uMetal * (1.0 - g);
     vCoat = (1.0 - g) * (1.0 - dust * 0.7);
+    // Snow lying on the flat tops (roof, bonnet), thinning to the edges.
+    float snowT = smoothstep(0.6, 0.9, vLN.y) * smoothstep(0.15, 0.45, uSnow * (0.7 + 0.6 * vn(vL.xz * 5.0)));
+    c = mix(c, vec3(0.9, 0.92, 0.95) * (0.94 + 0.06 * vn(vL.xz * 23.0)), snowT);
+    vRough = mix(vRough, 0.85, snowT);
+    vMet *= 1.0 - snowT;
+    vCoat *= 1.0 - snowT;
   } else if (vk == ${K.glass}.0) {
-    c = vec3(0.018, 0.022, 0.026);
+    c = uGlassA < 0.999 ? vec3(0.035, 0.045, 0.045) : vec3(0.018, 0.022, 0.026);
     // Seats and heads seen through the glass: dark shapes just a little lighter than the cabin.
     float side = step(0.5, abs(vLN.z));
     float hr = 0.0;
@@ -249,6 +273,12 @@ float vSpecBoost = 0.0;
     acc /= 6.0;
     vec3 metal = c * vec3(0.85, 0.86, 0.88);
     c = mix(vec3(0.05, 0.05, 0.055), metal, acc);
+    // Lug nuts and the centre cap: sharp standing still, lost in the blur at speed.
+    float still = 1.0 - clamp(sweep * 1.6, 0.0, 1.0);
+    float nut = lugs(a0 + spin, rr) * still;
+    c = mix(c, metal * 0.55, nut);
+    c = mix(c, metal * 1.12, (1.0 - smoothstep(0.1, 0.13, rr)));
+    c *= 1.0 - 0.45 * seam(rr - 0.13, 0.012);
     c *= 1.0 - 0.5 * seam(rr - 0.93, 0.02);
     c = mix(c, dirtC * 0.6, uDirt * 0.5 * smoothstep(0.5, 1.0, rr));
     vRough = 0.3;
@@ -273,6 +303,9 @@ float vSpecBoost = 0.0;
     c = c * (0.94 + 0.08 * vn(vL.xz * 9.0));
     c = mix(c, dirtC * 0.5, low * uDirt * 0.5);
     vRough = 0.55;
+    float snowP = smoothstep(0.6, 0.9, vLN.y) * smoothstep(0.15, 0.45, uSnow * (0.7 + 0.6 * vn(vL.xz * 5.0)));
+    c = mix(c, vec3(0.9, 0.92, 0.95), snowP);
+    vRough = mix(vRough, 0.85, snowP);
   } else {
     vRough = 0.7;
   }
@@ -293,6 +326,16 @@ function patch(m: THREE.MeshPhysicalMaterial, u: VehU): void {
       .replace('#include <color_fragment>', COLOR)
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = vRough;')
       .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = vMet;')
+      .replace(
+        '#include <opaque_fragment>',
+        `if (vk == ${K.glass}.0 && uGlassA < 0.999) {
+          float fr = pow(1.0 - clamp(dot(geometryNormal, geometryViewDir), 0.0, 1.0), 3.0);
+          // Privacy glass behind the front doors (past the B-pillar's seam): darker, less to see through.
+          float ga = mix(uGlassA, 1.0, 0.45 * step(vL.x, uSeams.y));
+          diffuseColor.a = mix(ga, 1.0, fr);
+        }
+        #include <opaque_fragment>`,
+      )
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vEmit;')
       .replace(
         '#include <lights_physical_fragment>',
@@ -317,7 +360,7 @@ function patch(m: THREE.MeshPhysicalMaterial, u: VehU): void {
         }`,
       );
   };
-  m.customProgramCacheKey = () => 'vehicle-v1';
+  m.customProgramCacheKey = () => 'vehicle-v2';
 }
 
 /** A vehicle material from the pool, with its own uniforms. */
@@ -338,6 +381,8 @@ export function vehicleMaterial(paint: number | THREE.Color = 0xffffff): THREE.M
       uPlateInk: { value: new THREE.Color(0.08, 0.08, 0.1) },
       uSeats: { value: new THREE.Vector2() },
       uBelt: { value: 0.95 },
+      uGlassA: { value: 1 },
+      uSnow: { value: 0 },
     };
     m.userData.u = u;
     m.userData.vehicle = true;
@@ -351,6 +396,8 @@ export function vehicleMaterial(paint: number | THREE.Color = 0xffffff): THREE.M
   u.uSpeed.value = 0;
   u.uBrake.value = 0;
   u.uBlink.value.set(0, 0);
+  u.uGlassA.value = 1;
+  u.uSnow.value = 0;
   return m;
 }
 export const vehU = (m: THREE.Material): VehU => m.userData.u as VehU;
