@@ -126,11 +126,17 @@ export class Relief {
         // Red-rock walls in ledges, opening and closing beside the road; a high plateau beyond.
         const H = 70 + n(x * 0.0015, z * 0.0015 + 400) * 90;
         const wd = this.canyonWall(c.s, c.d >= 0 ? 0 : 1, x, z) * (1 - c.bends) + 30 * c.bends;
-        const f = clamp((dist + 3 - wd) / 30, 0, 1);
-        const t = f * 5;
-        const ledges = (Math.floor(t) + smoothstep(0.5, 1, t - Math.floor(t))) / 5;
+        // Five ledges over ~34 m, each riser spread over a couple of grid cells (the land is on a 2 m
+        // grid: a steeper riser only cuts saw-teeth), the treads of different depths along the wall;
+        // a talus apron of fallen rock banked against the foot.
+        const f = clamp((dist + 3 - wd) / 34, 0, 1);
+        const t = clamp(f * 5 + (n(x * 0.013, z * 0.013 + 77) - 0.5) * 0.7, 0, 5);
+        const ft = t - Math.floor(t);
+        const rise = 0.3 + 0.25 * n(x * 0.021, z * 0.021 + 91);
+        const ledges = (Math.floor(t) + smoothstep(1 - rise, 1, ft)) / 5;
         const wall = H * (f >= 1 ? 1 : ledges);
-        return this.roll(x, z, 2) + wall + this.mesas(x + 3000, z) * 0.7 * smoothstep(400, 900, dist);
+        const talus = H * 0.16 * smoothstep(wd - 22, wd + 4, dist) ** 2;
+        return this.roll(x, z, 2) + Math.max(wall, talus) + this.mesas(x + 3000, z) * 0.7 * smoothstep(400, 900, dist);
       }
       case 'mountain': {
         // Steep slopes up from the road, big ranges behind with snow on the crests;

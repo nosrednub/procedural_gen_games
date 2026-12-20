@@ -1047,13 +1047,16 @@ const rockPaint = (kind: 'sandstone' | 'hoodoo' | 'granite' | 'basalt' | 'limest
       }
       for (let j = 0; j < 40; j++) b.dot(64 + rng.range(-50, 50), rng.range(86, 124), dark, 70, 1);
     } else if (kind === 'hoodoo') {
-      // A tall waisted column of beds under a wide cap rock.
-      for (let y = 126; y > 26; y -= 5) {
-        const u = (126 - y) / 100;
-        const r = (13 - u * 5) * (1 + 0.2 * Math.sin(y * 0.4));
-        b.ball(64 + u * 2, y, r, 12, BARK, Math.floor(y / 15) % 2, 0.85, { sy: 0.5, rough: 0.1, seed: y });
+      // A tall waisted column of soft red beds (a pale one or two, thin) under a thick slab of cap rock.
+      const pale = [rng.range(60, 80), rng.range(92, 110)];
+      for (let y = 126; y > 30; y -= 4) {
+        const u = (126 - y) / 96;
+        const r = (13 - u * 5) * (1 + 0.12 * Math.sin(y * 0.21) + 0.05 * Math.sin(y * 0.7)) * (u > 0.85 ? 0.8 : 1);
+        const band = pale.some((p) => Math.abs(y - p) < 3) ? 1 : 0;
+        b.ball(64 + u * 2, y, r, 12, BARK, band, band ? 0.8 : 0.85, { sy: 0.5, rough: 0.1, seed: y });
       }
-      b.ball(66, 18, 17, 16, BARK, 0, 1, { sy: 0.45, rough: 0.12, seed: 3 });
+      // The cap: a slab, flat on top and below, wider than the neck and thicker than a plate.
+      for (const [yy, w] of [[26, 17], [19, 15]] as const) for (let j = -2; j <= 2; j++) b.ball(66 + (j * w) / 2.5, yy, 7.5, 16, BARK, 0, 0.72, { sy: 0.6, rough: 0.2, seed: 3 + j + yy });
     } else if (kind === 'granite') {
       // Rounded grey blocks, one split down a joint.
       const n = rng.int(1, 2);

@@ -12,7 +12,7 @@ import { RNG, hash3 } from '../../engine/rng';
 import { ROAD, WATER, Junction, Route } from './route';
 import { PGeo, SK } from './traffic-geo';
 import { Light } from './drive';
-import { ROAD_WX, WX_GLSL } from './strips';
+import { ROAD_WX, WX_GLSL, ASPHALT_GLSL } from './strips';
 
 /**
  * The side roads' surfaces take the same weather as the main road (strips.ts ROAD_WX): wet and
@@ -30,12 +30,14 @@ const ASPHALT = new THREE.MeshLambertMaterial({ color: 0x5e5c60, side: THREE.Dou
 ASPHALT.onBeforeCompile = (sh) => {
   WORLD_V(sh);
   sh.fragmentShader = sh.fragmentShader
-    .replace('#include <common>', `#include <common>\n${COMMON_F}`)
+    .replace('#include <common>', `#include <common>\n${COMMON_F}\n${ASPHALT_GLSL}`)
     .replace(
       '#include <color_fragment>',
       `#include <color_fragment>
       vec2 wp = mod(vW.xz + uShift, 4096.0);
-      diffuseColor.rgb *= 1.0 + (ph(floor(wp * 9.0)) - 0.5) * 0.22 + (ph(floor(wp * 2.3) + 5.0) - 0.5) * 0.11;
+      float tar;
+      float tone = asphaltTone(wp, length(fwidth(wp)), 0.4, tar);
+      diffuseColor.rgb *= mix(tone, 0.55, tar * 0.65);
       float nA = wxn(wp * 0.3), nB = wxn(wp * 1.9 + 7.0);
       float thr = 0.4 + (nA - 0.5) * 0.4 + (nB - 0.5) * 0.12;
       float sk = smoothstep(thr - 0.05, thr + 0.05, uRS * 1.1);

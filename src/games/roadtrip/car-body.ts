@@ -15,8 +15,9 @@
 // clear-coated paint that mirrors the sky, wheels that turn and blur with speed, lamps,
 // road grime that builds with the drive, a wet sheen in rain, snow on top in winter.
 import * as THREE from 'three';
-import { PGeo, SK, HSt } from './traffic-geo';
-import { lampSet, plate, handles, bumper, grille, exhaust, applyLook, Zone, BODY } from './traffic-veh';
+import { PGeo, SK } from './traffic-geo';
+import { familyHull, glassZ, sweep, wrapPath, roundSection, type FSt } from './car-shell';
+import { lampSet, plate, handles, grille, exhaust, applyLook, Zone, BODY } from './traffic-veh';
 import { vehicleMaterial, vehU, releaseVehicleMaterial, VEH_SHARED } from './vehicle-mat';
 import { env } from './env';
 
@@ -72,18 +73,21 @@ const WX = [2.4, -1.5];
 const WR = 0.34;
 const TW = 0.22;
 const WZ = HW + 0.05 - TW / 2;
-/** The child's window opening (the 'open' span) and its glass's lean (traffic-geo ring(): band from g0 to g1). */
+/** How far the lower body swells out over each wheel (car-shell.ts flare). */
+const FLARE = 0.03;
+/** The roof edge's radius (car-shell.ts `rt`): the glass runs from the waist up to TOP - RT. */
+const RT = 0.075;
+/** The child's window opening (the 'open' span) and its glass's lean (car-shell.ts section: band from g0 to g1). */
 const WIN = (() => {
-  const rt = Math.min(0.09, Math.max(0.015, (TOP - BELT) * 0.22));
-  const yr = TOP - rt;
-  const zAt = (y: number) => HW - 0.02 + (HWT - (HW - 0.02)) * Math.min(1, Math.max(0, (y - BELT) / (yr - BELT)));
+  const yr = TOP - RT;
+  const zAt = (y: number) => glassZ(y, BELT, yr, HW, HWT, 0);
   return { x0: -1.55, x1: 0.04, g0: BELT + 0.03, g1: yr - 0.03, zAt };
 })();
 
 /** A dark wheel well behind each arch: a half cylinder from the arch's face in under the body. */
 function well(g: PGeo, x: number, y: number, R: number, out: 1 | -1): void {
   const n = 10;
-  const zo = out * (HW + 0.02);
+  const zo = out * (HW + 0.02 + FLARE);
   const zi = out * (HW - 0.3);
   for (let i = 0; i < n; i++) {
     const a0 = (i / n) * Math.PI;
@@ -129,31 +133,37 @@ function shell(zone: Zone, luggage: boolean): PGeo {
   const belt = BELT;
   const hw = HW;
   const hwt = HWT;
-  const st: HSt[] = [
-    { x: -2.45, yb: 0.44, belt: 1.0, top: 1.06, hw: 0.9, hwt: 0.82, role: 'rwq', n: 1 },
-    { x: -2.34, yb, belt, top: 1.67, hw: 0.97, hwt, role: 'pillar', n: 1 },
+  // An estate's profile: the tailgate glass nearly upright, a long flat roof crowned across, the
+  // side glass leaning in, a long bonnet falling away to a rounded nose; the waist and roof give
+  // way to one rounded shoulder ahead of the windscreen (soft).
+  const st: FSt[] = [
+    // The tail: rounded in plan and over the top of the tailgate, below the upright rear glass.
+    { x: -2.53, yb: 0.47, belt: 0.95, top: 1.0, hw: 0.82, hwt: 0.72, soft: 1, n: 2 },
+    { x: -2.47, yb: 0.43, belt: 0.99, top: 1.06, hw: 0.895, hwt: 0.8, role: 'rwq', n: 2, rt: 0.02 },
+    { x: -2.36, yb, belt, top: 1.665, hw: 0.965, hwt: 0.79, role: 'pillar', n: 1 },
     { x: -2.2, yb, belt, top: 1.7, hw, hwt, role: 'cabin', n: 1 },
     { x: -1.72, yb, belt, top: TOP, hw, hwt, role: 'pillar', n: 1 },
     { x: -1.55, yb, belt, top: TOP, hw, hwt, role: 'open', n: 2 },
     { x: 0.04, yb, belt, top: TOP, hw, hwt, role: 'bpillar', n: 1 },
     { x: 0.2, yb, belt, top: TOP, hw, hwt, role: 'cabin', n: 1 },
-    { x: 0.72, yb, belt, top: 1.69, hw, hwt, role: 'ws', n: 4 },
-    { x: 1.38, yb, belt: 1.0, top: 1.04, hw, hwt: 0.9 },
-    // The bonnet falls away to a rounded nose (no sharp front edge).
-    { x: 2.75, yb: 0.34, belt: 0.92, top: 0.96, hw: 0.965, hwt: 0.87, n: 1 },
-    { x: 3.08, yb: 0.36, belt: 0.86, top: 0.9, hw: 0.94, hwt: 0.83, n: 1 },
-    { x: 3.28, yb: 0.4, belt: 0.78, top: 0.83, hw: 0.9, hwt: 0.78, n: 1 },
-    { x: 3.37, yb: 0.45, belt: 0.7, top: 0.74, hw: 0.84, hwt: 0.74 },
+    { x: 0.72, yb, belt, top: 1.695, hw, hwt, role: 'ws', n: 6 },
+    { x: 1.38, yb, belt: 1.0, top: 1.045, hw, hwt: 0.86, soft: 0.45 },
+    // The bonnet and wings: one broad rounded shoulder, falling away to a rounded nose.
+    { x: 2.0, yb: 0.33, belt: 0.975, top: 1.012, hw: 0.978, hwt: 0.8, soft: 1 },
+    { x: 2.75, yb: 0.34, belt: 0.93, top: 0.968, hw: 0.965, hwt: 0.79, soft: 1, n: 3 },
+    { x: 3.08, yb: 0.36, belt: 0.87, top: 0.908, hw: 0.94, hwt: 0.77, soft: 1, n: 2 },
+    { x: 3.28, yb: 0.4, belt: 0.8, top: 0.838, hw: 0.9, hwt: 0.74, soft: 1, n: 2 },
+    { x: 3.37, yb: 0.45, belt: 0.72, top: 0.75, hw: 0.84, hwt: 0.7, soft: 1 },
   ];
-  g.hull(st, BODY, SK.paint);
+  familyHull(g, st, BODY, { x: WX, r: WR + 0.06 }, FLARE);
   // Wheel arches: the painted lip, the dark gap, and the well behind with depth.
   for (const x of WX)
     for (const s of [1, -1] as const) {
-      g.arch(x, WR, WR + 0.06, s * (hw + 0.02), s, yb, BODY);
+      g.arch(x, WR, WR + 0.06, s * (hw + 0.012 + FLARE), s, yb, BODY);
       well(g, x, WR, WR + 0.05, s);
     }
   // Lamps (with chrome bezels), grille, bumpers with a chrome strip, plates, handles, exhaust.
-  const L = { fx: 3.37, fy: 0.68, fz: 0.62, fw: 0.36, fh: 0.13, rx: -2.48, ry: 0.92, rz: 0.78, rw: 0.18, rh: 0.3, zone };
+  const L = { fx: 3.37, fy: 0.68, fz: 0.62, fw: 0.36, fh: 0.13, rx: -2.535, ry: 0.92, rz: 0.74, rw: 0.18, rh: 0.3, zone };
   lampSet(g, L);
   for (const s of [1, -1]) {
     const z0 = s * L.fz - L.fw / 2;
@@ -164,16 +174,23 @@ function shell(zone: Zone, luggage: boolean): PGeo {
   // The grille's bars (chrome, upright) and a badge.
   for (let k = -3; k <= 3; k++) g.box(3.36, 3.382, 0.505, 0.655, k * 0.11 - 0.008, k * 0.11 + 0.008, CHROME, SK.chrome);
   g.rbox(3.37, 3.39, 0.555, 0.605, -0.05, 0.05, 0.02, CHROME, SK.chrome);
-  bumper(g, 3.25, 3.48, 0.3, 0.52, 0.9);
-  bumper(g, -2.58, -2.36, 0.3, 0.55, 0.9);
-  g.rbox(3.47, 3.5, 0.43, 0.46, -0.84, 0.84, 0.012, CHROME, SK.chrome);
-  g.rbox(-2.61, -2.58, 0.47, 0.5, -0.84, 0.84, 0.012, CHROME, SK.chrome);
+  // Bumpers that wrap round the corners and tuck back along the sides, rounded in section, with a
+  // chrome strip let into the face and a black lip under.
+  const front = wrapPath(3.47, 1, 0.95, 0.24, 0.16);
+  const rear = wrapPath(-2.65, -1, 0.95, 0.2, 0.14);
+  sweep(g, front, roundSection(0.2, 0.3, 0.52, 0.07), BODY, SK.paint);
+  sweep(g, rear, roundSection(0.2, 0.3, 0.55, 0.07), BODY, SK.paint);
+  const strip = (t: number, y0: number, y1: number): [number, number][] => roundSection(0.03, y0, y1, 0.012).map(([o, y]) => [o + t, y]);
+  sweep(g, front, strip(0.012, 0.428, 0.462), CHROME, SK.chrome);
+  sweep(g, rear, strip(0.012, 0.468, 0.502), CHROME, SK.chrome);
+  sweep(g, wrapPath(3.44, 1, 0.9, 0.2, 0.05), roundSection(0.12, 0.25, 0.31, 0.02), RUB, SK.rubber);
+  sweep(g, wrapPath(-2.62, -1, 0.9, 0.15, 0.05), roundSection(0.12, 0.25, 0.31, 0.02), RUB, SK.rubber);
   plate(g, 3.48, 0.38, 1, zone);
-  plate(g, -2.47, 0.74, -1, zone);
+  plate(g, -2.53, 0.74, -1, zone);
   // The tailgate's chrome handle strip over the plate.
-  g.rbox(-2.478, -2.45, 0.85, 0.875, -0.32, 0.32, 0.008, CHROME, SK.chrome);
+  g.rbox(-2.538, -2.51, 0.85, 0.875, -0.32, 0.32, 0.008, CHROME, SK.chrome);
   handles(g, [0.95, -0.25], 0.94, hw);
-  exhaust(g, -2.55, -0.55);
+  exhaust(g, -2.6, -0.55);
   // Mirrors: a painted housing on a black stalk, the silvered glass facing back.
   for (const s of [1, -1]) {
     const x = 1.12;
@@ -237,7 +254,9 @@ function cabin(g: PGeo): void {
     g.box(-1.15, -0.35, 0.78, 0.84, s > 0 ? 0.78 : -0.88, s > 0 ? 0.88 : -0.78, INSIDE.seat, K); // armrest
     g.box(-1.55, 0.04, 0.98, 1.02, s > 0 ? 0.84 : -0.9, s > 0 ? 0.9 : -0.84, INSIDE.trim, K); // door top
   }
-  g.box(-2.34, -2.28, 0.38, 1.6, -0.9, 0.9, INSIDE.door, K);
+  // (Narrower above the waist, inside the leaning glass and the D pillars.)
+  g.box(-2.34, -2.28, 0.38, 1.02, -0.9, 0.9, INSIDE.door, K);
+  g.box(-2.34, -2.28, 1.02, 1.6, -0.76, 0.76, INSIDE.door, K);
   // The dash, the cluster's hood in front of the driver (left), the wheel on its column.
   g.box(1.1, 1.38, 0.6, 1.0, -0.9, 0.9, INSIDE.dash, K);
   g.box(0.95, 1.12, 0.85, 1.0, -0.9, 0.9, INSIDE.dash, K);
@@ -332,17 +351,57 @@ function setPane(geo: THREE.BufferGeometry, k: number): void {
   geo.computeBoundingSphere();
 }
 
-/** A soft round glow (lamps at night). */
-function glowTexture(): THREE.CanvasTexture {
+/** A lamp's glow: `core` a small hot centre that falls off fast (the lens itself), else a wide soft bloom. */
+function glowTexture(core: boolean): THREE.CanvasTexture {
   const cv = document.createElement('canvas');
   cv.width = cv.height = 64;
   const c = cv.getContext('2d')!;
   const g = c.createRadialGradient(32, 32, 0, 32, 32, 32);
-  g.addColorStop(0, 'rgba(255,255,255,1)');
-  g.addColorStop(0.25, 'rgba(255,255,255,0.55)');
-  g.addColorStop(1, 'rgba(255,255,255,0)');
+  if (core) {
+    g.addColorStop(0, 'rgba(255,255,255,1)');
+    g.addColorStop(0.18, 'rgba(255,255,255,0.95)');
+    g.addColorStop(0.34, 'rgba(255,255,255,0.3)');
+    g.addColorStop(0.6, 'rgba(255,255,255,0.06)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+  } else {
+    // (Roughly 1/r^2 beyond a soft middle, as light scattered in the eye and the air.)
+    for (let k = 0; k <= 10; k++) {
+      const r = k / 10;
+      g.addColorStop(r, `rgba(255,255,255,${(0.5 / (1 + 40 * r * r)) * (1 - r) ** 1.5})`);
+    }
+  }
   c.fillStyle = g;
   c.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(cv);
+}
+
+/** The headlamps' light on the road: two beams, bright close in and spreading as they reach ahead. */
+function beamTexture(): THREE.CanvasTexture {
+  const W = 128;
+  const H = 64;
+  const cv = document.createElement('canvas');
+  cv.width = W;
+  cv.height = H;
+  const c = cv.getContext('2d')!;
+  const img = c.createImageData(W, H);
+  for (let y = 0; y < H; y++)
+    for (let x = 0; x < W; x++) {
+      const u = x / (W - 1); // 0 at the bumper, 1 far ahead
+      const v = (y / (H - 1)) * 2 - 1; // across, -1..1
+      let a = 0;
+      for (const zc of [-0.2, 0.2]) {
+        const w = 0.14 + 0.5 * u;
+        const d = Math.abs(v - zc * (1 - u * 0.5)) / w;
+        a += Math.exp(-d * d * 2.2);
+      }
+      // (Faint right at the bumper, brightest a few metres out, fading with distance; soft at the sides.)
+      const near = Math.min(1, u / 0.18);
+      a = Math.min(1, a * 0.7) * near * near * (3 - 2 * near) * (1 - u) ** 1.4 * Math.max(0, 1 - Math.abs(v) ** 6);
+      const i = (y * W + x) * 4;
+      img.data[i] = img.data[i + 1] = img.data[i + 2] = 255;
+      img.data[i + 3] = Math.round(a * 255);
+    }
+  c.putImageData(img, 0, 0);
   return new THREE.CanvasTexture(cv);
 }
 
@@ -414,26 +473,35 @@ export function buildCarBody(opts: CarBodyOptions = {}): CarBody {
   const under = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), shadowMat);
   under.scale.set(6.5, 1, 2.6);
   under.position.set(0.45, 0.02, 0);
-  // Lamps at night: glows on the head and tail lamps (the tails brighter when braking), and the
-  // pool of the headlamps' light on the road ahead.
-  const glowTex = glowTexture();
-  const headMat = new THREE.SpriteMaterial({ map: glowTex, color: 0xfff0c8, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false });
-  const tailMat = new THREE.SpriteMaterial({ map: glowTex, color: 0xff2810, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false });
-  const glows: THREE.Sprite[] = [];
+  // Lamps at night: each lamp a small hot core on its lens, and a soft bloom round it that swells
+  // as the eye comes round into the lamp's beam (the tails' brighter when braking); the
+  // headlamps' beams lying on the road ahead.
+  const coreTex = glowTexture(true);
+  const bloomTex = glowTexture(false);
+  const beamTex = beamTexture();
+  const sprite = (map: THREE.Texture, color: number) => new THREE.SpriteMaterial({ map, color, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false });
+  const headCore = sprite(coreTex, 0xfff6e0);
+  const headBloom = sprite(bloomTex, 0xffe8b8);
+  const tailCore = sprite(coreTex, 0xff4a2a);
+  const tailBloom = sprite(bloomTex, 0xff2810);
+  type Glow = { sp: THREE.Sprite; head: boolean; core: boolean };
+  const glows: Glow[] = [];
   for (const s of [1, -1]) {
-    const h = new THREE.Sprite(headMat);
-    h.position.set(3.5, 0.68, s * 0.62);
-    const t = new THREE.Sprite(tailMat);
-    t.position.set(-2.58, 0.92, s * 0.78);
-    glows.push(h, t);
+    for (const core of [true, false]) {
+      const h = new THREE.Sprite(core ? headCore : headBloom);
+      h.position.set(core ? 3.39 : 3.5, 0.68, s * 0.62);
+      const t = new THREE.Sprite(core ? tailCore : tailBloom);
+      t.position.set(core ? -2.555 : -2.66, 0.92, s * 0.74);
+      glows.push({ sp: h, head: true, core }, { sp: t, head: false, core });
+    }
   }
-  const poolMat = new THREE.MeshBasicMaterial({ map: glowTex, color: 0xffe6b0, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, opacity: 0 });
+  const poolMat = new THREE.MeshBasicMaterial({ map: beamTex, color: 0xffe6b8, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, opacity: 0, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
   const pool = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), poolMat);
-  pool.scale.set(20, 1, 6.5);
-  pool.position.set(12.5, 0.04, 0);
+  pool.scale.set(26, 1, 9);
+  pool.position.set(3.3 + 13, 0.04, 0);
   // The sprung part: the shell, the glass, the pane, the lamps.
   const sprung = new THREE.Group();
-  sprung.add(mesh, paneMesh, ...glows);
+  sprung.add(mesh, paneMesh, ...glows.map((x) => x.sp));
   const group = new THREE.Group();
   group.name = 'car-body';
   group.add(sprung, ...wheels, under, pool);
@@ -475,20 +543,30 @@ export function buildCarBody(opts: CarBodyOptions = {}): CarBody {
       // Lamps after dark.
       const night = VEH_SHARED.uNight.value;
       const on = night > 0.25;
-      glows.forEach((sp, i) => {
-        const head = i % 2 === 0;
-        // (A lamp shines forward or back: its glow fades as the eye goes round behind it.)
-        let face = 1;
-        if (m.eye) {
-          const dx = m.eye.x - sp.position.x;
-          const d = Math.hypot(dx, m.eye.y - sp.position.y, m.eye.z - sp.position.z) || 1;
-          face = Math.max(0, Math.min(1, ((head ? dx : -dx) / d + 0.1) / 0.4));
-        }
-        sp.visible = (on || (!head && brake > 0.05)) && face > 0.01;
-        sp.scale.setScalar((head ? 0.26 + night * 0.36 : 0.18 + night * 0.16 + brake * 0.22) * face);
-      });
+      // (How squarely the eye looks into each pair of lamps: 1 straight down the beam, 0 from the side or behind.)
+      let faceH = 1;
+      let faceT = 1;
+      if (m.eye) {
+        const dh = Math.hypot(m.eye.x - 3.4, m.eye.y - 0.68, m.eye.z) || 1;
+        const dt = Math.hypot(m.eye.x + 2.5, m.eye.y - 0.92, m.eye.z) || 1;
+        faceH = Math.max(0, Math.min(1, ((m.eye.x - 3.4) / dh + 0.12) / 1.12));
+        faceT = Math.max(0, Math.min(1, ((-2.5 - m.eye.x) / dt + 0.12) / 1.12));
+      }
+      for (const { sp, head, core } of glows) {
+        const face = head ? faceH : faceT;
+        const lit = head ? (on ? night : 0) : Math.max(on ? night * 0.7 : 0, brake);
+        sp.visible = lit > 0.02 && face > 0.01;
+        if (!sp.visible) continue;
+        if (core) sp.scale.setScalar((head ? 0.2 : 0.16 + brake * 0.06) * (0.5 + 0.5 * Math.sqrt(face)));
+        // The bloom: small and faint from the side, wide when the lamp looks right at you.
+        else sp.scale.setScalar((head ? 0.35 + 2.2 * face ** 3 : 0.3 + 0.9 * face ** 3 + brake * 0.4) * Math.min(1, lit * 1.4));
+      }
+      headCore.opacity = Math.min(1, night * 1.6);
+      headBloom.opacity = Math.min(1, night * 1.4) * (0.35 + 0.65 * faceH ** 2);
+      tailCore.opacity = Math.min(1, Math.max(night, brake) * 1.5);
+      tailBloom.opacity = (0.3 + 0.7 * faceT ** 2) * Math.min(1, Math.max(night * 0.7, brake));
       pool.visible = on;
-      poolMat.opacity = Math.min(0.16, night * 0.2);
+      poolMat.opacity = Math.min(0.32, night * 0.42);
     },
     setWindow(k) {
       k = Math.max(0, Math.min(1, k));
@@ -505,7 +583,7 @@ export function buildCarBody(opts: CarBodyOptions = {}): CarBody {
       under.visible = next === 'outside';
       paneMesh.visible = next === 'outside' && win > 0.01;
       if (next !== 'outside') {
-        for (const sp of glows) sp.visible = false;
+        for (const x of glows) x.sp.visible = false;
         pool.visible = false;
         sprung.position.set(0, 0, 0);
         sprung.rotation.set(0, 0, 0);
@@ -521,9 +599,8 @@ export function buildCarBody(opts: CarBodyOptions = {}): CarBody {
       wg[-1].dispose();
       shadowMat.alphaMap?.dispose();
       shadowMat.dispose();
-      glowTex.dispose();
-      headMat.dispose();
-      tailMat.dispose();
+      for (const t of [coreTex, bloomTex, beamTex]) t.dispose();
+      for (const x of [headCore, headBloom, tailCore, tailBloom]) x.dispose();
       poolMat.dispose();
       pool.geometry.dispose();
       under.geometry.dispose();

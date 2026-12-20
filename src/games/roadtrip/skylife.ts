@@ -29,7 +29,7 @@ const FAR_N = 7000;
 const FAR_MIN = new THREE.Vector3(-60, -4, 6);
 const FAR_SIZE = new THREE.Vector3(150, 34, 90);
 /** Spray off the wheels on a wet road. */
-const SPRAY_N = 900;
+const SPRAY_N = 1600;
 const RAIN_TINT = new THREE.Color(0.78, 0.82, 0.88);
 
 const COMMON = /* glsl */ `
@@ -289,26 +289,32 @@ export default function skylife(c: DecorCtx): Decor {
       far.visible = s > 0.05;
       fg.setDrawRange(0, Math.ceil(FAR_N * Math.min(1, s * 1.2)));
 
-      // Spray off the wet road: from the front and back wheels on this side, thrown up and back.
+      // Spray off the wet road, behind each of the four tyres (car-body.ts: wheels at x 2.4 and
+      // -1.5, tracks at z +-0.92, radius 0.34): thrown back off the tread low and wide, then caught by
+      // the air (which, seen from the car, streams back at the car's own speed) and left trailing
+      // behind. The rears throw the big plumes; the fronts' mostly hits the arch and the sill.
       const wetK = clamp(env.wet * 1.1 - 0.15, 0, 1) * clamp((v - 4) / 10, 0, 1) * (1 - env.roadSnow) * open;
-      spAcc += wetK * (90 + 260 * r) * dt;
+      spAcc += wetK * (160 + 420 * r) * dt;
       while (spAcc >= 1) {
         spAcc -= 1;
         const i = spNext;
         spNext = (spNext + 1) % SPRAY_N;
-        const front = rng.next() < 0.5;
-        spPos[i * 3] = (front ? 2.4 : -1.5) - 0.3 - rng.next() * 0.3;
-        spPos[i * 3 + 1] = 0.08 + rng.next() * 0.15;
-        spPos[i * 3 + 2] = 0.8 + rng.next() * 0.15;
-        spVel[i * 3] = -v * (0.25 + rng.next() * 0.25);
-        spVel[i * 3 + 1] = 0.8 + rng.next() * 1.6;
-        spVel[i * 3 + 2] = 0.3 + rng.next() * 1.1;
-        spLife[i] = 0.5 + rng.next() * 0.9;
+        const front = rng.next() < 0.3;
+        const side = rng.next() < 0.5 ? 1 : -1;
+        spPos[i * 3] = (front ? 2.4 : -1.5) - 0.3 - rng.next() * 0.12;
+        spPos[i * 3 + 1] = 0.04 + rng.next() * 0.12;
+        spPos[i * 3 + 2] = side * (0.82 + rng.next() * 0.2);
+        spVel[i * 3] = -v * (0.15 + rng.next() * 0.2);
+        spVel[i * 3 + 1] = (front ? 0.3 : 0.6) + rng.next() * (front ? 0.6 : 1.4);
+        spVel[i * 3 + 2] = side * (front ? 0.1 + rng.next() * 0.4 : 0.2 + rng.next() * 0.9);
+        spLife[i] = (front ? 0.35 : 0.6) + rng.next() * (front ? 0.4 : 0.9);
         spAge[i] = 0;
-        spInfo[i * 4 + 1] = 0.25 + rng.next() * 0.35;
-        spInfo[i * 4 + 2] = (0.1 + 0.12 * r) * (0.6 + rng.next() * 0.4);
+        spInfo[i * 4 + 1] = (front ? 0.18 : 0.25) + rng.next() * 0.35;
+        spInfo[i * 4 + 2] = (0.08 + 0.1 * r) * (0.6 + rng.next() * 0.4) * (front ? 0.7 : 1);
       }
       let live = 0;
+      // (The air takes a droplet's speed in about a third of a second.)
+      const drag = 1 - Math.exp(-dt * 3);
       for (let i = 0; i < SPRAY_N; i++) {
         if (spAge[i] >= 1) {
           spInfo[i * 4] = 1;
@@ -317,10 +323,14 @@ export default function skylife(c: DecorCtx): Decor {
         live++;
         spAge[i] = Math.min(1, spAge[i] + dt / spLife[i]);
         spVel[i * 3 + 1] -= 3 * dt;
-        spVel[i * 3] *= Math.exp(-dt * 1.5);
+        spVel[i * 3] += (-v - spVel[i * 3]) * drag;
+        spVel[i * 3 + 2] *= 1 - drag * 0.5;
         spPos[i * 3] += spVel[i * 3] * dt;
         spPos[i * 3 + 1] = Math.max(0.05, spPos[i * 3 + 1] + spVel[i * 3 + 1] * dt);
         spPos[i * 3 + 2] += spVel[i * 3 + 2] * dt;
+        // (Nothing inside the body: a droplet thrown in under the sill is pushed back out to the side.)
+        const az = Math.abs(spPos[i * 3 + 2]);
+        if (spPos[i * 3] > -2.6 && spPos[i * 3] < 3.4 && az < 0.8 && spPos[i * 3 + 1] > 0.25) spPos[i * 3 + 2] = Math.sign(spPos[i * 3 + 2]) * 0.8;
         spInfo[i * 4] = spAge[i];
       }
       spray.visible = live > 0;

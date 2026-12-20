@@ -234,9 +234,15 @@ function meshHeights(t: TileCtx): ((x: number, z: number) => number) | null {
       const j = Math.floor(fj);
       const u = fi - i;
       const w = fj - j;
-      // The same two triangles per cell as the mesh (split from (i+1, j) to (i, j+1)).
-      if (u + w <= 1) return h(i, j) + (h(i + 1, j) - h(i, j)) * u + (h(i, j + 1) - h(i, j)) * w;
-      return h(i + 1, j + 1) + (h(i, j + 1) - h(i + 1, j + 1)) * (1 - u) + (h(i + 1, j) - h(i + 1, j + 1)) * (1 - w);
+      // The same two triangles per cell as the mesh (land.ts groundMesh: split along the diagonal
+      // that changes height least).
+      const h00 = h(i, j), h10 = h(i + 1, j), h01 = h(i, j + 1), h11 = h(i + 1, j + 1);
+      if (Math.abs(h00 - h11) <= Math.abs(h10 - h01)) {
+        if (u >= w) return h00 + (h10 - h00) * u + (h11 - h10) * w;
+        return h00 + (h01 - h00) * w + (h11 - h01) * u;
+      }
+      if (u + w <= 1) return h00 + (h10 - h00) * u + (h01 - h00) * w;
+      return h11 + (h01 - h11) * (1 - u) + (h10 - h11) * (1 - w);
     };
   }
   return null;
@@ -609,6 +615,8 @@ export default function scenery(c: DecorCtx): Decor {
     const upN = meshValue(t, 'normal', 1);
     const wetV = meshValue(t, 'aWet');
     const steep = (x: number, z: number) => (upN ? upN(x, z) < 0.72 : false);
+    // (A sheer face, where no stone could lodge: rocks there would hang in the air.)
+    const sheer = (x: number, z: number) => (upN ? upN(x, z) < 0.5 : false);
     const flooded = (x: number, z: number) => (wetV ? wetV(x, z) > 0.35 : false);
     // Biome lookups are the same for metres at a time: remember them by 8 m of road.
     const fl = new Map<number, { a: Biome; b: Biome; w: number; fa: Flora; fb: Flora; forest: number; mountain: number; eye: number; guide: number }>();
@@ -679,6 +687,7 @@ export default function scenery(c: DecorCtx): Decor {
         if (cell === FLORA.boulder) cell = rockCell(pickB ? geo.b : geo.a, biome, rng.next());
         if (cell === FLORA.ocotillo && !american(region)) cell = FLORA.sage;
         if (steep(x, z) && !ROCK_CELLS.has(cell) && cell !== FLORA.juniper) continue;
+        if (ROCK_CELLS.has(cell) && sheer(x, z)) continue;
         const h = size(cell, rng);
         if (!plans.clear(s, nd, x, z)) continue;
         plants.push({ x, y, z, h, cell, r: rng.next() });
@@ -698,9 +707,12 @@ export default function scenery(c: DecorCtx): Decor {
         const y = ground(x, z);
         if (y < WATER + 0.25 || flooded(x, z)) continue;
         let cell = pickW(rng, f.litter);
-        const rock = cell === FLORA.boulder;
+        let rock = cell === FLORA.boulder;
+        // Under the walls of a canyon or a mesa, what lies on the talus is mostly rock fallen from above.
+        if (!rock && (biome === 'canyon' || biome === 'desert') && steep(x, z) && rng.chance(0.7)) (cell = FLORA.boulder), (rock = true);
         if (rock) cell = rockCell(pickB ? geo.b : geo.a, biome, rng.next());
         if (steep(x, z) && !rock) continue;
+        if (rock && sheer(x, z)) continue;
         if (!plans.clear(s, nd, x, z)) continue;
         // (Logs and lanterns keep off the very verge, where a tyre would find them.)
         if (!rock && cell !== FLORA.tumbleweed && dist < 6) continue;

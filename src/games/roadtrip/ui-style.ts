@@ -190,6 +190,8 @@ body.rt-nowords #rtui .rtui-pop, body.rt-nowords #rtui .rtui-toast { display: no
   #rtui .rtui-tabs { gap: 4px; padding-left: 8px; padding-right: 8px; }
   #rtui .rtui-tabs button { padding: 0; min-width: 40px; }
   #rtui .rtui-tabs button .lab { display: none; }
+  /* (The car sticker on the case's left edge would sit on the first tab: lower it onto the bezel beside the page.) */
+  #rtui .rtui-sticker.car { top: auto !important; bottom: 34%; }
   #rtui .rtui-tabs button:not(.on):not(.rtui-x) { flex: 0 1 auto; width: 100%; }
   #rtui .rtui-page { padding-left: 14px; padding-right: 14px; }
   #rtui .rtui-radio .rt-strip .m { flex: 1 1 100%; }

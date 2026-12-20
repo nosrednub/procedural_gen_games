@@ -159,6 +159,18 @@ const W = WATER.toFixed(2);
 
 const PARS = /* glsl */ `
   uniform sampler2D uGrassT, uNorT, uRockT;
+  // Marks that run along a rock face, given hz (metres along the face): desert varnish streaks,
+  // basalt's column joints, limestone's rain streaks, slate's dipping leaves. Each is drawn twice,
+  // along x and along z, and the two blended like the triplanar texture.
+  float rkVarnish(float hz, float y, float yy, float bi, float bf) {
+    // (Streaks of every width, wandering a little as they run down, under some ledges and not others, fading out below.)
+    float hw2 = hz + (gn(vec2(hz * 0.05, y * 0.04) + 13.0) - 0.5) * 6.0;
+    float vs = gn(vec2(hw2 * 0.21, yy * 0.018)) * 0.55 + gn(vec2(hw2 * 0.9, yy * 0.05 + 3.0)) * 0.3 + gn(vec2(hw2 * 3.1, yy * 0.11)) * 0.15;
+    return smoothstep(0.52, 0.8, vs) * smoothstep(0.25, 0.6, gn(vec2(hz * 0.03, bi * 1.7))) * (1.0 - smoothstep(0.0, 0.7, bf) * 0.6);
+  }
+  float rkJoint(float hz, float y) { return abs(fract(hz * 0.85 + gn(vec2(hz * 0.13, y * 0.04)) * 0.7) - 0.5) * 2.0; }
+  float rkLime(float hz, float yy) { return smoothstep(0.5, 0.8, gn(vec2(hz * 0.6, yy * 0.05))); }
+  float rkSlate(float hz, float yy) { return fract(yy / 0.4 + hz * 0.35); }
   // Sandstone strata, bottom to top, repeating (linear colour): reds, oranges, a pale cream band.
   vec3 strata(float i) {
     i = mod(i, 9.0);
@@ -281,30 +293,34 @@ const FRAG = /* glsl */ `
     // Strata: bands by height (wavering a little), softened where a band would be under a pixel.
     float fy = fwidth(y);
     float yy = y + (gn(p * 0.012 + 71.0) - 0.5) * 7.0 + (gn(p * 0.06) - 0.5) * 1.2;
-    float bi = floor(yy / 5.5);
-    float bf = fract(yy / 5.5);
+    // (Beds of uneven thickness: the height warped, still rising everywhere.)
+    float yb5 = (yy + 1.2 * sin(yy * 0.31) + 0.5 * sin(yy * 0.77 + 1.3)) / 5.5;
+    float bi = floor(yb5);
+    float bf = fract(yb5);
     vec3 sa = strata(bi), sb = strata(bi + 1.0);
     vec3 red = mix(sa, sb, smoothstep(0.78, 1.0, bf));
     red = mix(red, vec3(0.44, 0.15, 0.065), smoothstep(1.5, 5.0, fy));
     // Desert varnish: dark streaks running down the face from the ledges.
-    float hz = dot(vWorld.xz, normalize(vec2(-nG.z, nG.x) + 1e-4));
-    float varnish = smoothstep(0.55, 0.85, gn(vec2(hz * 0.35, yy * 0.025)) * 0.7 + gn(vec2(hz * 1.3, yy * 0.08)) * 0.3) * (1.0 - smoothstep(0.0, 0.5, bf) * 0.5);
+    // (Along the face: drawn along x and along z and blended like the texture, never taken from the
+    // normal's direction, whose sign flips from one facet of a wall to the next and cut the streaks into stripes.)
+    float wz = wt.z / max(wt.x + wt.z, 1e-3);
+    float varnish = mix(rkVarnish(vWorld.z, y, yy, bi, bf), rkVarnish(vWorld.x, y, yy, bi, bf), wz);
     red *= 1.0 - varnish * 0.45;
     // Ledges: a lit lip at the top of each band, a dark seam under it.
     float ledge = smoothstep(0.88, 0.97, bf) - (1.0 - smoothstep(0.0, 0.1, bf)) * 0.35;
     ledge *= 1.0 - smoothstep(1.0, 4.0, fy);
     vec3 granite = mix(vec3(0.25, 0.24, 0.23), vec3(0.14, 0.135, 0.13), gn(p * 0.05 + 70.0) * 0.7);
     // Basalt: near black, split into tall columns (dark joints every metre or so along the face).
-    float jt = abs(fract(hz * 0.85 + gn(vec2(hz * 0.13, y * 0.04)) * 0.7) - 0.5) * 2.0;
-    vec3 basaltC = vec3(0.05, 0.05, 0.055) * mix(0.8, 1.25, gn(p * 0.07 + 5.0)) * (1.0 - smoothstep(0.78, 0.95, jt) * 0.55 * (1.0 - smoothstep(1.0, 3.0, fy)));
+    float jk = mix(smoothstep(0.78, 0.95, rkJoint(vWorld.z, y)), smoothstep(0.78, 0.95, rkJoint(vWorld.x, y)), wz);
+    vec3 basaltC = vec3(0.05, 0.05, 0.055) * mix(0.8, 1.25, gn(p * 0.07 + 5.0)) * (1.0 - jk * 0.55 * (1.0 - smoothstep(1.0, 3.0, fy)));
     // Limestone: pale, in beds a metre or so thick with a dark parting between, rain-streaked grey.
     float lb = fract(yy / 1.35);
     vec3 limeC = mix(vec3(0.46, 0.43, 0.36), vec3(0.3, 0.29, 0.26), gn(p * 0.05 + 30.0) * 0.6);
     limeC *= 1.0 - smoothstep(0.88, 0.98, lb) * 0.35 * (1.0 - smoothstep(0.6, 2.0, fy));
-    limeC *= 1.0 - smoothstep(0.5, 0.8, gn(vec2(hz * 0.6, yy * 0.05))) * 0.3;
+    limeC *= 1.0 - mix(rkLime(vWorld.z, yy), rkLime(vWorld.x, yy), wz) * 0.3;
     // Slate: blue-grey, in thin dipping leaves.
-    float slb = fract(yy / 0.4 + hz * 0.35);
-    vec3 slateC = vec3(0.075, 0.085, 0.1) * mix(0.85, 1.2, gn(p * 0.09 + 12.0)) * (1.0 - smoothstep(0.75, 0.95, slb) * 0.3 * (1.0 - smoothstep(0.2, 0.6, fy)));
+    float slk = mix(smoothstep(0.75, 0.95, rkSlate(vWorld.z, yy)), smoothstep(0.75, 0.95, rkSlate(vWorld.x, yy)), wz);
+    vec3 slateC = vec3(0.075, 0.085, 0.1) * mix(0.85, 1.2, gn(p * 0.09 + 12.0)) * (1.0 - slk * 0.3 * (1.0 - smoothstep(0.2, 0.6, fy)));
     vec3 country = (granite * granK + basaltC * geo.x + limeC * geo.y + slateC * geo.z) / max(0.001, granK + geo.x + geo.y + geo.z);
     vec3 rockC = mix(country, red, clamp(sandK, 0.0, 1.0));
     // (Ledges are sandstone's; the others get only their own texture, softer.)

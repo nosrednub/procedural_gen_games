@@ -24,6 +24,42 @@ export const ROAD_WX = {
   uSkyT: { value: new THREE.Color(0.6, 0.64, 0.7) },
   uAir: { value: new THREE.Color(1, 1, 1) },
 };
+/**
+ * Asphalt seen up close and far off (shared with the side roads, traffic-site.ts): fine aggregate
+ * in two octaves of smooth noise with a few pale stones, each faded out once it would be smaller
+ * than a pixel (so nothing shimmers or makes moire); slow patches of tone; a few sealed cracks
+ * meandering across in black tar, as many as `loops` (0..1) asks (the main road draws its own, along
+ * the road). `px` is metres per pixel (length(fwidth(wp))). Returns the tone multiplier; `tar` 0..1
+ * where a tar seal lies.
+ */
+export const ASPHALT_GLSL = /* glsl */ `
+  float asH(vec2 p) { p = mod(p, 4096.0); vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+  float asN(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(asH(i), asH(i + vec2(1, 0)), f.x), mix(asH(i + vec2(0, 1)), asH(i + vec2(1, 1)), f.x), f.y); }
+  // A line of width w (metres) along the zero of f, kept a pixel wide at least and faded with distance.
+  float asLine(float f, float w, float px) { float fw = max(fwidth(f), 1e-5); return (1.0 - smoothstep(w, w + fw * 1.2, abs(f))) * clamp(w / max(fw, 1e-5) * 1.5, 0.0, 1.0); }
+  float asphaltTone(vec2 wp, float px, float loops, out float tar) {
+    mat2 r1 = mat2(0.8, -0.6, 0.6, 0.8);
+    // Aggregate: stones of a centimetre or two in the binder, then the coarser chips.
+    float f1 = 1.0 - smoothstep(0.012, 0.035, px);
+    float f2 = 1.0 - smoothstep(0.035, 0.11, px);
+    float f3 = 1.0 - smoothstep(0.12, 0.4, px);
+    float a1 = asN(wp * 37.0) - 0.5;
+    float a2 = asN(r1 * wp * 13.0 + 3.7) - 0.5;
+    float a3 = asN(r1 * r1 * wp * 4.1 + 9.1) - 0.5;
+    float stones = smoothstep(0.8, 0.93, asN(r1 * wp * 21.0 + 17.0)) * f1;
+    float k = 1.0 + a1 * 0.34 * f1 + a2 * 0.26 * f2 + a3 * 0.14 * f3 + stones * 0.3;
+    // Broad tone: older, greyer stretches and darker, richer ones (no blocks, no grid).
+    k *= 1.0 + (asN(wp * 0.11 + 4.0) - 0.5) * 0.2 + (asN(r1 * wp * 0.47 + 8.0) - 0.5) * 0.12 + (asN(r1 * wp * 1.9 + 2.0) - 0.5) * 0.06;
+    // Sealed cracks: a few long wandering lines of tar, here and there.
+    float c1 = asN(wp * 0.16 + 31.0) - 0.5;
+    float c2 = asN(r1 * wp * 0.23 + 47.0) - 0.5;
+    float m1 = smoothstep(0.55, 0.7, asN(wp * 0.03 + 5.0));
+    float m2 = smoothstep(0.6, 0.75, asN(wp * 0.027 + 61.0));
+    tar = max(asLine(c1 + (asN(wp * 2.3) - 0.5) * 0.012, 0.008, px) * m1, asLine(c2 + (asN(wp * 2.9 + 2.0) - 0.5) * 0.01, 0.007, px) * m2) * loops;
+    return k;
+  }`;
+
 /** Each frame: the road's weather from env. */
 function roadWeather(): void {
   ROAD_WX.uRS.value = env.roadSnow;
@@ -132,21 +168,68 @@ function paved(m: THREE.MeshLambertMaterial, grain: number): THREE.MeshLambertMa
     sh.uniforms.uGrain = { value: grain };
     Object.assign(sh.uniforms, ROAD_WX);
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vW;\nattribute float aD;\nvarying float vD;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvW = position;\nvD = aD;');
+      .replace('#include <common>', '#include <common>\nvarying vec3 vW;\nattribute float aD;\nattribute float aS;\nvarying float vD;\nvarying float vS;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvW = position;\nvD = aD;\nvS = aS;');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
         varying vec3 vW;
         varying float vD;
+        varying float vS;
         uniform float uGrain;
-        float ph(vec2 p) { return fract(sin(dot(p, vec2(12.99, 78.23))) * 43758.55); }
-        ${WX_GLSL}`)
+        ${WX_GLSL}
+        ${ASPHALT_GLSL}`)
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-        float g1 = ph(floor(vW.xz * 9.0));
-        float g2 = ph(floor(vW.xz * 2.3) + 5.0);
-        diffuseColor.rgb *= 1.0 + (g1 - 0.5) * uGrain + (g2 - 0.5) * uGrain * 0.5;
+        // ---- The surface: aggregate and tone (fixed in the world), then what the years do to a road ----
+        vec2 wp = mod(vW.xz, 4096.0);
+        float px = length(fwidth(wp));
+        float tar;
+        float tone = asphaltTone(wp, px, 0.0, tar);
+        // Along the road (vS, metres, continuous across strips) and across it (vD: 0 is the car's lane, -3.6 the other).
+        float tracks = 1.0 - smoothstep(0.12, 0.42, min(abs(abs(vD) - 0.8), abs(abs(vD + 3.6) - 0.8)));
+        float laneMid = 1.0 - smoothstep(0.15, 0.5, min(abs(vD), abs(vD + 3.6)));
+        // Wheel tracks: polished smoother and a little paler (the stones worn flat); a dark drip line down each lane's middle.
+        tone = mix(tone, 1.0 + (tone - 1.0) * 0.45, tracks * 0.8) * (1.0 + 0.07 * tracks);
+        tone *= 1.0 - laneMid * 0.07 * (0.6 + 0.8 * asN(vec2(vS * 0.4, vD * 3.0)));
+        // Patches: rectangles of newer, darker, finer asphalt where the road was dug up, square to the road, with a tar edge.
+        float cell = floor(vS / 16.0);
+        float ph0 = asH(vec2(cell, 7.0)), ph1 = asH(vec2(cell, 13.0)), ph2 = asH(vec2(cell, 29.0));
+        float pu = vS - cell * 16.0;
+        float pu0 = 1.0 + ph1 * 6.0, pu1 = pu0 + 1.5 + ph2 * 7.0;
+        float pd0 = ph1 > 0.5 ? -1.0 - ph2 * 0.8 : -4.6 + ph2 * 0.6, pd1 = pd0 + 1.4 + ph0 * 1.6;
+        float pDist = max(max(pu0 - pu, pu - pu1), max(pd0 - vD, vD - pd1));
+        float onPatch = step(ph0, 0.16) * (1.0 - smoothstep(-0.01, 0.01 + px, pDist));
+        tone = mix(tone, 0.9 + (tone - 1.0) * 0.6, onPatch);
+        tar = max(tar, step(ph0, 0.16) * asLine(pDist, 0.025, px));
+        // Seams: the joint between the two lanes' passes, just off the centre line, and now and then a crack straight across, sealed.
+        tar = max(tar, asLine(vD + 1.8 - 0.28 + (asN(vec2(vS * 0.7, 3.0)) - 0.5) * 0.04, 0.018, px) * smoothstep(0.35, 0.55, asN(vec2(vS * 0.02, 9.0))));
+        float tc = floor(vS / 32.0);
+        float tu = vS - tc * 32.0 - (4.0 + asH(vec2(tc, 3.0)) * 24.0) - (asN(vec2(vD * 1.3, tc)) - 0.5) * 0.5 - vD * (asH(vec2(tc, 5.0)) - 0.5) * 0.3;
+        tar = max(tar, step(asH(vec2(tc, 11.0)), 0.3) * asLine(tu, 0.014, px));
+        // Cracks running along the road, wandering a little, sealed, for a stretch here and there (in each lane).
+        float lc = vD - (vD > -1.8 ? 0.35 : -3.95) - (asN(vec2(vS * 0.045, 21.0)) - 0.5) * 1.4 - (asN(vec2(vS * 0.6, 5.0)) - 0.5) * 0.05;
+        tar = max(tar, asLine(lc, 0.008, px) * smoothstep(0.62, 0.7, asN(vec2(vS * 0.012, vD > -1.8 ? 31.0 : 37.0))));
+        // The edges: crazed into small plates (alligator cracking), ravelled pale and open, worst where the road crumbles.
+        float edgeD = min(vD + 5.4, 2.6 - vD);
+        float edgeK = (1.0 - smoothstep(0.04, 0.22 + 0.4 * asN(vec2(vS * 0.07, 1.0)), edgeD)) * smoothstep(0.4, 0.65, asN(vec2(vS * 0.05, vD > -1.8 ? 2.0 : 4.0)));
+        float crack = 0.0;
+        if (edgeK > 0.01 && px < 0.08) {
+          vec2 cp = vec2(vS * 2.6, vD * 3.4 + asN(vec2(vS * 1.7, vD * 2.0)) * 0.6);
+          vec2 ci = floor(cp), cf = fract(cp);
+          float d1 = 8.0, d2 = 8.0;
+          for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+            vec2 o = vec2(float(i), float(j));
+            vec2 pnt = o + vec2(asH(ci + o), asH(ci + o + 19.0)) * 0.8 + 0.1;
+            float dd = length(pnt - cf);
+            if (dd < d1) { d2 = d1; d1 = dd; } else if (dd < d2) d2 = dd;
+          }
+          crack = asLine(d2 - d1, 0.025, px) * smoothstep(0.0, 0.5, edgeK) * (1.0 - smoothstep(0.02, 0.06, px));
+        }
+        tone *= 1.0 + edgeK * 0.08 * (asN(wp * 6.0) - 0.3);
+        tone *= 1.0 - crack * 0.38;
+        tone = mix(tone, 0.55, tar * 0.65);
+        diffuseColor.rgb *= tone;
         // Snow: first along the edges and the centre line, then between the wheel tracks, the
         // tracks last (and packed grey even when the road is white over).
         float nA = wxn(vW.xz * 0.3);
@@ -171,7 +254,7 @@ function paved(m: THREE.MeshLambertMaterial, grain: number): THREE.MeshLambertMa
         `#include <emissivemap_fragment>
         {
           float fres = pow(1.0 - clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0), 4.0);
-          totalEmissiveRadiance += uSkyT * wetK * (0.05 + 0.8 * fres) * (0.45 + 0.55 * puddle) * (0.85 + 0.3 * nB);
+          totalEmissiveRadiance += uSkyT * wetK * (0.05 + 0.8 * fres) * (0.45 + 0.55 * puddle) * (0.85 + 0.3 * nB) * (1.0 + tar * 0.8 + tracks * 0.3);
         }`,
       );
   };
@@ -327,6 +410,7 @@ export class Strips {
     const r = this.route;
     const pos: number[] = [];
     const across: number[] = [];
+    const along: number[] = [];
     const idx: number[] = [];
     const p = { x: 0, z: 0 };
     let v = 0;
@@ -334,12 +418,16 @@ export class Strips {
     for (let s = s0; s < s1 - 1e-6; s += step) {
       const e = Math.min(s + step, s1);
       if (dash && ((s % dash[0]) + dash[0]) % dash[0] >= dash[1]) continue;
+      // (Along the road, wrapped every 65536 m per quad, never inside one, so it keeps centimetre precision in
+      // a float; the 16 and 32 m cells run on across the wrap, the noise jumps once in 65 km.)
+      const wrap = Math.floor(s / 65536) * 65536;
       for (const q of [s, e]) {
         const ry = r.roadY(q) + y;
         for (const d of [d0, d1]) {
           r.worldOf(q, d, p);
           pos.push(p.x, ry, p.z);
           across.push(d);
+          along.push(q - wrap);
         }
       }
       idx.push(v, v + 1, v + 2, v + 1, v + 3, v + 2); // counter-clockwise seen from above
@@ -350,6 +438,7 @@ export class Strips {
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     // (Across the road, metres from the car's lane centre: where snow settles on it.)
     g.setAttribute('aD', new THREE.Float32BufferAttribute(across, 1));
+    g.setAttribute('aS', new THREE.Float32BufferAttribute(along, 1));
     g.setIndex(idx);
     g.computeVertexNormals();
     const m = new THREE.Mesh(g, mat);

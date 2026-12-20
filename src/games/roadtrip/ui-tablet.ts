@@ -75,7 +75,7 @@ export class Tablet {
     const s1 = el('img', 'rtui-sticker', dev);
     s1.src = iconEl('star', '', 24).src;
     Object.assign(s1.style, { right: 'calc(4px * var(--u))', top: 'calc(-8px * var(--u))', transform: 'rotate(14deg)' });
-    const s2 = el('img', 'rtui-sticker', dev);
+    const s2 = el('img', 'rtui-sticker car', dev);
     s2.src = iconEl('car', '', 24).src;
     Object.assign(s2.style, { left: 'calc(-6px * var(--u))', top: 'calc(40px * var(--u))', transform: 'rotate(-12deg)' });
     el('div', 'rtui-thumb l', dev);
@@ -176,7 +176,7 @@ export class Tablet {
     big.appendChild(iconEl('star', 'rtui-ico', 40));
     const col = el('div', '', big);
     el('div', 'num', col, String(Math.floor(s.score)));
-    el('div', 'lbl', col, s.mode === 'play' ? 'points this trip' : s.mode === 'ride' ? 'trip points (riding along; Play scores double)' : 'points this trip');
+    el('div', 'lbl', col, s.mode === 'play' ? 'points this trip' : s.mode === 'ride' ? 'trip points (riding along; Play scores more)' : 'points this trip');
     const g = el('div', 'rtui-stats', b);
     const stat = (v: string, l: string) => {
       const d = el('div', 'rtui-stat', g);

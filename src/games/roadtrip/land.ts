@@ -58,13 +58,17 @@ export function drawnGround(route: Route, x: number, z: number, far = false): nu
     const T = route.terrain(X, Z);
     return T.fillCore ? T.fill : Math.min(g, T.low - 2 + Math.max(0, T.dist - 46) * 0.6);
   };
-  // (Each cell is cut corner (i+1, j) to (i, j+1), as groundMesh lays its two triangles.)
-  if (fx + fz <= 1) {
-    const ha = h(i, j);
-    return ha + (h(i + 1, j) - ha) * fx + (h(i, j + 1) - ha) * fz;
+  // (Each cell is cut along the diagonal that changes height least, as groundMesh lays its two triangles.)
+  const h00 = h(i, j);
+  const h10 = h(i + 1, j);
+  const h01 = h(i, j + 1);
+  const h11 = h(i + 1, j + 1);
+  if (Math.abs(h00 - h11) <= Math.abs(h10 - h01)) {
+    if (fx >= fz) return h00 + (h10 - h00) * fx + (h11 - h10) * fz;
+    return h00 + (h01 - h00) * fz + (h11 - h01) * fx;
   }
-  const hd = h(i + 1, j + 1);
-  return hd + (h(i, j + 1) - hd) * (1 - fx) + (h(i + 1, j) - hd) * (1 - fz);
+  if (fx + fz <= 1) return h00 + (h10 - h00) * fx + (h01 - h00) * fz;
+  return h11 + (h01 - h11) * (1 - fx) + (h10 - h11) * (1 - fz);
 }
 
 /** What a decorator gets to dress a near tile with. */
@@ -397,7 +401,10 @@ export class Land {
         const b = a + 1;
         const c = a + n + 1;
         const d = c + 1;
-        idx.push(a, c, b, b, c, d);
+        // Split each square along the diagonal that changes height least: a cliff that crosses the
+        // grid at a slant then steps along it cleanly instead of in saw-teeth.
+        if (Math.abs(pos[a * 3 + 1] - pos[d * 3 + 1]) <= Math.abs(pos[b * 3 + 1] - pos[c * 3 + 1])) idx.push(a, c, d, a, d, b);
+        else idx.push(a, c, b, b, c, d);
       }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));

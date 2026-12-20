@@ -345,24 +345,28 @@ function sandstone(rnd: Rand, lo: boolean): THREE.BufferGeometry {
   return finish(parts);
 }
 
-/** A hoodoo: a column of soft beds, waisted where they wear away, under a hard cap rock. */
+/**
+ * A hoodoo: a column of soft beds, waisted where they wear away, narrowing to a neck under a
+ * cap of harder rock: a thick, angular, broken slab overhanging the column (now and then a
+ * smaller block left on top of it), not a smooth dome.
+ */
 function hoodoo(rnd: Rand, lo: boolean): THREE.BufferGeometry {
   const seed = Math.floor(rnd() * 1e6);
   const pts: THREE.Vector2[] = [];
-  const N = lo ? 16 : 28;
+  const N = lo ? 14 : 26;
   const R = range(rnd, 0.16, 0.21);
   const ph = rnd() * 6;
-  const capY = range(rnd, 0.76, 0.82);
+  const capY = range(rnd, 0.74, 0.8);
   for (let i = 0; i <= N; i++) {
-    const y = i / N;
-    let r: number;
-    if (y < capY) r = R * (1.45 - y * 0.55) * (1 + 0.07 * Math.sin(y * 23 + ph) + 0.05 * Math.sin(y * 57 + ph * 2) + 0.06 * Math.sin(y * 9 + ph * 3));
-    else if (y < capY + 0.03) r = R * 0.78;
-    else r = R * 1.65 * (1 + 0.12 * Math.sin(y * 40 + ph)) * Math.pow(Math.max(0, 1 - ((y - capY - 0.03) / (1 - capY - 0.03)) ** 2), 0.45);
-    if (i === N) r = 0.001;
+    const y = (i / N) * capY;
+    // Wider at the foot; soft beds wear into waists, harder ones stand out a little; a neck under the cap.
+    const neck = 1 - 0.22 * smoothstepN(capY - 0.14, capY, y);
+    let r = R * (1.45 - y * 0.6) * neck * (1 + 0.08 * Math.sin(y * 19 + ph) + 0.03 * Math.sin(y * 47 + ph * 2) + 0.05 * Math.sin(y * 8 + ph * 3));
+    if (i === N) r = R * 0.7;
     pts.push(new THREE.Vector2(Math.max(0.001, r), y));
   }
   pts.unshift(new THREE.Vector2(0.001, 0));
+  pts.push(new THREE.Vector2(0.001, capY + 0.005));
   let g: THREE.BufferGeometry = new THREE.LatheGeometry(pts, lo ? 8 : 12);
   g.deleteAttribute('normal');
   g.deleteAttribute('uv');
@@ -375,8 +379,33 @@ function hoodoo(rnd: Rand, lo: boolean): THREE.BufferGeometry {
     pa.setXYZ(i, x * n + lean * y, y, z * n);
   }
   g.computeVertexNormals();
-  return finish([{ g, faceted: false }]);
+  const parts: Part[] = [{ g, faceted: false }];
+  // The cap rock: a slab with broken, faceted sides, a little tilted, overhanging the neck.
+  const slab = (r0: number, h: number, y0: number, x0: number, z0: number, sides: number) => {
+    const tx = range(rnd, -0.12, 0.12);
+    const tz = range(rnd, -0.12, 0.12);
+    const c = new THREE.CylinderGeometry(r0 * 0.92, r0, h, sides, 1);
+    c.rotateY(rnd() * Math.PI);
+    parts.push(
+      facets(c, (p) => {
+        const a = Math.atan2(p.z, p.x);
+        const k = 1 + 0.16 * Math.sin(a * 3 + ph) + range(rnd, -0.08, 0.08);
+        const top = p.y > 0;
+        // (The top edge chipped back here and there; the underside a little ragged.)
+        const yy = p.y + (top ? -range(rnd, 0, 0.35) * h * 0.5 : range(rnd, -0.15, 0.1) * h);
+        p.set(x0 + p.x * k + lean * (y0 + h / 2), y0 + h / 2 + yy + p.x * tx + p.z * tz, z0 + p.z * k * range(rnd, 0.85, 1.1));
+      }),
+    );
+  };
+  const capH = range(rnd, 0.13, 0.19);
+  slab(R * range(rnd, 1.45, 1.75), capH, capY - 0.01, range(rnd, -0.03, 0.03), range(rnd, -0.03, 0.03), lo ? 6 : 7);
+  if (!lo && rnd() < 0.45) slab(R * range(rnd, 0.7, 0.95), capH * range(rnd, 0.5, 0.8), capY - 0.01 + capH * 0.85, range(rnd, -0.06, 0.06), range(rnd, -0.06, 0.06), 6);
+  return finish(parts);
 }
+const smoothstepN = (a: number, b: number, x: number) => {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
 
 /** Basalt: hexagonal columns packed together, their tops broken at different heights, talus at the foot. */
 function basalt(rnd: Rand, lo: boolean): THREE.BufferGeometry {
