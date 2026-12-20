@@ -20,7 +20,8 @@ import type { TileCtx } from './land';
 import type { StripCtx } from './strips';
 import { WATER, Biome, Route, ROAD } from './route';
 import { env } from './env';
-import { floraAtlases, grassAtlas, flowerAtlas, CELL, FCOLS, FLORA, FLORA_SIZE, FLORA_BANDS, GRASS_KINDS, FLOWER_KINDS, isTreeCell, floraName } from './flora-paint';
+import { floraAtlases, grassAtlas, flowerAtlas, CELL, FCOLS, FLORA, FLORA_SIZE, FLORA_BANDS, GRASS_KINDS, FLOWER_KINDS, isTreeCell, floraName, ROCK_CELLS, ONLY3D_CELLS, EXTRAS } from './flora-paint';
+import { geologyAlong, walledFields, climateOf, Geo } from './rocks';
 import { floraMaterial, tuftMaterial, smoothTexture, floraU } from './flora-mat';
 import { groundU } from './ground-shade';
 import { updateWater } from './water';
@@ -53,25 +54,31 @@ interface Flora {
   hedges: number;
   /** Fraction of grass samples kept away from the verge (0 bare ground .. 1 lush). */
   lush: number;
+  /**
+   * What lies on the ground: rock ('boulder' stands for this region's rock, rocks.ts), fallen logs,
+   * stumps, driftwood, tumbleweeds, stone lanterns; and its chance per sample.
+   */
+  litter?: W;
+  litterP?: number;
 }
 
 const F: Record<Biome, Flora> = {
-  farm: { trees: [['oak', 3], ['elm', 2], ['maple', 2], ['poplar', 1.5]], shrubs: [['bush', 2], ['blossom', 1]], treeP: 0.0012, shrubP: 0.0015, grass: [[0, 1], [3, 1], [4, 2], [5, 1]], flowers: 0.03, groves: 0.7, hedges: 1, lush: 0.6 },
-  pasture: { trees: [['oak', 4], ['maple', 2], ['elm', 1.5], ['birch', 1], ['willow', 0.5]], shrubs: [['bush', 3], ['blossom', 1.5], ['gorse', 0.5]], treeP: 0.0018, shrubP: 0.0025, grass: [[0, 3], [1, 3], [3, 2], [2, 1]], flowers: 0.05, groves: 0.75, hedges: 1, lush: 1 },
-  meadow: { trees: [['oak', 2], ['maple', 2], ['birch', 2], ['cherry', 1], ['apple', 0.7]], shrubs: [['blossom', 2], ['bush', 2], ['gorse', 1]], treeP: 0.002, shrubP: 0.003, grass: [[0, 3], [1, 2], [2, 3], [5, 1]], flowers: 0.16, groves: 0.7, hedges: 0.6, lush: 1.2 },
-  prairie: { trees: [['poplar', 2], ['elm', 1]], shrubs: [['bush', 1], ['miscanthus', 1.5]], treeP: 0.0003, shrubP: 0.0012, grass: [[4, 4], [5, 2], [2, 1]], flowers: 0.05, groves: 0.9, hedges: 0.15, lush: 1.1 },
-  forest: { trees: [['oak', 3], ['maple', 3.5], ['birch', 1], ['aspen', 1], ['fir', 1.5], ['elm', 1]], shrubs: [['fern', 4], ['bush', 2], ['blossom', 0.5]], treeP: 0.03, shrubP: 0.02, grass: [[7, 1], [0, 2], [3, 1]], flowers: 0.02, groves: 0.25, hedges: 0, lush: 0.6 },
-  pine: { trees: [['pine', 5], ['fir', 4], ['larch', 1.5], ['aspen', 0.6], ['birch', 0.4]], shrubs: [['fern', 3], ['juniper', 2], ['boulder', 1]], treeP: 0.03, shrubP: 0.012, grass: [[3, 2], [7, 1], [4, 1]], flowers: 0.01, groves: 0.2, hedges: 0, lush: 0.5 },
-  birch: { trees: [['birch', 6], ['aspen', 2], ['fir', 1.5], ['pine', 1], ['maple', 0.7]], shrubs: [['fern', 3], ['bush', 1]], treeP: 0.025, shrubP: 0.012, grass: [[0, 2], [3, 1], [2, 1]], flowers: 0.04, groves: 0.3, hedges: 0, lush: 0.8 },
-  lake: { trees: [['willow', 2], ['birch', 2], ['pine', 2], ['maple', 1.5], ['fir', 1.5], ['aspen', 1]], shrubs: [['bush', 1], ['miscanthus', 1]], treeP: 0.004, shrubP: 0.004, grass: [[0, 2], [7, 1], [1, 1]], flowers: 0.05, groves: 0.6, hedges: 0, lush: 1 },
-  wetland: { trees: [['willow', 4], ['poplar', 1.5], ['birch', 1]], shrubs: [['cattail', 5], ['miscanthus', 2], ['bush', 1]], treeP: 0.002, shrubP: 0.012, grass: [[7, 4], [0, 1]], flowers: 0.04, groves: 0.6, hedges: 0, lush: 1.2 },
-  coast: { trees: [['pine', 4], ['cypress', 1.5]], shrubs: [['gorse', 2], ['miscanthus', 2], ['juniper', 1], ['boulder', 1]], treeP: 0.0015, shrubP: 0.004, grass: [[6, 1], [4, 2], [0, 1]], flowers: 0.04, groves: 0.7, hedges: 0.2, lush: 0.8 },
-  desert: { trees: [['joshua', 3]], shrubs: [['sage', 6], ['yucca', 2], ['pear', 2], ['boulder', 2]], treeP: 0.0012, shrubP: 0.012, grass: [[6, 1]], flowers: 0.008, groves: 0.2, hedges: 0, lush: 0.15 },
-  canyon: { trees: [['joshua', 0.5]], shrubs: [['juniper', 3], ['sage', 3], ['boulder', 4], ['pear', 1], ['yucca', 1]], treeP: 0.0002, shrubP: 0.008, grass: [[6, 1], [4, 1]], flowers: 0.005, groves: 0.3, hedges: 0, lush: 0.2 },
-  mountain: { trees: [['fir', 4], ['larch', 2.5], ['pine', 2.5], ['aspen', 2], ['birch', 0.6]], shrubs: [['boulder', 3], ['juniper', 2], ['fern', 1]], treeP: 0.012, shrubP: 0.01, grass: [[3, 2], [0, 1], [4, 1]], flowers: 0.06, groves: 0.55, hedges: 0, lush: 0.6 },
-  vineyard: { trees: [['cypress', 4], ['olive', 4], ['oak', 1]], shrubs: [['lavender', 2], ['bush', 1], ['boulder', 0.5]], treeP: 0.001, shrubP: 0.002, grass: [[4, 1], [0, 1], [3, 1]], flowers: 0.05, groves: 0.5, hedges: 0, lush: 0.6 },
-  paddy: { trees: [['cherry', 2], ['willow', 2], ['bamboo', 2]], shrubs: [['miscanthus', 2], ['tea', 2], ['cattail', 2]], treeP: 0.0015, shrubP: 0.004, grass: [[7, 3], [0, 1]], flowers: 0.03, groves: 0.7, hedges: 0, lush: 1 },
-  bamboo: { trees: [['bamboo', 8], ['cherry', 1], ['pine', 1]], shrubs: [['fern', 2], ['tea', 2]], treeP: 0.02, shrubP: 0.008, grass: [[7, 1], [0, 2]], flowers: 0.02, groves: 0.4, hedges: 0, lush: 0.7 },
+  farm: { trees: [['oak', 3], ['elm', 2], ['maple', 2], ['poplar', 1.5]], shrubs: [['bush', 2], ['blossom', 1]], treeP: 0.0012, shrubP: 0.0015, grass: [[0, 1], [3, 1], [4, 2], [5, 1]], flowers: 0.03, groves: 0.7, hedges: 1, lush: 0.6, litter: [['stump', 1], ['boulder', 1]], litterP: 0.0003 },
+  pasture: { trees: [['oak', 4], ['maple', 2], ['elm', 1.5], ['birch', 1], ['willow', 0.5]], shrubs: [['bush', 3], ['blossom', 1.5], ['gorse', 0.5]], treeP: 0.0018, shrubP: 0.0025, grass: [[0, 3], [1, 3], [3, 2], [2, 1]], flowers: 0.05, groves: 0.75, hedges: 1, lush: 1, litter: [['boulder', 3], ['stump', 1]], litterP: 0.0007 },
+  meadow: { trees: [['oak', 2], ['maple', 2], ['birch', 2], ['cherry', 1], ['apple', 0.7]], shrubs: [['blossom', 2], ['bush', 2], ['gorse', 1]], treeP: 0.002, shrubP: 0.003, grass: [[0, 3], [1, 2], [2, 3], [5, 1]], flowers: 0.16, groves: 0.7, hedges: 0.6, lush: 1.2, litter: [['boulder', 3], ['stump', 1], ['log', 0.5]], litterP: 0.0007 },
+  prairie: { trees: [['poplar', 2], ['elm', 1]], shrubs: [['bush', 1], ['miscanthus', 1.5], ['sage', 0.6]], treeP: 0.0003, shrubP: 0.0014, grass: [[4, 4], [5, 2], [2, 1]], flowers: 0.1, groves: 0.9, hedges: 0.15, lush: 1.1, litter: [['tumbleweed', 3], ['boulder', 1.5]], litterP: 0.0012 },
+  forest: { trees: [['oak', 3], ['maple', 3.5], ['birch', 1], ['aspen', 1], ['fir', 1.5], ['elm', 1]], shrubs: [['fern', 4], ['bush', 2], ['blossom', 0.5]], treeP: 0.03, shrubP: 0.02, grass: [[7, 1], [0, 2], [3, 1]], flowers: 0.02, groves: 0.25, hedges: 0, lush: 0.6, litter: [['log', 3], ['stump', 2.5], ['boulder', 2]], litterP: 0.006 },
+  pine: { trees: [['pine', 5], ['fir', 4], ['larch', 1.5], ['aspen', 0.6], ['birch', 0.4]], shrubs: [['fern', 3], ['juniper', 2]], treeP: 0.03, shrubP: 0.012, grass: [[3, 2], [7, 1], [4, 1]], flowers: 0.01, groves: 0.2, hedges: 0, lush: 0.5, litter: [['log', 3], ['stump', 3], ['boulder', 3]], litterP: 0.0065 },
+  birch: { trees: [['birch', 6], ['aspen', 2], ['fir', 1.5], ['pine', 1], ['maple', 0.7]], shrubs: [['fern', 3], ['bush', 1]], treeP: 0.025, shrubP: 0.012, grass: [[0, 2], [3, 1], [2, 1]], flowers: 0.04, groves: 0.3, hedges: 0, lush: 0.8, litter: [['birchlog', 3], ['stump', 2], ['boulder', 2]], litterP: 0.0055 },
+  lake: { trees: [['willow', 2], ['birch', 2], ['pine', 2], ['maple', 1.5], ['fir', 1.5], ['aspen', 1]], shrubs: [['bush', 1], ['miscanthus', 1], ['fern', 0.6]], treeP: 0.004, shrubP: 0.004, grass: [[0, 2], [7, 1], [1, 1]], flowers: 0.06, groves: 0.6, hedges: 0, lush: 1, litter: [['boulder', 3], ['driftwood', 1], ['stump', 1], ['log', 0.6]], litterP: 0.0016 },
+  wetland: { trees: [['willow', 4], ['poplar', 1.5], ['birch', 1], ['snag', 1.6]], shrubs: [['cattail', 5], ['miscanthus', 2], ['bush', 1]], treeP: 0.002, shrubP: 0.012, grass: [[7, 4], [0, 1]], flowers: 0.05, groves: 0.6, hedges: 0, lush: 1.2, litter: [['log', 2], ['stump', 2], ['boulder', 0.5]], litterP: 0.0018 },
+  coast: { trees: [['pine', 4], ['cypress', 1.5]], shrubs: [['gorse', 2], ['miscanthus', 2], ['juniper', 1]], treeP: 0.0015, shrubP: 0.004, grass: [[6, 1], [4, 2], [0, 1]], flowers: 0.05, groves: 0.7, hedges: 0.2, lush: 0.8, litter: [['boulder', 3], ['driftwood', 2]], litterP: 0.0024 },
+  desert: { trees: [['joshua', 3]], shrubs: [['sage', 6], ['yucca', 2], ['pear', 2], ['ocotillo', 1.5]], treeP: 0.0012, shrubP: 0.012, grass: [[6, 1]], flowers: 0.012, groves: 0.2, hedges: 0, lush: 0.15, litter: [['boulder', 3], ['tumbleweed', 2]], litterP: 0.003 },
+  canyon: { trees: [['joshua', 0.5]], shrubs: [['juniper', 3], ['sage', 3], ['pear', 1], ['yucca', 1], ['ocotillo', 0.6]], treeP: 0.0002, shrubP: 0.007, grass: [[6, 1], [4, 1]], flowers: 0.008, groves: 0.3, hedges: 0, lush: 0.2, litter: [['boulder', 5], ['tumbleweed', 1]], litterP: 0.0042 },
+  mountain: { trees: [['fir', 4], ['larch', 2.5], ['pine', 2.5], ['aspen', 2], ['birch', 0.6]], shrubs: [['juniper', 2], ['fern', 1]], treeP: 0.012, shrubP: 0.007, grass: [[3, 2], [0, 1], [4, 1]], flowers: 0.06, groves: 0.55, hedges: 0, lush: 0.6, litter: [['boulder', 5], ['log', 1], ['stump', 1]], litterP: 0.0045 },
+  vineyard: { trees: [['cypress', 4], ['olive', 4], ['oak', 1]], shrubs: [['lavender', 2], ['bush', 1]], treeP: 0.001, shrubP: 0.002, grass: [[4, 1], [0, 1], [3, 1]], flowers: 0.05, groves: 0.5, hedges: 0, lush: 0.6, litter: [['boulder', 2], ['stump', 0.5]], litterP: 0.0006 },
+  paddy: { trees: [['cherry', 2], ['willow', 2], ['bamboo', 2]], shrubs: [['miscanthus', 2], ['tea', 2], ['cattail', 2]], treeP: 0.0015, shrubP: 0.004, grass: [[7, 3], [0, 1]], flowers: 0.03, groves: 0.7, hedges: 0, lush: 1, litter: [['boulder', 2], ['lantern', 1]], litterP: 0.0005 },
+  bamboo: { trees: [['bamboo', 8], ['cherry', 1], ['pine', 1]], shrubs: [['fern', 2], ['tea', 2]], treeP: 0.02, shrubP: 0.008, grass: [[7, 1], [0, 2]], flowers: 0.02, groves: 0.4, hedges: 0, lush: 0.7, litter: [['boulder', 3], ['stump', 1.5], ['lantern', 1]], litterP: 0.0018 },
 };
 const MEADOW = F.meadow;
 
@@ -80,8 +87,11 @@ function variant(r: Route, s: number, b: Biome): Flora {
   const f = F[b] ?? MEADOW;
   const st = r.stretchAt(s);
   const warm = hash3(r.seed, st.i, 404) % 2 === 0;
-  if (b === 'coast' && warm) return { ...f, trees: [['palm', 4], ['olive', 1.5], ['cypress', 1]], shrubs: [['yucca', 1], ['pear', 1], ['miscanthus', 2], ['boulder', 1]] };
-  if (b === 'desert' && warm) return { ...f, trees: [['saguaro', 3]], shrubs: [['pear', 3], ['sage', 4], ['boulder', 2], ['yucca', 1]] };
+  // Plants of their own part of the world: palms only on the Mediterranean shore, saguaros only in the
+  // Sonoran Southwest, no Joshua trees or cacti on the Tibetan plateau.
+  if (b === 'coast') return st.region === 'Mediterranean' && warm ? { ...f, trees: [['palm', 3], ['olive', 1.5], ['cypress', 2]], shrubs: [['lavender', 1], ['pear', 0.6], ['miscanthus', 2], ['gorse', 1]] } : f;
+  if (b === 'desert' && st.region === 'Tibetan plateau') return { ...f, trees: [['juniper', 1]], shrubs: [['sage', 6], ['miscanthus', 1], ['juniper', 1]], treeP: 0.0002 };
+  if (b === 'desert' && st.region === 'Southwest') return { ...f, trees: [['saguaro', 3], ['joshua', 0.6]], shrubs: [['pear', 3], ['sage', 4], ['yucca', 1], ['ocotillo', 2]] };
   return f;
 }
 
@@ -308,7 +318,7 @@ export default function scenery(c: DecorCtx): Decor {
   const grassMat = tuftMaterial(smoothTexture(grassCanvas), GRASS_KINDS, 'grass');
   const flowerMat = tuftMaterial(smoothTexture(flowerCanvas), FLOWER_KINDS, 'flower');
   /** Time spent dressing tiles (ms), for checking the cost: near, far, strips. */
-  const cost = { near: 0, far: 0, strip: 0, nearTiles: 0, farTiles: 0 };
+  const cost = { near: 0, far: 0, strip: 0, nearTiles: 0, farTiles: 0, prewarm: 0 };
   Object.assign(window, { __flora: { floraCanvas, grassCanvas, flowerCanvas, floraU, groundU, env, cost, get pool() { return pool; } } });
   const timed = <T extends unknown[]>(k: 'near' | 'far' | 'strip', fn: (...a: T) => void) => (...a: T) => {
     const t0 = performance.now();
@@ -350,7 +360,13 @@ export default function scenery(c: DecorCtx): Decor {
   /** The camera the scene is drawn from: an outside view's if one is set (setFloraCamera), else the back seat's. */
   const floraCamera = () => getFloraCamera() ?? c.car.camera;
   /** Shrubs grown in 3D too (the rest stay painted billboards). */
-  const SHRUB3D = new Map(['bush', 'blossom', 'hedge', 'tea', 'gorse', 'sage', 'juniper', 'boulder'].map((n) => [FLORA[n], n]));
+  const SHRUB3D = new Map(['bush', 'blossom', 'hedge', 'tea', 'gorse', 'sage', 'juniper', 'boulder', ...EXTRAS.filter((n) => n !== 'snag')].map((n) => [FLORA[n], n]));
+  /** The rock of the road's landscapes (rocks.ts), by 8 m of road. */
+  const geology = geologyAlong(r);
+  /** This region's rock for a 'boulder' (now and then a hoodoo among the sandstone of the canyons). */
+  const rockCell = (geo: Geo, biome: Biome, u: number) => (geo === 'sandstone' && (biome === 'canyon' || biome === 'desert') && u < 0.16 ? FLORA.hoodoo : FLORA[geo]);
+  /** Ocotillos grow only in the American deserts. */
+  const american = (region: string) => region === 'American West' || region === 'Southwest';
   // Near trees are 3D (tree-pool.ts); their billboards only show beyond the 3D range.
   // (3D shrubs and rocks keep their own proportions, topping out at 0.92 of h; their billboards are scaled to match.)
   const SHRUB_TOP = 0.92;
@@ -408,7 +424,9 @@ export default function scenery(c: DecorCtx): Decor {
   };
 
   /** One instanced mesh of billboards (trees, shrubs) for a tile. */
-  const billboards = (group: THREE.Group, list: Plant[]) => {
+  const billboards = (group: THREE.Group, all: Plant[]) => {
+    // (Small things seen only in 3D have no picture beyond the hand-over.)
+    const list = all.filter((p) => !ONLY3D_CELLS.has(p.cell));
     if (!list.length) return;
     const im = new THREE.InstancedMesh(card, floraMat, list.length);
     const cells = new Float32Array(list.length);
@@ -474,6 +492,11 @@ export default function scenery(c: DecorCtx): Decor {
   const edge = (x: number, z: number) => {
     const k = c.land.field(x, z).kind;
     return c.land.field(x + 2.2, z).kind !== k || c.land.field(x, z + 2.2).kind !== k;
+  };
+  /** ...right on it (a narrow band, for the line of a field wall). */
+  const edgeNear = (x: number, z: number) => {
+    const k = c.land.field(x, z).kind;
+    return c.land.field(x + 1.1, z).kind !== k || c.land.field(x, z + 1.1).kind !== k;
   };
   /** Keep tall plants off the power line and out of the guide band of the forest tree line. */
   const clearOfLines = (s: number, d: number) => {
@@ -630,27 +653,35 @@ export default function scenery(c: DecorCtx): Decor {
         continue;
       }
       if (dist > SPLIT || dist < 4) continue;
-      // Shrubs, bushes, rocks: from the verge out; hedgerows along field edges.
+      // Shrubs, bushes, rocks: from the verge out; hedgerows along field edges (dry-stone walls where that's the custom).
       const v2 = rng.next();
       const g = grove(x, z, f);
-      const hedge = f.hedges > 0 && dist > 11 && rng.chance(0.06 * f.hedges) && edge(x, z);
-      if (hedge || v2 < f.shrubP * g * (dist < 12 ? 0.5 : 1)) {
+      const geo = geology(s);
+      const region = pickB ? geo.regB : geo.regA;
+      const walled = walledFields(region, biome);
+      const hedge = !walled && f.hedges > 0 && dist > 11 && rng.chance(0.06 * f.hedges) && edge(x, z);
+      const shrubCut = f.shrubP * g * (dist < 12 ? 0.5 : 1);
+      if (walled && dist > 9 && rng.chance(0.16) && edgeNear(x, z)) {
+        // A field wall: stones of the country piled along the edge.
+        const y = ground(x, z);
+        if (y < WATER + 0.3 || flooded(x, z) || !plans.clear(s, nd, x, z)) continue;
+        const cell = FLORA[pickB ? geo.b : geo.a];
+        for (let k = 0; k < 2; k++) {
+          const sx = x + rng.range(-0.35, 0.35), sz = z + rng.range(-0.35, 0.35);
+          plants.push({ x: sx, y: ground(sx, sz), z: sz, h: rng.range(0.5, 0.85), cell, r: rng.next(), sink: 0.06 });
+        }
+        continue;
+      }
+      if (hedge || v2 < shrubCut) {
         const y = ground(x, z);
         if (y < WATER + 0.3 || flooded(x, z)) continue;
-        const cell = hedge ? FLORA.hedge : pickW(rng, f.shrubs);
-        if (steep(x, z) && cell !== FLORA.boulder && cell !== FLORA.juniper) continue;
-        let h = size(cell, rng);
+        let cell = hedge ? FLORA.hedge : pickW(rng, f.shrubs);
+        if (cell === FLORA.boulder) cell = rockCell(pickB ? geo.b : geo.a, biome, rng.next());
+        if (cell === FLORA.ocotillo && !american(region)) cell = FLORA.sage;
+        if (steep(x, z) && !ROCK_CELLS.has(cell) && cell !== FLORA.juniper) continue;
+        const h = size(cell, rng);
         if (!plans.clear(s, nd, x, z)) continue;
-        // Far out on the slopes boulders thin out and run smaller (a scatter of them reads as white balls under snow).
-        if (cell === FLORA.boulder && dist > 38 && bi.mountain > 0.3) {
-          const keep = (steep(x, z) ? 0.18 : 0.4) * (1 - 0.6 * smoothstep(38, 150, dist));
-          if ((hash3(seed, Math.floor(x * 3), Math.floor(z * 3)) % 1000) / 1000 > keep) continue;
-          h *= 1 - 0.35 * smoothstep(38, 120, dist);
-        }
-        // A boulder on a slope sinks into it, so its downhill side doesn't float (it's about h/2 across).
-        const up = upN ? upN(x, z) : 1;
-        const sink = cell === FLORA.boulder ? Math.min(0.35, (Math.sqrt(Math.max(0, 1 - up * up)) / Math.max(0.3, up)) * 0.4) * h : 0;
-        plants.push({ x, y, z, h, cell, r: rng.next(), sink });
+        plants.push({ x, y, z, h, cell, r: rng.next() });
         if (hedge) tileHedges.push({ x, y, z, h, kind: 'hedge' });
         // A hedgerow has the odd tree standing in it.
         if (hedge && rng.chance(0.08) && clearOfLines(s, nd)) {
@@ -659,6 +690,31 @@ export default function scenery(c: DecorCtx): Decor {
           plants.push({ x, y, z, h, cell: tc, r: rng.next() });
           if (DECIDUOUS.has(tc)) tileCrowns.push({ x, y: y + h * 0.6, z, r: h * 0.35, col: LEAF_COL.get(tc) });
         }
+        continue;
+      }
+      // What lies on the ground: the country's rock, fallen logs and stumps in the woods, driftwood
+      // on the shore, tumbleweeds on the plains, a stone lantern by the paddies.
+      if (f.litter && v2 < shrubCut + (f.litterP ?? 0) * (dist < 8 ? 0.35 : 1)) {
+        const y = ground(x, z);
+        if (y < WATER + 0.25 || flooded(x, z)) continue;
+        let cell = pickW(rng, f.litter);
+        const rock = cell === FLORA.boulder;
+        if (rock) cell = rockCell(pickB ? geo.b : geo.a, biome, rng.next());
+        if (steep(x, z) && !rock) continue;
+        if (!plans.clear(s, nd, x, z)) continue;
+        // (Logs and lanterns keep off the very verge, where a tyre would find them.)
+        if (!rock && cell !== FLORA.tumbleweed && dist < 6) continue;
+        let h = size(cell, rng);
+        // Far out on the slopes rocks thin out and run smaller (a scatter of them reads as white balls under snow).
+        if (rock && dist > 38 && bi.mountain > 0.3) {
+          const keep = (steep(x, z) ? 0.18 : 0.4) * (1 - 0.6 * smoothstep(38, 150, dist));
+          if ((hash3(seed, Math.floor(x * 3), Math.floor(z * 3)) % 1000) / 1000 > keep) continue;
+          h *= 1 - 0.35 * smoothstep(38, 120, dist);
+        }
+        // A rock on a slope sinks into it, so its downhill side doesn't float (it's about h/2 across).
+        const up = upN ? upN(x, z) : 1;
+        const sink = rock ? Math.min(0.35, (Math.sqrt(Math.max(0, 1 - up * up)) / Math.max(0.3, up)) * 0.4) * h + h * 0.04 : 0;
+        plants.push({ x, y, z, h, cell, r: rng.next(), sink });
         continue;
       }
       // (Trees: roadsideTrees below, the same as the far tiles plant.)
@@ -671,6 +727,19 @@ export default function scenery(c: DecorCtx): Decor {
       if (y < WATER - 0.4 || y > WATER + 0.9) continue;
       const nr = near(x, z);
       if (nr.dist < 6 || !plans.clear(Math.max(0, nr.s), nr.d, x, z)) continue;
+      // Rocks along the waterline (more on a rocky coast), half in the water.
+      const geo = geology(Math.max(0, nr.s));
+      const shore = geo.biA === 'coast' ? 0.4 : geo.biA === 'lake' || geo.biA === 'mountain' ? 0.18 : 0.06;
+      if (rng.chance(shore)) {
+        const cell = rockCell(geo.a, geo.biA, 1);
+        const h = size(cell, rng, 0.8);
+        plants.push({ x, y, z, h, cell, r: rng.next(), sink: h * 0.12 });
+        continue;
+      }
+      if (geo.biA === 'coast' && rng.chance(0.5)) {
+        plants.push({ x, y, z, h: size(FLORA.driftwood, rng), cell: FLORA.driftwood, r: rng.next() });
+        continue;
+      }
       plants.push({ x, y, z, h: size(FLORA.cattail, rng), cell: rng.chance(0.7) ? FLORA.cattail : FLORA.miscanthus, r: rng.next() });
     }
     // Trees in woods and copses, a few alone in the fields: planted on a world grid, so the far
@@ -906,6 +975,7 @@ export default function scenery(c: DecorCtx): Decor {
   });
 
   const windAng = (hash3(seed, 9, 99) % 6283) / 1000;
+  let rockS = 0;
   const sunDir = new THREE.Vector3();
   const camRight = new THREE.Vector3();
   let sun: THREE.DirectionalLight | null = null;
@@ -919,6 +989,10 @@ export default function scenery(c: DecorCtx): Decor {
     tracks: (car) => sightsMod.tracks(car),
     // The trains' and tunnels' own materials, compiled under the title card (warm.ts).
     warm: () => {
+      // The rocks and litter of every region, grown now (their programs compile with the rest).
+      const t0 = performance.now();
+      pool.prewarm([...EXTRAS]);
+      cost.prewarm = performance.now() - t0;
       const roots = [...warmTrainKit(), ...warmTunnelKit()];
       return { roots, done: () => roots.forEach((r) => r.removeFromParent()) };
     },
@@ -949,6 +1023,19 @@ export default function scenery(c: DecorCtx): Decor {
       // The gusts roll on at the wind's speed; their direction is the drive's own (plane waves can't turn).
       U.uWindPhase.value = (U.uWindPhase.value + dt * (0.9 + env.wind * 1.5)) % 6283.1853;
       U.uWindDir.value.set(Math.cos(windAng), Math.sin(windAng));
+      // The rocks weather as the country does (rocks.ts climateOf), eased over the landscapes' blend.
+      {
+        const gl = geology(Math.max(0, car.s));
+        const ca = climateOf(gl.regA, gl.biA);
+        const cb = climateOf(gl.regB, gl.biB);
+        const k = Math.min(1, dt * 0.5);
+        U.uRockMoss.value += (ca[0] + (cb[0] - ca[0]) * gl.w - U.uRockMoss.value) * k;
+        U.uRockLichen.value += (ca[1] + (cb[1] - ca[1]) * gl.w - U.uRockLichen.value) * k;
+        U.uRockVarnish.value += (ca[2] + (cb[2] - ca[2]) * gl.w - U.uRockVarnish.value) * k;
+        // (At the start, and after a jump to the next landscape: no easing.)
+        if (frame < 3 || Math.abs(car.s - rockS) > 150) (U.uRockMoss.value = ca[0] + (cb[0] - ca[0]) * gl.w), (U.uRockLichen.value = ca[1] + (cb[1] - ca[1]) * gl.w), (U.uRockVarnish.value = ca[2] + (cb[2] - ca[2]) * gl.w);
+        rockS = car.s;
+      }
       groundU.uTime.value = t;
       groundU.uSeason.value = U.uSeason.value;
       groundU.uSnow.value = env.snowCover;

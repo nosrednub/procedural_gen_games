@@ -12,6 +12,7 @@ import { floraU, WIND_GLSL, DITHER_GLSL, MIPALPHA_GLSL, HANDOVER_GLSL } from './
 import { treeLook } from './flora-paint';
 import { leafAtlas, barkMaps } from './tree-tex';
 import { TREE_SPECS } from './tree-geo';
+import { ROCK_LOOK } from './rocks';
 
 /** Shared GLSL: the instance's sway (world space), the LOD fade and the snow line. Needs aI (rnd, -). */
 const TREE_VS = /* glsl */ `
@@ -93,34 +94,65 @@ export function treeMats(name: string): TreeMats {
     bark.normalMap = normal;
     bark.normalScale.set(1.2, 1.2);
   }
+  // A rock's own colour, bedding and pitting (rocks.ts); one program for every rock, these differ per material.
+  const rl = ROCK_LOOK[name] ?? ROCK_LOOK.granite;
+  const RU = {
+    uRockCol: { value: new THREE.Color(rl.col) },
+    uRockAlt: { value: new THREE.Color(rl.alt) },
+    uRockAltK: { value: rl.altK },
+    uRockBand: { value: new THREE.Vector4(...rl.band) },
+    uRockPit: { value: new THREE.Vector2(...rl.pit) },
+    uRockGrain: { value: rl.grain },
+  };
   bark.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, floraU);
+    if (sp.bark === 'rock') Object.assign(sh.uniforms, RU);
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', `#include <common>\n${TREE_VS}\n#ifdef ROCK\nattribute float aUp;\nvarying vec3 vRockW;\n#endif`)
+      .replace('#include <common>', `#include <common>\n${TREE_VS}\n#ifdef ROCK\nattribute float aUp;\nvarying vec3 vRockW;\nvarying vec3 vRockO;\n#endif`)
       // Rocks: snow follows the stone's smooth shape (aUp), not its facets.
-      .replace('#include <project_vertex>', `${sway()}\n#ifdef ROCK\nvUpN = aUp;\nvRockW = wp.xyz;\n#endif`);
+      .replace('#include <project_vertex>', `${sway()}\n#ifdef ROCK\nvUpN = aUp;\nvRockW = wp.xyz;\nvRockO = transformed * sc;\n#endif`);
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', `#include <common>\n${TREE_FS}\n#ifdef ROCK\nvarying vec3 vRockW;\n${ROCK_FS}\n#endif`)
+      .replace('#include <common>', `#include <common>\n${TREE_FS}\n#ifdef ROCK\nvarying vec3 vRockW;\nvarying vec3 vRockO;\nuniform vec3 uRockCol, uRockAlt;\nuniform float uRockAltK, uRockGrain, uRockMoss, uRockLichen, uRockVarnish;\nuniform vec4 uRockBand;\nuniform vec2 uRockPit;\n${ROCK_FS}\n#endif`)
       .replace('#include <map_fragment>', `if (lodDither() < vFade) discard;\n#include <map_fragment>`)
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
         {
-          // Snow on the tops of limbs.
           #ifdef ROCK
-          // The scan is warm sandstone: weather it toward grey granite, lichen-pale on top.
+          // The scan gives the grain; the colour is this rock's own (rocks.ts ROCK_LOOK).
+          vec3 rq = mod(vRockW, 512.0);
+          // (Bedding and pits fixed on the stone itself, so they don't swim as it's placed.)
+          vec3 ro = vRockO;
           float lum = dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11));
-          diffuseColor.rgb = mix(vec3(lum), diffuseColor.rgb, 0.3) * 1.6 * mix(vec3(1.0), vec3(1.05, 1.08, 0.95), smoothstep(0.5, 0.9, vUpN));
-          #endif
-          #ifdef ROCK
+          vec3 c = uRockCol * mix(1.0, 0.6 + lum * 1.9, uRockGrain);
+          // Beds: bands up the stone, dipping; some beds take the second colour (cross-bedded sandstone's cream).
+          float bz = ro.y * uRockBand.y + ro.x * uRockBand.z + ro.z * uRockBand.w + (rockN(ro * 1.3 + 4.0) - 0.5) * 1.4;
+          float bed = abs(fract(bz) - 0.5) * 2.0;
+          c *= 1.0 + (bed - 0.5) * uRockBand.x;
+          c = mix(c, uRockAlt * (c.r + c.g + c.b) / max(0.001, uRockCol.r + uRockCol.g + uRockCol.b), step(1.0 - uRockAltK, rockN(vec3(floor(bz) * 1.7, 3.1, 5.3))) * 0.55);
+          // Pits and solution hollows (limestone's karst), dark inside.
+          float pit = smoothstep(0.6, 0.78, rockN(ro * uRockPit.y + 11.0));
+          c *= 1.0 - pit * uRockPit.x;
+          // The climate where the car is (rocks.ts climateOf): moss on the tops in wet country,
+          // lichen spotting the faces in clean air, desert varnish streaking the sides.
+          float upw = smoothstep(0.2, 0.85, vUpN);
+          float mn = rockN(rq * 2.1) * 0.6 + rockN(rq * 6.3 + 2.0) * 0.4;
+          c = mix(c, vec3(0.11, 0.17, 0.045) * (0.8 + mn * 0.5), uRockMoss * upw * smoothstep(0.42, 0.62, mn) * 0.9);
+          float lc = smoothstep(0.72, 0.8, rockN(rq * 11.0 + 3.0)) * smoothstep(0.35, 0.65, rockN(rq * 1.1 + 9.0));
+          vec3 lcol = mix(vec3(0.36, 0.4, 0.3), vec3(0.5, 0.3, 0.08), step(0.62, rockN(rq * 2.3 + 1.0)));
+          c = mix(c, lcol, lc * uRockLichen * 0.6);
+          float side = 1.0 - smoothstep(0.25, 0.7, vUpN);
+          float vs = smoothstep(0.45, 0.75, rockN(vec3(rq.x * 2.2, rq.y * 0.35, rq.z * 2.2)));
+          c *= 1.0 - uRockVarnish * side * vs * 0.6;
+          diffuseColor.rgb = c;
           // Soft drifts: the smooth top of the stone, its edge broken by noise fixed on the stone
           // (deeper where more has fallen), a little bluer in the hollows.
-          vec3 rq = mod(vRockW, 512.0);
           float rn = rockN(rq * 1.9) * 0.65 + rockN(rq * 6.1 + 7.0) * 0.35;
           float cover = max(uSnow, vAlt);
           float sn = cover * smoothstep(0.62, 0.86, vUpN + (rn - 0.5) * 0.45 + cover * 0.25);
           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.9, 0.92, 0.96) * (0.94 + rn * 0.08), sn * 0.95);
           #else
+          // Snow on the tops of limbs.
           float sn = max(uSnow, vAlt) * smoothstep(0.25, 0.7, vUpN);
           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.9, 0.92, 0.96), sn * 0.9);
           #endif

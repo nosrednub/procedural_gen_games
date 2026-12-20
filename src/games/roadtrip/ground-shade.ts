@@ -265,8 +265,12 @@ const FRAG = /* glsl */ `
     vec3 wt = pow(abs(nG), vec3(4.0));
     wt /= wt.x + wt.y + wt.z;
     float y = vWorld.y;
-    // Sandstone keeps the scan's layers level; granite turns them upright (joints and gullies, not strata).
-    bool lay = redK > 0.5;
+    // The country's rock (rocks.ts, land.ts aGeo): basalt, limestone, slate, and 1 - sandstone; granite the rest.
+    vec4 geo = clamp(vec4(vGeo.xyz, 1.0 - vGeo.w), 0.0, 1.0);
+    float sandK = max(redK, geo.w);
+    float granK = max(0.0, 1.0 - geo.x - geo.y - geo.z - geo.w);
+    // Bedded rock (sandstone, limestone, slate) keeps the scan's layers level; granite and basalt turn them upright (joints, not strata).
+    bool lay = sandK + geo.y + geo.z > 0.5;
     vec2 ux = (lay ? vec2(vWorld.z, y) : vec2(y, vWorld.z)) / 7.0, uz = (lay ? vec2(vWorld.x, y) : vec2(y, vWorld.x)) / 7.0, uy = p / 7.0;
     vec4 rx = texture2D(uRockT, ux), rz = texture2D(uRockT, uz), ry = texture2D(uRockT, uy);
     vec4 r = rx * wt.x + rz * wt.z + ry * wt.y;
@@ -290,9 +294,21 @@ const FRAG = /* glsl */ `
     float ledge = smoothstep(0.88, 0.97, bf) - (1.0 - smoothstep(0.0, 0.1, bf)) * 0.35;
     ledge *= 1.0 - smoothstep(1.0, 4.0, fy);
     vec3 granite = mix(vec3(0.25, 0.24, 0.23), vec3(0.14, 0.135, 0.13), gn(p * 0.05 + 70.0) * 0.7);
-    vec3 rockC = mix(granite, red, clamp(vRed, 0.0, 1.0));
-    // (Ledges are sandstone's; granite gets only its own texture, softer.)
-    rockC *= max(mix(1.0 + (rl - 1.0) * 0.7, rl, redK), 0.15) * (1.0 + ledge * 0.25 * redK);
+    // Basalt: near black, split into tall columns (dark joints every metre or so along the face).
+    float jt = abs(fract(hz * 0.85 + gn(vec2(hz * 0.13, y * 0.04)) * 0.7) - 0.5) * 2.0;
+    vec3 basaltC = vec3(0.05, 0.05, 0.055) * mix(0.8, 1.25, gn(p * 0.07 + 5.0)) * (1.0 - smoothstep(0.78, 0.95, jt) * 0.55 * (1.0 - smoothstep(1.0, 3.0, fy)));
+    // Limestone: pale, in beds a metre or so thick with a dark parting between, rain-streaked grey.
+    float lb = fract(yy / 1.35);
+    vec3 limeC = mix(vec3(0.46, 0.43, 0.36), vec3(0.3, 0.29, 0.26), gn(p * 0.05 + 30.0) * 0.6);
+    limeC *= 1.0 - smoothstep(0.88, 0.98, lb) * 0.35 * (1.0 - smoothstep(0.6, 2.0, fy));
+    limeC *= 1.0 - smoothstep(0.5, 0.8, gn(vec2(hz * 0.6, yy * 0.05))) * 0.3;
+    // Slate: blue-grey, in thin dipping leaves.
+    float slb = fract(yy / 0.4 + hz * 0.35);
+    vec3 slateC = vec3(0.075, 0.085, 0.1) * mix(0.85, 1.2, gn(p * 0.09 + 12.0)) * (1.0 - smoothstep(0.75, 0.95, slb) * 0.3 * (1.0 - smoothstep(0.2, 0.6, fy)));
+    vec3 country = (granite * granK + basaltC * geo.x + limeC * geo.y + slateC * geo.z) / max(0.001, granK + geo.x + geo.y + geo.z);
+    vec3 rockC = mix(country, red, clamp(sandK, 0.0, 1.0));
+    // (Ledges are sandstone's; the others get only their own texture, softer.)
+    rockC *= max(mix(1.0 + (rl - 1.0) * 0.7, rl, sandK), 0.15) * (1.0 + ledge * 0.25 * sandK);
     col = mix(col, rockC, rockK * 0.95);
     // The rock's own relief in the light.
     vec4 nb = (rx * wt.x + rz * wt.z + ry * wt.y) * 2.0 - 1.0;
@@ -355,8 +371,8 @@ function paintedGround(m: THREE.MeshLambertMaterial): THREE.MeshLambertMaterial 
   m.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, groundU, groundTex);
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aRed;\nattribute float aRock;\nvarying vec3 vWorld;\nvarying vec3 vWN;\nvarying float vRed;\nvarying float vRock;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWorld = position;\nvWN = normal;\nvRed = aRed;\nvRock = aRock;');
+      .replace('#include <common>', '#include <common>\nattribute float aRed;\nattribute float aRock;\nattribute vec4 aGeo;\nvarying vec3 vWorld;\nvarying vec3 vWN;\nvarying float vRed;\nvarying float vRock;\nvarying vec4 vGeo;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWorld = position;\nvWN = normal;\nvRed = aRed;\nvRock = aRock;\nvGeo = aGeo;');
     sh.fragmentShader = sh.fragmentShader
       .replace(
         '#include <common>',
@@ -365,6 +381,7 @@ function paintedGround(m: THREE.MeshLambertMaterial): THREE.MeshLambertMaterial 
         varying vec3 vWN;
         varying float vRed;
         varying float vRock;
+        varying vec4 vGeo;
         uniform float uTime, uWind, uSeason, uSnow, uWet, uWindPhase;
         uniform vec2 uWindDir;
         ${NOISE_GLSL}

@@ -105,6 +105,11 @@ export class TreePool {
     this.dirty = true;
   }
 
+  /** Build these species' prototypes now (under the title card), so the first one in view doesn't hitch. */
+  prewarm(names: string[]): void {
+    for (const n of names) for (let v = 0; v < VARIANTS; v++) this.slotFor(`${n}:${v}`, n);
+  }
+
   private mesh(geo: THREE.BufferGeometry, mat: THREE.Material, cap: number, shadow: boolean, depth?: THREE.Material): THREE.InstancedMesh {
     const m = new THREE.InstancedMesh(geo, mat, cap);
     if (depth) m.customDepthMaterial = depth;
@@ -279,9 +284,12 @@ export class TreePool {
       for (const L of s.lv) {
         L.bark.count = L.n;
         L.bark.instanceMatrix.needsUpdate = true;
+        // (An empty prototype isn't drawn at all: no state changes for nothing.)
+        L.bark.visible = L.n > 0;
         if (L.leaves) {
           L.leaves.count = L.n;
           L.leaves.instanceMatrix.needsUpdate = true;
+          L.leaves.visible = L.n > 0;
         }
         L.aI.needsUpdate = true;
       }

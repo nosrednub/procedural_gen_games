@@ -17,6 +17,7 @@ import { makeWater } from './water';
 import { env } from './env';
 import { floraU } from './flora-mat';
 import { Route, Biome, BIOMES, BIOME_INDEX, WATER, ROAD, TerrainSample } from './route';
+import { geologyAlong, GEO_SLOT } from './rocks';
 
 export const NEAR_TILE = 64;
 export const FAR_TILE = 512;
@@ -346,6 +347,8 @@ export class Land {
     const wet = new Float32Array(N);
     const red = new Float32Array(N);
     const rock = new Float32Array(N);
+    // The country's rock (rocks.ts): sandstone, basalt, limestone, slate (granite is what's left).
+    const geoW = new Float32Array(N * 4);
     let v = 0;
     for (let j = 0; j <= n; j++)
       for (let i = 0; i <= n; i++, v++) {
@@ -383,6 +386,9 @@ export class Land {
         // Canyon walls and their ledges are rock all the way up (the ledges' treads too, so the rock
         // doesn't stop in a saw-tooth where the tread meets the wall on the 2 m grid).
         rock[v] = T.w[BIOME_INDEX.canyon] * smoothstep(T.bed + 3, T.bed + 10, h);
+        const gw = this.geoWeights(T.s);
+        geoW.set(gw, v * 4);
+        geoW[v * 4 + 3] = 1 - gw[3];
       }
     const idx: number[] = [];
     for (let j = 0; j < n; j++)
@@ -401,6 +407,7 @@ export class Land {
     g.setAttribute('aWet', new THREE.BufferAttribute(wet, 1));
     g.setAttribute('aRed', new THREE.BufferAttribute(red, 1));
     g.setAttribute('aRock', new THREE.BufferAttribute(rock, 1));
+    g.setAttribute('aGeo', new THREE.BufferAttribute(geoW, 4));
     g.setIndex(idx);
     const m = new THREE.Mesh(g, mat);
     m.receiveShadow = true;
@@ -442,12 +449,12 @@ export class Land {
     const red = W[BIOME_INDEX.canyon] + W[BIOME_INDEX.desert] * 0.8;
     const steep = smoothstep(0.45, 1.0, slope);
     if (steep > 0) {
-      const rock = this.rock(h, x, z, red);
+      const rock = this.rock(h, x, z, red, T.s);
       out.lerp(EARTH, steep * 0.5 * (1 - red));
       out.lerp(rock, smoothstep(0.7, 1.4, slope) * 0.9);
     }
     // Cuts into the hillside right by the road: fresh rock and gravel.
-    if (dist > 3 && dist < 26 && slope > 0.5) out.lerp(this.rock(h, x, z, red), smoothstep(0.5, 1.0, slope) * 0.4 * (1 - smoothstep(14, 26, dist)));
+    if (dist > 3 && dist < 26 && slope > 0.5) out.lerp(this.rock(h, x, z, red, T.s), smoothstep(0.5, 1.0, slope) * 0.4 * (1 - smoothstep(14, 26, dist)));
     // High ground: alpine grass gives way to scree.
     const alpine = smoothstep(260, 520, h + (n(x * 0.01, z * 0.01) - 0.5) * 60);
     if (alpine > 0) out.lerp(SCREE, alpine * 0.7);
@@ -460,10 +467,31 @@ export class Land {
     return out;
   }
 
-  /** Bare rock at height h: grey granite, or red sandstone strata where `red`. */
-  private rock(h: number, x: number, z: number, red: number): THREE.Color {
+  private geoAt: ((s: number) => { a: string; b: string; w: number }) | null = null;
+  private gw = new Float32Array(4);
+  /** The country's rock at road position s, as weights (basalt, limestone, slate, sandstone: GEO_SLOT); granite is the rest. Shared result. */
+  geoWeights(s: number): Float32Array {
+    this.geoAt ??= geologyAlong(this.route);
+    const g = this.geoAt(Math.max(0, s));
+    const w = this.gw.fill(0);
+    const ia = GEO_SLOT[g.a as keyof typeof GEO_SLOT];
+    const ib = GEO_SLOT[g.b as keyof typeof GEO_SLOT];
+    if (ia >= 0) w[ia] += 1 - g.w;
+    if (ib >= 0) w[ib] += g.w;
+    return w;
+  }
+
+  /** Bare rock at height h: the country's rock (granite, basalt, limestone, slate), or red sandstone strata where `red`. */
+  private rock(h: number, x: number, z: number, red: number, s = -1): THREE.Color {
     const n = this.route.noise;
     const c = this.c.copy(GRANITE).lerp(GRANITE_DARK, n(x * 0.05, z * 0.05 + 70) * 0.7);
+    if (s >= 0) {
+      const w = this.geoWeights(s);
+      if (w[0] > 0.01) c.lerp(BASALT, w[0]);
+      if (w[1] > 0.01) c.lerp(TMP.copy(LIMESTONE).lerp(LIMESTONE_DARK, n(x * 0.04, z * 0.04 + 71) * 0.6), w[1]);
+      if (w[2] > 0.01) c.lerp(SLATE, w[2]);
+      red = Math.max(red, w[3]);
+    }
     if (red > 0.05) {
       const y = h + (n(x * 0.01, z * 0.01 + 71) - 0.5) * 6;
       const band = Math.floor(y / 5.5);
@@ -592,6 +620,10 @@ const ALPINE_DEEP = hex(0x627440);
 const SCREE = hex(0x8e8a80);
 const GRANITE = hex(0x8a8682);
 const GRANITE_DARK = hex(0x6a6662);
+const BASALT = hex(0x3c3a3a);
+const LIMESTONE = hex(0xc4bca6);
+const LIMESTONE_DARK = hex(0x9a9484);
+const SLATE = hex(0x545a62);
 const VINE_SOIL = hex(0xa8845a);
 const VINE_ROW = hex(0x6e8236);
 const VINE_GRASS = hex(0x9aa058);

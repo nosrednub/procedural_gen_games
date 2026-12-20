@@ -42,6 +42,10 @@ export const floraU = {
   uRingBand: { value: 36 },
   /** Far trees dissolve away before the far tiles end (so the horizon never pops). */
   uFarEnd: { value: 3150 },
+  /** The weathering of the rocks where the car is (rocks.ts climateOf): moss, lichen, desert varnish. */
+  uRockMoss: { value: 0.2 },
+  uRockLichen: { value: 0.3 },
+  uRockVarnish: { value: 0 },
 };
 
 /**

@@ -1028,6 +1028,124 @@ const SHRUB_SPECIES: Species[] = [
   { name: 'sunflower', size: [2, 2.6], look: { leaves: [['#6a9a38', '#78a640'], ['#4e7e2e', '#5a8a34'], ['#7a7a3a', '#6a6a34'], null], bark: '#5a4a32' }, shape: sunflower() },
 ];
 
+// ---- Rock by region, and litter (atlas band 3, after the more trees) ---------------------------
+
+/**
+ * Painted rocks, one per geology (rocks.ts), drawn to the 3D stones' proportions so the hand-over
+ * doesn't jump: ramp 0 is the rock, ramp 1 its second colour (cream beds, grey slabs).
+ */
+const rockPaint = (kind: 'sandstone' | 'hoodoo' | 'granite' | 'basalt' | 'limestone' | 'slate'): Shape => ({
+  build(b, rng) {
+    const dark: RGB = [40, 30, 24];
+    if (kind === 'sandstone') {
+      // A ledge of beds, each stepped back, wide and low.
+      const beds = 4;
+      for (let k = 0; k < beds; k++) {
+        const w = 56 - k * 6;
+        const y = 124 - k * 11;
+        for (let j = 0; j < 7; j++) b.ball(64 + (j - 3) * w * 0.27 + rng.range(-3, 3), y, rng.range(9, 12), 10 + k * 2 + (3 - Math.abs(j - 3)) * 2, BARK, k % 2 ? 1 : 0, 0.9, { sy: 0.55, rough: 0.12, seed: k * 9 + j });
+      }
+      for (let j = 0; j < 40; j++) b.dot(64 + rng.range(-50, 50), rng.range(86, 124), dark, 70, 1);
+    } else if (kind === 'hoodoo') {
+      // A tall waisted column of beds under a wide cap rock.
+      for (let y = 126; y > 26; y -= 5) {
+        const u = (126 - y) / 100;
+        const r = (13 - u * 5) * (1 + 0.2 * Math.sin(y * 0.4));
+        b.ball(64 + u * 2, y, r, 12, BARK, Math.floor(y / 15) % 2, 0.85, { sy: 0.5, rough: 0.1, seed: y });
+      }
+      b.ball(66, 18, 17, 16, BARK, 0, 1, { sy: 0.45, rough: 0.12, seed: 3 });
+    } else if (kind === 'granite') {
+      // Rounded grey blocks, one split down a joint.
+      const n = rng.int(1, 2);
+      for (let k = 0; k < n; k++) {
+        const x = 64 + (k - (n - 1) / 2) * 34;
+        const r = k === 0 ? 34 : 24;
+        for (let j = 0; j < 5; j++) b.ball(x + rng.range(-r * 0.3, r * 0.3), 127 - r * 0.62 + rng.range(-r * 0.12, r * 0.12), r * rng.range(0.62, 0.8), 10 + j, BARK, 0, 0.9, { sy: 0.78, rough: 0.08, seed: j + k * 7 });
+      }
+      for (let y = 70; y < 126; y++) b.dot(64 + Math.sin(y * 0.3) * 1.5, y, [70, 68, 64], 80, 1);
+      for (let j = 0; j < 40; j++) b.dot(64 + rng.range(-40, 40), rng.range(66, 124), rng.chance(0.6) ? [168, 176, 140] : [196, 150, 70], 75, 1);
+    } else if (kind === 'basalt') {
+      // Columns side by side, their tops broken at different heights; blocks at the foot.
+      for (let k = 0; k < 7; k++) {
+        const x = 30 + k * 11 + rng.range(-1, 1);
+        const top = 127 - (50 + (3 - Math.abs(k - 3)) * 14) * rng.range(0.8, 1.05);
+        b.limb(x, 127, x, top, 5.6, 5.6, 10 + (3 - Math.abs(k - 3)) * 3, BARK, 0, 0.85);
+      }
+      for (let k = 0; k < 4; k++) b.ball(20 + rng.range(0, 88), 122, rng.range(5, 8), 30, BARK, 1, 0.8, { sy: 0.7, rough: 0.3, seed: k });
+    } else if (kind === 'limestone') {
+      // Pale slabs stacked and stepped, pitted.
+      let w = 54;
+      for (let k = 0; k < 3; k++) {
+        const y = 122 - k * 15;
+        for (let j = 0; j < 5; j++) b.ball(64 + (j - 2) * w * 0.38 + k * 3, y, w * 0.34, 10 + k * 3 + (2 - Math.abs(j - 2)) * 2, BARK, k === 1 ? 1 : 0, 0.92, { sy: 0.32, rough: 0.06, seed: j + k * 5 });
+        w *= 0.78;
+      }
+      for (let j = 0; j < 50; j++) b.dot(64 + rng.range(-46, 46), rng.range(84, 126), [110, 104, 92], 70, 1);
+    } else {
+      // Slate: thin plates leaning together.
+      for (let k = 0; k < 7; k++) {
+        const x = 34 + k * 9;
+        const h = rng.range(48, 70) * (1 - Math.abs(k - 3) * 0.08);
+        b.limb(x, 127, x + h * 0.42, 127 - h * 0.85, 3.2, 2.6, 10 + k * 2, BARK, k % 2, 0.85);
+      }
+    }
+  },
+});
+
+/** A dead tree in the marsh: a trunk with its top broken off and a few bare limbs. */
+const snag = (): Shape => ({
+  build(b, rng) {
+    const top = rng.range(30, 46);
+    b.limb(64, 127, 64 + rng.range(-3, 3), top, 4, 2.4, 10, BARK, 0, 0.9);
+    const out: [number, number][] = [];
+    for (let k = 0; k < 3; k++) {
+      const y = rng.range(top + 4, 90);
+      const s = k % 2 ? 1 : -1;
+      branches(b, rng, 64, y, -Math.PI / 2 + s * rng.range(0.6, 1.1), rng.range(12, 20), 1.6, 1, 12, 0.5, 0.15, out);
+    }
+  },
+});
+
+/** An ocotillo: long whips fanning from the root; little leaves after rain, red flowers at the tips in spring. */
+const ocotillo = (): Shape => ({
+  build(b, rng, season, look) {
+    const cols = look.leaves[season];
+    for (let k = 0; k < 14; k++) {
+      const a = -Math.PI / 2 + (k / 13 - 0.5) * 1.1 + rng.range(-0.08, 0.08);
+      const len = rng.range(90, 118);
+      const x1 = 64 + Math.cos(a) * len, y1 = 127 + Math.sin(a) * len;
+      b.limb(64, 127, x1, y1, 1.3, 0.7, 10 + k, BARK, 0, 0.9);
+      if (cols) for (let j = 0; j < 9; j++) {
+        const t = 0.2 + j * 0.08;
+        b.ball(64 + (x1 - 64) * t + rng.range(-2, 2), 127 + (y1 - 127) * t, 1.6, 12 + k, LEAF, 1, 0.9);
+      }
+      if (season === 0) b.dot(x1 - 1, y1, [214, 60, 40], 40, 3);
+    }
+  },
+});
+
+/** Seen only in 3D (they're small: past the hand-over they're too small to need a picture). */
+const none = (): Shape => ({ build() {} });
+
+const ROCKY = (bark: string, alt: string) => ({ leaves: [[alt], [alt], [alt], [alt]] as (string[] | null)[], bark });
+export const EXTRAS = ['sandstone', 'hoodoo', 'granite', 'basalt', 'limestone', 'slate', 'snag', 'ocotillo', 'log', 'birchlog', 'stump', 'tumbleweed', 'driftwood', 'lantern'] as const;
+const EXTRA_SPECIES: Species[] = [
+  { name: 'sandstone', size: [1.0, 2.6], evergreen: true, look: ROCKY('#b0623c', '#d8b88e'), shape: rockPaint('sandstone') },
+  { name: 'hoodoo', size: [3.5, 7], evergreen: true, look: ROCKY('#b86a44', '#dcbf96'), shape: rockPaint('hoodoo') },
+  { name: 'granite', size: [1.2, 3.2], evergreen: true, look: ROCKY('#99948c', '#a49a90'), shape: rockPaint('granite') },
+  { name: 'basalt', size: [1.4, 3.2], evergreen: true, look: ROCKY('#46454a', '#38383a'), shape: rockPaint('basalt') },
+  { name: 'limestone', size: [0.9, 2.2], evergreen: true, look: ROCKY('#c6bea8', '#aca698'), shape: rockPaint('limestone') },
+  { name: 'slate', size: [0.9, 2.0], evergreen: true, look: ROCKY('#5c636c', '#4e545c'), shape: rockPaint('slate') },
+  { name: 'snag', size: [7, 13], look: { leaves: [null, null, null, null], bark: '#8a847c' }, shape: snag() },
+  { name: 'ocotillo', size: [2.4, 4.2], look: { leaves: [['#6a9a3a'], ['#5e8a36'], null, null], bark: '#7a6a54', keep: [1, 0.7, 0, 0] }, shape: ocotillo() },
+  { name: 'log', size: [0.55, 0.85], evergreen: true, look: { leaves: [null, null, null, null], bark: '#6a5a48' }, shape: none() },
+  { name: 'birchlog', size: [0.45, 0.7], evergreen: true, look: { leaves: [null, null, null, null], bark: '#dcd8d0' }, shape: none() },
+  { name: 'stump', size: [0.5, 0.85], evergreen: true, look: { leaves: [null, null, null, null], bark: '#6a5a48' }, shape: none() },
+  { name: 'tumbleweed', size: [0.6, 1.0], evergreen: true, look: { leaves: [null, null, null, null], bark: '#c0a878' }, shape: none() },
+  { name: 'driftwood', size: [0.4, 0.65], evergreen: true, look: { leaves: [null, null, null, null], bark: '#d8d0c2' }, shape: none() },
+  { name: 'lantern', size: [1.4, 2.0], evergreen: true, look: { leaves: [null, null, null, null], bark: '#a09c94' }, shape: none() },
+];
+
 /** The look of a tree species (its leaf colours per season, blossom, autumn thinning), for the 3D trees. */
 export function treeLook(name: string): { leaves: (string[] | null)[]; blossom?: (string[] | null)[]; keep?: number[]; evergreen: boolean } | null {
   const sp = ALL_SPECIES.find((x) => x.name === name);
@@ -1035,13 +1153,16 @@ export function treeLook(name: string): { leaves: (string[] | null)[]; blossom?:
 }
 
 /** Every species in atlas order: trees, shrubs, more trees (16 to a band). */
-const ALL_SPECIES = [...SPECIES, ...SHRUB_SPECIES, ...MORE_SPECIES];
+const ALL_SPECIES = [...SPECIES, ...SHRUB_SPECIES, ...MORE_SPECIES, ...EXTRA_SPECIES];
 /** Atlas bands (16 species each). */
 export const FLORA_BANDS = Math.ceil(ALL_SPECIES.length / FCOLS);
 /** Index of each species in the flora atlas (trees 0..15, shrubs 16..31, more trees 32 on). */
-export const FLORA: Record<string, number> = Object.fromEntries([...TREES.map((n, i) => [n, i]), ...SHRUBS.map((n, i) => [n, 16 + i]), ...TREES_MORE.map((n, i) => [n, 32 + i])]);
-/** Is this flora index a tree (not a shrub)? */
-export const isTreeCell = (cell: number): boolean => cell < 16 || cell >= 32;
+export const FLORA: Record<string, number> = Object.fromEntries([...TREES.map((n, i) => [n, i]), ...SHRUBS.map((n, i) => [n, 16 + i]), ...TREES_MORE.map((n, i) => [n, 32 + i]), ...EXTRAS.map((n, i) => [n, 32 + TREES_MORE.length + i])]);
+/** Is this flora index a tree (not a shrub)? (A snag is a dead tree: it stands with the trees.) */
+export const isTreeCell = (cell: number): boolean => cell < 16 || (cell >= 32 && cell < 32 + TREES_MORE.length) || cell === FLORA.snag;
+/** Rocks (all geologies, rocks.ts), and the small things drawn only in 3D (no billboard beyond the hand-over). */
+export const ROCK_CELLS: ReadonlySet<number> = new Set(['boulder', 'sandstone', 'hoodoo', 'granite', 'basalt', 'limestone', 'slate'].map((n) => FLORA[n]));
+export const ONLY3D_CELLS: ReadonlySet<number> = new Set(['log', 'birchlog', 'stump', 'tumbleweed', 'driftwood', 'lantern'].map((n) => FLORA[n]));
 /** The species name of a flora index. */
 export const floraName = (cell: number): string => ALL_SPECIES[cell]?.name ?? '';
 /** Billboard sizes (metres) per flora index, and which never lose their leaves. */

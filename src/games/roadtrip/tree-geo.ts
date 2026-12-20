@@ -15,6 +15,7 @@
 // so a tree of height h tops out at h * top either way (the hand's tree line).
 import * as THREE from 'three';
 import { LEAF, LeafKind, leafUV, BarkKind } from './tree-tex';
+import { growRock } from './rocks';
 
 type V = THREE.Vector3;
 const V3 = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
@@ -63,8 +64,11 @@ interface Card {
 interface Built {
   limbs: Limb[];
   cards: Card[];
-  /** A ready-made solid (rocks), drawn with the bark material instead of limbs. */
+  /** A ready-made solid (rocks), drawn with the bark material instead of limbs; and its far version. */
   solid?: THREE.BufferGeometry;
+  solidLo?: THREE.BufferGeometry;
+  /** Flat ends to close the limbs (a log's cut ends, a stump's top): centre, outward axis, radius. */
+  caps?: { c: V; n: V; r: number }[];
 }
 
 // ---- Growing --------------------------------------------------------------------------------
@@ -477,6 +481,94 @@ function mergeGeometries(gs: THREE.BufferGeometry[]): THREE.BufferGeometry {
   return out;
 }
 
+/** A rock of a given geology (rocks.ts), near and far versions. */
+const rockOf = (name: string) => (rng: Rnd): Built => {
+  const { hi, lo } = growRock(name, () => rng.next());
+  return { limbs: [], cards: [], solid: hi, solidLo: lo };
+};
+
+/** A fallen log lying along x: a gnarled trunk, a stub or two of broken branches, cut ends. */
+function growLog(rng: Rnd, H: number, drift = false): Built {
+  const L = rng.r(3.2, 5.2);
+  const r0 = rng.r(0.2, 0.3);
+  const dir = V3(1, rng.r(-0.03, 0.03), rng.r(-0.08, 0.08)).normalize();
+  const from = V3(-L / 2, r0 * 0.85, 0);
+  const trunk = limb(rng, from, dir, L, r0, r0 * rng.r(0.6, 0.8), drift ? 0.05 : 0.02, 0, 0, 0.5);
+  // Lying on the ground: keep it down (gnarl wanders it up and down).
+  for (let i = 0; i < trunk.p.length; i++) trunk.p[i].y = trunk.r[i] * 0.85;
+  const limbs: Limb[] = [trunk];
+  const stubs = drift ? 2 : 1 + Math.floor(rng.r(0, 2.5));
+  for (let k = 0; k < stubs; k++) {
+    const a = along(trunk, rng.r(0.25, 0.85));
+    // (Short and low: a tall stub would set the log's height, and the log is scaled to that.)
+    const out = V3(rng.r(-0.3, 0.3), rng.r(0.15, 0.45), rng.r(-1, 1)).normalize();
+    limbs.push(limb(rng, a.p, out, rng.r(0.25, 0.5), a.r * 0.35, a.r * 0.15, 0.1, 0, 0.05, 0.25));
+  }
+  if (drift) {
+    // Driftwood keeps a few roots at its foot, worn smooth.
+    for (let k = 0; k < 4; k++) {
+      const out = V3(-rng.r(0.2, 1), rng.r(-0.1, 0.35), rng.r(-1, 1)).normalize();
+      limbs.push(limb(rng, trunk.p[0].clone(), out, rng.r(0.4, 0.8), r0 * 0.45, r0 * 0.12, 0.2, 0, 0.05, 0.3));
+    }
+  }
+  const caps = [
+    { c: trunk.p[0].clone(), n: trunk.p[0].clone().sub(trunk.p[1]).normalize(), r: trunk.r[0] },
+    { c: trunk.p[trunk.p.length - 1].clone(), n: trunk.p[trunk.p.length - 1].clone().sub(trunk.p[trunk.p.length - 2]).normalize(), r: trunk.r[trunk.r.length - 1] },
+  ];
+  void H;
+  return { limbs, cards: [], caps };
+}
+
+/** A stump: a short flared trunk, cut flat (or broken off and ragged). */
+function growStump(rng: Rnd): Built {
+  const h = rng.r(0.35, 0.7);
+  const r0 = rng.r(0.22, 0.34);
+  const trunk = limb(rng, V3(), turn(UP, rng.r(0, 0.08), rng.r(0, 6.28)), h, r0, r0 * 0.92, 0.02, 0, 0, 0.15);
+  trunk.trunk = true;
+  const top = trunk.p[trunk.p.length - 1];
+  return { limbs: [trunk], cards: [], caps: [{ c: top.clone(), n: top.clone().sub(trunk.p[trunk.p.length - 2]).normalize(), r: trunk.r[trunk.r.length - 1] }] };
+}
+
+/** A snag: a dead tree standing in the marsh, its top broken off, a few bare limbs left. */
+function growSnag(rng: Rnd, H: number): Built {
+  const P: Broad = { trunk: H * rng.r(0.55, 0.8), r0: 0.3, len: [H * 0.28, H * 0.14], kids: [4, 2], angle: [0.9, 0.7], start: [0.55, 0.4], gnarl: 0.16, up: 0.05, droop: 0.1, leafFrom: 9, clusterStep: 0, cards: 0, card: 0, clusterR: 0, leaf: 'broad', radRatio: 0.55 };
+  const b = growBroad(rng, P);
+  // Broken: drop some limbs, shorten the rest.
+  const limbs = b.limbs.filter((l, i) => i === 0 || rng.next() < 0.6);
+  return { limbs, cards: [] };
+}
+
+/** An ocotillo: a fan of long thorny whips from one root, leafing out after rain, red flowers at the tips in spring. */
+function growOcotillo(rng: Rnd, H: number): Built {
+  const limbs: Limb[] = [];
+  const cards: Card[] = [];
+  const n = 12 + Math.floor(rng.r(0, 8));
+  for (let k = 0; k < n; k++) {
+    const dir = turn(UP, rng.r(0.12, 0.5), rng.r(0, 6.28));
+    const len = H * rng.r(0.7, 1.0);
+    const l = limb(rng, V3(rng.r(-0.08, 0.08), 0, rng.r(-0.08, 0.08)), dir, len, 0.03, 0.012, 0.04, 0.03, 0, 0.5);
+    limbs.push(l);
+    for (let i = 0; i < 5; i++) {
+      const a = along(l, 0.2 + 0.75 * (i / 5) + rng.r(0, 0.1));
+      cards.push({ c: a.p.clone(), n: rng.dir(), up: a.d.clone(), w: 0.22, h: 0.5, cell: LEAF.lance });
+    }
+  }
+  return { limbs, cards };
+}
+
+/** A tumbleweed: a ball of dry, wiry branches, caught against something. */
+function growTumbleweed(rng: Rnd): Built {
+  const limbs: Limb[] = [];
+  const R = 0.45;
+  for (let k = 0; k < 55; k++) {
+    const d = rng.dir();
+    const from = d.clone().multiplyScalar(R * rng.r(0, 0.5)).add(V3(0, R, 0));
+    const out = turn(d, rng.r(0.6, 1.6), rng.r(0, 6.28));
+    limbs.push(limb(rng, from, out, rng.r(0.25, 0.5), 0.012, 0.006, 0.6, 0, 0, 0.12));
+  }
+  return { limbs, cards: [] };
+}
+
 // ---- Species --------------------------------------------------------------------------------
 
 export interface TreeSpec {
@@ -518,7 +610,22 @@ export const TREE_SPECS: Record<string, TreeSpec> = {
   gorse: { bark: 'brown', tint: '#7a7068', barkM: 0.6, H: 1.6, grow: (rng) => growMound(rng, 2.2, 1.5, 2.0, 'needle', 0.6, 12) },
   sage: { bark: 'willow', tint: '#9a9080', barkM: 0.6, H: 1.4, grow: (rng) => growMound(rng, 1.8, 1.2, 1.7, 'lance', 0.45, 9) },
   juniper: { bark: 'pine', tint: '#9a8a7a', barkM: 0.8, H: 3, grow: (rng, H) => growConifer(rng, H, 0.1, 0.05, 1.3, 'cone', 'scale', 0.9) },
-  boulder: { bark: 'rock', tint: '#f0f0f2', barkM: 1, H: 1.6, grow: (rng) => growRocks(rng) },
+  boulder: { bark: 'rock', tint: '#ffffff', barkM: 1, H: 1.6, grow: (rng) => growRocks(rng) },
+  // Rock by region (rocks.ts) and the litter of the woods, the marsh, the shore and the desert.
+  sandstone: { bark: 'rock', tint: '#ffffff', barkM: 1, H: 1.6, grow: rockOf('sandstone') },
+  hoodoo: { bark: 'rock', tint: '#ffffff', barkM: 1, H: 1.6, grow: rockOf('hoodoo') },
+  granite: { bark: 'rock', tint: '#ffffff', barkM: 1, H: 1.6, grow: rockOf('granite') },
+  basalt: { bark: 'rock', tint: '#ffffff', barkM: 1, H: 1.6, grow: rockOf('basalt') },
+  limestone: { bark: 'rock', tint: '#ffffff', barkM: 1, H: 1.6, grow: rockOf('limestone') },
+  slate: { bark: 'rock', tint: '#ffffff', barkM: 1, H: 1.6, grow: rockOf('slate') },
+  lantern: { bark: 'rock', tint: '#ffffff', barkM: 1, H: 1.6, grow: rockOf('lantern') },
+  snag: { bark: 'willow', tint: '#a8a29a', barkM: 1.4, H: 12, grow: growSnag },
+  ocotillo: { bark: 'willow', tint: '#9a8c74', barkM: 0.6, H: 3.5, grow: growOcotillo },
+  log: { bark: 'brown', tint: '#9a9084', barkM: 1.2, H: 1, grow: (rng, H) => growLog(rng, H) },
+  birchlog: { bark: 'birch', tint: '#f2f0ea', barkM: 1.2, H: 1, grow: (rng, H) => growLog(rng, H) },
+  stump: { bark: 'brown', tint: '#9a9084', barkM: 0.8, H: 1, grow: (rng) => growStump(rng) },
+  tumbleweed: { bark: 'willow', tint: '#fff0c8', barkM: 0.5, H: 1, grow: (rng) => growTumbleweed(rng) },
+  driftwood: { bark: 'willow', tint: '#fffaf0', barkM: 1.2, H: 1, grow: (rng, H) => growLog(rng, H, true) },
   apple: { bark: 'brown', tint: '#9c9488', barkM: 1.0, H: 6, grow: broad((H) => ({ trunk: H * 0.28, r0: 0.2, len: [H * 0.5, H * 0.35, H * 0.2], kids: [4, 3, 3], angle: [1.0, 0.8, 0.7], start: [0.6, 0.3, 0.3], gnarl: 0.24, up: 0.05, droop: 0.1, leafFrom: 2, clusterStep: 1.6, cards: 5, card: 0.85, clusterR: 0.45, leaf: 'broad' })) },
   cherry: { bark: 'cherry', tint: '#c4b8b0', barkM: 1.0, H: 8, grow: broad((H) => ({ trunk: H * 0.3, r0: 0.24, len: [H * 0.5, H * 0.32, H * 0.18], kids: [4, 3, 3], angle: [0.95, 0.8, 0.7], start: [0.6, 0.3, 0.3], gnarl: 0.2, up: 0.08, droop: 0.06, leafFrom: 2, clusterStep: 1.4, cards: 6, card: 1.0, clusterR: 0.5, leaf: 'broad', stems: 2 })) },
 };
@@ -662,6 +769,38 @@ function leafGeometry(cards: Card[], rng: Rnd): THREE.BufferGeometry | null {
   return g;
 }
 
+/** Discs closing the ends of limbs (cut logs, stumps), in the bark material. */
+function capGeometry(caps: { c: V; n: V; r: number }[], barkM: number): THREE.BufferGeometry {
+  const pos: number[] = [];
+  const nrm: number[] = [];
+  const uv: number[] = [];
+  const idx: number[] = [];
+  const S = 10;
+  for (const cp of caps) {
+    const a = Math.abs(cp.n.y) < 0.9 ? UP : V3(1, 0, 0);
+    const s1 = V3().crossVectors(cp.n, a).normalize();
+    const s2 = V3().crossVectors(cp.n, s1).normalize();
+    const base = pos.length / 3;
+    pos.push(cp.c.x, cp.c.y, cp.c.z);
+    nrm.push(cp.n.x, cp.n.y, cp.n.z);
+    uv.push(0.5, 0.5);
+    for (let k = 0; k <= S; k++) {
+      const th = (k / S) * Math.PI * 2;
+      const p = cp.c.clone().addScaledVector(s1, Math.cos(th) * cp.r).addScaledVector(s2, Math.sin(th) * cp.r);
+      pos.push(p.x, p.y, p.z);
+      nrm.push(cp.n.x, cp.n.y, cp.n.z);
+      uv.push(0.5 + (Math.cos(th) * cp.r) / barkM, 0.5 + (Math.sin(th) * cp.r) / barkM);
+    }
+    for (let k = 0; k < S; k++) idx.push(base, base + 1 + k, base + 2 + k);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  return g;
+}
+
 export interface TreeProto {
   bark: THREE.BufferGeometry;
   leaves: THREE.BufferGeometry | null;
@@ -678,9 +817,10 @@ export function buildTree(name: string, variant: number, top: number): TreeProto
   const sp = TREE_SPECS[name];
   const rng = new Rnd(9973 * (variant + 1) + name.length * 131 + name.charCodeAt(0) * 7);
   const b = sp.grow(rng, sp.H);
-  const bark = b.solid ?? barkGeometry(b.limbs, sp.barkM);
+  const withCaps = (g: THREE.BufferGeometry) => (b.caps?.length ? mergeGeometries([g, capGeometry(b.caps, sp.barkM)]) : g);
+  const bark = b.solid ?? withCaps(barkGeometry(b.limbs, sp.barkM));
   const leaves = leafGeometry(b.cards, rng);
-  const barkLo = b.solid ? b.solid.clone() : barkGeometry(b.limbs, sp.barkM, true);
+  const barkLo = b.solid ? (b.solidLo ?? b.solid.clone()) : withCaps(barkGeometry(b.limbs, sp.barkM, true));
   const loCards = b.cards.filter((c) => c.segs || rng.next() < 0.36).map((c) => (c.segs || c.hang ? c : { ...c, w: c.w * 1.6, h: c.h * 1.6 }));
   const leavesLo = leafGeometry(loCards, rng);
   // Scale to put the top where the billboard's is.
