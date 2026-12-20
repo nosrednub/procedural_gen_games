@@ -24,7 +24,7 @@ import { Strips } from './strips';
 import { Car, LOOK } from './car';
 import { Compose } from './compose';
 import { ui } from './ui';
-import { paintInterior, paintLight, paintGlow, LAYOUT } from './interior';
+import { paintInterior, paintLight, paintGlow } from './interior';
 import { Hand3D, REST_TIP, REST_LIFT, handAngle as aim } from './hand3d';
 import { OutsideView } from './outside-view';
 import { setFloraCamera } from './tree-pool';
@@ -197,9 +197,10 @@ let intent: HandIntent | undefined;
  * the lower, restful band (the arm low along the door, ref/roadtrip/5.webp) are ridden when there are any.
  */
 const AUTO_TOP = 0.44;
-const AUTO_BOTTOM = -0.12;
+// (The bottom of the arm's clean reach, hand3d.ts REACH_OPEN, is about y 378 of 756: 0 here.)
+const AUTO_BOTTOM = 0;
 const COMFY_TOP = 0.22;
-const COMFY_BOTTOM = -0.1;
+const COMFY_BOTTOM = 0.01;
 function chooseLine(dt: number, auto: boolean): Hit | null {
   const wide = auto ? hits.filter((h) => h.y <= AUTO_TOP && h.y >= AUTO_BOTTOM) : hits;
   // (Not the treeline, which riding along is traced in miniature down in that band anyway.)
@@ -219,20 +220,6 @@ function chooseLine(dt: number, auto: boolean): Hit | null {
 
 /** How closely the hand rides a line (0 none .. 1 on it): the painted hand tightens its fingers. */
 let handOn = 0;
-// Where the fingertips may go (reference units): inside the rear window, above the lowered
-// glass, at most a little over the pillar toward the front window.
-const [G0, G1] = LAYOUT.glass;
-const glassY = (x: number) => G0[1] + ((x - G0[0]) * (G1[1] - G0[1])) / (G1[0] - G0[0]);
-/** x on the line through a and b at height y. */
-const xOn = (a: readonly number[], b: readonly number[], y: number) => a[0] + ((y - a[1]) * (b[0] - a[0])) / (b[1] - a[1]);
-// The window opening's front edge is the glass's front edge (just inside the frame); the fingertips
-// may reach a little over the frame toward the front window. At the back, they stay well short of the
-// divider (the hand and wrist trail behind the tips).
-const OVER_FRONT = 40;
-const SHORT_OF_DIVIDER = 345;
-const rearLeft = (y: number) => xOn(LAYOUT.glassFront[0], LAYOUT.glassFront[1], y) - OVER_FRONT;
-const rearRight = (y: number) => xOn(LAYOUT.divider[0], LAYOUT.divider[3], y) - SHORT_OF_DIVIDER;
-const TIP_TOP = 56;
 
 function moveHand(dt: number, t: number) {
   const steering = mode === 'play' || idle < 5;
@@ -268,20 +255,24 @@ function moveHand(dt: number, t: number) {
     handV *= 0.5;
     handVX *= 0.5;
   }
-  // Keep the fingertips in the window: stop the motion that pushes out.
-  let tx = ((handX + 1) / 2) * REF_W;
-  let ty = ((1 - handY) / 2) * REF_H;
-  // (Not up in the top corner by the child's own head.)
-  const top = TIP_TOP + Math.max(0, tx - 700) * 1.5;
-  if (ty < top) (ty = top), (handV = Math.min(handV, 0));
-  const x0 = rearLeft(ty);
-  const x1 = rearRight(ty);
-  if (tx < x0) (tx = x0), (handVX = Math.max(handVX, 0));
-  if (tx > x1) (tx = x1), (handVX = Math.min(handVX, 0));
-  // (Not right down by the glass's lip, and less so toward the back: there the arm, lying along the
-  // door, can't get the hand out through the window.)
-  const yMax = glassY(tx) - 70 - Math.max(0, tx - 740) * 1.2;
-  if (ty > yMax) (ty = yMax), (handV = Math.max(handV, 0));
+  // Keep the fingertips where the arm reaches cleanly (hand3d.ts REACH: inside the window, never
+  // through its frame or the door, never straining): at the edge the motion that pushes out stops,
+  // and along a slanting edge the hand slides.
+  const want: [number, number] = [((handX + 1) / 2) * REF_W, ((1 - handY) / 2) * REF_H];
+  const [tx, ty] = arm.clampTip(want);
+  const ox = want[0] - tx;
+  const oy = want[1] - ty;
+  const od = Math.hypot(ox, oy);
+  if (od > 1e-6) {
+    // (Of the velocity, only the part pushing out through the edge is taken away; handV is up-positive.)
+    const nx = ox / od;
+    const ny = oy / od;
+    const vx = handVX * (REF_W / 2);
+    const vy = -handV * (REF_H / 2);
+    const out = Math.max(0, vx * nx + vy * ny);
+    handVX = (vx - out * nx) / (REF_W / 2);
+    handV = -(vy - out * ny) / (REF_H / 2);
+  }
   handX = (tx / REF_W) * 2 - 1;
   handY = 1 - (ty / REF_H) * 2;
   // The painted hand: fingertips on the line, tilted a little with it.
