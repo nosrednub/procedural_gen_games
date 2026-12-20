@@ -9,7 +9,8 @@
 import * as THREE from 'three';
 import type { Hit } from './track';
 import type { HandIntent, HandPose } from './hand-intent';
-import { animalsNear } from './animals';
+import { animalsNear, animalsLook } from './animals';
+import { canSee, waterBelow } from './sight';
 import { REF_W, REF_H } from './paint';
 import type { GameEvent } from './progress';
 import { clamp } from '../../engine/rng';
@@ -31,6 +32,8 @@ interface Target {
   once: number;
   /** The pose the game picks in ride mode. */
   auto: HandPose;
+  /** An animal's world x, z (for its look up). */
+  at?: [number, number];
 }
 
 export interface PlayIn {
@@ -64,6 +67,10 @@ export interface PlayOut {
 }
 
 const NAME: Record<string, string> = { wire: 'power line', bridge: 'bridge', fence: 'fence', trees: 'tree tops', clouds: 'clouds' };
+/** The word shown under the points: what earned them. */
+const LABEL: Record<string, string> = { 'power line': 'wire', bridge: 'bridge rail', fence: 'fence', 'tree tops': 'treetops', clouds: 'clouds', water: 'water' };
+const labelOf = (tg: Target) => (tg.id.startsWith('post:') ? 'fence post' : LABEL[tg.name] ?? tg.name);
+const W = new THREE.Vector3();
 const WAVES: Record<string, HandPose> = { cow: 'wave', sheep: 'wave', lamb: 'wave', horse: 'point', goat: 'point' };
 const P = new THREE.Vector3();
 /** Ride-along points, against play's. */
@@ -107,7 +114,13 @@ export class Play {
   private beats = 0;
   private lastAct: Act = 'wire';
   private bridgeIds = new Map<string, number>();
-  onAward: (pts: number, x: number, y: number) => void = () => {};
+  /** Points earned, where (reference px, at the thing that earned them), a word for it, and the line's id if it's a line. */
+  onAward: (pts: number, x: number, y: number, label: string, id?: string) => void = () => {};
+  /** What the pending points were earned on, and when last. */
+  private pendSrc: { id: string; label: string; aim: [number, number]; t: number } | null = null;
+  /** Visible water below the hand (world), looked for now and then. */
+  private waterAt: THREE.Vector3 | null = null;
+  private waterT = 0;
   private keys = new Set<string>();
   private spaceDown = false;
   private engaged = new Map<string, number>();
@@ -204,12 +217,11 @@ export class Play {
 
   /** Rate of scoring now: 1 in play, RIDE_K riding along, 0 otherwise. */
   private k = 0;
-  /** A small bonus for a touch (feedback.ts): a post ticked past, birds flushed. Returns the points given. */
+  /** A small bonus for a touch (feedback.ts): a post ticked past, birds flushed. Returns the points given (the caller shows them, where it happened). */
   bonus(pts: number): number {
     if (this.k <= 0) return 0;
     const p = pts * this.mult * this.k;
     this.score += p;
-    this.pend += p;
     this.streak += 0.1;
     return p;
   }
@@ -234,7 +246,7 @@ export class Play {
         this.engaged.set(tg.id, held);
         if (held >= 0.2 && !(this.done.get(tg.id) !== undefined && this.done.get(tg.id)! > t)) {
           this.done.set(tg.id, t + 30);
-          this.give(Math.round(tg.once * m * (0.6 + 0.4 * q) * this.mult * this.k), tg.aim, 2.5);
+          this.give(Math.round(tg.once * m * (0.6 + 0.4 * q) * this.mult * this.k), tg, 2.5);
           engaged = true;
           this.credit(actOf(tg), 1, 0, dt);
         }
@@ -247,6 +259,7 @@ export class Play {
         this.lastAct = actOf(tg);
         this.pend += pts;
         this.score += pts;
+        this.pendSrc = { id: tg.id === 'water' ? '' : tg.id, label: labelOf(tg), aim: tg.aim, t };
         if (q > 0.5) this.streak += dt;
       }
     }
@@ -260,10 +273,14 @@ export class Play {
     // (the streak's name and count are feedback.ts's combo).
     this.pendT += dt;
     // (Riding along, less often: it's a screensaver as much as a game.)
+    // They show where they were earned (on the line, where the fingers cross it), with its name;
+    // if the hand has left it a while since, they're kept quietly rather than shown over nothing.
     if (this.pendT > (this.k < 1 ? 2.8 : 1.3) && this.pend >= 3) {
-      this.beats++;
-      // (Just above the fingers, clear of the light on the line.)
-      this.onAward(Math.round(this.pend), i.tip[0], i.tip[1] - 34);
+      const src = this.pendSrc;
+      if (src && t - src.t < 0.6) {
+        this.beats++;
+        this.onAward(Math.round(this.pend), src.aim[0], src.aim[1], src.label, src.id || undefined);
+      }
       this.pend = 0;
       this.pendT = 0;
     } else if (this.pendT > 4) this.pend = this.pendT = 0;
@@ -311,12 +328,15 @@ export class Play {
     this.bridgeIds.clear();
   }
   private lastObj: Act | '' = '';
-  private give(pts: number, at: [number, number], streak: number): void {
+  private give(pts: number, tg: Target, streak: number): void {
     this.score += pts;
     this.beats++;
     this.lastAct = 'animal';
     this.streak += streak;
-    this.onAward(pts, at[0], at[1]);
+    const line = !tg.id.startsWith('a:');
+    this.onAward(pts, tg.aim[0], tg.aim[1], labelOf(tg), line ? tg.id.replace(/^post:\d+:/, '') : undefined);
+    // Animals waved at look up and turn their heads to the car.
+    if (tg.at) animalsLook(tg.at[0], tg.at[1], 9);
   }
   private decay(dt: number): void {
     this.streak = Math.max(0, this.streak - dt * 1.5);
@@ -337,13 +357,22 @@ export class Play {
       else if (h.kind === 'fence') {
         out.push({ ...base, poses: { flat: 0.7 }, auto: 'flat' });
         // Each post, as it passes the fingertips, can be pinched.
-        out.push({ ...base, id: `post:${Math.floor(i.s / 4)}`, poses: { pinch: 1 }, once: 7, reach: 30, auto: 'pinch' });
+        out.push({ ...base, id: `post:${Math.floor(i.s / 4)}:${h.id}`, poses: { pinch: 1 }, once: 7, reach: 30, auto: 'pinch' });
       } else if (h.kind === 'trees') out.push({ ...base, poses: { flat: 0.5, point: 0.5 }, auto: 'flat' });
       else out.push({ ...base, poses: { flat: 0.4, open: 0.5 }, auto: 'flat' });
     }
-    // Water below: a river from a bridge, or a lake by the road.
+    // Water below: a river from a bridge, or a lake by the road; only where the child can see
+    // open water down past the fingers (and the points show on it).
     const bridge = i.hits.some((h) => h.kind === 'bridge' && h.dist < 90);
-    if (i.water > 0.5 || bridge) out.push({ id: 'water', name: 'water', poses: { palmUp: 0.7, flat: bridge ? 0 : 0.15 }, aim: [tx, REF_H * 0.8], err: 10, reach: 100, once: 0, auto: 'palmUp' });
+    if ((this.waterT -= i.dt) <= 0) {
+      this.waterT = 0.3;
+      const found = i.water > 0.15 || bridge ? waterBelow(tx, ty, W) : null;
+      this.waterAt = found ? (this.waterAt ?? new THREE.Vector3()).copy(found) : null;
+    }
+    if (this.waterAt) {
+      P.set(this.waterAt.x - i.carX, this.waterAt.y - i.roadY, this.waterAt.z - i.carZ).project(i.camera);
+      if (P.z < 1 && P.z > -1) out.push({ id: 'water', name: 'water', poses: { palmUp: 0.7, flat: bridge ? 0 : 0.15 }, aim: [((P.x + 1) / 2) * REF_W, refY(P.y)], err: 10, reach: 100, once: 0, auto: 'palmUp' });
+    }
     // Animals in the fields.
     for (const a of animalsNear(i.carX, i.carZ, 90)) {
       P.set(a.x - i.carX, a.y + 0.9 - i.roadY, a.z - i.carZ).project(i.camera);
@@ -352,8 +381,10 @@ export class Play {
       const y = refY(P.y);
       const err = Math.hypot(x - tx, y - ty);
       if (err > 200) continue;
+      // Only animals the child can see (not behind a hill, the pillar or the door).
+      if (!canSee(a.x, a.y + 0.9, a.z)) continue;
       const w = WAVES[a.sp] ?? 'wave';
-      out.push({ id: `a:${a.sp}:${Math.round(a.x)}:${Math.round(a.z)}`, name: a.sp, poses: { wave: w === 'wave' ? 1 : 0.7, point: w === 'point' ? 1 : 0.7 }, aim: [x, y], err, reach: 130, once: 25, auto: w });
+      out.push({ id: `a:${a.sp}:${Math.round(a.x)}:${Math.round(a.z)}`, name: a.sp, poses: { wave: w === 'wave' ? 1 : 0.7, point: w === 'point' ? 1 : 0.7 }, aim: [x, y], err, reach: 130, once: 25, auto: w, at: [a.x, a.z] });
     }
     return out;
   }

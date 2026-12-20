@@ -304,7 +304,8 @@ const FRAG = /* glsl */ `
 
   // ---- Snow on the flatter ground, patchy while thin ----
   float flatG = smoothstep(0.3, 0.62, nG.y);
-  float blade = gh(floor(p * vec2(9.0, 7.0)));
+  // (Smooth, not a hash per cell: a cell hash cut the drift edges into little squares.)
+  float blade = gn(rot * p * 6.5 + 11.0) * 0.6 + gn(p * vec2(13.0, 11.0) + 5.0) * 0.4;
   float clump = gn(p * 0.55 + 3.0);
   // Drifts in soft, rounded patches (two rotated layers, so no grid shows), grass poking through.
   vec2 pr = rot * p;

@@ -8,8 +8,13 @@ import * as THREE from 'three';
 import { RNG, clamp, lerp } from '../../engine/rng';
 import { lam, boxGeo } from '../../engine/kit';
 
-/** The child's eye. */
-export const EYE = new THREE.Vector3(-0.72, 1.18, 0.36);
+/**
+ * The child's eye: leaning forward about 20 cm and over toward the window about 15 cm (so the arm
+ * can reach out of it), the head about 35 cm from the glass. (The painted cabin is drawn from the
+ * eye sat back in the seat, cabin-geom.ts; a lean only moves the eye, so the vanishing points and
+ * the far world agree.)
+ */
+export const EYE = new THREE.Vector3(-0.5, 1.18, 0.5);
 /** How far right of straight ahead the child looks (radians). */
 export const LOOK = 39 * (Math.PI / 180);
 /** Where across the screen the fingertips stay (normalised device x, -1..1). */

@@ -575,6 +575,33 @@ export function animalsNear(x: number, z: number, r: number): { x: number; y: nu
   return out;
 }
 
+/** Where the car was last (for the animals' look). */
+const carAt = { x: 0, z: 0, h: 0 };
+/**
+ * The hand waved at them: the animals within r metres of (x, z) that are up lift their heads
+ * from the grass and turn to watch the car go by, a few seconds, nearest first, then go back
+ * to what they were doing. (A moment: feedback.ts shows it.)
+ */
+export function animalsLook(x: number, z: number, r: number): number {
+  let n = 0;
+  for (const [th] of awake)
+    for (const a of th.animals) {
+      if (a.fixed || a.state === 'lie' || a.state === 'canter') continue;
+      const d = Math.hypot(a.x - x, a.z - z);
+      if (d > r) continue;
+      // Facing the car, turned a little the way it's going (they watch it pass).
+      const cd = Math.hypot(carAt.x - a.x, carAt.z - a.z) || 1;
+      a.h = Math.atan2((carAt.z - a.z) / cd + Math.sin(carAt.h), (carAt.x - a.x) / cd + Math.cos(carAt.h));
+      a.state = 'stand';
+      a.tx = a.x;
+      a.tz = a.z;
+      a.delay = d * 0.08;
+      a.timer = a.rng.range(3, 6);
+      n++;
+    }
+  return n;
+}
+
 export default function animals(c: DecorCtx): Decor {
   c.land.decorate((t: TileCtx) => {
     const th = spawn(t);
@@ -615,6 +642,9 @@ export default function animals(c: DecorCtx): Decor {
   return {
     update(_dt, t, car) {
       awakeNow = t;
+      carAt.x = car.x;
+      carAt.z = car.z;
+      carAt.h = car.h;
       // The day's light on their coats: full by day, warm at sunset, dark blue at night.
       const n = car.night;
       light.value.setRGB(1.0 - n * 0.84, 0.97 - n * 0.81, 0.92 - n * 0.7);

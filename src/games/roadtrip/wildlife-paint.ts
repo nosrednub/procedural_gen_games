@@ -11,7 +11,7 @@
 // After drawing, each frame is snapped to hard pixels, rim-lit on its top edges
 // and given a darker edge underneath, like the hand-made pixel art around it.
 import { RNG } from '../../engine/rng';
-import { Pix, Palette, plot, size, SMALL_PERCH, SMALL_FLY, SWALLOW_FLY, SPARROW, SWALLOW, STARLING, DOVE, CROW_GROUND, CROW_FLY, CROW, HERON_STAND, HERON_FLY, HERON, EGRET, DUCK_SWIM, DUCK_FLY, MALLARD, HEN, GOOSE_FLY, GOOSE, GULL_FLY, GULL, HAWK_PLAN, HAWK_FLY, HAWK, OWL_FLY, OWL } from './wildlife-pix';
+import { Pix, Palette, plot, size, SMALL_PERCH, SMALL_FLY, SWALLOW_FLY, SPARROW, SWALLOW, STARLING, DOVE, CROW_GROUND, CROW_FLY, CROW, HERON_STAND, HERON_FLY, HERON, EGRET, DUCK_SWIM, DUCK_FLY, MALLARD, HEN, GOOSE_FLY, GOOSE, GULL_FLY, GULL, HAWK_PLAN, HAWK_FLY, HAWK, HAWK_PERCH, OWL_FLY, OWL } from './wildlife-pix';
 
 type C = CanvasRenderingContext2D;
 const TAU = Math.PI * 2;
@@ -426,6 +426,8 @@ for (const [name, pal] of [['mallard', MALLARD], ['hen', HEN]] as const) ROWS.pu
 ROWS.push({ name: 'goose', px: 15, shade: 0.6, frames: fly4(GOOSE_FLY, GOOSE) });
 ROWS.push({ name: 'gull', px: 22, shade: 0.5, frames: fly4(GULL_FLY, GULL) });
 ROWS.push({ name: 'hawk', px: 13, shade: 0.5, frames: [...fly4(HAWK_PLAN, HAWK), ...fly4(HAWK_FLY, HAWK)] });
+// Sitting on a fence post (its own row: finer texels than the bird far up in the sky).
+ROWS.push({ name: 'hawk-perch', px: 24, shade: 0.5, frames: HAWK_PERCH.map((p) => tpl(p, HAWK, true)) });
 ROWS.push({ name: 'owl', px: 18, shade: 0.5, frames: fly4(OWL_FLY, OWL) });
 ROWS.push({ name: 'bat', px: 20, shade: 0, frames: FLAP.map((a) => painted(12, 9, 20, -1, (c) => bat(c, a))) });
 for (const name of ['doe', 'stag', 'fox'] as const) {

@@ -160,6 +160,16 @@ export const CSS = `
 #rtui .rtui-row output { text-align: right; color: #8a6a4a; font-size: .8em; }
 #rtui .rtui-keys { margin-top: calc(18px * var(--u)); font-size: .72em; color: #7a6450; line-height: 1.9; }
 #rtui .rtui-keys .rtui-key { min-width: calc(22px * var(--u)); height: calc(22px * var(--u)); font-size: .9em; margin: 0 calc(3px * var(--u)); }
+#rtui .rtui-page.map { display: flex; flex-direction: column; overflow: hidden; padding-bottom: calc(10px * var(--u)); }
+#rtui .rtui-mapbar { display: flex; gap: calc(14px * var(--u)); align-items: baseline; flex-wrap: wrap; font-size: .8em; padding: calc(4px * var(--u)) 0 calc(6px * var(--u)); color: #7a6450; }
+#rtui .rtui-mapbar b { color: #b8642e; font-size: 1.1em; margin-right: auto; }
+#rtui .rtui-map { flex: 1; min-height: 0; width: 100%; border-radius: calc(14px * var(--u)) calc(17px * var(--u)) calc(13px * var(--u)) calc(16px * var(--u));
+  background: radial-gradient(110% 90% at 30% 10%, #fffaf0, #f6e9c8 70%, #ecd9ae); box-shadow: inset 0 0 0 calc(1.5px * var(--u)) rgba(122,92,58,.3), inset 0 0 calc(24px * var(--u)) rgba(190,150,90,.25); }
+#rtui .rtui-reset { display: flex; flex-wrap: wrap; align-items: center; gap: calc(12px * var(--u)); font-size: .78em; color: #7a6450; }
+#rtui .rtui-reset .warn { font-weight: 700; color: #b8442e; }
+#rtui .rtui-btn { font: inherit; font-weight: 700; font-size: .95em; color: #4b3a2a; border: 0; cursor: pointer; padding: calc(7px * var(--u)) calc(16px * var(--u)); border-radius: calc(14px * var(--u)) calc(16px * var(--u)) calc(13px * var(--u)) calc(15px * var(--u));
+  background: #fff7e2; box-shadow: 0 calc(3px * var(--u)) 0 rgba(90,67,48,.25); }
+#rtui .rtui-btn.danger { background: #e8745a; color: #fff; box-shadow: 0 calc(3px * var(--u)) 0 #a8432e; }
 @media (prefers-reduced-motion: reduce) {
   #rtui *, #rtui *::before { animation-duration: .01s !important; transition-duration: .2s !important; }
 }

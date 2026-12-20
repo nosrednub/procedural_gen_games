@@ -32,9 +32,11 @@ import { REF_W, REF_H } from './paint';
 import { Sky, START } from './sky';
 import { Drive, CRUISE } from './drive';
 import { roadTracks, crossings, Track, Hit } from './track';
+import { visibleHits } from './sight';
 import { decorations } from './decor';
 import { Play } from './score';
 import { Feedback } from './feedback';
+import { radio } from './stories';
 import { env } from './env';
 import { progress } from './progress';
 import { animalsNear } from './animals';
@@ -46,7 +48,7 @@ const MOOD: Mood = { scale: 'major', roots: [48, 50, 53, 55], bpm: [62, 72], lea
 const VOL_KEY = 'pixel-scenes-volume-v2';
 const BEST_KEY = 'road-trip-best';
 
-// ---- URL options: ?seed=, ?time= (0..1, frozen), ?cycle= (seconds per day), ?s= (start further along), ?play ----
+// ---- URL options: ?seed=, ?time= (0..1, frozen), ?cycle= (seconds per day), ?s= (start further along), ?autoplay ----
 const params = new URLSearchParams(location.search);
 let seed = parseInt(params.get('seed') ?? '', 10);
 if (Number.isNaN(seed)) {
@@ -144,6 +146,8 @@ try {
   vols = { ...vols, ...JSON.parse(localStorage.getItem(VOL_KEY) ?? '{}') };
 } catch {}
 audio.setVolumes(vols);
+radio.attach(audio, (text, secs) => tipFor(text, secs));
+radio.mount($('snd'));
 for (const k of ['master', 'music', 'ambience'] as const) {
   const input = $(`v-${k}`) as HTMLInputElement;
   input.value = String(vols[k]);
@@ -295,6 +299,8 @@ addEventListener('keydown', (e) => {
   if (mode === 'play' && play.key(k, true)) e.preventDefault();
   if (k === 'escape' && mode !== 'title') showCard();
   if (k === 'n' && mode !== 'title' && !e.repeat) skipLandscape();
+  if (k === 'r' && !e.repeat) radio.toggle();
+  if (radio.choice === 'stories' && (k === ',' || k === '.') && !e.repeat) k === ',' ? radio.prev() : radio.next();
   if (k === 'k') {
     pixelLook = !pixelLook;
     localStorage.setItem('rt.pixel', pixelLook ? '1' : '0');
@@ -325,6 +331,7 @@ function showCard() {
   if (mode === 'play') saveBest();
   play.clearKeys();
   mode = 'title';
+  titleT = 99;
   $('card').classList.remove('gone');
   $('hud').classList.add('gone');
   document.body.classList.remove('riding');
@@ -346,8 +353,9 @@ function tipFor(text: string, secs: number) {
 // Awards go to the interface (ui.ts) as toasts, with a quiet chime.
 let hintId = '';
 play.onEvent = (e) => progress.emit(e);
-play.onAward = (pts, x, y) => {
-  progress.emit({ kind: 'toast', text: `+${pts}`, at: [x / REF_W, y / REF_H] });
+play.onAward = (pts, x, y, label, id) => {
+  // (Shown on the thing that earned them, with its name: feedback.ts.)
+  feel.point(pts, label, x, y, id);
   if (pts >= 12) audio.sfx('chime', clamp((x / REF_W) * 2 - 1, -1, 1) * 0.6);
 };
 
@@ -385,7 +393,8 @@ function step(dt: number) {
   scene.updateMatrixWorld();
   // The lines in view, and the hand on them.
   tracks = [...roadTracks(route, drive.s, p.x, p.z), ...extra.tracks(view)];
-  hits = crossings(tracks, car.camera, handX, lowW / lowH);
+  // (Only what the child can see: in a window, near enough, not behind the land.)
+  hits = visibleHits(crossings(tracks, car.camera, handX, lowW / lowH), car.camera, handX, route, world);
   // Riding along, the treetops (high above the hand's comfortable reach) are traced in miniature
   // along the top of that reach: the hand follows the treeline's rise and fall below it.
   if (mode === 'ride' && idle >= 5) hits = hits.map((h) => (h.kind === 'trees' && h.y > AUTO_TOP - 0.1 ? { ...h, y: AUTO_TOP - 0.16 + clamp((h.y - 0.45) / 0.6, 0, 1) * 0.14, slope: h.slope * 0.25 } : h));
@@ -532,11 +541,15 @@ function hud(dt: number) {
   ($('line') as HTMLElement).textContent = '';
 }
 
+/** Seconds the title card has been up (the world runs this long behind it, then holds). */
+let titleT = 0;
 function frame(now: number) {
   requestAnimationFrame(frame);
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
   if (ui.paused) return void draw(); // the tablet is up: the trip waits
+  // The title card waits too: the world settles for a moment behind it, then holds still until a choice is made.
+  if (mode === 'title' && (titleT += dt) > 1.2) return void draw();
   step(dt);
   draw();
 }
@@ -588,7 +601,7 @@ progress.on((e) => {
 route.ensure(drive.s + 7000);
 for (let k = 0; k < 400 && !land.settled; k++) land.update(0, 0, { ...view, ...{ x: route.at(drive.s).x, z: route.at(drive.s).z, h: route.at(drive.s).h } }, 50);
 requestAnimationFrame(frame);
-if (params.has('play')) begin('play');
+if (params.has('autoplay')) begin('play'); // (only ?autoplay skips the title card; a stale ?play in the address must not)
 
 /** N: on to the next landscape. The road is planned before the land is built, and the land and strips around the new spot are built at once. */
 function skipLandscape() {
@@ -621,6 +634,7 @@ Object.assign(window, {
     strips,
     sky,
     play,
+    radio,
     get music() {
       return { style: curStyle, changes: styleN };
     },

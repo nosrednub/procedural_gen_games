@@ -21,6 +21,7 @@ import { WildGL } from './wildlife-gl';
 import { BUTTERFLIES } from './wildlife-paint';
 import { Group, Wild, Creature, dayParts, seasonW, fair, cellRng, biomes, onScreen, TAU } from './wildlife-lib';
 import { wireFlocks } from './wildlife-wire';
+import { fenceSitter, SitterKind } from './wildlife-perch';
 import { Crossing, Murmuration, Darters, Hawk, Gulls } from './wildlife-sky';
 import { Critters, Flutter, deerBrain, rabbitBrain, foxBrain, roadrunnerBrain, marmotBrain, crowBrain, duckBrain, heronBrain } from './wildlife-ground';
 import { progress } from './progress';
@@ -324,6 +325,29 @@ export default function wildlife(c: DecorCtx): Decor {
           pts.push({ x: p.x, z: p.z, y: R.ground(p.x, p.z) + rng.range(0.3, 2.2) });
         }
         live.push(new Flutter(gl, 'firefly', rng, pts, [], s + 20));
+      }
+    }
+    // Something sitting on the fence on the child's side: a hawk on a post by day, a crow on the
+    // rail (more in autumn and winter), a fox sat at a post's foot at dawn and dusk.
+    {
+      const rng = roll(13);
+      const open = biomes(w, s0, OPEN) + amt(s0, 'mountain') * 0.4 + amt(s0, 'coast') * 0.5 + amt(s0, 'desert') * 0.3;
+      const p = open * 0.07 * (1 - dp.night * 0.85) * (env.storm > 0.4 ? 0.2 : 1);
+      const fk = force?.startsWith('post-') ? (force.slice(5) as SitterKind) : null;
+      if (want('sitter', p, rng) || fk) {
+        const opts: [SitterKind, number][] = [
+          ['hawk', 0.5 * (dp.day + dp.dawn * 0.5) * (1 - wi * 0.3)],
+          ['crow', 0.3 + au * 0.3 + wi * 0.5],
+          ['fox', 0.15 + (dp.dawn + dp.dusk) * 0.9],
+        ];
+        let x = rng.next() * opts.reduce((a, o) => a + o[1], 0);
+        let kind: SitterKind = 'crow';
+        for (const [k, q] of opts) if ((x -= q) <= 0) {
+          kind = k;
+          break;
+        }
+        if (fk) kind = fk;
+        fenceSitter(w, gl, s0, s0 + CELL, rng, kind, live);
       }
     }
   }

@@ -60,6 +60,16 @@ const TREE_FS = /* glsl */ `
   ${DITHER_GLSL}
   ${MIPALPHA_GLSL}`;
 
+/** Value noise in 3D for the snow on rocks. */
+const ROCK_FS = /* glsl */ `
+  float rockH(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+  float rockN(vec3 x) {
+    vec3 i = floor(x), f = fract(x);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(mix(rockH(i), rockH(i + vec3(1, 0, 0)), f.x), mix(rockH(i + vec3(0, 1, 0)), rockH(i + vec3(1, 1, 0)), f.x), f.y),
+               mix(mix(rockH(i + vec3(0, 0, 1)), rockH(i + vec3(1, 0, 1)), f.x), mix(rockH(i + vec3(0, 1, 1)), rockH(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+  }`;
+
 const lin = (hex: string) => new THREE.Color(hex);
 
 export interface TreeMats {
@@ -85,9 +95,12 @@ export function treeMats(name: string): TreeMats {
   }
   bark.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, floraU);
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', `#include <common>\n${TREE_VS}`).replace('#include <project_vertex>', sway());
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', `#include <common>\n${TREE_VS}\n#ifdef ROCK\nattribute float aUp;\nvarying vec3 vRockW;\n#endif`)
+      // Rocks: snow follows the stone's smooth shape (aUp), not its facets.
+      .replace('#include <project_vertex>', `${sway()}\n#ifdef ROCK\nvUpN = aUp;\nvRockW = wp.xyz;\n#endif`);
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', `#include <common>\n${TREE_FS}`)
+      .replace('#include <common>', `#include <common>\n${TREE_FS}\n#ifdef ROCK\nvarying vec3 vRockW;\n${ROCK_FS}\n#endif`)
       .replace('#include <map_fragment>', `if (lodDither() < vFade) discard;\n#include <map_fragment>`)
       .replace(
         '#include <color_fragment>',
@@ -99,8 +112,18 @@ export function treeMats(name: string): TreeMats {
           float lum = dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11));
           diffuseColor.rgb = mix(vec3(lum), diffuseColor.rgb, 0.3) * 1.6 * mix(vec3(1.0), vec3(1.05, 1.08, 0.95), smoothstep(0.5, 0.9, vUpN));
           #endif
+          #ifdef ROCK
+          // Soft drifts: the smooth top of the stone, its edge broken by noise fixed on the stone
+          // (deeper where more has fallen), a little bluer in the hollows.
+          vec3 rq = mod(vRockW, 512.0);
+          float rn = rockN(rq * 1.9) * 0.65 + rockN(rq * 6.1 + 7.0) * 0.35;
+          float cover = max(uSnow, vAlt);
+          float sn = cover * smoothstep(0.62, 0.86, vUpN + (rn - 0.5) * 0.45 + cover * 0.25);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.9, 0.92, 0.96) * (0.94 + rn * 0.08), sn * 0.95);
+          #else
           float sn = max(uSnow, vAlt) * smoothstep(0.25, 0.7, vUpN);
           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.9, 0.92, 0.96), sn * 0.9);
+          #endif
         }`,
       );
   };

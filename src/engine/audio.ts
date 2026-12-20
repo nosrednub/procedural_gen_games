@@ -1237,10 +1237,32 @@ export class Ambience {
     if (!ctx) return;
     const { master, music, ambience } = this.vols;
     const set = (g: GainNode, v: number) => (smooth ? g.gain.setTargetAtTime(v, ctx.currentTime, smooth) : (g.gain.value = v));
-    set(this.musicGain, music * music);
-    set(this.ambienceGain, ambience * ambience);
-    set(this.ambDry, ambience * ambience);
+    set(this.musicGain, music * music * this.duckM);
+    set(this.ambienceGain, ambience * ambience * this.duckA);
+    set(this.ambDry, ambience * ambience * this.duckA);
     set(this.master, this.muted ? 0 : master * 0.875); // 0.875 keeps the old 0.7 level at the 0.8 default
+  }
+
+  private duckM = 1;
+  private duckA = 1;
+  private radioBus: GainNode | null = null;
+
+  /** A car radio: scale the music and the ambience (1 = as set by the sliders), eased over about a second. */
+  setDuck(music: number, ambience: number): void {
+    this.duckM = clamp(music, 0, 1);
+    this.duckA = clamp(ambience, 0, 1);
+    this.applyVolumes(0.5);
+  }
+
+  /** A bus straight into the master fader (outside the music and ambience faders) for spoken audio. Null before start() and with ?silent. */
+  radioRig(): { ctx: AudioContext; out: GainNode } | null {
+    const ctx = this.ctx;
+    if (!this.started || !ctx) return null;
+    if (!this.radioBus) {
+      this.radioBus = gain(ctx, 1);
+      this.radioBus.connect(this.master);
+    }
+    return { ctx, out: this.radioBus };
   }
 
   /** Safe before start(): values are stored and applied when the graph is built. */

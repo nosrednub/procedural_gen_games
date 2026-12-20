@@ -8,9 +8,17 @@
 //   fingers, a knock at each joint;
 // - tree tops: leaves shaken loose; clouds: a wisp pulled off.
 // A streak that keeps going gets a name and a count (the combo card in ui-popups),
-// and small bonuses go to the score (score.ts `bonus`), whose "+N" floats up from
-// the fingertips. Drawn on a light layer over the picture (the touch is at the
-// fingertips, so the glow sits over them), projected from the world every frame.
+// and small bonuses go to the score (score.ts `bonus`).
+//
+// Every point shows on the thing that earned it: a glint where the fingers meet
+// it (the real line, never the hand's stand-in for it) and a "+N" rising from
+// there with a word for what it was ("wire", "fence posts", "fox"). Points from
+// the scoring (score.ts) come in through `point`; small moments out there (birds
+// off the wire, a hawk off its post, cows looking up: moments.ts) are taken here
+// each frame, shown the same way, and the best of them ease the car for a few
+// seconds (drive.ts `limitSpeed`). Seed fluff and butterflies lift from the verge
+// grass under the hand in summer; snow puffs off the fence posts in winter.
+// Drawn on a light layer over the picture, projected from the world every frame.
 // No permanent interface: nothing shows unless something is being touched.
 import * as THREE from 'three';
 import { clamp } from '../../engine/rng';
@@ -21,9 +29,12 @@ import type { Play } from './score';
 import { pluckWire, wireClock } from './strips';
 import { progress } from './progress';
 import { env } from './env';
-import { wildlifeNear } from './wildlife';
 import { REF_W, REF_H } from './paint';
 import { LAYOUT } from './interior';
+import { takeMoments } from './moments';
+import { limitSpeed, CRUISE } from './drive';
+import { canSee, inWindow } from './sight';
+import { seasonW, dayParts, fair } from './wildlife-lib';
 
 export interface FeelIn {
   dt: number;
@@ -51,8 +62,13 @@ const STREAK: Record<Kind, number> = { wire: 16, fence: 8, bridge: 12, trees: 0,
 const ON = 26;
 const STAY = 40;
 
+/** Labels for what the streak bonus was for. */
+const WORD: Record<Kind, string> = { wire: 'wire', fence: 'fence', bridge: 'bridge rail', trees: 'treetops', clouds: 'clouds' };
+/** Open, grassy landscapes where the verge has tall grass and flowers. */
+const VERGE = ['meadow', 'pasture', 'farm', 'prairie', 'vineyard'] as const;
+
 interface Mote {
-  kind: 'dust' | 'spark' | 'leaf' | 'wisp';
+  kind: 'dust' | 'spark' | 'leaf' | 'wisp' | 'snow' | 'fluff' | 'fly';
   x: number;
   y: number;
   z: number;
@@ -80,7 +96,12 @@ export class Feedback {
   private on: { id: string; kind: Kind; since: number; mark: number; tNext: number; u: number } | null = null;
   private lastOff = -99;
   private combo = { kind: '' as Kind | '', n: 0, sent: 0, sentT: -9, acc: 0, last: -99 };
-  private birds = { n: -1, t: 0 };
+  /** Glints on the things touched (world points). */
+  private glints: { x: number; y: number; z: number; age: number; life: number; big: number; at?: [number, number] }[] = [];
+  /** Small bonuses gathered on one thing, shown together: what, how many points, where last (world). */
+  private gather: { label: string; pts: number; at: THREE.Vector3; t: number } | null = null;
+  /** Next look for fluff or butterflies in the verge (seconds). */
+  private vergeT = 4;
   private drawn = false;
   private measureT = 0;
   private sc = 1;
@@ -103,6 +124,9 @@ export class Feedback {
 
   update(i: FeelIn): void {
     wireClock(i.t);
+    this.now = i.t;
+    this.cam = i.camera;
+    this.lastIn = i;
     if ((this.measureT -= i.dt) <= 0) (this.measureT = 0.5), this.measure();
     this.streak = [];
     this.dashes = [];
@@ -112,8 +136,182 @@ export class Feedback {
     if (hit) this.touch(i, hit);
     else if (this.on) (this.on = null), (this.lastOff = i.t);
     this.tickCombo(i);
+    this.takeMoments(i);
+    if (i.mode !== 'title' && !i.shut) this.verge(i);
+    this.flushGather(i, false);
     this.moveMotes(i.dt);
     this.draw(i);
+  }
+
+  // ---- Points, where they were earned ----
+
+  /**
+   * Points earned (score.ts): show them on the thing. `id` is the line's, if it was a line (the
+   * glint goes on the line where the fingers cross it); otherwise (x, y) is where it is on
+   * screen (reference px), as worked out by the scoring.
+   */
+  point(pts: number, label: string, x: number, y: number, id?: string): void {
+    if (pts < 0.5) return;
+    let at: [number, number] = [x, y];
+    let p: THREE.Vector3 | null = id && this.contact.id === id && this.contact.t > this.now - 0.5 ? this.contact.p : null;
+    // Not the line being felt right now: find where that line crosses the hand's column.
+    const li = this.lastIn;
+    if (!p && id && li) {
+      const tr = li.tracks.find((x) => x.id === id);
+      const u = tr ? this.crossU(tr, li.camera, li.handX) : null;
+      if (tr && u !== null && tr.at(u, Q)) p = Q.sub(this.o.world.position).clone();
+    }
+    // Along a fence everything (riding it, the posts plucked, the posts ticking by) is one tally.
+    if (p && (label === 'fence' || label === 'fence post')) {
+      this.add(env.snowCover > 0.3 ? 'snowy posts' : 'fence posts', pts, p, this.now);
+      return;
+    }
+    if (p) {
+      this.glint(p, 1);
+      const sp = this.screenOfWorld(p);
+      if (sp) at = sp;
+    } else if (id) return;
+    // (An animal, the water: the scoring worked out where it is on screen.)
+    else if (this.glints.length < 24) this.glints.push({ x: 0, y: 0, z: 0, age: 0, life: 0.75, big: 1, at: [x, y] });
+    this.toast(pts, label, at);
+  }
+
+  /** Toasts shown lately (reference px), so a new one close by stacks above instead of on top. */
+  private recent: { x: number; y: number; t: number }[] = [];
+  /** "+N" with its word, rising from `at` (reference px). */
+  private toast(pts: number, label: string, at: [number, number]): void {
+    const x = at[0];
+    let y = at[1];
+    if (!inWindow(x, y)) return;
+    // (A toast rises about 50 px over its 2.3 s.)
+    const yNow = (r: { y: number; t: number }) => r.y - 50 * Math.min(1, (this.now - r.t) / 2.3);
+    this.recent = this.recent.filter((r) => this.now - r.t < 2.3);
+    for (let pass = 0; pass < 4; pass++) {
+      const hit = this.recent.find((r) => Math.abs(r.x - x) < 90 && Math.abs(yNow(r) - y) < 40);
+      if (!hit) break;
+      y = yNow(hit) - 44;
+    }
+    this.recent.push({ x, y, t: this.now });
+    progress.emit({ kind: 'toast', text: `+${Math.max(1, Math.round(pts))}`, sub: label, at: [x / REF_W, y / REF_H] });
+  }
+
+  /** The last real contact with a line: its id, the world point, when. */
+  private contact = { id: '', p: new THREE.Vector3(), t: -9 };
+  private now = 0;
+  private lastIn: FeelIn | null = null;
+  private cam: THREE.Camera | null = null;
+
+  private glint(p: THREE.Vector3, big: number): void {
+    if (this.glints.length < 24) this.glints.push({ x: p.x, y: p.y, z: p.z, age: 0, life: 0.75, big });
+  }
+
+  /** A world point to reference pixels, or null. */
+  private screenOfWorld(p: THREE.Vector3): [number, number] | null {
+    if (!this.cam) return null;
+    const wp = this.o.world.position;
+    A.set(p.x + wp.x, p.y + wp.y, p.z + wp.z);
+    return this.screen(this.cam, A);
+  }
+
+  /** Small bonuses on one thing (posts going by, a rail's joints): gathered and shown every second or so. */
+  private add(label: string, pts: number, at: THREE.Vector3, t: number): void {
+    if (pts <= 0) return;
+    if (this.gather && this.gather.label !== label) this.flushGather(null, true);
+    if (!this.gather) this.gather = { label, pts: 0, at: new THREE.Vector3(), t };
+    this.gather.pts += pts;
+    this.gather.at.copy(at);
+  }
+  private flushGather(i: FeelIn | null, now: boolean): void {
+    const g = this.gather;
+    if (!g) return;
+    if (!now && (!i || i.t - g.t < 1.6)) return;
+    this.gather = null;
+    if (g.pts < 0.5) return;
+    // (Gone past since? Show them where the fingers are on the line now, else just keep them.)
+    let at = g.at;
+    let sp = this.screenOfWorld(at);
+    if ((!sp || !inWindow(sp[0], sp[1])) && this.contact.t > this.now - 0.3) sp = this.screenOfWorld((at = this.contact.p));
+    if (!sp || !inWindow(sp[0], sp[1])) return;
+    this.glint(at, 0.8);
+    this.toast(g.pts, g.label, sp);
+  }
+
+  // ---- Moments out there (moments.ts) ----
+
+  private takeMoments(i: FeelIn): void {
+    for (const m of takeMoments()) {
+      if (i.mode === 'title') continue;
+      A.set(m.x, m.y, m.z);
+      const p = this.o.play.bonus(m.pts);
+      this.glint(A, 1.3);
+      this.burst(A, 'spark', 4, 0.3);
+      const sp = this.screenOfWorld(A);
+      if (sp && p > 0) this.toast(p, m.label, sp);
+      this.o.sound('swish', clamp(i.handX, -1, 1) * 0.6);
+      this.combo.acc += 2;
+      // The best of them: the car eases off a while, so there's time to watch.
+      if (m.ease) limitSpeed('moment', CRUISE * 0.6, m.ease);
+    }
+  }
+
+  // ---- The verge: seed fluff and butterflies lifting from the grass under the hand ----
+
+  private verge(i: FeelIn): void {
+    if ((this.vergeT -= i.dt) > 0) return;
+    this.vergeT = 5 + Math.random() * 7;
+    const r = this.o.route;
+    const dp = dayParts();
+    const warm = Math.max(seasonW(0) * 0.8, seasonW(1), seasonW(2) * 0.4);
+    if (dp.night > 0.4 || !fair() || warm < 0.3 || env.snowCover > 0.2) return;
+    // Only with the hand down low, skimming over the grass.
+    if (i.tip[1] < 290) {
+      this.vergeT = 1;
+      return;
+    }
+    // Down the hand's column from the fingers: the first bit of verge grass in sight.
+    const g = this.groundUnder(i);
+    if (!g) return;
+    const q = r.near(g.x, g.z);
+    // Grass, not the road or its gravel; and an open grassy landscape there.
+    if (q.dist < 5.5 || q.dist > 30) return;
+    let grassy = 0;
+    for (const b of VERGE) grassy += r.amount(q.s, b);
+    if (grassy < 0.4) return;
+    const butterflies = seasonW(1) > 0.5 && Math.random() < 0.45;
+    A.set(g.x, g.y + 0.3, g.z);
+    if (butterflies) this.burst(A, 'fly', 2 + Math.floor(Math.random() * 3), 1.2);
+    else this.burst(A, 'fluff', 10 + Math.floor(Math.random() * 8), 1.6);
+    const pts = this.o.play.bonus(1.5);
+    this.glint(A, 0.7);
+    const sp = this.screenOfWorld(A);
+    if (sp && pts > 0) this.toast(pts, butterflies ? 'butterflies' : 'seed fluff', sp);
+  }
+
+  /**
+   * The ground seen just below and ahead of the fingertips (world): the grass the hand is about
+   * to pass over (ahead is to the left in the picture; the arm itself covers what's below and
+   * right of the fingers).
+   */
+  private groundUnder(i: FeelIn): THREE.Vector3 | null {
+    const cam = i.camera;
+    const r = this.o.route;
+    const wp = this.o.world.position;
+    cam.getWorldPosition(E);
+    const x = i.tip[0] - 40 - Math.random() * 60;
+    for (let y = i.tip[1] + 20; y < REF_H; y += 30) {
+      V.set((x / REF_W) * 2 - 1, 1 - (y / REF_H) * 2, 0.5).unproject(cam).sub(E).normalize();
+      for (let d = 4; d < 40; d *= 1.15) {
+        Q.copy(E).addScaledVector(V, d);
+        const gx = Q.x - wp.x;
+        const gz = Q.z - wp.z;
+        const gy = r.ground(gx, gz);
+        if (Q.y - wp.y <= gy) {
+          if (!canSee(gx, gy + 0.3, gz)) break;
+          return new THREE.Vector3(gx, gy, gz);
+        }
+      }
+    }
+    return null;
   }
 
   // ---- What the fingers are on ----
@@ -172,7 +370,14 @@ export class Feedback {
     if (fresh) this.on = { id: h.id, kind: h.kind, since: t, mark: NaN, tNext: 0, u: u ?? 0 };
     const on = this.on!;
     const big = i.pose && i.pose !== 'flat' ? 1.5 : 1;
-    const P = this.worldAt(i, h, new THREE.Vector3());
+    // Where the fingers meet the line: the line itself where it crosses their column (riding
+    // along, the treetops are traced lower down, but the leaves come off the real trees).
+    const P = new THREE.Vector3();
+    if (tr && u !== null && tr.at(u, P)) P.sub(this.o.world.position);
+    else this.worldAt(i, h, P);
+    this.contact.id = h.id;
+    this.contact.p.copy(P);
+    this.contact.t = t;
     this.kindNow = h.kind;
     this.glow = Math.min(1, this.glow + i.dt * 8);
     this.glowAt = [i.tip[0], ((1 - h.y) / 2) * REF_H];
@@ -192,7 +397,6 @@ export class Feedback {
           if (Math.random() < 0.5) this.burst(P, 'spark', 1, 0.2);
         }
         this.count('wire', i.dt);
-        this.watchBirds(i, P);
         break;
       }
       case 'fence': {
@@ -207,11 +411,14 @@ export class Feedback {
           on.tNext = t + (f.kind === 'stone' ? 0.3 : 0.12);
           const w = r.worldOf(ps, f.d, { x: 0, z: 0 });
           A.set(w.x, r.groundAt(ps, f.d) + f.top, w.z);
-          this.burst(A, 'dust', f.kind === 'stone' ? 5 : 4, 0.45 * big);
+          // Snow lying on the posts in winter: it puffs off the top.
+          const snowy = env.snowCover > 0.3;
+          if (snowy) this.burst(A, 'snow', 6, 0.5 * big);
+          else this.burst(A, 'dust', f.kind === 'stone' ? 5 : 4, 0.45 * big);
           this.burst(A, 'spark', 2, 0.25);
-          this.o.sound(f.kind === 'stone' ? 'stone' : 'wood', pan);
+          this.o.sound(snowy ? 'snow' : f.kind === 'stone' ? 'stone' : 'wood', pan);
           this.combo.acc += 1;
-          this.o.play.bonus(1);
+          this.add(snowy ? 'snowy posts' : 'fence posts', this.o.play.bonus(1), A, t);
         }
         break;
       }
@@ -230,7 +437,7 @@ export class Feedback {
             this.o.sound('wood', pan);
             this.burst(P, 'spark', 3, 0.3 * big);
             this.combo.acc += 1;
-            this.o.play.bonus(2);
+            this.add('bridge rail', this.o.play.bonus(2), P, t);
           }
         }
         this.count('bridge', i.dt * 0.5);
@@ -268,19 +475,6 @@ export class Feedback {
     this.combo.acc += amount;
   }
 
-  /** Birds on the wire near the touch: when they go up, that's the hand's doing. */
-  private watchBirds(i: FeelIn, P: THREE.Vector3): void {
-    if ((this.birds.t -= i.dt) > 0) return;
-    this.birds.t = 0.25;
-    const perched = wildlifeNear(P.x, P.z, 60).filter((b) => b.state === 'perched').length;
-    if (this.birds.n >= 0 && perched <= this.birds.n - 2) {
-      this.o.play.bonus(4);
-      this.combo.acc += 2;
-      this.o.sound('swish', clamp(i.handX, -1, 1) * 0.6);
-    }
-    this.birds.n = perched;
-  }
-
   private tickCombo(i: FeelIn): void {
     const c = this.combo;
     if (!c.kind) return;
@@ -288,15 +482,17 @@ export class Feedback {
     if (i.t - c.last > 1.4) {
       c.kind = '';
       c.n = c.acc = c.sent = 0;
-      this.birds.n = -1;
       return;
     }
     while (c.acc >= 1) {
       c.acc -= 1;
       c.n++;
       if (c.n % 10 === 0) {
-        this.o.play.bonus(c.n / 4);
+        const p = this.o.play.bonus(c.n / 4);
         this.o.sound('chime', clamp(i.handX, -1, 1) * 0.6);
+        // (On the line still being ridden: the streak's points show there.)
+        const word = c.kind === 'fence' ? (env.snowCover > 0.3 ? 'snowy posts' : 'fence posts') : WORD[c.kind as Kind] ?? 'streak';
+        if (p > 0 && this.contact.t > i.t - 0.5) this.add(word, p, this.contact.p, i.t);
       }
     }
     // The card comes up at milestones only (5, 10, 20, 40...), not all the time the hand is on a line.
@@ -353,6 +549,14 @@ export class Feedback {
         Object.assign(m, { vx: Math.cos(a) * 0.6, vy: 0.5 + Math.random() * 0.6, vz: Math.sin(a) * 0.6, life: 0.9 + Math.random() * 0.5, r: spread * (0.5 + Math.random() * 0.5), col: env.wet > 0.4 ? '#9aa0a0' : '#d8c8a0' });
       } else if (kind === 'leaf') {
         Object.assign(m, { x: at.x + (Math.random() - 0.5) * spread * 2, y: at.y + (Math.random() - 0.3) * spread, z: at.z + (Math.random() - 0.5) * spread * 2, vx: (Math.random() - 0.5) * 1.5, vy: 0.6 + Math.random() * 0.8, vz: (Math.random() - 0.5) * 1.5, life: 2.2 + Math.random(), r: 0.3 + Math.random() * 0.18, col: leafCols[Math.floor(Math.random() * leafCols.length)] });
+      } else if (kind === 'snow') {
+        Object.assign(m, { vx: Math.cos(a) * 0.9, vy: 0.3 + Math.random() * 0.7, vz: Math.sin(a) * 0.9, life: 1.1 + Math.random() * 0.7, r: spread * (0.4 + Math.random() * 0.5), col: '#f6f9ff' });
+      } else if (kind === 'fluff') {
+        // Seed fluff (dandelion clocks, thistledown) out of the grass, rising on the air.
+        Object.assign(m, { x: at.x + (Math.random() - 0.5) * spread * 2, y: at.y + Math.random() * 0.5, z: at.z + (Math.random() - 0.5) * spread * 2, vx: (Math.random() - 0.5) * 0.6, vy: 0.5 + Math.random() * 0.7, vz: (Math.random() - 0.5) * 0.6, life: 4 + Math.random() * 2.5, r: 0.08 + Math.random() * 0.05, col: '#fffdf2' });
+      } else if (kind === 'fly') {
+        const cols = ['#f2c94c', '#fbfaf2', '#e8833a', '#a8c8f0', '#f0b8d0'];
+        Object.assign(m, { x: at.x + (Math.random() - 0.5) * spread, y: at.y + Math.random() * 0.4, z: at.z + (Math.random() - 0.5) * spread, vx: Math.cos(a) * 1.2, vy: 0.9 + Math.random() * 0.5, vz: Math.sin(a) * 1.2, life: 5 + Math.random() * 2, r: 0.13, col: cols[Math.floor(Math.random() * cols.length)] });
       } else {
         Object.assign(m, { x: at.x + (Math.random() - 0.5) * spread, y: at.y, z: at.z + (Math.random() - 0.5) * spread, vx: (Math.random() - 0.5) * 2, vy: 0.5, vz: (Math.random() - 0.5) * 2, life: 1.6, r: spread * 0.4, col: '#ffffff' });
       }
@@ -361,6 +565,8 @@ export class Feedback {
   }
 
   private moveMotes(dt: number): void {
+    for (const gl of this.glints) gl.age += dt;
+    this.glints = this.glints.filter((gl) => gl.age < gl.life);
     const wind = env.wind;
     for (const m of this.motes) {
       m.age += dt;
@@ -371,6 +577,19 @@ export class Feedback {
         m.spin += dt * 4;
       } else if (m.kind === 'spark') m.vy -= dt * 5;
       else if (m.kind === 'dust') (m.vx *= 1 - dt * 2), (m.vz *= 1 - dt * 2), (m.vy *= 1 - dt * 1.5);
+      else if (m.kind === 'snow') (m.vx *= 1 - dt * 1.5), (m.vz *= 1 - dt * 1.5), (m.vy += (-0.6 - m.vy) * Math.min(1, dt * 1.2));
+      else if (m.kind === 'fluff') {
+        // Rising slowly, then hanging and drifting with the breeze.
+        m.vy += (0.15 - m.vy) * Math.min(1, dt * 0.4) + Math.sin(m.age * 2 + m.spin) * dt * 0.3;
+        m.vx += (wind * 0.8 - m.vx) * Math.min(1, dt * 0.5);
+      } else if (m.kind === 'fly') {
+        // A butterfly's wandering, up and down in jinks.
+        m.vx += (Math.random() - 0.5) * dt * 8;
+        m.vz += (Math.random() - 0.5) * dt * 8;
+        m.vy = Math.sin(m.age * 6 + m.spin) * 0.9 + 0.25;
+        m.vx *= 1 - dt * 0.6;
+        m.vz *= 1 - dt * 0.6;
+      }
       m.x += m.vx * dt;
       m.y += m.vy * dt;
       m.z += m.vz * dt;
@@ -400,7 +619,7 @@ export class Feedback {
 
   private draw(i: FeelIn): void {
     const g = this.g;
-    const busy = this.motes.length > 0 || this.glow > 0.01 || this.streak.length > 1;
+    const busy = this.motes.length > 0 || this.glow > 0.01 || this.streak.length > 1 || this.glints.length > 0;
     if (!busy) {
       if (this.drawn) g.clearRect(0, 0, this.cv.width, this.cv.height);
       this.drawn = false;
@@ -505,6 +724,44 @@ export class Feedback {
         g.stroke();
         g.restore();
         g.globalAlpha = 1;
+      } else if (m.kind === 'snow') {
+        g.globalCompositeOperation = 'source-over';
+        const r = px * (0.7 + f * 1.2);
+        g.globalAlpha = 0.75 * (1 - f) * (1 - night * 0.5);
+        g.fillStyle = m.col;
+        g.beginPath();
+        g.arc(p[0], p[1], r, 0, Math.PI * 2);
+        g.fill();
+        g.globalAlpha = 1;
+      } else if (m.kind === 'fluff') {
+        g.globalCompositeOperation = 'source-over';
+        const a = Math.min(1, m.age * 2, (1 - f) * 3) * (1 - night * 0.6);
+        const r = Math.max(1.1, px);
+        g.globalAlpha = a * 0.35;
+        g.fillStyle = m.col;
+        g.beginPath();
+        g.arc(p[0], p[1], r * 2.2, 0, Math.PI * 2);
+        g.fill();
+        g.globalAlpha = a * 0.95;
+        g.beginPath();
+        g.arc(p[0], p[1], r * 0.8, 0, Math.PI * 2);
+        g.fill();
+        g.globalAlpha = 1;
+      } else if (m.kind === 'fly') {
+        g.globalCompositeOperation = 'source-over';
+        const a = Math.min(1, m.age * 3, (1 - f) * 3) * (1 - night * 0.6);
+        const r = Math.max(1.8, px);
+        const flap = 0.25 + 0.75 * Math.abs(Math.sin(m.age * 16 + m.spin));
+        g.globalAlpha = a;
+        g.fillStyle = m.col;
+        for (const sgn of [-1, 1]) {
+          g.beginPath();
+          g.ellipse(p[0] + sgn * r * 0.55 * flap, p[1] - r * 0.1, r * 0.6 * flap, r * 0.75, 0, 0, Math.PI * 2);
+          g.fill();
+        }
+        g.fillStyle = 'rgba(40,30,20,.8)';
+        g.fillRect(p[0] - 0.4, p[1] - r * 0.5, 0.8, r);
+        g.globalAlpha = 1;
       } else {
         g.globalCompositeOperation = 'source-over';
         const r = px * (0.5 + f);
@@ -514,6 +771,34 @@ export class Feedback {
         g.fillStyle = gr;
         g.fillRect(p[0] - r, p[1] - r, r * 2, r * 2);
       }
+    }
+    // Glints: a soft star on the thing that earned the points.
+    g.globalCompositeOperation = 'lighter';
+    for (const gl of this.glints) {
+      A.set(gl.x + wp.x, gl.y + wp.y, gl.z + wp.z);
+      const p = gl.at ?? this.screen(i.camera, A);
+      if (!p) continue;
+      const f = gl.age / gl.life;
+      const a = Math.min(1, gl.age * 10) * (1 - f) ** 1.5;
+      const R = (10 + 12 * f) * gl.big;
+      const gr = g.createRadialGradient(p[0], p[1], 0, p[0], p[1], R);
+      gr.addColorStop(0, `rgba(255,248,220,${0.75 * a})`);
+      gr.addColorStop(0.3, `rgba(255,226,160,${0.3 * a})`);
+      gr.addColorStop(1, 'rgba(255,220,150,0)');
+      g.fillStyle = gr;
+      g.fillRect(p[0] - R, p[1] - R, R * 2, R * 2);
+      // Four thin rays, turning a little.
+      g.strokeStyle = `rgba(255,250,232,${0.85 * a})`;
+      g.lineWidth = 1.1;
+      const L = (7 + 9 * (1 - f)) * gl.big;
+      const r0 = gl.age * 0.8;
+      g.beginPath();
+      for (let k = 0; k < 4; k++) {
+        const an = r0 + (k * Math.PI) / 2;
+        g.moveTo(p[0] + Math.cos(an) * 2, p[1] + Math.sin(an) * 2);
+        g.lineTo(p[0] + Math.cos(an) * L, p[1] + Math.sin(an) * L);
+      }
+      g.stroke();
     }
     g.restore();
     g.globalCompositeOperation = 'source-over';

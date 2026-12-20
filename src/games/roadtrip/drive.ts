@@ -4,6 +4,12 @@
 // waits for), a herd crossing, road works, a slow tractor or car ahead, a narrow
 // old bridge, weather on the glass. Each reason is a Limit; the slowest wins, and
 // `why` says which, so a drive can be audited (see stopLog).
+//
+// Anything else that wants the car slower for a while (a moment out of the window
+// worth watching, snow on the road, a town's stop light) asks through one door:
+// `limitSpeed(name, v, secs)`. Each name is one more Limit in the same min(),
+// eased in and out so the car never lurches; asking again under the same name
+// refreshes it. A jump along the road (a new landscape) clears them all.
 import { clamp } from '../../engine/rng';
 import { Route, Junction } from './route';
 import { env } from './env';
@@ -19,6 +25,40 @@ const LATERAL = 1.4;
 const GREEN = 20;
 const AMBER = 3;
 const CYCLE = 44;
+
+/** Named slow-downs asked for from outside: the speed, how long it has been on and how long it has left (seconds). */
+const named = new Map<string, { v: number; age: number; left: number; ramp: number }>();
+
+/**
+ * Hold the car to at most `v` m/s for `secs` seconds, under `name` (e.g. 'moment', 'snow',
+ * 'stop light'). Eased in over `ramp` seconds, and back out over `ramp` seconds after (by default
+ * as gently as the drop allows). Calling again with the same name refreshes it (the new speed, and at least `secs` more); call every frame to hold it for as
+ * long as something lasts.
+ */
+export function limitSpeed(name: string, v: number, secs: number, ramp?: number): void {
+  // By default a gentle easing off (no brake lights, no lurch): the bigger the drop, the longer the
+  // ramp. (Something that must stop in time, a red light, passes its own ramp.)
+  ramp ??= Math.max(1.6, (CRUISE - clamp(v, 0, CRUISE)) * 0.85);
+  const cur = named.get(name);
+  if (cur) {
+    cur.v = v;
+    cur.left = Math.max(cur.left, secs + ramp);
+    cur.ramp = ramp;
+  } else named.set(name, { v, age: 0, left: secs + ramp, ramp });
+}
+
+/** The named slow-downs in force now, eased (for the min below, and for testing). */
+export function namedLimits(out: Limit[] = []): Limit[] {
+  for (const [why, n] of named) {
+    const e = smooth(Math.min(n.age, n.left) / Math.max(0.05, n.ramp));
+    out.push({ v: CRUISE - (CRUISE - Math.min(n.v, CRUISE)) * e, why });
+  }
+  return out;
+}
+const smooth = (x: number) => {
+  const c = clamp(x, 0, 1);
+  return c * c * (3 - 2 * c);
+};
 
 export type Light = 'green' | 'amber' | 'red';
 /** The light the car sees at a junction at time t. */
@@ -48,6 +88,7 @@ export class Drive {
   private stopped = -1;
   private stopWhy = '';
   private stopS = 0;
+  private lastS = NaN;
 
   constructor(private route: Route, start: number) {
     this.s = start;
@@ -56,6 +97,12 @@ export class Drive {
 
   update(dt: number, t: number): void {
     const r = this.route;
+    // Jumped along the road (a new landscape, testing): what was asked for back there no longer applies.
+    if (!(Math.abs(this.s - this.lastS) < 40)) named.clear();
+    for (const [k, n] of named) {
+      n.age += dt;
+      if ((n.left -= dt) <= 0) named.delete(k);
+    }
     const lims = this.lims;
     lims.length = 0;
     lims.push({ v: CRUISE, why: 'cruise' });
@@ -107,6 +154,7 @@ export class Drive {
       if (this.s > j.s + 2) this.cleared = j.s;
     } else this.holding = null;
     hooks.limits?.(this.s, this.v, t, lims);
+    namedLimits(lims);
     // The slowest limit wins.
     let want = lims[0].v;
     let why = lims[0].why;
@@ -118,6 +166,7 @@ export class Drive {
     this.v = clamp(this.v + clamp(dv, -DECEL * 1.6 * dt, ACCEL * dt), 0, CRUISE * 1.1);
     if (want < 0.05 && this.v < 0.3) this.v = Math.max(0, this.v - dt);
     this.s += this.v * dt;
+    this.lastS = this.s;
     this.audit(t, why);
   }
 

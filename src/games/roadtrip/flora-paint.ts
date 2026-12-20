@@ -97,6 +97,8 @@ function rampAt(R: RGB[], t: number): RGB {
 const BARK = 1;
 const LEAF = 2;
 const PAINT = 3; // pre-coloured pixels (flowers, fruit, marks): colour stored directly
+/** The normal atlas's alpha on bark and rock (no light through them); 255 on leaves. */
+export const NRM_BARK = 176;
 
 class Buf {
   readonly n: number;
@@ -244,7 +246,9 @@ class Buf {
           nrm[o] = Math.round((this.NX[i] * 0.5 + 0.5) * 255);
           nrm[o + 1] = Math.round((-this.NY[i] * 0.5 + 0.5) * 255);
           nrm[o + 2] = Math.round(Math.max(0, Math.min(1, this.O[i])) * 255);
-          nrm[o + 3] = 255;
+          // Alpha: does light pass through? Leaves, blossom and fruit yes; bark and rock no
+          // (kept high, as the canvas stores it premultiplied: a low alpha would crush the normal).
+          nrm[o + 3] = m === BARK ? NRM_BARK : 255;
         }
         if (m === PAINT) rgb = [this.C[i * 3], this.C[i * 3 + 1], this.C[i * 3 + 2]];
         else if (nrm) {
@@ -486,6 +490,37 @@ const fir = (narrow = 1): Shape => ({
   },
 });
 
+/**
+ * A larch: a conifer that turns gold in autumn and stands bare in winter. A straight trunk,
+ * thin level branches in whorls (they show when the needles are gone), soft tufts along them.
+ */
+const larch = (): Shape => ({
+  build(b, rng, season, look, keep) {
+    const base = 126;
+    b.limb(64, 127, 64 + rng.range(-1.5, 1.5), 10, 2.6, 0.6, 8, BARK, 0, 0.8);
+    const clumps: { x: number; y: number; r: number; z: number }[] = [];
+    const tiers = 11;
+    for (let t = 0; t < tiers; t++) {
+      const u = t / (tiers - 1); // 0 top .. 1 bottom
+      const y = 16 + u * (base - 40);
+      const len = 5 + u * 34;
+      for (const side of [-1, 1]) {
+        const ang = side < 0 ? Math.PI + rng.range(-0.25, 0.1) : rng.range(-0.1, 0.25);
+        const ex = 64 + Math.cos(ang) * len;
+        const ey = y + Math.sin(ang) * len * 0.3 + u * 6;
+        b.limb(64, y, ex, ey, 0.9 + u * 0.5, 0.5, 10 + rng.range(0, 3), BARK, 0, 0.85);
+        const n = 1 + Math.round(u * 3);
+        for (let k = 0; k < n; k++) {
+          const f = (k + 0.7) / (n + 0.2);
+          clumps.push({ x: 64 + (ex - 64) * f + rng.range(-2, 2), y: y + (ey - y) * f - 1.5 + rng.range(-1.5, 1.5), r: 3.5 + u * 4.5, z: 12 + (1 - f) * 12 + rng.range(0, 4) });
+        }
+      }
+    }
+    clumps.push({ x: 64, y: 14, r: 4, z: 22 });
+    crown(b, rng, clumps, season, look, keep, { leafR: [1.1, 2.0], sy: 0.6, density: 1.2, droop: 3 });
+  },
+});
+
 const cypress = (): Shape => ({
   build(b, rng, season, look) {
     b.limb(64, 127, 64, 110, 2, 1.6, 6, BARK, 0, 0.6);
@@ -724,6 +759,26 @@ const SPECIES: Species[] = [
     size: [6, 9],
     look: { leaves: DECID(['#c8502e', '#d8782e', '#b84030'], ['#8ab048', '#94b44c']), bark: '#4e3c3a', keep: KEEP_DECID, blossom: [['#f6c4d4', '#f8d8e4', '#eeaac4', '#fff0f4'], null, null, null] },
     shape: broadleaf({ trunkH: 30, crownW: 104, crownH: 72, clumps: 22, spread: 1.0, up: 0.1, trunkW: 4, leafR: [1.6, 2.8], multi: 2 }),
+  },
+];
+
+/**
+ * More trees (atlas band 3, flora index 32 on): the mountains' autumn colour. Aspens turn
+ * gold and orange in whole groves; larches are the conifers that turn gold, then go bare.
+ */
+export const TREES_MORE = ['aspen', 'larch'] as const;
+const MORE_SPECIES: Species[] = [
+  {
+    name: 'aspen',
+    size: [10, 15],
+    look: { leaves: DECID(['#f2c230', '#e8a42a', '#f6d84a', '#e48a26'], ['#9cc24c', '#a8ca58'], ['#5a8a34', '#66963a']), bark: '#dcdccc', keep: [0.9, 1, 0.8, 0] },
+    shape: birch(),
+  },
+  {
+    name: 'larch',
+    size: [13, 21],
+    look: { leaves: [['#8cbc4c', '#9ac656'], ['#5e8a3a', '#6a9440'], ['#e0aa30', '#d4922a', '#ecc044'], null], bark: '#6a4c38', keep: [0.95, 1, 0.85, 0] },
+    shape: larch(),
   },
 ];
 
@@ -975,27 +1030,36 @@ const SHRUB_SPECIES: Species[] = [
 
 /** The look of a tree species (its leaf colours per season, blossom, autumn thinning), for the 3D trees. */
 export function treeLook(name: string): { leaves: (string[] | null)[]; blossom?: (string[] | null)[]; keep?: number[]; evergreen: boolean } | null {
-  const sp = [...SPECIES, ...SHRUB_SPECIES].find((x) => x.name === name);
+  const sp = ALL_SPECIES.find((x) => x.name === name);
   return sp ? { leaves: sp.look.leaves, blossom: sp.look.blossom, keep: sp.look.keep, evergreen: !!sp.evergreen } : null;
 }
 
-/** Index of each species in the flora atlas (trees 0..15, shrubs 16..31). */
-export const FLORA: Record<string, number> = Object.fromEntries([...TREES.map((n, i) => [n, i]), ...SHRUBS.map((n, i) => [n, 16 + i])]);
+/** Every species in atlas order: trees, shrubs, more trees (16 to a band). */
+const ALL_SPECIES = [...SPECIES, ...SHRUB_SPECIES, ...MORE_SPECIES];
+/** Atlas bands (16 species each). */
+export const FLORA_BANDS = Math.ceil(ALL_SPECIES.length / FCOLS);
+/** Index of each species in the flora atlas (trees 0..15, shrubs 16..31, more trees 32 on). */
+export const FLORA: Record<string, number> = Object.fromEntries([...TREES.map((n, i) => [n, i]), ...SHRUBS.map((n, i) => [n, 16 + i]), ...TREES_MORE.map((n, i) => [n, 32 + i])]);
+/** Is this flora index a tree (not a shrub)? */
+export const isTreeCell = (cell: number): boolean => cell < 16 || cell >= 32;
+/** The species name of a flora index. */
+export const floraName = (cell: number): string => ALL_SPECIES[cell]?.name ?? '';
 /** Billboard sizes (metres) per flora index, and which never lose their leaves. */
-export const FLORA_SIZE: [number, number][] = [...SPECIES, ...SHRUB_SPECIES].map((s) => s.size);
-export const EVERGREEN: boolean[] = [...SPECIES, ...SHRUB_SPECIES].map((s) => !!s.evergreen);
+export const FLORA_SIZE: [number, number][] = ALL_SPECIES.map((s) => s.size);
+export const EVERGREEN: boolean[] = ALL_SPECIES.map((s) => !!s.evergreen);
 
 /**
  * Paint the flora atlases: 16 columns; rows 0..3 the trees in spring, summer,
- * autumn, winter; rows 4..7 the shrubs. Each cell CELL × CELL. `colour` is the
+ * autumn, winter; rows 4..7 the shrubs; rows 8..11 more trees. Each cell CELL × CELL. `colour` is the
  * albedo (alpha: cut-out, SNOWY where snow can sit); `normal` holds each pixel's
- * painted normal (r, g: x right, y up; z is the rest) and its occlusion (b).
+ * painted normal (r, g: x right, y up; z is the rest), its occlusion (b) and whether
+ * light passes through it (a: 255 leaves, NRM_BARK bark and rock).
  */
 export function floraAtlases(seed: number): { colour: HTMLCanvasElement; normal: HTMLCanvasElement } {
   const mk = () => {
     const cv = document.createElement('canvas');
     cv.width = CELL * FCOLS;
-    cv.height = CELL * 8;
+    cv.height = CELL * 4 * FLORA_BANDS;
     return cv;
   };
   const cv = mk();
@@ -1005,8 +1069,7 @@ export function floraAtlases(seed: number): { colour: HTMLCanvasElement; normal:
   const nimg = nv.getContext('2d')!.createImageData(nv.width, nv.height);
   // Empty pixels face the viewer, unoccluded (so mipmaps at the edges stay sensible).
   for (let i = 0; i < nimg.data.length; i += 4) (nimg.data[i] = 128), (nimg.data[i + 1] = 128), (nimg.data[i + 2] = 255), (nimg.data[i + 3] = 255);
-  const all = [...SPECIES, ...SHRUB_SPECIES];
-  all.forEach((sp, idx) => {
+  ALL_SPECIES.forEach((sp, idx) => {
     const col = idx % FCOLS;
     const band = Math.floor(idx / FCOLS);
     for (let s = 0 as Season; s < 4; s = (s + 1) as Season) {

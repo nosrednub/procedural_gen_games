@@ -81,6 +81,11 @@ export const HAWK_PLAN: Pix[] = [
   ['p.......h.......p', 'pp.....hhh.....pp', '.pwwwwwlllwwwwwp.', '..pwwwwlllwwwwp..', '...dwwwlllwwwd...', '......dllld......', '.......rrr.......', '......rrrrr......', '......rrrrr......'],
 ];
 export const HAWK_FLY: Pix[] = GULL_FLY;
+/** A hawk sitting up on a fence post, feet on the bottom row: sitting, and looking round (head turned). */
+export const HAWK_PERCH: Pix[] = [
+  ['....hhh...', '...hhhhh..', '...hhhhek.', '...hhhhhdd', '..bbhlll..', '..wbllll..', '.wwbllll..', '.wwbbllll.', '.wwbbllll.', '.wwbbbll..', '..wwbbl...', '..ttwb....', '..ttt.....', '..tt.kk...'],
+  ['...hhh....', '..hhhhh...', '.ddkehhh..', '..dhhhhh..', '..bbhlll..', '..wbllll..', '.wwbllll..', '.wwbbllll.', '.wwbbllll.', '.wwbbbll..', '..wwbbl...', '..ttwb....', '..ttt.....', '..tt.kk...'],
+];
 export const HAWK: Palette = { t: '#a8582e', r: '#b0602e', b: '#6a4a32', l: '#e2d2b6', w: '#5c402c', p: '#2a2018', h: '#6a4a32', e: '#111111', k: '#d8b040', d: '#4a3426' };
 
 export const OWL_FLY: Pix[] = [

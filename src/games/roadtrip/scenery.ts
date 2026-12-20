@@ -20,7 +20,7 @@ import type { TileCtx } from './land';
 import type { StripCtx } from './strips';
 import { WATER, Biome, Route, ROAD } from './route';
 import { env } from './env';
-import { floraAtlases, grassAtlas, flowerAtlas, CELL, FCOLS, FLORA, FLORA_SIZE, GRASS_KINDS, FLOWER_KINDS } from './flora-paint';
+import { floraAtlases, grassAtlas, flowerAtlas, CELL, FCOLS, FLORA, FLORA_SIZE, FLORA_BANDS, GRASS_KINDS, FLOWER_KINDS, isTreeCell, floraName } from './flora-paint';
 import { floraMaterial, tuftMaterial, smoothTexture, floraU } from './flora-mat';
 import { groundU } from './ground-shade';
 import { updateWater } from './water';
@@ -29,7 +29,6 @@ import { fallingLeaves, Crown } from './scenery-leaves';
 import { bladeClumps, BLADE_FADE, BLADE_FAR, Clump } from './grass-blades';
 import { GRASS_FAMILY } from './grass-colors';
 import { TreePool, Tree3, getFloraCamera } from './tree-pool';
-import { TREES } from './flora-paint';
 
 // ---- What grows where ----------------------------------------------------------------------
 
@@ -57,15 +56,15 @@ const F: Record<Biome, Flora> = {
   pasture: { trees: [['oak', 4], ['maple', 2], ['elm', 1.5], ['birch', 1], ['willow', 0.5]], shrubs: [['bush', 3], ['blossom', 1.5], ['gorse', 0.5]], treeP: 0.0018, shrubP: 0.0025, grass: [[0, 3], [1, 3], [3, 2], [2, 1]], flowers: 0.05, groves: 0.75, hedges: 1, lush: 1 },
   meadow: { trees: [['oak', 2], ['maple', 2], ['birch', 2], ['cherry', 1], ['apple', 0.7]], shrubs: [['blossom', 2], ['bush', 2], ['gorse', 1]], treeP: 0.002, shrubP: 0.003, grass: [[0, 3], [1, 2], [2, 3], [5, 1]], flowers: 0.16, groves: 0.7, hedges: 0.6, lush: 1.2 },
   prairie: { trees: [['poplar', 2], ['elm', 1]], shrubs: [['bush', 1], ['miscanthus', 1.5]], treeP: 0.0003, shrubP: 0.0012, grass: [[4, 4], [5, 2], [2, 1]], flowers: 0.05, groves: 0.9, hedges: 0.15, lush: 1.1 },
-  forest: { trees: [['oak', 3], ['maple', 3], ['birch', 1], ['fir', 1.5], ['elm', 1]], shrubs: [['fern', 4], ['bush', 2], ['blossom', 0.5]], treeP: 0.03, shrubP: 0.02, grass: [[7, 1], [0, 2], [3, 1]], flowers: 0.02, groves: 0.25, hedges: 0, lush: 0.6 },
-  pine: { trees: [['pine', 5], ['fir', 4.5], ['birch', 0.5]], shrubs: [['fern', 3], ['juniper', 2], ['boulder', 1]], treeP: 0.03, shrubP: 0.012, grass: [[3, 2], [7, 1], [4, 1]], flowers: 0.01, groves: 0.2, hedges: 0, lush: 0.5 },
-  birch: { trees: [['birch', 7], ['fir', 1.5], ['pine', 1], ['maple', 0.5]], shrubs: [['fern', 3], ['bush', 1]], treeP: 0.025, shrubP: 0.012, grass: [[0, 2], [3, 1], [2, 1]], flowers: 0.04, groves: 0.3, hedges: 0, lush: 0.8 },
-  lake: { trees: [['willow', 2], ['birch', 2], ['pine', 2], ['maple', 1.5], ['fir', 1.5]], shrubs: [['bush', 1], ['miscanthus', 1]], treeP: 0.004, shrubP: 0.004, grass: [[0, 2], [7, 1], [1, 1]], flowers: 0.05, groves: 0.6, hedges: 0, lush: 1 },
+  forest: { trees: [['oak', 3], ['maple', 3.5], ['birch', 1], ['aspen', 1], ['fir', 1.5], ['elm', 1]], shrubs: [['fern', 4], ['bush', 2], ['blossom', 0.5]], treeP: 0.03, shrubP: 0.02, grass: [[7, 1], [0, 2], [3, 1]], flowers: 0.02, groves: 0.25, hedges: 0, lush: 0.6 },
+  pine: { trees: [['pine', 5], ['fir', 4], ['larch', 1.5], ['aspen', 0.6], ['birch', 0.4]], shrubs: [['fern', 3], ['juniper', 2], ['boulder', 1]], treeP: 0.03, shrubP: 0.012, grass: [[3, 2], [7, 1], [4, 1]], flowers: 0.01, groves: 0.2, hedges: 0, lush: 0.5 },
+  birch: { trees: [['birch', 6], ['aspen', 2], ['fir', 1.5], ['pine', 1], ['maple', 0.7]], shrubs: [['fern', 3], ['bush', 1]], treeP: 0.025, shrubP: 0.012, grass: [[0, 2], [3, 1], [2, 1]], flowers: 0.04, groves: 0.3, hedges: 0, lush: 0.8 },
+  lake: { trees: [['willow', 2], ['birch', 2], ['pine', 2], ['maple', 1.5], ['fir', 1.5], ['aspen', 1]], shrubs: [['bush', 1], ['miscanthus', 1]], treeP: 0.004, shrubP: 0.004, grass: [[0, 2], [7, 1], [1, 1]], flowers: 0.05, groves: 0.6, hedges: 0, lush: 1 },
   wetland: { trees: [['willow', 4], ['poplar', 1.5], ['birch', 1]], shrubs: [['cattail', 5], ['miscanthus', 2], ['bush', 1]], treeP: 0.002, shrubP: 0.012, grass: [[7, 4], [0, 1]], flowers: 0.04, groves: 0.6, hedges: 0, lush: 1.2 },
   coast: { trees: [['pine', 4], ['cypress', 1.5]], shrubs: [['gorse', 2], ['miscanthus', 2], ['juniper', 1], ['boulder', 1]], treeP: 0.0015, shrubP: 0.004, grass: [[6, 1], [4, 2], [0, 1]], flowers: 0.04, groves: 0.7, hedges: 0.2, lush: 0.8 },
   desert: { trees: [['joshua', 3]], shrubs: [['sage', 6], ['yucca', 2], ['pear', 2], ['boulder', 2]], treeP: 0.0012, shrubP: 0.012, grass: [[6, 1]], flowers: 0.008, groves: 0.2, hedges: 0, lush: 0.15 },
   canyon: { trees: [['joshua', 0.5]], shrubs: [['juniper', 3], ['sage', 3], ['boulder', 4], ['pear', 1], ['yucca', 1]], treeP: 0.0002, shrubP: 0.008, grass: [[6, 1], [4, 1]], flowers: 0.005, groves: 0.3, hedges: 0, lush: 0.2 },
-  mountain: { trees: [['fir', 5], ['pine', 4], ['birch', 1]], shrubs: [['boulder', 3], ['juniper', 2], ['fern', 1]], treeP: 0.012, shrubP: 0.01, grass: [[3, 2], [0, 1], [4, 1]], flowers: 0.06, groves: 0.55, hedges: 0, lush: 0.6 },
+  mountain: { trees: [['fir', 4], ['larch', 2.5], ['pine', 2.5], ['aspen', 2], ['birch', 0.6]], shrubs: [['boulder', 3], ['juniper', 2], ['fern', 1]], treeP: 0.012, shrubP: 0.01, grass: [[3, 2], [0, 1], [4, 1]], flowers: 0.06, groves: 0.55, hedges: 0, lush: 0.6 },
   vineyard: { trees: [['cypress', 4], ['olive', 4], ['oak', 1]], shrubs: [['lavender', 2], ['bush', 1], ['boulder', 0.5]], treeP: 0.001, shrubP: 0.002, grass: [[4, 1], [0, 1], [3, 1]], flowers: 0.05, groves: 0.5, hedges: 0, lush: 0.6 },
   paddy: { trees: [['cherry', 2], ['willow', 2], ['bamboo', 2]], shrubs: [['miscanthus', 2], ['tea', 2], ['cattail', 2]], treeP: 0.0015, shrubP: 0.004, grass: [[7, 3], [0, 1]], flowers: 0.03, groves: 0.7, hedges: 0, lush: 1 },
   bamboo: { trees: [['bamboo', 8], ['cherry', 1], ['pine', 1]], shrubs: [['fern', 2], ['tea', 2]], treeP: 0.02, shrubP: 0.008, grass: [[7, 1], [0, 2]], flowers: 0.02, groves: 0.4, hedges: 0, lush: 0.7 },
@@ -89,6 +88,14 @@ function pickW(rng: RNG, w: W): number {
   for (const [n, v] of w) if ((x -= v) <= 0) return FLORA[n];
   return FLORA[w[0][0]];
 }
+/** pickW with the random number given (0..1). */
+function pickWAt(u: number, w: W): number {
+  let tot = 0;
+  for (const [, v] of w) tot += v;
+  let x = u * tot;
+  for (const [n, v] of w) if ((x -= v) <= 0) return FLORA[n];
+  return FLORA[w[w.length - 1][0]];
+}
 function pickN(rng: RNG, w: [number, number][]): number {
   let tot = 0;
   for (const [, v] of w) tot += v;
@@ -98,7 +105,20 @@ function pickN(rng: RNG, w: [number, number][]): number {
 }
 
 /** Trees that drop leaves in autumn (for the falling leaves). */
-const DECIDUOUS = new Set(['oak', 'maple', 'elm', 'poplar', 'willow', 'birch', 'apple', 'cherry'].map((n) => FLORA[n]));
+const DECIDUOUS = new Set(['oak', 'maple', 'elm', 'poplar', 'willow', 'birch', 'apple', 'cherry', 'aspen', 'larch'].map((n) => FLORA[n]));
+/** The colour a tree's falling leaves are (scenery-leaves: 0 red, 1 orange, 2 gold, 3 brown). */
+const LEAF_COL = new Map<number, number>([
+  ['maple', 0],
+  ['cherry', 0],
+  ['oak', 3],
+  ['apple', 1],
+  ['elm', 2],
+  ['poplar', 2],
+  ['willow', 2],
+  ['birch', 2],
+  ['aspen', 1],
+  ['larch', 2],
+].map(([n, k]) => [FLORA[n as string], k as number]));
 /** How far (metres from the road) near tiles plant trees; far tiles plant beyond. */
 const SPLIT = 150;
 
@@ -242,6 +262,10 @@ interface Plant {
   w?: number;
   /** 1: a tree drawn in 3D near the camera (its billboard only shows beyond the 3D range). */
   lod?: number;
+  /** 1: a near tile's (shown inside floraU.uRing), 2: a far tile's roadside plant (shown beyond it). */
+  ring?: number;
+  /** Metres it is bedded into a slope (a boulder, so its downhill side doesn't float). */
+  sink?: number;
 }
 
 export default function scenery(c: DecorCtx): Decor {
@@ -253,10 +277,12 @@ export default function scenery(c: DecorCtx): Decor {
   const crownTop: number[] = (() => {
     const g = floraCanvas.getContext('2d')!;
     const out: number[] = [];
-    for (let col = 0; col < FCOLS; col++) {
+    for (let cell = 0; cell < FCOLS * FLORA_BANDS; cell++) {
+      const col = cell % FCOLS;
+      const band = Math.floor(cell / FCOLS);
       let top = CELL;
       for (let sn = 0; sn < 4; sn++) {
-        const a = g.getImageData(col * CELL, sn * CELL, CELL, CELL).data;
+        const a = g.getImageData(col * CELL, (band * 4 + sn) * CELL, CELL, CELL).data;
         for (let y = 0; y < top; y++) {
           let hit = false;
           for (let x = 0; x < CELL; x++) if (a[(y * CELL + x) * 4 + 3] >= 128) (hit = true), (x = CELL);
@@ -272,7 +298,7 @@ export default function scenery(c: DecorCtx): Decor {
   })();
   /** Billboards are sunk by 3% of their height (see billboards): a tree of height h tops out this far above its foot. */
   const topOf = (cell: number) => (crownTop[cell] ?? 0.95) - 0.03;
-  const floraMat = floraMaterial(smoothTexture(floraCanvas), smoothTexture(floraNormals, false), FCOLS, 2, CELL);
+  const floraMat = floraMaterial(smoothTexture(floraCanvas), smoothTexture(floraNormals, false), FCOLS, FLORA_BANDS, CELL);
   const grassCanvas = grassAtlas(seed);
   const flowerCanvas = flowerAtlas(seed);
   const grassMat = tuftMaterial(smoothTexture(grassCanvas), GRASS_KINDS, 'grass');
@@ -302,17 +328,20 @@ export default function scenery(c: DecorCtx): Decor {
   /** Shrubs grown in 3D too (the rest stay painted billboards). */
   const SHRUB3D = new Map(['bush', 'blossom', 'hedge', 'tea', 'gorse', 'sage', 'juniper', 'boulder'].map((n) => [FLORA[n], n]));
   // Near trees are 3D (tree-pool.ts); their billboards only show beyond the 3D range.
-  const pool = new TreePool((name) => topOf(FLORA[name]));
+  // (3D shrubs and rocks keep their own proportions, topping out at 0.92 of h; their billboards are scaled to match.)
+  const SHRUB_TOP = 0.92;
+  const pool = new TreePool((name) => (isTreeCell(FLORA[name]) ? topOf(FLORA[name]) : SHRUB_TOP));
   c.world.add(pool.group);
   /** Hand a tile's (or strip's) trees to the 3D pool, marking their billboards as hand-overs. */
   const to3d = (owner: THREE.Object3D, list: Plant[]) => {
     const out: Tree3[] = [];
     for (const p of list) {
-      const name = p.cell < TREES.length ? TREES[p.cell] : SHRUB3D.get(p.cell);
+      const tree = isTreeCell(p.cell);
+      const name = tree ? floraName(p.cell) : SHRUB3D.get(p.cell);
       if (!name) continue;
-      const kind = p.cell < TREES.length ? 1 : 2;
+      const kind = tree ? 1 : 2;
       p.lod = kind;
-      out.push({ name, x: p.x, y: p.y, z: p.z, h: p.h, yaw: p.r * 6.283 * 7, r: p.r, kind });
+      out.push({ name, x: p.x, y: p.y - (p.sink ?? 0), z: p.z, h: p.h, yaw: p.r * 6.283 * 7, r: p.r, kind });
     }
     pool.add(owner, out);
   };
@@ -340,7 +369,7 @@ export default function scenery(c: DecorCtx): Decor {
   })();
   const blotGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
   const blots = (group: THREE.Group, list: Plant[]) => {
-    const trees = list.filter((p) => p.cell < TREES.length && p.cell !== FLORA.saguaro);
+    const trees = list.filter((p) => isTreeCell(p.cell) && p.cell !== FLORA.saguaro);
     if (!trees.length) return;
     const im = new THREE.InstancedMesh(blotGeo.clone(), blotMat, trees.length);
     trees.forEach((p, i) => {
@@ -362,9 +391,11 @@ export default function scenery(c: DecorCtx): Decor {
     const rnd = new Float32Array(list.length);
     const lod = new Float32Array(list.length);
     list.forEach((p, i) => {
-      lod[i] = p.lod ?? 0;
+      lod[i] = (p.lod ?? 0) + (p.ring ?? 0) * 4;
       // Sunk a little, so the trunk's foot meets the ground on a slope.
-      m4.compose(v.set(p.x, p.y - p.h * 0.03, p.z), q.identity(), sc.set(p.h, p.h, 1));
+      // A shrub or rock that is 3D up close: its painting scaled so its top is where the 3D one's is (no jump at the hand-over).
+      const bh = SHRUB3D.has(p.cell) ? (p.h * SHRUB_TOP) / Math.max(0.2, topOf(p.cell)) : p.h;
+      m4.compose(v.set(p.x, p.y - bh * 0.03 - (p.sink ?? 0), p.z), q.identity(), sc.set(bh, bh, 1));
       im.setMatrixAt(i, m4);
       cells[i] = p.cell;
       rnd[i] = p.r;
@@ -426,6 +457,94 @@ export default function scenery(c: DecorCtx): Decor {
     return true;
   };
 
+  /** The landscapes along the road, looked up once per 8 m of road (a fresh cache per tile). */
+  type Along = { a: Biome; b: Biome; w: number; fa: Flora; fb: Flora; forest: number; mountain: number; eye: number; guide: number };
+  const alongRoad = () => {
+    const cache = new Map<number, Along>();
+    return (s: number): Along => {
+      const sk = Math.floor(s / 8);
+      let bi = cache.get(sk);
+      if (!bi) {
+        const sm = sk * 8 + 4;
+        const ab = r.biomeAt(sm);
+        bi = { ...ab, fa: variant(r, sm, ab.a), fb: variant(r, sm, ab.b), forest: r.woods(sm).amount, mountain: r.amount(sm, 'mountain'), eye: r.roadY(sm) + 1.2, guide: r.treeY(sm) };
+        cache.set(sk, bi);
+      }
+      return bi;
+    };
+  };
+
+  /**
+   * The trees within SPLIT of the road over a tile: in woods and copses, a few alone in the
+   * fields, none by the verge. Each 5 m cell of the world grid has its own random numbers, so a
+   * near tile and the far tile over it plant the same trees (the far one draws them beyond uRing).
+   */
+  const TG = 5;
+  const roadsideTrees = (
+    t: { x0: number; z0: number; size: number },
+    near: (x: number, z: number) => NearC,
+    ground: (x: number, z: number) => number,
+    slopeAt: (x: number, z: number) => number,
+    wet: (x: number, z: number) => boolean,
+    along: (s: number) => Along,
+    out: Plant[],
+    crownsOut: Crown[] | null,
+  ) => {
+    const i0 = Math.ceil(t.x0 / TG), i1 = Math.ceil((t.x0 + t.size) / TG);
+    const j0 = Math.ceil(t.z0 / TG), j1 = Math.ceil((t.z0 + t.size) / TG);
+    for (let i = i0; i < i1; i++)
+      for (let j = j0; j < j1; j++) {
+        const cr = new RNG(hash3(seed, i * 7 + 13, j * 3 + 7));
+        const cx = (i + 0.5) * TG, cz = (j + 0.5) * TG;
+        const n0 = near(cx, cz);
+        if (n0.dist > SPLIT + TG || n0.dist < 9 - TG) continue;
+        const bi0 = along(Math.max(0, n0.s));
+        // How many trees this cell may hold: the landscape's density over 25 m² (woods hold several).
+        const lam = Math.max(bi0.fa.treeP, bi0.fb.treeP) * TG * TG * 2.6;
+        const tries = Math.floor(lam) + (cr.next() < lam % 1 ? 1 : 0);
+        for (let k = 0; k < tries; k++) {
+          const x = i * TG + cr.next() * TG;
+          const z = j * TG + cr.next() * TG;
+          const u = cr.next(), pick = cr.next(), sp = cr.next(), sz = cr.next(), rr = cr.next(), wl = cr.next();
+          const n = near(x, z);
+          const dist = n.dist;
+          if (dist >= SPLIT || dist < 9) continue;
+          const s = Math.max(0, n.s);
+          const nd = n.d;
+          const bi = along(s);
+          const pickB = pick < bi.w;
+          const f = pickB ? bi.fb : bi.fa;
+          const biome = pickB ? bi.b : bi.a;
+          if (bi.forest > 0.6 && nd > 18 && nd < 30) continue;
+          // (lam is an upper bound: thin to this spot's own density.)
+          if (u * lam > f.treeP * TG * TG * grove(x, z, f) * (dist < 25 ? 0.6 : 1)) continue;
+          if (!clearOfLines(s, nd)) continue;
+          const y = ground(x, z);
+          if (y < WATER + 0.5 || slopeAt(x, z) > 0.96 || wet(x, z)) continue;
+          // Willows by the water.
+          let cell = pickWAt(sp, f.trees);
+          if (y < WATER + 2.5 && biome !== 'desert' && biome !== 'canyon' && wl < 0.6) cell = FLORA.willow;
+          const [h0, h1] = FLORA_SIZE[cell];
+          let h = h0 + (h1 - h0) * sz;
+          // Mountain passes: on the view side, trees standing on the slope below the road whose tops
+          // would rise into the view are mostly left out, so the valley and the range open up.
+          if (bi.mountain > 0.3 && nd > 0 && y + h * topOf(cell) > bi.eye) {
+            const keep = y < bi.eye - 3.2 ? 0.12 : slopeAt(x, z) > 0.59 ? 0.45 : 1;
+            if (keep < 1 && (hash3(seed, Math.floor(x * 7), Math.floor(z * 7)) % 1000) / 1000 > keep * (1 - bi.mountain * 0.5)) continue;
+          }
+          // In a forest, the trees behind the tree line stay under it as seen from the car,
+          // so the line the hand rides (route.treeY) is the forest's own skyline.
+          if (bi.forest > 0.6 && nd > 30 && nd < 90) {
+            const maxTop = bi.eye + (bi.guide - bi.eye) * (nd / r.treeD) * 0.94;
+            h = Math.min(h, (maxTop - y) / topOf(cell));
+            if (h < 4) continue;
+          }
+          out.push({ x, y, z, h, cell, r: rr });
+          if (crownsOut && DECIDUOUS.has(cell) && dist < 70) crownsOut.push({ x, y: y + h * 0.6, z, r: h * 0.35, col: LEAF_COL.get(cell) });
+        }
+      }
+  };
+
   // ---- Near tiles: grass, flowers, shrubs and trees up to SPLIT metres from the road ----
   c.land.decorate(timed('near', (t: TileCtx) => {
     const rng = t.rng;
@@ -465,7 +584,6 @@ export default function scenery(c: DecorCtx): Decor {
       const u = rng.next();
       // Tall and thick along the verge, thinning out across the fields.
       const pg = dist < 1.9 ? 0 : dist < 8 ? 0.75 : dist < 14 ? 0.25 * f.lush : dist < 60 ? 0.08 * f.lush : 0.025 * f.lush;
-      const forestLine = bi.forest > 0.6 && nd > 18 && nd < 30;
       if (u < pg) {
         // Ploughed and cropped fields stay clear of tufts beyond the verge; stubble is dry.
         let dry = false;
@@ -492,44 +610,21 @@ export default function scenery(c: DecorCtx): Decor {
         if (y < WATER + 0.3 || flooded(x, z)) continue;
         const cell = hedge ? FLORA.hedge : pickW(rng, f.shrubs);
         if (steep(x, z) && cell !== FLORA.boulder && cell !== FLORA.juniper) continue;
-        plants.push({ x, y, z, h: size(cell, rng), cell, r: rng.next() });
+        const h = size(cell, rng);
+        // A boulder on a slope sinks into it, so its downhill side doesn't float (it's about h/2 across).
+        const up = upN ? upN(x, z) : 1;
+        const sink = cell === FLORA.boulder ? Math.min(0.35, (Math.sqrt(Math.max(0, 1 - up * up)) / Math.max(0.3, up)) * 0.4) * h : 0;
+        plants.push({ x, y, z, h, cell, r: rng.next(), sink });
         // A hedgerow has the odd tree standing in it.
         if (hedge && rng.chance(0.08) && clearOfLines(s, nd)) {
           const tc = pickW(rng, f.trees);
           const h = size(tc, rng);
           plants.push({ x, y, z, h, cell: tc, r: rng.next() });
-          if (DECIDUOUS.has(tc)) tileCrowns.push({ x, y: y + h * 0.6, z, r: h * 0.35 });
+          if (DECIDUOUS.has(tc)) tileCrowns.push({ x, y: y + h * 0.6, z, r: h * 0.35, col: LEAF_COL.get(tc) });
         }
         continue;
       }
-      // Trees: in woods and copses, a few alone in the fields; none by the verge.
-      if (dist < 9 || forestLine) continue;
-      if (rng.next() < f.treeP * g * (dist < 25 ? 0.6 : 1)) {
-        if (!clearOfLines(s, nd)) continue;
-        const y = ground(x, z);
-        if (y < WATER + 0.5 || steep(x, z) || flooded(x, z)) continue;
-        // Willows by the water, cattails at its edge.
-        let cell = pickW(rng, f.trees);
-        if (y < WATER + 2.5 && biome !== 'desert' && biome !== 'canyon') cell = rng.chance(0.6) ? FLORA.willow : cell;
-        let h = size(cell, rng);
-        // Mountain passes: on the view side, trees standing on the slope below the road whose tops
-        // would rise into the view are mostly left out, so the valley and the range open up
-        // (a position hash decides, so the rest of the planting doesn't change).
-        if (bi.mountain > 0.3 && nd > 0 && y + h * topOf(cell) > bi.eye) {
-          const below = y < bi.eye - 3.2;
-          const keep = below ? 0.12 : steep(x, z) || (upN && upN(x, z) < 0.86) ? 0.45 : 1;
-          if (keep < 1 && (hash3(seed, Math.floor(x * 7), Math.floor(z * 7)) % 1000) / 1000 > keep * (1 - bi.mountain * 0.5)) continue;
-        }
-        // In a forest, the trees behind the tree line stay under it as seen from the car,
-        // so the line the hand rides (route.treeY) is the forest's own skyline.
-        if (bi.forest > 0.6 && nd > 30 && nd < 90) {
-          const maxTop = bi.eye + (bi.guide - bi.eye) * (nd / r.treeD) * 0.94;
-          h = Math.min(h, (maxTop - y) / topOf(cell));
-          if (h < 4) continue;
-        }
-        plants.push({ x, y, z, h, cell, r: rng.next() });
-        if (DECIDUOUS.has(cell) && dist < 70) tileCrowns.push({ x, y: y + h * 0.6, z, r: h * 0.35 });
-      }
+      // (Trees: roadsideTrees below, the same as the far tiles plant.)
     }
     // Reeds and cattails along lake and river shores.
     for (let i = 0; i < 260; i++) {
@@ -540,8 +635,19 @@ export default function scenery(c: DecorCtx): Decor {
       if (near(x, z).dist < 6) continue;
       plants.push({ x, y, z, h: size(FLORA.cattail, rng), cell: rng.chance(0.7) ? FLORA.cattail : FLORA.miscanthus, r: rng.next() });
     }
+    // Trees in woods and copses, a few alone in the fields: planted on a world grid, so the far
+    // tiles (which carry the roadside beyond uRing) plant exactly the same ones.
+    const slopeN = upN
+      ? (x: number, z: number) => {
+          const ny = Math.max(0.2, upN(x, z));
+          return Math.sqrt(Math.max(0, 1 - ny * ny)) / ny;
+        }
+      : () => 0;
+    roadsideTrees(t, near, ground, slopeN, flooded, alongRoad(), plants, tileCrowns);
     rows(t, plants, near, ground, steep, flooded);
     blades(t, near, ground, steep, flooded, fl);
+    // Beyond floraU.uRing the far tiles' roadside plants take over from these.
+    for (const p of plants) p.ring = 1;
     to3d(t.group, plants);
     blots(t.group, plants);
     billboards(t.group, plants);
@@ -661,33 +767,51 @@ export default function scenery(c: DecorCtx): Decor {
       }
   };
 
-  // ---- Far tiles: woods and copses out to the horizon ----
+  // ---- Far tiles: woods and copses out to the horizon, and the roadside beyond the near tiles ----
   c.land.decorateFar(timed('far', (t: TileCtx) => {
     const rng = t.rng;
     const list: Plant[] = [];
-    const G = 14;
-    const near = nearSampler(r, t.x0, t.z0, t.size, 16, SPLIT + 40);
-    // Stand the trees on the ground as drawn (the far mesh is coarse: the true height can be metres off).
+    // (Exact road distances only right by the road: the verge and the line poles need them.)
+    const near = nearSampler(r, t.x0, t.z0, t.size, 16, 14);
+    // Stand the trees on the ground as drawn (the far mesh is coarse: the true height can be metres off),
+    // and judge the slope by its normals (from the true heights).
     const drawn = meshHeights(t);
+    const upN = meshValue(t, 'normal', 1);
+    const ground = drawn ?? ((x: number, z: number) => r.ground(x, z));
+    /** Slope (rise over run) at (x, z). */
+    const slopeAt = upN
+      ? (x: number, z: number) => {
+          const ny = Math.max(0.2, upN(x, z));
+          return Math.sqrt(Math.max(0, 1 - ny * ny)) / ny;
+        }
+      : (x: number, z: number) => Math.max(Math.abs(r.ground(x + 4, z) - r.ground(x - 4, z)), Math.abs(r.ground(x, z + 4) - r.ground(x, z - 4))) / 8;
+    // Landscapes along the road, by 8 m of road (the same lookups as the near tiles).
+    const along = alongRoad();
+    // Woods and copses beyond SPLIT (sparse: far crowns swell into a canopy).
+    const G = 14;
     for (let gx = 0; gx < t.size; gx += G)
       for (let gz = 0; gz < t.size; gz += G) {
         const x = t.x0 + gx + rng.next() * G;
         const z = t.z0 + gz + rng.next() * G;
         const n = near(x, z);
-        const dist = n.dist;
-        if (dist < SPLIT) continue;
-        const s = dist < Infinity ? Math.max(0, n.s) : -1;
-        const f = s >= 0 ? variant(r, s, r.biomeAt(s).a) : MEADOW;
+        if (n.dist < SPLIT) continue;
+        const f = n.dist < Infinity ? along(Math.max(0, n.s)).fa : MEADOW;
         const p = Math.min(0.85, (f.treeP * 196 * 0.7 + 0.01) * grove(x, z, f) * (f.groves > 0.5 ? 1.4 : 1));
         if (rng.next() > p) continue;
-        const y = r.ground(x, z);
+        const y = ground(x, z);
         if (y < WATER + 0.6) continue;
         // No trees stuck on cliffs and rock faces; fewer on steep slopes.
-        const sl = Math.max(Math.abs(r.ground(x + 4, z) - r.ground(x - 4, z)), Math.abs(r.ground(x, z + 4) - r.ground(x, z - 4))) / 8;
+        const sl = slopeAt(x, z);
         if (sl > 0.85 || (sl > 0.5 && rng.next() < (sl - 0.5) / 0.35)) continue;
         const cell = pickW(rng, f.trees);
-        list.push({ x, y: drawn ? drawn(x, z) : y, z, h: size(cell, rng, 1.15), cell, r: rng.next() });
+        list.push({ x, y, z, h: size(cell, rng, 1.15), cell, r: rng.next() });
       }
+    // The roadside (within SPLIT of the road): the very trees the near tiles plant, shown only beyond
+    // the near tiles' reach (floraU.uRing), so the trees by the road ahead are there from afar
+    // instead of appearing when the near tiles are built, and nothing changes where they hand over.
+    const side: Plant[] = [];
+    roadsideTrees(t, near, ground, slopeAt, () => false, along, side, null);
+    for (const p of side) list.push({ ...p, ring: 2 });
     billboards(t.group, list);
   }));
 

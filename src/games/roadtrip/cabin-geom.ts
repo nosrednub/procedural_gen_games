@@ -12,7 +12,11 @@
 // in toward the roof (tumblehome). Reference coordinates are 1344 × 756, y down.
 import type { Pt } from './paint';
 
-// ---- The camera (kept in step with car.ts: EYE, LOOK, the pitch, 100° across a 16:9 picture) ----
+// ---- The camera (kept in step with car.ts: LOOK, the pitch, 100° across a 16:9 picture) ----
+// The painting's eye: the child sitting back in the seat. The live camera (car.ts EYE) leans
+// forward and toward the window from here so the arm can reach out of it; a lean is a move,
+// not a turn, so every vanishing point and the far world still sit where this painting has
+// them, and the painted cabin is not redrawn for it.
 const EYE = [-0.72, 1.18, 0.36] as const;
 const LOOK = (39 * Math.PI) / 180;
 const PITCH = -0.105;
@@ -47,6 +51,8 @@ export const belt = (x: number) => 0.86 - (x - 0.115) * 0.071;
 export const sideZ = (y: number) => 0.88 - (y - 0.86) * 0.127;
 /** A point on the right side's glass plane. */
 export const onSide = (x: number, y: number, inset = 0): Pt => pr(x, y, sideZ(y) - inset);
+/** The right side's window plane as one z (the glass at mid-opening): where the child's arm passes from in the car to out of it (hand3d.ts). */
+export const WINDOW_Z = sideZ(1.0);
 
 /** The B-pillar: its rear edge is the rear window's front channel; its trim stands in from the glass. */
 export const B = { rear: 0.115, front: 0.27, trim: 0.1, top: 1.62 };

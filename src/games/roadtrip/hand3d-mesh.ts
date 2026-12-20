@@ -17,9 +17,9 @@ import * as THREE from 'three';
 
 type V3 = [number, number, number];
 
-// ---- The skeleton (metres; an 8-year-old) ----
-export const UPPER = 0.215;
-export const FORE = 0.185;
+// ---- The skeleton (metres; a 9- or 10-year-old: long enough to reach out of the window from the seat) ----
+export const UPPER = 0.245;
+export const FORE = 0.205;
 export const ELBOW_X = -FORE;
 export const SHOULDER_X = -FORE - UPPER;
 export interface FingerDef {
@@ -446,6 +446,9 @@ export function buildArmGeometry(): ArmGeometry {
   const AO = new Float32Array(nv);
   const MAT = new Float32Array(nv * 4); // nail, flush, thin, cloth
   const SIDE = new Float32Array(nv * 2); // finger side facing a neighbour (k-1, k+1 sides), palm side
+  // Skin detail: distance along the bone to the nearest finger joint (m, its creases), which face of
+  // the joint (+ back, - palm), the palm-side mask (its paler, rougher skin), where along the nail.
+  const SKIN = new Float32Array(nv * 4);
   const e = 0.0004;
   const frames = bindFrames();
   const inv = frames.map((m) => m.clone().invert());
@@ -503,6 +506,7 @@ export function buildArmGeometry(): ArmGeometry {
     /** Distance along a bone (in its bind frame) and across it. */
     const local = (b: number) => tmp.set(x, y, z).applyMatrix4(inv[b]);
     let nail = 0, flush = 0, thin = 0.12, cloth = 0, sideA = 0, sideB = 0;
+    let jd = 0.02, jside = 0, palmSide = 0, nailU = 0;
     if (region === R_ARM || region === R_SLEEVE) {
       if (x < ELBOW_X + 0.016) {
         const a = ss(ELBOW_X - 0.016, ELBOW_X + 0.016, x);
@@ -548,6 +552,7 @@ export function buildArmGeometry(): ArmGeometry {
       used += near;
       add(B_HAND, hw - used);
       flush = (ny_ < -0.4 ? 0.55 : 0) + Math.max(0, 1 - Math.min(...FINGERS.map((f) => Math.hypot(x - f.mcp[0], y - f.mcp[1] - 0.009, z - f.mcp[2]))) / 0.007) * 0.6;
+      palmSide = ss(-0.15, -0.55, ny_);
       thin = 0.18 + 0.3 * Math.max(0, Math.abs(z) / 0.03 - 0.7);
     } else if (region === R_THUMB) {
       const l = local(B_THUMB);
@@ -569,6 +574,11 @@ export function buildArmGeometry(): ArmGeometry {
       const r = THUMB.r[3] * 0.98;
       const nb = new THREE.Vector3(nx_, ny_, nz_).transformDirection(inv[B_THUMB + 2]);
       if (nb.y > 0.25) nail = Math.max(0, 1 - Math.hypot(u, ld.z / (r * 0.95)) ** 6) * ss(0.25, 0.55, nb.y);
+      nailU = Math.min(1, Math.max(0, (u + 1) / 2));
+      // The thumb's two joints: creases across the back, one deep line across the pad side.
+      const jt = Math.abs(s - j1) < Math.abs(s - j2) ? j1 : j2;
+      if (s > 0.01) (jd = s - jt), (jside = nb.y > 0.15 ? 1 : nb.y < -0.15 ? -1 : 0);
+      palmSide = ss(-0.15, -0.55, nb.y);
     } else {
       // A finger.
       const k = sub;
@@ -593,10 +603,15 @@ export function buildArmGeometry(): ArmGeometry {
       const u = (ld.x - nl * 0.55) / (nl * 0.47);
       const r = f.r[3];
       if (nb.y > 0.2) nail = Math.max(0, 1 - Math.hypot(u, ld.z / (r * 0.86)) ** 6) * ss(0.2, 0.55, nb.y);
+      nailU = Math.min(1, Math.max(0, (u + 1) / 2));
       // Sides that face a neighbour (darkened when the fingers close up).
       const ln = new THREE.Vector3(nx_, ny_, nz_).transformDirection(inv[B_FINGER + k * 3]);
       if (k > 0) sideA = Math.max(0, -ln.z);
       if (k < 3) sideB = Math.max(0, ln.z);
+      // The knuckle, the middle and the last joint: creases across the back, lines across the pad side.
+      const jt = [0, j1, j2].reduce((a, b) => (Math.abs(s - b) < Math.abs(s - a) ? b : a));
+      if (s > -0.004) (jd = s - jt), (jside = ln.y > 0.15 ? 1 : ln.y < -0.15 ? -1 : 0);
+      palmSide = ss(-0.15, -0.55, ln.y);
     }
     // Keep the four strongest weights.
     const list = [...w.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4);
@@ -612,6 +627,10 @@ export function buildArmGeometry(): ArmGeometry {
     MAT[v * 4 + 3] = cloth;
     SIDE[v * 2] = sideA;
     SIDE[v * 2 + 1] = sideB;
+    SKIN[v * 4] = Math.max(-0.02, Math.min(0.02, jd));
+    SKIN[v * 4 + 1] = jside;
+    SKIN[v * 4 + 2] = palmSide;
+    SKIN[v * 4 + 3] = nailU;
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(P, 3));
@@ -621,6 +640,7 @@ export function buildArmGeometry(): ArmGeometry {
   geo.setAttribute('aAO', new THREE.BufferAttribute(AO, 1));
   geo.setAttribute('aMat', new THREE.BufferAttribute(MAT, 4));
   geo.setAttribute('aSide', new THREE.BufferAttribute(SIDE, 2));
+  geo.setAttribute('aSkin', new THREE.BufferAttribute(SKIN, 4));
   geo.setIndex(nv > 65535 ? new THREE.Uint32BufferAttribute(index, 1) : new THREE.Uint16BufferAttribute(index, 1));
   return { geometry: geo, ms: performance.now() - t0 };
 }

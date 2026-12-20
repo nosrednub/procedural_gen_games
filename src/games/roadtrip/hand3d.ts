@@ -25,6 +25,8 @@ import { buildArmGeometry, bindFrames, FINGERS, THUMB, UPPER, FORE, NBONES, B_UP
 import { skinMaterial } from './hand3d-mat';
 import { LAYOUT } from './interior';
 import { GLASS_TOP } from './cabin-side';
+import { WINDOW_Z } from './cabin-geom';
+import { EYE } from './car';
 import { env } from './env';
 import { CRUISE } from './drive';
 
@@ -39,17 +41,36 @@ export const REST_LIFT = 0;
 /** Kept for callers: the pitch is passed through as is. */
 export const handAngle = (lift: number) => lift;
 
-/** The side window's plane (car z), where inside becomes outside. */
-export const WIN_Z = 0.6;
+/** The side window's plane (car z), where inside becomes outside: the cabin's own (cabin-geom.ts). */
+export const WIN_Z = WINDOW_Z;
 /** The render layer the arm lives on (the world pass leaves it out). */
 export const HAND_LAYER = 7;
-/** The right shoulder, seated (car coordinates). */
-const SHOULDER = new THREE.Vector3(-0.78, 0.975, 0.47);
-/** The most the child leans toward the hand (metres). */
-const LEAN = 0.26;
-const REACH = (UPPER + FORE) * 0.985;
-/** Steps between the wanted depth and just inside the glass. */
-const LEVELS = 5;
+/**
+ * The right shoulder (car coordinates): the child leaning forward and over toward the window, the
+ * head out ahead of the shoulders, so the shoulder is below the eye (car.ts EYE), a little behind
+ * it and a little outboard, a forearm's length in from the door.
+ */
+const SHOULDER = new THREE.Vector3(EYE.x - 0.06, EYE.y - 0.17, EYE.z + 0.1);
+/** How straight the arm is held at most when it can choose (of its full length): the elbow always a little bent. */
+const EXT = 0.96;
+/** How far the shoulder itself comes forward after a far reach (the shoulder blade sliding round the ribs; metres). */
+const PROTRACT = 0.06;
+/** The longest the arm ever gets (the elbow still bent about 11°): never straight, never past it. */
+const EXT_MAX = 0.995;
+/**
+ * The forearm's turn, palm to elbow: from turned palm-up (supinated, the point of the elbow on the
+ * back-of-the-hand side) through to palm-down (pronated, the elbow on the palm's side), as a right
+ * arm turns, in radians about the forearm. Outside this the elbow would bend the wrong way.
+ */
+const PRO_MIN = 0.12;
+const PRO_MAX = 2.7;
+/**
+ * How far the hand rolls thumb-up of its own accord (radians) when the elbow can only hang where
+ * it should with the forearm turned further than it goes: a resting hand isn't held dead flat.
+ */
+const GIVE = 0.55;
+/** Where the elbow would hang, left to itself (about the shoulder-to-wrist line, from up): straight down. */
+const ELBOW_HANG = Math.PI;
 
 const SLEEVE = [0x4a7ab0, 0xd86a5a, 0xe8d06a, 0x6aa07a, 0xe8e4dc, 0x8a6ab0];
 /** Natural spread of the fingers when held together, and their resting curl (MCP, PIP, DIP). */
@@ -94,7 +115,7 @@ export interface Hand3DInput {
   sun: THREE.DirectionalLight;
   ambient: THREE.Light;
   camera: THREE.PerspectiveCamera;
-  /** 0..1 how far the view has stepped outside the car (outside-view.ts): the arm goes right out into the air. */
+  /** 0..1 how far the view has stepped outside the car (outside-view.ts). Unused: seen from outside, the arm is the same rig. */
   outsideK?: number;
 }
 
@@ -173,8 +194,6 @@ export class Hand3D {
   private W = V();
   private T = V();
   private handQ = new THREE.Quaternion();
-  private lastTip = new THREE.Vector3(-0.47, 1.13, 0.68);
-  private heldTip = V();
   private tau = 0;
   private lastT = -1;
   // Wind state.
@@ -188,6 +207,9 @@ export class Hand3D {
   private bankV = 0;
   private outK = 0;
   private stiff = 1;
+  private lightT = -1;
+  private glowS = 0;
+  private tabS = 0;
   private depth = -1;
   // Scratch.
   private m4 = new THREE.Matrix4();
@@ -274,11 +296,10 @@ export class Hand3D {
     const cam = o.camera;
     if (!this.winReady) this.measure(cam);
     cam.updateMatrix();
-    this.camInv.copy(cam.matrix).invert();
-    this.camP.copy(cam.projectionMatrix);
     this.eyeC.copy(cam.position);
     const dt = this.lastT < 0 ? 1 / 60 : clamp(o.t - this.lastT, 0, 0.1);
     this.lastT = o.t;
+    this.dtC = dt;
     const E = this.motion.envOverride ? { ...env, ...this.motion.envOverride } : env;
     // ---- What the hand does ----
     let intent = 'intent' in dbg ? (dbg.intent ?? undefined) : o.intent;
@@ -292,18 +313,15 @@ export class Hand3D {
     // ---- The wind on the hand (a small wing on a springy arm) ----
     this.aero(dt, o, E, share);
 
-    // ---- Where the fingertips go: on the eye's ray, as far out as allowed ----
+    // ---- Where the fingertips go: on the eye's ray, as far out as the arm and the window allow ----
     const r = this.ray(cam, o.tip[0], o.tip[1]);
-    const glassMoving = E.window > 0.004;
-    const ok = glassMoving || wd > 0.3 ? 0 : clamp(o.outsideK ?? 0, 0, 1);
-    // Out past the glass by a hand's length when it's down; well inside when it's coming up.
-    const outT = (0.075 + 0.02 * Math.sin(o.t * 0.11)) * (1 - wd) - 0.085 * wd;
-    // Down by the sill the hand stays just inside (out there the forearm would have to go through the
-    // door to rise to it); higher up it goes out into the air.
-    const zCap = WIN_Z - 0.045 + 0.25 * smooth(440, 360, o.tip[1]);
-    let zT = Math.min(WIN_Z + outT, zCap);
-    if (glassMoving) zT = Math.min(zT, WIN_Z - 0.065);
-    const dWant = (zT - r.o.z) / Math.max(0.05, r.u.z);
+    // How much the hand is kept in: the glass up (or on its way), or drawing back for it.
+    const inK = Math.max(smooth(0, 0.03, E.window), wd);
+    // Out past the glass by a hand's breadth when it's down; a hand's breadth inside it when it's up.
+    const outT = 0.08 + 0.015 * Math.sin(o.t * 0.11);
+    const zOut = WIN_Z + outT + (-0.075 - outT) * inK;
+    const zIn = WIN_Z - 0.075;
+    const uz = Math.max(0.05, r.u.z);
     // Hand direction: fingers forward, a touch outward, pitched with the line, the pose and the air.
     const pitch = clamp(D[PITCH] + this.th + 0.05, -1.0, 0.9);
     const yaw = 0.06 - 0.12 * wd;
@@ -312,112 +330,53 @@ export class Hand3D {
     this.tau = clamp(D[ROLL], -0.05, 1.05) * Math.PI + this.bank;
     // The anchor (fingertip, pinch, knuckle...) in the hand's frame, from the base pose.
     const anchor = this.anchorLocal();
-    // Depth: the wanted one, or less if the arm can't reach (the tip stays put on screen).
-    const tip = this.T;
-    const wrist = this.W;
-    const aw = V();
-    const feasible = (d: number) => {
-      tip.copy(r.o).addScaledVector(r.u, d);
-      aw.copy(anchor).applyQuaternion(this.handQ);
-      wrist.copy(tip).sub(aw);
-      // In reach, not above the child's head, not in front of the eyes.
-      return wrist.distanceTo(SHOULDER) <= REACH + LEAN && wrist.y < 1.29 && wrist.distanceTo(r.o) > 0.21;
+    // (The hand as it wants to be turned, for where the wrist goes: the wrist's limits, once the
+    // forearm is known, turn it a little from this.)
+    const aw = V().copy(anchor).applyQuaternion(this.handWanted());
+    // The depths along the ray at which the shoulder can hold the wrist with the elbow comfortably
+    // bent: |o + d u - aw - S| <= EXT (U + F), a closed interval [lo, hi] (or none).
+    const q = V().copy(r.o).sub(aw).sub(SHOULDER);
+    const qu = q.dot(r.u);
+    const rho = EXT * (UPPER + FORE) + PROTRACT;
+    const disc = qu * qu - q.lengthSq() + rho * rho;
+    const dMin = 0.2;
+    const reach = (want: number) => {
+      if (disc < 0) return Math.max(dMin, -qu); // nowhere on the ray: as near as it gets
+      const s = Math.sqrt(disc);
+      return clamp(want, Math.max(dMin, -qu - s), Math.max(dMin, -qu + s));
     };
-    // Never nearer the eye than a bent arm holds it, nor far inside the car when the window is open.
-    const dMin = Math.max(0.33 + 0.04 * smooth(440, 360, o.tip[1]), (WIN_Z - 0.3 - r.o.z) / Math.max(0.05, r.u.z));
-    // Coming in for the glass wins over everything: in, whatever the arm has to do.
-    const comingIn = glassMoving || wd > 0.3;
-    // With the window open, as far along the ray as a comfortably extended arm puts it (about 88% of
-    // its reach, the elbow softly bent): the arm then runs from the shoulder, low and to the right
-    // below the picture, up to the hand, never folded up beside the child's face. Not more than a
-    // forearm's length out of the window.
-    let dArm = dWant;
-    if (!comingIn) {
-      dArm = -1;
-      // (Leaning in only for the high ones: low down, the child sits back and the shoulder stays put.)
-      const leanAllow = LEAN * 0.75 * clamp((390 - o.tip[1]) / 170, 0, 1);
-      for (let di = 1.1; di >= 0.25; di -= 0.015) {
-        tip.copy(r.o).addScaledVector(r.u, di);
-        aw.copy(anchor).applyQuaternion(this.handQ);
-        wrist.copy(tip).sub(aw);
-        if (wrist.distanceTo(SHOULDER) <= (UPPER + FORE) * 0.88 + leanAllow && tip.z <= zCap) {
-          dArm = di;
-          break;
-        }
-      }
-      if (dArm < 0) dArm = dWant;
+    const dOut = reach((zOut - r.o.z) / uz);
+    const dIn = reach((zIn - r.o.z) / uz);
+    // Out of the window only through the opening: where the arm out there would cross the frame or
+    // the door, it stays in. (Tried on the rig's own parts without keeping them: the arm drawn never
+    // sees the trial; and blended by how far through it would be, so nothing flips.)
+    this.qFrame.copy(this.handQ);
+    let want = dOut;
+    if (dOut > dIn + 1e-4) {
+      // (The trial turns the hand too: put it back after, or the trial leaks into the frame drawn and
+      // the two see-saw from frame to frame.)
+      this.qTrial.copy(this.handQ);
+      this.yaTrial.copy(this.ya);
+      this.trial = true;
+      this.place(r, dOut, anchor, f);
+      this.trial = false;
+      const pen = this.pen;
+      this.handQ.copy(this.qTrial);
+      this.ya.copy(this.yaTrial);
+      want = dOut + (dIn - dOut) * smooth(0, 0.035, pen);
     }
-    let d = comingIn ? dWant : Math.max(dArm, dMin);
-    let held = false;
-    if (!feasible(d)) {
-      // Too far that way: come in along the ray as far as allowed; if no depth will do,
-      // the hand stays where it last was and main.ts holds it there (it never leaves the arm).
-      let found = -1;
-      // Further out first (when the window is open: the hand beside the child's head goes out
-      // past the glass rather than up to the face), then in toward the eye.
-      const outMax = glassMoving || wd > 0.5 ? 0 : 0.22;
-      for (let i = 1; i <= 8 && found < 0 && outMax > 0; i++) {
-        const di = d + (outMax * i) / 8 / Math.max(0.3, r.u.z);
-        if (feasible(di)) found = di;
-      }
-      for (let i = 1; i <= 16 && found < 0; i++) {
-        const di = d + ((dMin - d) * i) / 16;
-        if (feasible(di)) found = di;
-      }
-      if (found > 0) d = found;
-      else if (!comingIn) held = true;
-      if (comingIn) d = Math.min(d, dWant);
-    }
+    if (this.depth < 0) this.depth = want;
+    // (Eased: in or out along the ray over a fraction of a second, never in one frame.)
+    this.depth += (want - this.depth) * Math.min(1, dt * 4);
     // The wind's push and the motion's own offsets (gusts, in the old picture's pixels).
     // (Riding a line or steered, the fingertips stay on their spot: the air shows in the pitch,
     // the bank and the fingers instead.)
     const hold = 1 - 0.85 * Math.max(clamp(o.onLine, 0, 1), o.steer ? 0.6 : 0);
-    const push = V().set((this.ox - D[OX] * 0.0009) * hold, (this.oy - D[OY] * 0.0009) * hold, 0);
-    if (held) this.heldTip.copy(this.lastTip);
-    const solve = (depth: number) => {
-      for (let it = 0; it < 5; it++) {
-        if (held) tip.copy(this.heldTip).add(push);
-        else tip.copy(r.o).addScaledVector(r.u, depth).add(push);
-        // Seen from outside: the classic arm out of the car window, the hand surfing the slipstream.
-        if (ok > 0) tip.lerp(this.outTip.set(-0.34, this.sillY(-0.34) + 0.11, WIN_Z + 0.34).add(push), ok);
-        aw.copy(anchor).applyQuaternion(this.handQ);
-        wrist.copy(tip).sub(aw);
-        this.solveArm(wd, E.window);
-        this.orientHand(f, D[YAW]);
-      }
-    };
-    // How far out along the ray: the wanted depth, unless the arm can't get out to it through the
-    // window opening (the hand out by the post behind, say), in which case a step nearer the glass,
-    // down to just inside it (the whole arm in the car). The step is kept until a step further out
-    // is clear with room to spare (tested on a copy of the rig: the arm drawn never sees the trials),
-    // and the depth eases to it, so nothing ever jumps or flips from one frame to the next.
-    const dIn = Math.min(d, Math.max(0.2, (WIN_Z - 0.06 - r.o.z) / Math.max(0.05, r.u.z)));
-    const mayIn = !held && ok < 0.5 && !comingIn;
-    const at = (lv: number) => dIn + (d - dIn) * (1 - lv / LEVELS);
-    if (!mayIn) this.level = 0;
-    else {
-      const trial = (lv: number) => {
-        this.save();
-        solve(at(lv));
-        const p = this.pen;
-        this.restore();
-        return p;
-      };
-      while (this.level < LEVELS && trial(this.level) > 0.004) this.level++;
-      if (this.level > 0 && (this.probe -= dt) <= 0) {
-        this.probe = 0.25;
-        if (trial(this.level - 1) < 0.0015) this.level--;
-      }
-    }
-    const want = at(this.level);
-    if (this.depth < 0) this.depth = want;
-    // (In quickly when the frame is in the way, back out gently.)
-    this.depth += (want - this.depth) * Math.min(1, dt * (want < this.depth ? 18 : 5));
-    if (glassMoving) this.depth = Math.min(this.depth, d);
-    solve(this.depth);
-    this.held = held;
-    if (held) this.stretched = true;
-    else this.lastTip.copy(tip).sub(push), (this.hasLast = true);
+    // (The motion's offsets are in the picture's pixels: as far in metres as a pixel is at this depth.)
+    const px = this.depth / 565;
+    const push = V().set((this.ox - D[OX] * px) * hold, (this.oy - D[OY] * px) * hold, 0);
+    this.place(r, this.depth, anchor, f, push, D[YAW], true);
+    this.held = false;
     // ---- Pose every bone ----
     this.pose(D);
     // Out in the air: how far past the window plane the hand is (the palm's middle).
@@ -438,8 +397,16 @@ export class Hand3D {
     U.uAmb.value.copy(o.ambient.color).multiplyScalar(o.ambient.intensity);
     U.uEye.value.copy(cam.position);
     U.uNight.value = o.night;
-    U.uGlow.value = o.glow;
-    U.uTab.value = o.tab;
+    // The dash and the tablet light the hand as a screen wakes, over a moment, not in one frame (the
+    // tablet wakes at once on news: an animal seen, a trip point; at night that stepped the whole hand).
+    const now = performance.now();
+    const rdt = this.lightT < 0 ? 1 : clamp((now - this.lightT) / 1000, 0, 0.25);
+    this.lightT = now;
+    const ease = (v: number, to: number, up: number, down: number) => v + (to - v) * Math.min(1, rdt * (to > v ? up : down));
+    this.glowS = ease(this.glowS, o.glow, 2, 2);
+    this.tabS = ease(this.tabS, o.tab, 1.6, 3);
+    U.uGlow.value = this.glowS;
+    U.uTab.value = this.tabS;
     this.ms = performance.now() - t0;
   }
 
@@ -510,129 +477,199 @@ export class Hand3D {
     this.wind = [this.ox, this.oy, this.th];
   }
 
-  /** Shoulder (leaning if it must), elbow by two-bone IK, the wrist kept within reach. */
-  private solveArm(wd: number, glass: number): void {
+  /**
+   * Put the fingertips at depth `d` along the eye's ray `r` (plus the wind's push), and the arm
+   * after them: the wrist behind the anchor, the elbow, the hand turned toward `f`. A few rounds,
+   * as the hand's turn moves the wrist. Sets `pen` (how far the arm goes through the frame or door).
+   */
+  private place(r: { o: THREE.Vector3; u: THREE.Vector3 }, d: number, anchor: THREE.Vector3, f: THREE.Vector3, push?: THREE.Vector3, yawCh = 0, keep = false): void {
+    const tip = this.T;
+    tip.copy(r.o).addScaledVector(r.u, d);
+    if (push) tip.add(push);
+    const aw = this.anchorC;
+    // The wrist behind the hand as it wants to be turned; the elbow; the hand as the wrist can turn it
+    // from that forearm; the wrist again behind that hand, and the elbow for it. (Two passes, no
+    // loop: nothing here feeds back into the next frame but the elbow's own easing, so the arm
+    // can't set itself rocking.)
+    aw.copy(anchor).applyQuaternion(this.handWanted());
+    this.W.copy(tip).sub(aw);
+    this.solveArm();
+    this.orientHand(f, yawCh);
+    aw.copy(anchor).applyQuaternion(this.handQ);
+    this.W.copy(tip).sub(aw);
+    this.solveArm(keep);
+    this.orientHand(f, yawCh, keep);
+    // (That turned the hand again a little: the wrist once more behind it, the elbow turned as it is,
+    // so the fingertips land exactly where they were put.)
+    aw.copy(anchor).applyQuaternion(this.handQ);
+    this.W.copy(tip).sub(aw);
+    this.solveArm(false, keep);
+    // How far the arm goes through the window frame or the door, if it does.
+    const E = this.E;
+    this.pen = this.through(this.S, E) + this.through(E, this.W) + this.through(this.W, tip);
+    // (The elbow itself out past the glass below the sill: through the door.)
+    this.pen += Math.max(0, Math.min(E.z - (WIN_Z - 0.035), this.sillY(E.x) + 0.03 - E.y));
+    // (...or only out with the elbow winged up above the shoulder: then the hand stays in.)
+    this.pen += Math.max(0, E.y - this.S.y - 0.12);
+  }
+  private anchorC = V();
+
+  /**
+   * The arm from the shoulder to the wrist: two bones and a hinge. The wrist is kept within the arm's
+   * length (never straight); the elbow is on the circle the two bones allow, at the turn the forearm
+   * can make: of the elbows a right arm can have with the hand turned as it is (the forearm turns
+   * PRO_MIN..PRO_MAX from palm-up), the one nearest hanging down and a little out. That is the
+   * whole rule, a closed form of the hand's turn and the wrist's place: it can't bend backwards,
+   * and it can't jump.
+   */
+  private solveArm(keep = false, fixed = false): void {
     const S = this.S.copy(SHOULDER);
     const W = this.W;
-    const toW = V().subVectors(W, S);
-    let dist = toW.length();
-    const lean = clamp(dist - REACH, 0, LEAN);
-    if (lean > 0) {
-      // Leaning toward the hand (kneeling up on the seat for the high ones): forward, out, a little up.
-      toW.normalize();
-      toW.y = Math.min(toW.y, 0.35);
-      S.addScaledVector(toW, lean);
-      dist = W.distanceTo(S);
+    const n = this.nC.subVectors(W, S);
+    let dist = n.length();
+    n.divideScalar(Math.max(1e-6, dist));
+    // Reaching far, the shoulder blade slides the shoulder a few centimetres after the hand.
+    // (Forward and out, not up: the shoulder slides round the ribs; it doesn't lift.)
+    const pro = PROTRACT * smooth(0.8, 1.0 + PROTRACT / (UPPER + FORE), dist / (UPPER + FORE));
+    if (pro > 0) {
+      S.addScaledVector(this.upC.set(n.x, 0, n.z).normalize(), pro);
+      n.subVectors(W, S);
+      dist = n.length();
+      n.divideScalar(Math.max(1e-6, dist));
     }
-    const n = V().subVectors(W, S).normalize();
-    this.stretched = dist > (UPPER + FORE) * 0.999;
-    dist = clamp(dist, Math.abs(UPPER - FORE) + 0.02, (UPPER + FORE) * 0.999);
+    if (keep) this.stretched = dist > (UPPER + FORE) * (EXT + 0.02);
+    dist = clamp(dist, Math.abs(UPPER - FORE) + 0.06, (UPPER + FORE) * EXT_MAX);
     W.copy(S).addScaledVector(n, dist);
-    // The elbow: of the circle of elbows the arm allows, the one that reads as the child's arm
-    // from the child's eyes: low in the bottom right of the picture, below the hand (the forearm
-    // rises to it), never through the door, and not jumping from frame to frame.
-    const ref = Math.abs(n.y) > 0.95 ? V().set(1, 0, 0) : V().set(0, 1, 0);
-    const pd = ref.addScaledVector(n, -ref.dot(n)).normalize().negate();
-    const qd = V().crossVectors(n, pd);
+    // About the shoulder-to-wrist line: 0 up, +π/2 to n × up, π down.
+    const up = this.upC.set(0, 1, 0).addScaledVector(n, -n.y);
+    if (up.lengthSq() < 1e-6) up.set(-1, 0, 0);
+    up.normalize();
+    const side = this.sideC.crossVectors(n, up);
     const ca = clamp((UPPER * UPPER + dist * dist - FORE * FORE) / (2 * UPPER * dist), -1, 1);
-    const sa = Math.sqrt(1 - ca * ca);
-    const C = V().copy(S).addScaledVector(n, UPPER * ca);
-    const cand = V();
-    const sc = V();
-    const prev = this.hasE ? this.prevE : null;
-    const at = (th: number) => cand.copy(C).addScaledVector(pd, UPPER * sa * Math.cos(th)).addScaledVector(qd, UPPER * sa * Math.sin(th));
-    let pen = 0;
+    const rr = UPPER * Math.sqrt(1 - ca * ca);
+    const C = this.cC.copy(S).addScaledVector(n, UPPER * ca);
+    const E = this.E;
+    const at = (th: number) => E.copy(C).addScaledVector(up, rr * Math.cos(th)).addScaledVector(side, rr * Math.sin(th));
+    const wrap = (a: number) => a - Math.PI * 2 * Math.floor((a + Math.PI) / (Math.PI * 2));
+    // The forearm's turn an elbow asks, exactly as the rig will draw it: about the forearm, from the
+    // back of the hand (backAcross) to the point of the elbow (away from the shoulder across the forearm).
+    const fa = this.faC;
+    const Y = this.yC;
+    const o = this.oC;
+    const PRO_MID = (PRO_MIN + PRO_MAX) / 2;
+    const pron = () => {
+      fa.subVectors(W, E).normalize();
+      this.backAcross(fa, Y, this.tau);
+      o.subVectors(E, S);
+      o.addScaledVector(fa, -o.dot(fa)).normalize();
+      const p = Math.atan2(this.xC.crossVectors(Y, o).dot(fa), Y.dot(o));
+      return PRO_MID + wrap(p - PRO_MID);
+    };
+    // Of the elbows a right arm can have with the hand turned as it is (the forearm turned
+    // PRO_MIN..PRO_MAX: anything else bends it the wrong way), the one nearest hanging straight down,
+    // kept off the door (not below the sill where it's at the glass, the arm out only through the
+    // opening), out of the child's face, and not winged up above the shoulder to clear the door
+    // (the hand comes in instead).
+    let wrong = 0;
+    let give = 0;
     const cost = (th: number) => {
       at(th);
-      // Through the door: past the window plane and below the sill.
-      pen = Math.max(0, Math.min(cand.z - (WIN_Z - 0.035), this.sillY(cand.x) + 0.03 - cand.y));
-      // ...and wherever the upper arm or the forearm crosses the window plane, through the opening.
-      pen += this.through(S, cand) + this.through(cand, W);
-      // Where it lands on screen: toward the bottom-right corner (or past it).
-      sc.copy(cand).applyMatrix4(this.camInv).applyMatrix4(this.camP);
-      const behind = sc.z > 1 || sc.z < -1 ? 1 : 0;
-      const screen = Math.max(0, 1.1 - sc.x) * 0.5 + Math.max(0, sc.y + 1.05) * 0.9 + behind * 0.3;
-      const above = Math.max(0, cand.y - (W.y - 0.04)) * 30;
-      // Not in the child's face: the elbow and the middle of the forearm keep away from the eye.
-      const eye = this.eyeC;
-      const mid = this.midC.copy(cand).add(W).multiplyScalar(0.5);
-      const face = Math.max(0, 0.28 - cand.distanceTo(eye)) * 40 + Math.max(0, 0.26 - mid.distanceTo(eye)) * 40;
-      // The forearm roughly along the hand (the wrist then bends only a little, as a child's does).
-      const fa = this.faC.subVectors(W, cand).normalize();
-      const bend = Math.acos(clamp(fa.dot(this.fDir), -1, 1));
-      const wristCost = Math.max(0, bend - 0.6) * 1.2;
-      // And no jumping: the elbow stays near where it was.
-      const jump = prev ? cand.distanceTo(prev) * 10 : 0;
-      return screen + above + jump + face + wristCost + pen * 300;
+      const p = pron();
+      // (Past the forearm's turn the hand may roll thumb-up a little to make it up, at a cost.)
+      give = clamp(p - PRO_MAX, 0, GIVE);
+      wrong = Math.max(0, PRO_MIN - p) + Math.max(0, p - PRO_MAX - GIVE);
+      const d = wrap(th - ELBOW_HANG);
+      // (Against the door's trim is fine; into it, below the glass, is not.)
+      const atDoor = smooth(WIN_Z - 0.06, WIN_Z - 0.02, E.z);
+      const door = atDoor * Math.max(0, this.sillY(E.x) + 0.04 - E.y) + this.through(S, E) + this.through(E, W);
+      const face = Math.max(0, 0.17 - E.distanceTo(this.eyeC));
+      const wing = Math.max(0, E.y - S.y - 0.08);
+      // (And the forearm pointing roughly the hand's way: past about 60° the wrist can't follow.)
+      const bend = Math.max(0, Math.acos(clamp(fa.dot(this.fDir), -1, 1)) - 1.05);
+      // (And near where it was: where two elbows would do about as well, it stays with the one it has
+      // rather than see-sawing between them.)
+      const stay = this.thS === null || this.trial ? 0 : wrap(th - this.thS);
+      return d * d + 2 * stay * stay + 4 * give * give + 6 * bend * bend + 3000 * (door * door + face * face + wing * wing) + (wrong > 0 ? 1e3 + 1e4 * wrong : 0);
     };
-    // The best of a ring of elbows, then refined between its neighbours (a parabola through the
-    // three), so the elbow moves smoothly instead of stepping from one sample to the next.
-    // Near the last elbow first (the arm moves on from where it was, it doesn't leap to another
-    // solution); the whole ring only at the start, or when nothing near is clear of the frame.
+    if (fixed && this.thS !== null) {
+      // (Only the wrist moved, a little: the same turn of the elbow about the new line.)
+      at(this.thS);
+      return;
+    }
     const N = 48;
     const step = (Math.PI * 2) / N;
-    let th0 = 0;
-    if (prev) {
-      const rel = V().subVectors(prev, C);
-      th0 = Math.atan2(rel.dot(qd), rel.dot(pd));
+    let th = 0;
+    let best = Infinity;
+    for (let i = 0; i < N; i++) {
+      const c = cost(i * step);
+      if (c < best) (best = c), (th = i * step);
     }
-    let bt = 0;
-    let best = 1e9;
-    let bestPen = 1e9;
-    const scan = (from: number, to: number, base: number) => {
-      for (let i = from; i <= to; i++) {
-        const th = base + i * step;
-        const c = cost(th);
-        if (c < best) (best = c), (bt = th), (bestPen = pen);
-      }
-    };
-    if (prev) scan(-10, 10, th0);
-    if (!prev || bestPen > 0.004) scan(0, N - 1, 0);
-    const c0 = cost(bt - step);
-    const c2 = cost(bt + step);
+    // Refined between the neighbours (a parabola through three), so it glides rather than steps.
+    const c0 = cost(th - step);
+    const c2 = cost(th + step);
     const den = c0 - 2 * best + c2;
-    const off = den > 1e-9 ? clamp((0.5 * (c0 - c2)) / den, -0.5, 0.5) : 0;
-    cost(bt + off * step);
-    this.E.copy(cand);
-    this.pen = pen;
-    // The hand itself (wrist to fingertips) through the opening too.
-    this.pen += this.through(W, this.T);
-    this.prevE.copy(this.E);
-    this.hasE = true;
-    void wd;
-    void glass;
+    if (den > 1e-9) th += clamp((0.5 * (c0 - c2)) / den, -0.5, 0.5) * step;
+    if (keep) {
+      // The drawn arm turns its elbow at most so fast, but never into a wrong bend.
+      if (this.thS === null) this.thS = th;
+      // If the hand's turn has moved the allowed elbows out from under it (turning palm-up, say), the
+      // elbow is first carried just as far as it must to stay right (the nearest allowed turn), so it
+      // goes round exactly as fast as the hand does and never bends wrong on the way.
+      let ths = this.thS;
+      cost(ths);
+      for (let k = 1; k <= 160 && wrong > 0; k++) {
+        const dk = k * 0.01;
+        cost(ths + dk);
+        if (wrong <= 0) {
+          ths += dk;
+          break;
+        }
+        cost(ths - dk);
+        if (wrong <= 0) ths -= dk;
+      }
+      // Then on toward where it would rather be, at most so fast, and only through allowed turns (it
+      // stops at the edge rather than stepping over and being pushed back: no dither).
+      // (Within a hair of it, it stays put: no shimmer about the spot.)
+      const off = wrap(th - ths);
+      const go = Math.abs(off) < 0.012 ? 0 : clamp(off, -4 * this.dtC, 4 * this.dtC);
+      const steps = Math.max(1, Math.ceil(Math.abs(go) / 0.01));
+      let k = 1;
+      for (; k <= steps; k++) {
+        cost(ths + (go * k) / steps);
+        if (wrong > 0) break;
+      }
+      ths += (go * (k - 1)) / steps;
+      this.thS = ths;
+      th = this.thS;
+    }
+    cost(th);
+    if (keep) this.give += (give - this.give) * Math.min(1, this.dtC * 8);
+    // (As drawn: the hand rolled by its give.)
+    this.elbowTurn = pron() - this.give;
   }
-
-  private prevTh = 0;
+  /** How far the hand is rolled thumb-up beyond `tau` to let the elbow hang (radians, 0..GIVE). */
+  private give = 0;
   private faC = V();
+  private yC = V();
+  private oC = V();
+  private xC = V();
+  private cC = V();
+  private eyeC = V();
+  private thS: number | null = null;
+  /** A trial placement is running (the elbow isn't held to where the drawn one is). */
+  private trial = false;
+  private dtC = 1 / 60;
+  private nC = V();
+  private upC = V();
+  private sideC = V();
+  /** The forearm's turn the drawn elbow asks (radians, PRO_MIN..PRO_MAX: palm-up 0 .. palm-down π). */
+  elbowTurn = 0;
+
   /** The hand's wanted direction this frame (for the elbow's choice). */
   private fDir = new THREE.Vector3(1, 0, 0);
 
-  /** How far (m) the chosen arm passes outside the window opening where it crosses the window's plane: 0 when clear. */
+  /** How far (m) the arm passes outside the window opening where it crosses the window's plane: 0 when clear. */
   private pen = 0;
-  /** Seconds the hand stays inside the glass, for want of a way out through the opening. */
-  private hasLast = false;
-  /** How many steps in from the wanted depth (0..LEVELS) the hand is, for want of a way out through the opening. */
-  private level = 0;
-  private probe = 0;
-  /** The rig's state, kept while a trial solve runs. */
-  private saved = { T: V(), W: V(), E: V(), S: V(), q: new THREE.Quaternion(), prevE: V(), hasE: false, pen: 0, stretched: false, th: 0 };
-  private save(): void {
-    const k = this.saved;
-    k.T.copy(this.T), k.W.copy(this.W), k.E.copy(this.E), k.S.copy(this.S), k.q.copy(this.handQ), k.prevE.copy(this.prevE);
-    k.hasE = this.hasE;
-    k.pen = this.pen;
-    k.stretched = this.stretched;
-    k.th = this.prevTh;
-  }
-  private restore(): void {
-    const k = this.saved;
-    this.T.copy(k.T), this.W.copy(k.W), this.E.copy(k.E), this.S.copy(k.S), this.handQ.copy(k.q), this.prevE.copy(k.prevE);
-    this.hasE = k.hasE;
-    this.pen = k.pen;
-    this.stretched = k.stretched;
-    this.prevTh = k.th;
-  }
   /**
    * Where segment a-b crosses the window plane, how far that point is outside the opening
    * (the painted window measured onto the plane: the divider post behind, the B-pillar in front,
@@ -652,23 +689,62 @@ export class Hand3D {
     return Math.max(0, xr + m - x) + Math.max(0, x - (xf - m)) + Math.max(0, this.sillY(x) + 0.026 - y);
   }
 
-  private eyeC = V();
-  private midC = V();
-  private prevE = V();
-  private hasE = false;
-  private camInv = new THREE.Matrix4();
-  private camP = new THREE.Matrix4();
 
   private fa3 = new THREE.Matrix4();
   private qd = new THREE.Quaternion();
   private qe = new THREE.Quaternion();
-  /** The forearm's twist at the wrist, then the wrist's own flex and deviation toward `f` (clamped). */
-  private orientHand(f: THREE.Vector3, yawCh: number): void {
-    // eslint-disable-next-line no-param-reassign
+  /**
+   * The back of the hand across the forearm (the forearm's own "up" at the wrist). The hand is turned
+   * first about the way it points (`fDir`, near level): up across it, turned by `tau` (0 palm down,
+   * π palm up); that, seen across the forearm, is where the back of the hand faces at the wrist (the
+   * wrist's bend keeps it in that plane). This holds however steeply the forearm rises, where "up
+   * across the forearm" would spin round.
+   */
+  private backAcross(a: THREE.Vector3, out: THREE.Vector3, tau = this.tau + this.give): THREE.Vector3 {
+    const f = this.fDir;
+    const D = this.dhC.set(0, 1, 0).addScaledVector(f, -f.y).normalize();
+    // (The side first, from the unturned back: turning in place would shrink it with the cosine.)
+    const side = this.dhX.crossVectors(f, D);
+    D.multiplyScalar(Math.cos(tau)).addScaledVector(side, Math.sin(tau));
+    // Seen across the forearm two ways, summed: the back of the hand itself (exact when the wrist only
+    // tilts sideways), and the hand's side turned a quarter round the forearm (exact when the wrist
+    // only bends up or down). Each fades just where the other holds, so the forearm's turn never spins
+    // round when the wrist is bent far (a thumb-up hand on an arm out to the side, say).
+    out.copy(D).addScaledVector(a, -a.dot(D));
+    const Zh = this.dhZ.crossVectors(f, D);
+    Zh.addScaledVector(a, -a.dot(Zh));
+    out.add(this.dhX.crossVectors(Zh, a));
+    if (out.lengthSq() < 1e-6) out.copy(this.ya.lengthSq() > 0.5 ? this.ya : this.dhC.set(0, 1, 0));
+    return out.normalize();
+  }
+  /** The hand turned as it wants to be, before the wrist's limits: along `fDir`, its back up across it turned by `tau`. */
+  private handWanted(): THREE.Quaternion {
+    const f = this.fDir;
+    const tau = this.tau + this.give;
+    const D = this.hwY.set(0, 1, 0).addScaledVector(f, -f.y).normalize();
+    const side = this.dhX.crossVectors(f, D);
+    D.multiplyScalar(Math.cos(tau)).addScaledVector(side, Math.sin(tau));
+    this.m4.makeBasis(f, D, this.hwZ.crossVectors(f, D));
+    return this.qWant.setFromRotationMatrix(this.m4);
+  }
+  private hwY = V();
+  private hwZ = V();
+  private qWant = new THREE.Quaternion();
+  private dhC = V();
+  private qTrial = new THREE.Quaternion();
+  private qFrame = new THREE.Quaternion();
+  private qNew = new THREE.Quaternion();
+  private yaTrial = V();
+  private dhX = V();
+  private dhZ = V();
+  /** The back of the hand across the forearm, as last turned. */
+  private ya = V();
+
+  /** The wrist's flex and deviation toward `f` (clamped to a child's range), from the forearm turned as the hand is. */
+  private orientHand(f: THREE.Vector3, yawCh: number, ease = false): void {
     const a = V().subVectors(this.W, this.E).normalize();
-    const Y = V().set(0, 1, 0).addScaledVector(a, -a.y);
-    if (Y.lengthSq() < 1e-6) Y.set(-1, 0, 0);
-    Y.normalize().applyAxisAngle(a, this.tau);
+    const Y = this.backAcross(a, V());
+    this.ya.copy(Y);
     const Z = V().crossVectors(a, Y);
     // The hand carries on the forearm's rise about halfway (a reaching hand, not a drooping one).
     const fp = Math.asin(clamp(f.y, -1, 1));
@@ -686,11 +762,12 @@ export class Hand3D {
     // H = forearm · Ry(-dev) · Rz(ext)
     this.qd.setFromAxisAngle(this.Yax, -dev);
     this.qe.setFromAxisAngle(this.Zax, ext);
-    // (Eased toward the new turn: the placement and the turn settle together instead of see-sawing.)
     this.qNew.copy(qa).multiply(this.qd).multiply(this.qe);
-    this.handQ.slerp(this.qNew, 0.6);
+    // (The hand drawn turns to it quickly but not in one frame: where the wrist reaches its limit the
+    // turn it can make may swing, and that should read as a quick turn, not a jump.)
+    if (ease) this.handQ.copy(this.qFrame).slerp(this.qNew, Math.min(1, this.dtC * 22));
+    else this.handQ.copy(this.qNew);
   }
-  private qNew = new THREE.Quaternion();
 
   private fingerAngles(ch: Float32Array, k: number): [number, number, number, number] {
     const fan = clamp(REST_FAN[k] + ch[FAN + k], -0.5, 0.5);
@@ -813,18 +890,24 @@ export class Hand3D {
     };
     const S = this.S, E = this.E, W = this.W;
     const a = V().subVectors(W, E).normalize();
-    const Y0 = V().set(0, 1, 0).addScaledVector(a, -a.y);
-    if (Y0.lengthSq() < 1e-6) Y0.set(-1, 0, 0);
-    Y0.normalize();
+    // At the elbow the forearm is fixed to the hinge: its back is the point of the elbow (away from the
+    // shoulder across the forearm), as in the bind pose (palm down); toward the wrist it turns, a share
+    // a bone, to the back of the hand.
+    const Ye = V().subVectors(E, S).addScaledVector(a, 0);
+    Ye.addScaledVector(a, -Ye.dot(a));
+    if (Ye.lengthSq() < 1e-8) Ye.copy(this.ya);
+    Ye.normalize().negate();
+    const Yw = this.backAcross(a, V());
+    const tw = Math.atan2(V().crossVectors(Ye, Yw).dot(a), Ye.dot(Yw));
     // The upper arm: along itself, its back matching the forearm's at the elbow.
     const ua = V().subVectors(E, S).normalize();
-    const uy = Y0.clone().addScaledVector(ua, -Y0.dot(ua));
+    const uy = Ye.clone().addScaledVector(ua, -Ye.dot(ua));
     if (uy.lengthSq() < 1e-6) uy.set(0, 1, 0);
     uy.normalize();
     set(B_UPPER, S, this.q.setFromRotationMatrix(this.m4.makeBasis(ua, uy, V().crossVectors(ua, uy))));
     // The forearm in four bones, each carrying a share of the twist.
     for (let i = 0; i < 4; i++) {
-      const Y = Y0.clone().applyAxisAngle(a, (this.tau * i) / 3);
+      const Y = Ye.clone().applyAxisAngle(a, (tw * i) / 3);
       set(B_FA + i, E.clone().addScaledVector(a, (FORE * i) / 3), this.q.setFromRotationMatrix(this.m4.makeBasis(a, Y, V().crossVectors(a, Y))));
     }
     set(B_HAND, W, this.handQ);
@@ -863,7 +946,6 @@ export class Hand3D {
   }
 
   private eyeW = V();
-  private outTip = V();
   /**
    * Seen from outside the car (outside-view.ts), or null for the back seat. Outside, the arm is
    * drawn in the world pass and moved onto the body's open window (`win`: its plane and sill), which

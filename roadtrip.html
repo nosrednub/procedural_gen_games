@@ -15,8 +15,8 @@
   #hud .x { font-size: 12px; opacity: 0.8; }
   #hud.gone { opacity: 0; }
   #line { position: fixed; right: 14px; top: 46px; font-size: 11px; opacity: 0.75; text-shadow: 0 1px 0 rgba(0, 0, 0, 0.5); transition: opacity 1s; }
-  #card { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
-          background: rgba(18, 20, 38, 0.34); transition: opacity 0.6s; text-align: center; text-shadow: 0 1px 0 rgba(20, 24, 48, 0.6); }
+  #card { position: fixed; overflow: auto; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+          background: rgba(18, 20, 38, 0.62); backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px); transition: opacity 0.6s; text-align: center; text-shadow: 0 1px 0 rgba(20, 24, 48, 0.6); }
   #card.gone { opacity: 0; pointer-events: none; }
   #card h1 { margin: 0 0 10px; font-size: 30px; font-weight: normal; letter-spacing: 0.32em; text-transform: uppercase; }
   #card p { margin: 6px 0; opacity: 0.88; max-width: 460px; line-height: 1.5; }
@@ -28,6 +28,16 @@
   #vol { margin-top: 22px; display: grid; grid-template-columns: auto 100px; gap: 5px 10px; align-items: center; font-size: 11px;
          background: rgba(18, 20, 38, 0.35); padding: 8px 12px; border-radius: 4px; }
   #vol input { width: 100px; accent-color: #eef2ff; margin: 0; }
+  #start { margin-top: 16px; max-width: 760px; display: grid; gap: 8px; text-align: left; }
+  #start .srow { display: grid; grid-template-columns: 74px 1fr; gap: 10px; align-items: start; font-size: 11px; }
+  #start .srow > span { opacity: 0.75; padding-top: 5px; letter-spacing: 0.06em; text-transform: uppercase; }
+  #start .chips { display: flex; flex-wrap: wrap; gap: 5px; }
+  #start button { font: inherit; font-size: 11px; color: #eef2ff; background: rgba(18, 20, 38, 0.5); border: 1px solid rgba(238, 242, 255, 0.28);
+                  border-radius: 12px; padding: 4px 10px; cursor: pointer; }
+  #start button:hover { background: rgba(60, 70, 120, 0.6); }
+  #start button.on { background: #e3a24f; color: #2a1c10; border-color: #e3a24f; font-weight: bold; }
+  #keyline { margin-top: 12px; font-size: 11px; opacity: 0.7; }
+  #keyline b { border: 1px solid rgba(238, 242, 255, 0.45); border-radius: 3px; padding: 0 5px; margin: 0 2px; font-weight: normal; }
   #back { margin-top: 14px; font-size: 12px; color: #eef2ff; opacity: 0.75; }
   #tip { position: fixed; left: 0; right: 0; bottom: 18px; text-align: center; font-size: 12px; opacity: 0; transition: opacity 1.2s;
          text-shadow: 0 1px 0 rgba(0, 0, 0, 0.6); pointer-events: none; }
@@ -46,10 +56,13 @@
     <button id="ride">Ride along<small>the hand follows on its own</small></button>
     <button id="play">Play<small>arrows to move, space / Z X C V for gestures</small></button>
   </div>
+  <div id="start"></div>
+  <div id="keyline"><b>N</b> next landscape &nbsp; <b>M</b> map &nbsp; <b>R</b> radio &nbsp; <b>P</b> tablet &nbsp; <b>Esc</b> back to this card (the trip waits)</div>
   <div id="vol">
     <label for="v-master">volume</label><input id="v-master" type="range" min="0" max="1" step="0.01" />
     <label for="v-music">music</label><input id="v-music" type="range" min="0" max="1" step="0.01" />
     <label for="v-ambience">road</label><input id="v-ambience" type="range" min="0" max="1" step="0.01" />
+    <div id="snd" style="grid-column: 1 / -1; justify-self: center; margin-top: 4px"></div>
   </div>
   <a id="back" href="./" data-home>&larr; back to the scenes</a>
 </div>

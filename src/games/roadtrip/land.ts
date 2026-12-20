@@ -25,6 +25,8 @@ const FAR_RES = 16;
 /** Radii (metres from the car) within which tiles are kept. */
 export const NEAR_R = 340;
 export const FAR_R = 3200;
+/** Far tiles whose nearest point is within this (m) are built before the first frame too. */
+const SETTLE_FAR = 900;
 
 /** What a decorator gets to dress a near tile with. */
 export interface TileCtx {
@@ -136,7 +138,8 @@ export class Land {
   readonly root = new THREE.Group();
   private near = new Map<string, Tile>();
   private far = new Map<string, Tile>();
-  private queue: { far: boolean; ix: number; iz: number; key: string; d: number }[] = [];
+  /** Tiles to build: `d` orders them; `dn` is how near the tile's nearest point is to the car (m). */
+  private queue: { far: boolean; ix: number; iz: number; key: string; d: number; dn: number }[] = [];
   readonly water: THREE.Mesh;
   private decorators: TileDecorator[] = [];
 
@@ -194,7 +197,10 @@ export class Land {
             const fx = Math.cos(car.h);
             const fz = Math.sin(car.h);
             const ahead = (mx * fx + mz * fz) / (d || 1);
-            this.queue.push({ far, ix, iz, key, d: d * (1.3 - ahead * 0.5) * (far ? 4 : 1) });
+            // Far tiles by their nearest point (they carry the roadside beyond the near tiles' reach),
+            // after the near tiles close by.
+            const dn = Math.max(0, d - S * 0.71);
+            this.queue.push({ far, ix, iz, key, d: far ? 80 + dn * (1.3 - ahead * 0.5) * 4 : d * (1.3 - ahead * 0.5), dn });
           }
         }
       for (const [key, tile] of map)
@@ -216,9 +222,13 @@ export class Land {
     for (const tile of this.near.values()) for (const f of tile.ticks) f(dt, t, car);
   }
 
-  /** Is everything near the car built? (for the opening frame) */
+  /**
+   * Is everything near the car built? (for the opening frame, and a jump to a new landscape):
+   * the near tiles, and the far tiles within SETTLE_FAR (their roadside trees are the ones
+   * just beyond the near tiles).
+   */
   get settled(): boolean {
-    return !this.queue.some((q) => !q.far);
+    return !this.queue.some((q) => !q.far || q.dn < SETTLE_FAR);
   }
 
   private buildNear(ix: number, iz: number, key: string): void {

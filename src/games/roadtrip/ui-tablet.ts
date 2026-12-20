@@ -5,13 +5,16 @@
 import { ACHIEVEMENTS, BIOMES, BIOME_NAMES } from './ui-achievements';
 import { iconEl, type Icon } from './ui-icons';
 import { store } from './ui-store';
+import { radio } from './stories';
+import { drawMap, mapFacts, type MapData } from './ui-map';
 
-type Page = 'score' | 'badges' | 'journal' | 'settings';
+type Page = 'score' | 'map' | 'badges' | 'journal' | 'settings';
 const PAGES: { id: Page; label: string; icon: Icon }[] = [
   { id: 'score', label: 'Score', icon: 'star' },
+  { id: 'map', label: 'Map', icon: 'map' },
   { id: 'badges', label: 'Badges', icon: 'medal' },
   { id: 'journal', label: 'Journal', icon: 'journal' },
-  { id: 'settings', label: 'Sound', icon: 'gear' },
+  { id: 'settings', label: 'Settings', icon: 'gear' },
 ];
 const VOLS: { id: string; label: string }[] = [
   { id: 'v-master', label: 'Volume' },
@@ -36,8 +39,10 @@ export class Tablet {
   private page = 0;
   private row = -1;
   private live = 0;
+  private armed = false;
+  private armT = 0;
 
-  constructor(root: HTMLElement, private score: () => { score: number; best: number; streak: number; mode: string; tripM: number }) {
+  constructor(root: HTMLElement, private score: () => { score: number; best: number; streak: number; mode: string; tripM: number }, private trip: () => MapData | null = () => null) {
     this.wrap = el('div', 'rtui-tab', root);
     this.wrap.setAttribute('aria-hidden', 'true');
     this.wrap.addEventListener('pointerdown', (e) => {
@@ -70,7 +75,22 @@ export class Tablet {
     this.go(0);
   }
 
+  /** Open on a page (by id), or put the tablet away if it is already showing that page. */
+  openTo(id: Page): void {
+    const i = PAGES.findIndex((p) => p.id === id);
+    if (this.open && this.page === i) return this.toggle(false);
+    this.open = true;
+    this.wrap.classList.add('open');
+    this.wrap.setAttribute('aria-hidden', 'false');
+    this.go(i);
+  }
+
+  get pageId(): Page {
+    return PAGES[this.page].id;
+  }
+
   toggle(open = !this.open): void {
+    this.armed = false;
     this.open = open;
     this.wrap.classList.toggle('open', open);
     this.wrap.setAttribute('aria-hidden', String(!open));
@@ -80,6 +100,7 @@ export class Tablet {
   go(i: number): void {
     this.page = (i + PAGES.length) % PAGES.length;
     this.row = -1;
+    this.armed = false;
     this.tabs.forEach((b, k) => b.classList.toggle('on', k === this.page));
     this.render();
   }
@@ -109,6 +130,10 @@ export class Tablet {
   /** Refresh the live numbers now and then while it's open. */
   update(dt: number): void {
     if (!this.open) return;
+    if (this.armed && (this.armT -= dt) <= 0) {
+      this.armed = false;
+      if (PAGES[this.page].id === 'settings') this.render();
+    }
     if ((this.live += dt) > 1 && PAGES[this.page].id === 'score') {
       this.live = 0;
       this.render();
@@ -127,8 +152,10 @@ export class Tablet {
     const b = this.body;
     const top = b.scrollTop;
     b.replaceChildren();
+    b.classList.remove('map');
     const id = PAGES[this.page].id;
     if (id === 'score') this.scorePage(b);
+    else if (id === 'map') this.mapPage(b);
     else if (id === 'badges') this.badgesPage(b);
     else if (id === 'journal') this.journalPage(b);
     else this.settingsPage(b);
@@ -156,6 +183,20 @@ export class Tablet {
     stat(km(store.stat('lifeM')), 'driven, all trips');
     stat(String(Object.keys(store.data.journal).length), 'things in the journal');
     el('div', 'rtui-hint', b, 'The trip waits while you look. P, Tab or Esc to put the tablet away.');
+  }
+
+  private mapPage(b: HTMLElement): void {
+    const d = this.trip();
+    b.classList.add('map');
+    if (!d) return void el('div', 'rtui-hint', b, 'The map fills in once the road trip starts.');
+    const f = mapFacts(d);
+    const top = el('div', 'rtui-mapbar', b);
+    el('b', '', top, f.here);
+    el('span', '', top, `Next: ${f.next}`);
+    el('span', '', top, f.far);
+    const cv = el('canvas', 'rtui-map', b);
+    const u = parseFloat(getComputedStyle(this.wrap.parentElement ?? this.wrap).getPropertyValue('--u')) || 1;
+    requestAnimationFrame(() => drawMap(cv, d, u));
   }
 
   private badgesPage(b: HTMLElement): void {
@@ -249,6 +290,32 @@ export class Tablet {
         out.textContent = `${Math.round(+inp.value * 100)}%`;
       });
     });
+    const sr = el('div', 'rtui-row', b);
+    el('label', '', sr, 'Listen to');
+    radio.mount(el('div', '', sr));
+    el('h3', '', b, 'Progress');
+    const rs = el('div', 'rtui-reset', b);
+    if (!this.armed) {
+      const btn = el('button', 'rtui-btn', rs, 'Reset progress');
+      btn.type = 'button';
+      btn.addEventListener('click', () => {
+        this.armed = true;
+        this.armT = 8;
+        this.render();
+      });
+      el('span', '', rs, 'clears score, best, badges, journal and trip stats. Volume and look stay.');
+    } else {
+      el('span', 'warn', rs, 'Really start from nothing?');
+      const yes = el('button', 'rtui-btn danger', rs, 'Yes, reset it all');
+      yes.type = 'button';
+      yes.addEventListener('click', () => resetProgress());
+      const no = el('button', 'rtui-btn', rs, 'Keep it');
+      no.type = 'button';
+      no.addEventListener('click', () => {
+        this.armed = false;
+        this.render();
+      });
+    }
     const k = el('div', 'rtui-keys', b);
     const line = (keys: string[], text: string) => {
       const d = el('div', '', k);
@@ -256,8 +323,21 @@ export class Tablet {
       d.append(` ${text}`);
     };
     line(['P', 'Tab'], 'bring up or put away the tablet');
+    line(['M'], 'the map');
+    line(['R'], 'the radio: music or stories');
     line(['←', '→'], 'change page (or move a chosen slider)');
     line(['↑', '↓'], 'choose a slider');
     line(['Esc'], 'put it away');
   }
+}
+
+/** Forget score, best, badges, journal and trip stats (not the volume or the look), then start fresh. */
+function resetProgress(): void {
+  try {
+    localStorage.removeItem('road-trip-progress-v1');
+    localStorage.removeItem('road-trip-best');
+  } catch {}
+  store.data = { stats: {}, earned: {}, journal: {} };
+  store.dirty = false;
+  location.reload();
 }

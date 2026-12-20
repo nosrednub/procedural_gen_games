@@ -13,6 +13,8 @@ import { CSS } from './ui-style';
 import { Popups } from './ui-popups';
 import { Tablet } from './ui-tablet';
 import { iconEl } from './ui-icons';
+import { installStart } from './ui-start';
+import type { Route } from './route';
 
 const REF_W = 1344;
 const REF_H = 756;
@@ -23,12 +25,14 @@ export const ui = {
   paused: false,
   /** Open or close the tablet from code. */
   toggleTablet: (_open?: boolean) => {},
+  /** Open the tablet on the map (M). */
+  openMap: () => {},
 };
 
 // What main.ts exposes for testing; read loosely, so the interface never breaks the game.
 interface Rt {
   drive?: { s: number };
-  route?: { stretchAt(s: number): { biome: string; region?: string; i?: number }; crossingAt(s: number, pad?: number): object | null };
+  route?: Route & { stretchAt(s: number): { biome: string; region?: string; i?: number }; crossingAt(s: number, pad?: number): object | null };
   sky?: { night: number };
   hand?: { tip: [number, number]; score: number; mode: string };
   audio?: { sfx(k: string, pan?: number): void };
@@ -75,7 +79,10 @@ function install(): typeof ui {
     mode: mode(),
     tripM: store.stat('tripM'),
   });
-  const tablet = new Tablet(root, scoreNow);
+  const tablet = new Tablet(root, scoreNow, () => {
+    const r = rt();
+    return r?.route && r.drive ? { route: r.route, s: r.drive.s, tripM: store.stat('tripM') } : null;
+  });
 
   // The corner affordance: shows while the mouse moves, fades after 2 s.
   const corner = document.createElement('button');
@@ -102,6 +109,16 @@ function install(): typeof ui {
     if (open) corner.classList.remove('on');
   }
   ui.toggleTablet = toggle;
+  /** M: the map. Opens the tablet on it (and so pauses the trip); M again puts it away. */
+  function openMap() {
+    if (tablet.open && tablet.pageId === 'map') return toggle(false);
+    if (tablet.open) return tablet.go(1);
+    tablet.openTo('map');
+    ui.paused = true;
+    root.classList.add('hush');
+    corner.classList.remove('on');
+  }
+  ui.openMap = openMap;
 
   // Keys: in the capture phase, before main.ts sees them. While the tablet is up it keeps the keys.
   addEventListener(
@@ -112,7 +129,10 @@ function install(): typeof ui {
       if (t && (t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && (t as HTMLInputElement).type === 'text'))) return;
       const k = e.key;
       const toggleKey = k === 'p' || k === 'P' || (k === 'Tab' && (tablet.open || mode() !== 'title'));
-      if (toggleKey) {
+      if (k === 'm' || k === 'M') {
+        if (e.repeat) return void e.preventDefault();
+        openMap();
+      } else if (toggleKey) {
         if (e.repeat) return void e.preventDefault();
         toggle();
       } else if (tablet.open) {
@@ -295,3 +315,4 @@ function install(): typeof ui {
 }
 
 install();
+installStart();

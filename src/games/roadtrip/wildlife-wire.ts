@@ -12,6 +12,7 @@ import { PF, Cell } from './wildlife-paint';
 import { Group, Wild, Creature, flat, onScreen, sideDir } from './wildlife-lib';
 import { env } from './env';
 import { floraU } from './flora-mat';
+import { moment } from './moments';
 
 type Mode = 'perch' | 'fly' | 'land';
 
@@ -40,6 +41,8 @@ interface Bird {
 }
 
 const tmp: [number, number] = [0, 0];
+/** What a flock of each is called under the points. */
+const BIRDS: Record<string, string> = { sparrow: 'sparrows', swallow: 'swallows', starling: 'starlings', dove: 'doves', crow: 'crows' };
 
 export class WireFlock implements Group {
   private birds: Bird[] = [];
@@ -174,6 +177,11 @@ export class WireFlock implements Group {
           // they're off a moment before it gets there.
           if (p && p[0] - w.tip[0] > -125 && p[0] - w.tip[0] < 50 && Math.abs(p[1] - w.tip[1]) < 70) {
             this.startle(w, b.s);
+            // The hand's doing: they come round and settle again further along the line
+            // (if it goes on), and the car eases off so there's time to watch them.
+            this.reland = true;
+            const n = this.birds.length;
+            moment({ label: n > 1 ? BIRDS[this.kind] ?? 'birds' : this.kind, pts: Math.min(6, 2 + Math.floor(n / 3)), x: b.x, y: b.y + 0.2, z: b.z, ease: 5 });
             break;
           }
         }

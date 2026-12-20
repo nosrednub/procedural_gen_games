@@ -411,21 +411,57 @@ function growRocks(rng: Rnd): Built {
       uv.setXY(i, (v.x + v.z) * 0.35, v.y * 0.35 + (v.x - v.z) * 0.1);
     }
     g.computeVertexNormals();
+    smoothRock(g);
     parts.push(g);
   }
   const solid = mergeGeometries(parts);
   return { limbs: [], cards: [], solid };
 }
 
-/** Merge geometries with the same attributes (position, normal, uv; indexed). */
+/**
+ * The icosahedron isn't indexed, so its computed normals are one per face: lit like that the
+ * stone shows every triangle, and snow (which lies where the normal faces up) settles on
+ * them one by one. Average the normals of coincident corners: light the stone mostly by
+ * those (a hint of the facets kept) and give the snow the fully smooth up-ness (`aUp`).
+ */
+function smoothRock(g: THREE.BufferGeometry): void {
+  const pa = g.attributes.position as THREE.BufferAttribute;
+  const na = g.attributes.normal as THREE.BufferAttribute;
+  const key = (i: number) => `${Math.round(pa.getX(i) * 1e4)},${Math.round(pa.getY(i) * 1e4)},${Math.round(pa.getZ(i) * 1e4)}`;
+  const sum = new Map<string, [number, number, number]>();
+  for (let i = 0; i < pa.count; i++) {
+    const k = key(i);
+    const s = sum.get(k) ?? [0, 0, 0];
+    s[0] += na.getX(i);
+    s[1] += na.getY(i);
+    s[2] += na.getZ(i);
+    sum.set(k, s);
+  }
+  const up = new Float32Array(pa.count);
+  for (let i = 0; i < pa.count; i++) {
+    const s = sum.get(key(i))!;
+    const l = Math.hypot(s[0], s[1], s[2]) || 1;
+    const x = s[0] / l, y = s[1] / l, z = s[2] / l;
+    up[i] = y;
+    const fx = na.getX(i) * 0.3 + x * 0.7, fy = na.getY(i) * 0.3 + y * 0.7, fz = na.getZ(i) * 0.3 + z * 0.7;
+    const fl = Math.hypot(fx, fy, fz) || 1;
+    na.setXYZ(i, fx / fl, fy / fl, fz / fl);
+  }
+  g.setAttribute('aUp', new THREE.BufferAttribute(up, 1));
+}
+
+/** Merge geometries with the same attributes (position, normal, uv; indexed; aUp if they all have it). */
 function mergeGeometries(gs: THREE.BufferGeometry[]): THREE.BufferGeometry {
   const pos: number[] = [];
   const nrm: number[] = [];
   const uv: number[] = [];
+  const up: number[] = [];
   const idx: number[] = [];
+  const withUp = gs.every((g) => g.attributes.aUp);
   let base = 0;
   for (const g of gs) {
     pos.push(...(g.attributes.position.array as Float32Array));
+    if (withUp) up.push(...(g.attributes.aUp.array as Float32Array));
     nrm.push(...(g.attributes.normal.array as Float32Array));
     uv.push(...(g.attributes.uv.array as Float32Array));
     const ix = g.index ? Array.from(g.index.array) : [...Array(g.attributes.position.count).keys()];
@@ -436,6 +472,7 @@ function mergeGeometries(gs: THREE.BufferGeometry[]): THREE.BufferGeometry {
   out.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   out.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
   out.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  if (withUp) out.setAttribute('aUp', new THREE.Float32BufferAttribute(up, 1));
   out.setIndex(idx);
   return out;
 }
@@ -462,6 +499,10 @@ export const TREE_SPECS: Record<string, TreeSpec> = {
   willow: { bark: 'willow', tint: '#a8a094', barkM: 1.5, H: 11, grow: broad((H) => ({ trunk: H * 0.3, r0: 0.4, len: [H * 0.45, H * 0.3], kids: [5, 3], angle: [0.75, 0.7], start: [0.6, 0.3], gnarl: 0.18, up: 0.15, droop: 0.15, leafFrom: 2, clusterStep: 0.7, cards: 6, card: 1.1, clusterR: 0.5, leaf: 'willow', strands: H * 0.55 })) },
   birch: { bark: 'birch', tint: '#ffffff', barkM: 1.2, H: 14, grow: broad((H) => ({ trunk: H * 0.92, r0: 0.17, len: [H * 0.28, H * 0.14], kids: [14, 3], angle: [0.85, 0.7], start: [0.32, 0.3], gnarl: 0.1, up: 0.1, droop: 0.32, leafFrom: 1, clusterStep: 1.2, cards: 4, card: 1.1, clusterR: 0.55, leaf: 'birch', leader: true })) },
   pine: { bark: 'pine', tint: '#c0b0a0', barkM: 1.4, H: 19, grow: (rng, H) => growConifer(rng, H, 0.3, 0.42, 3.6, 'umbrella', 'needle', 1.7) },
+  // Larch: an airy cone of soft needle tufts (gold in autumn, bare in winter: tree-mat's keep).
+  larch: { bark: 'pine', tint: '#a88a78', barkM: 1.3, H: 17, grow: (rng, H) => growConifer(rng, H, 0.26, 0.12, 3.0, 'cone', 'needle', 1.25) },
+  // Aspen: a slim, pale, upright birch-like tree that turns gold and orange in whole groves.
+  aspen: { bark: 'birch', tint: '#eef2e2', barkM: 1.2, H: 13, grow: broad((H) => ({ trunk: H * 0.9, r0: 0.16, len: [H * 0.24, H * 0.12], kids: [12, 3], angle: [0.6, 0.6], start: [0.4, 0.3], gnarl: 0.08, up: 0.3, droop: 0.12, leafFrom: 1, clusterStep: 1.1, cards: 4, card: 1.05, clusterR: 0.55, leaf: 'birch', leader: true })) },
   fir: { bark: 'pine', tint: '#8c8078', barkM: 1.2, H: 17, grow: (rng, H) => growConifer(rng, H, 0.26, 0.08, 3.4, 'cone', 'scale', 1.5) },
   cypress: { bark: 'pine', tint: '#9a8a7a', barkM: 1.2, H: 13, grow: (rng, H) => growConifer(rng, H, 0.22, 0.06, 1.1, 'column', 'scale', 1.2) },
   olive: { bark: 'willow', tint: '#b0a898', barkM: 1.0, H: 6, grow: broad((H) => ({ trunk: H * 0.35, r0: 0.28, len: [H * 0.4, H * 0.3, H * 0.18], kids: [4, 3, 3], angle: [0.9, 0.75, 0.7], start: [0.6, 0.3, 0.3], gnarl: 0.3, up: 0.1, droop: 0.08, leafFrom: 2, clusterStep: 1.6, cards: 5, card: 0.9, clusterR: 0.45, leaf: 'lance', stems: 2 })) },

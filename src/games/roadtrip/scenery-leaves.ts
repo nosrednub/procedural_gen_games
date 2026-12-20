@@ -16,9 +16,11 @@ export interface Crown {
   y: number;
   z: number;
   r: number;
+  /** Its leaves' colour (0 red, 1 orange, 2 gold, 3 brown); any if not given. */
+  col?: number;
 }
 
-const N = 180;
+const N = 320;
 /** Painted leaves: 4 colours × 2 frames (face on, edge on). */
 function leafTexture(): THREE.CanvasTexture {
   const cv = document.createElement('canvas');
@@ -120,17 +122,25 @@ export function fallingLeaves(c: DecorCtx, crowns: () => Crown[]) {
       lookT -= dt;
       if (lookT <= 0) {
         lookT = 0.5;
-        near = crowns().filter((k) => Math.hypot(k.x - car.x, k.z - car.z) < 70);
+        near = crowns().filter((k) => Math.hypot(k.x - car.x, k.z - car.z) < 80);
       }
+      // Where the child will be looking in a moment: a little ahead of the car, by the road.
+      const ax = car.x + Math.cos(car.h) * 22;
+      const az = car.z + Math.sin(car.h) * 22;
       const wind = floraU.uWindDir.value;
       const strength = 0.6 + env.wind * 3;
       // Let go of new leaves.
-      spawnAcc += dt * autumn * Math.min(1, near.length / 4) * (14 + env.wind * 30);
+      spawnAcc += dt * autumn * Math.min(1, near.length / 4) * (22 + env.wind * 55);
       while (spawnAcc >= 1) {
         spawnAcc -= 1;
         const leaf = leaves.find((l) => !l.on);
         if (!leaf || !near.length) break;
-        const k = near[Math.floor(rng.next() * near.length)];
+        // The crowns ahead of the car shed most (the best of a few picks), so the leaves fall where they're seen.
+        let k = near[Math.floor(rng.next() * near.length)];
+        for (let tries = 0; tries < 2; tries++) {
+          const k2 = near[Math.floor(rng.next() * near.length)];
+          if (Math.hypot(k2.x - ax, k2.z - az) < Math.hypot(k.x - ax, k.z - az)) k = k2;
+        }
         const a = rng.next() * Math.PI * 2;
         const rr = Math.sqrt(rng.next()) * k.r;
         leaf.on = true;
@@ -144,7 +154,7 @@ export function fallingLeaves(c: DecorCtx, crowns: () => Crown[]) {
         leaf.lie = 0;
         leaf.spin = rng.range(2, 6) * (rng.chance(0.5) ? 1 : -1);
         leaf.phase = rng.next() * 6.28;
-        leaf.col = rng.int(0, 3);
+        leaf.col = k.col === undefined || rng.chance(0.15) ? rng.int(0, 3) : k.col;
       }
       let n = 0;
       const gustBase = 0.5 + 0.5 * Math.sin(t * 0.7);
@@ -171,7 +181,7 @@ export function fallingLeaves(c: DecorCtx, crowns: () => Crown[]) {
           l.on = false;
           continue;
         }
-        const size = 0.24 * (l.lie > 7 ? Math.max(0, (9 - l.lie) / 2) : 1);
+        const size = 0.3 * (l.lie > 7 ? Math.max(0, (9 - l.lie) / 2) : 1);
         const flat = l.lie > 0;
         const turn = Math.sin(t * l.spin + l.phase);
         m4.compose(v.set(l.x, l.y, l.z), q.identity(), sc.set(size, size, size));
