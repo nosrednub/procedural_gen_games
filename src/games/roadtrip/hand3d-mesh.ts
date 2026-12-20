@@ -19,7 +19,8 @@ type V3 = [number, number, number];
 
 // ---- The skeleton (metres; a 9- or 10-year-old: long enough to reach out of the window from the seat) ----
 export const UPPER = 0.245;
-export const FORE = 0.205;
+/** The forearm, elbow to wrist: the hand (wrist to fingertip, 0.131) about 0.7 of it, as a child's is. */
+export const FORE = 0.185;
 export const ELBOW_X = -FORE;
 export const SHOULDER_X = -FORE - UPPER;
 export interface FingerDef {

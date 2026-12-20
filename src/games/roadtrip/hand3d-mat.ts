@@ -131,6 +131,9 @@ const FRAG = /* glsl */ `
     return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
   }
   void main() {
+    // Seen from outside, the part of the arm in the car below the glass's edge is behind the door:
+    // hidden, since the outside body's door and the painted cabin's don't sit exactly together.
+    if (uAll > 0.5 && vPos.z < uWinZ - 0.01 && vPos.y < uWinY.z + uWinY.w * vPos.x) discard;
     vec3 N = normalize(vN);
     vec3 V = normalize(uEye - vPos);
     // (A normal turned just past the edge, from smoothing across a silhouette, is eased back toward

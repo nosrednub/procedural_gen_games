@@ -258,7 +258,8 @@ export class HandMotion {
     const quiet = Math.max(0, this.idleScale) * (1 - Math.min(1, Math.max(0, this.withdraw)));
 
     // ---- Base: flat (with its flutter, damped as a pose takes over) + the sprung pose ----
-    const amp = (0.012 + 0.05 * speed) * (1 - tight * 0.55) * (1 - 0.7 * wIntent);
+    // (Small: the fingers are held together and firm in the air; only their tips quiver.)
+    const amp = (0.006 + 0.016 * speed) * (1 - tight * 0.55) * (1 - 0.7 * wIntent);
     base[PITCH] = this.pitch + this.s[PITCH];
     for (let c = 1; c < N; c++) base[c] = slow[c] + this.s[c];
     for (let k = 0; k < 4; k++) {
@@ -318,7 +319,7 @@ export class HandMotion {
         out[FLEX + k * 3 + 1] += wd * 0.5;
         out[FLEX + k * 3 + 2] += wd * 0.35;
       }
-      out[PITCH] -= wd * 0.25;
+      out[PITCH] -= wd * 0.08;
     }
 
     // ---- Idles ----
