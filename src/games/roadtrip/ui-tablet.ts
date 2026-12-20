@@ -141,7 +141,7 @@ export class Tablet {
     big.appendChild(iconEl('star', 'rtui-ico', 40));
     const col = el('div', '', big);
     el('div', 'num', col, String(Math.floor(s.score)));
-    el('div', 'lbl', col, s.mode === 'play' ? 'points this trip' : 'points — choose Play on the title card to score');
+    el('div', 'lbl', col, s.mode === 'play' ? 'points this trip' : s.mode === 'ride' ? 'trip points (riding along; Play scores double)' : 'points this trip');
     const g = el('div', 'rtui-stats', b);
     const stat = (v: string, l: string) => {
       const d = el('div', 'rtui-stat', g);

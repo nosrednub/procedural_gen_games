@@ -28,7 +28,7 @@ export const ui = {
 // What main.ts exposes for testing; read loosely, so the interface never breaks the game.
 interface Rt {
   drive?: { s: number };
-  route?: { stretchAt(s: number): { biome: string }; crossingAt(s: number, pad?: number): object | null };
+  route?: { stretchAt(s: number): { biome: string; region?: string; i?: number }; crossingAt(s: number, pad?: number): object | null };
   sky?: { night: number };
   hand?: { tip: [number, number]; score: number; mode: string };
   audio?: { sfx(k: string, pan?: number): void };
@@ -65,7 +65,7 @@ function install(): typeof ui {
   const pops = new Popups(root, chime);
   store.set('tripM', 0);
   const tripSeen = new Set<string>();
-  const tripStats = { nightSeenFull: false, prevNight: -1, dark: false, cross: null as object | null, lastS: NaN };
+  const tripStats = { nightSeenFull: false, prevNight: -1, dark: false, cross: null as object | null, lastS: NaN, place: '' };
   const objLast = new Map<string, number>();
 
   const scoreNow = () => ({
@@ -194,6 +194,7 @@ function install(): typeof ui {
     modeSeen = r?.hand?.mode ?? 'title';
     if (mode() === 'title' || !r?.drive) {
       tripStats.lastS = NaN;
+      tripStats.place = '';
       return;
     }
     const s = r.drive.s;
@@ -207,8 +208,15 @@ function install(): typeof ui {
     }
     tripStats.lastS = s;
     if (r.route) {
-      const b = r.route.stretchAt(s).biome as keyof typeof BIOME_NAMES;
+      const st = r.route.stretchAt(s);
+      const b = st.biome as keyof typeof BIOME_NAMES;
       if (BIOME_NAMES[b]) see(`biome:${b}`, BIOME_NAMES[b]);
+      // Into a new landscape (or setting off): where we are, for a moment.
+      const place = `${st.region ?? ''}|${b}`;
+      if (place !== tripStats.place) {
+        tripStats.place = place;
+        pops.placeCard(st.region ?? '', BIOME_NAMES[b] ?? b);
+      }
       const c = r.route.crossingAt(s);
       if (tripStats.cross && c !== tripStats.cross) store.add('bridges', 1);
       tripStats.cross = c;

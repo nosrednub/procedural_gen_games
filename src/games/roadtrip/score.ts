@@ -1,8 +1,11 @@
 // Play mode: a calm scoring game tied to the scenery. Each frame the things near
 // the hand (a power line, a fence, a bridge, a river, an animal) become targets,
 // each with the gestures that suit it. In ride mode the game picks the gesture
-// for the hand; in play mode the player does (keys), and points come from the
-// right gesture at the right moment plus closeness. No DOM in here: main.ts shows it.
+// for the hand and the trip still earns points (lighter ones: trip points); in
+// play mode the player does (keys), and points come from riding the line, more
+// for the right gesture at the right moment. No DOM in here: main.ts shows it.
+// The touches themselves (a plucked wire, a fence post ticking past) are felt in
+// feedback.ts, which adds its small bonuses through `bonus`.
 import * as THREE from 'three';
 import type { Hit } from './track';
 import type { HandIntent, HandPose } from './hand-intent';
@@ -35,6 +38,8 @@ export interface PlayIn {
   t: number;
   /** Player steers and scores. */
   play: boolean;
+  /** Ride along: the trip scores too, at RIDE_K of the rate. */
+  ride?: boolean;
   /** Ride mode with the hand on its own: the game picks the gesture. */
   auto: boolean;
   /** Window up (weather): nothing scores. */
@@ -61,8 +66,11 @@ export interface PlayOut {
 const NAME: Record<string, string> = { wire: 'power line', bridge: 'bridge', fence: 'fence', trees: 'tree tops', clouds: 'clouds' };
 const WAVES: Record<string, HandPose> = { cow: 'wave', sheep: 'wave', lamb: 'wave', horse: 'point', goat: 'point' };
 const P = new THREE.Vector3();
+/** Ride-along points, against play's. */
+const RIDE_K = 0.5;
+/** Streak names for what feedback.ts doesn't name itself (it names the lines). */
+const COMBO: Partial<Record<string, string>> = { water: 'River skimmer', animal: 'Friendly waves' };
 type Act = 'wire' | 'fence' | 'post' | 'bridge' | 'water' | 'animal' | 'other';
-const COMBO: Record<Act, string> = { wire: 'Wind Riding', fence: 'Fence Hopping', post: 'Fence Hopping', bridge: 'Truss Gripping', water: 'River Skimming', animal: 'Friendly Waves', other: 'Sky Gazing' };
 const OBJ: { id: Act; title: string; goal: number; unit?: string }[] = [
   { id: 'wire', title: 'Tracing the wires', goal: 500, unit: 'm' },
   { id: 'post', title: 'Pluck fence posts', goal: 10 },
@@ -173,7 +181,8 @@ export class Play {
       strength = 0.8;
     }
     this.pose = pose;
-    if (i.play) this.award(i, pose, near);
+    this.k = i.play ? 1 : i.ride ? RIDE_K : 0;
+    if (this.k > 0) this.award(i, pose, near);
     else this.decay(dt);
     return { intent: { pose, aim, strength }, prompt };
   }
@@ -193,14 +202,28 @@ export class Play {
     return { grip: 'grip', pinch: 'pluck', point: 'point', palmUp: 'turn over', fist: 'fist', wave: 'wave', open: 'spread', flat: 'ride' }[p];
   }
 
+  /** Rate of scoring now: 1 in play, RIDE_K riding along, 0 otherwise. */
+  private k = 0;
+  /** A small bonus for a touch (feedback.ts): a post ticked past, birds flushed. Returns the points given. */
+  bonus(pts: number): number {
+    if (this.k <= 0) return 0;
+    const p = pts * this.mult * this.k;
+    this.score += p;
+    this.pend += p;
+    this.streak += 0.1;
+    return p;
+  }
+
   private award(i: PlayIn, pose: HandPose, near: Target | undefined): void {
     const { dt, t } = i;
     const ds = this.lastS < 0 ? 0 : clamp(i.s - this.lastS, 0, 10);
     this.lastS = i.s;
     const prevMult = this.mult;
     let engaged = false;
+    // Riding a line always scores; the right gesture scores more, a gesture that doesn't suit it no less.
+    const rate = (tg: Target) => Math.max(tg.poses[pose] ?? 0, tg.once ? 0 : tg.poses.flat ?? 0);
     for (const tg of this.targets) {
-      const m = tg.poses[pose] ?? 0;
+      const m = rate(tg);
       if (m <= 0 || tg.err >= tg.reach) {
         this.engaged.delete(tg.id);
         continue;
@@ -211,15 +234,15 @@ export class Play {
         this.engaged.set(tg.id, held);
         if (held >= 0.2 && !(this.done.get(tg.id) !== undefined && this.done.get(tg.id)! > t)) {
           this.done.set(tg.id, t + 30);
-          this.give(Math.round(tg.once * m * (0.6 + 0.4 * q) * this.mult), tg.aim, 2.5);
+          this.give(Math.round(tg.once * m * (0.6 + 0.4 * q) * this.mult * this.k), tg.aim, 2.5);
           engaged = true;
           this.credit(actOf(tg), 1, 0, dt);
         }
       } else if (pose !== 'flat' || q > 0.25) {
         engaged = true;
         // The closer the better; the best line gets the share, not every line at once.
-        if (tg !== near && near && (near.poses[pose] ?? 0) > 0) continue;
-        const pts = dt * 10 * m * q * q * this.mult;
+        if (tg !== near && near && rate(near) > 0) continue;
+        const pts = dt * 10 * m * q * q * this.mult * this.k;
         this.credit(actOf(tg), 0, ds, dt, tg.id);
         this.lastAct = actOf(tg);
         this.pend += pts;
@@ -229,16 +252,21 @@ export class Play {
     }
     if (!engaged) this.decay(dt);
     this.mult = 1 + Math.min(4, Math.floor(this.streak / 5));
-    if (this.mult > prevMult) this.onEvent({ kind: 'combo', name: COMBO[this.lastAct], n: this.beats });
+    const name = COMBO[this.lastAct];
+    if (this.mult > prevMult && name) this.onEvent({ kind: 'combo', name, n: this.beats });
     if (this.streak === 0) this.beats = 0;
     this.objective(dt);
+    // What was earned goes up from the fingertips as a small "+N" every second or so
+    // (the streak's name and count are feedback.ts's combo).
     this.pendT += dt;
-    if (this.pendT > 2.2) {
-      if (this.pend >= 8) this.beats++;
-      if (this.pend >= 8) this.onAward(Math.round(this.pend), i.tip[0], i.tip[1]);
+    // (Riding along, less often: it's a screensaver as much as a game.)
+    if (this.pendT > (this.k < 1 ? 2.8 : 1.3) && this.pend >= 3) {
+      this.beats++;
+      // (Just above the fingers, clear of the light on the line.)
+      this.onAward(Math.round(this.pend), i.tip[0], i.tip[1] - 34);
       this.pend = 0;
       this.pendT = 0;
-    }
+    } else if (this.pendT > 4) this.pend = this.pendT = 0;
     // Forget done ids that have passed.
     if (this.done.size > 60) for (const [k, v] of this.done) if (v < t) this.done.delete(k);
   }

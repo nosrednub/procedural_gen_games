@@ -25,13 +25,14 @@ import { Car, LOOK } from './car';
 import { Compose } from './compose';
 import { ui } from './ui';
 import { paintInterior, paintLight, paintGlow, LAYOUT } from './interior';
-import { Hand2D, REST_TIP, REST_LIFT, handAngle as aim } from './hand2d';
+import { Hand3D, REST_TIP, REST_LIFT, handAngle as aim } from './hand3d';
 import { REF_W, REF_H } from './paint';
 import { Sky, START } from './sky';
 import { Drive, CRUISE } from './drive';
 import { roadTracks, crossings, Track, Hit } from './track';
 import { decorations } from './decor';
 import { Play } from './score';
+import { Feedback } from './feedback';
 import { env } from './env';
 import { progress } from './progress';
 import { animalsNear } from './animals';
@@ -64,12 +65,11 @@ const canvas = $('view') as HTMLCanvasElement;
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
 renderer.setPixelRatio(1);
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.BasicShadowMap;
+renderer.shadowMap.type = THREE.PCFShadowMap;
 const pass = new Compose(renderer);
 const interior = document.createElement('canvas');
 /** The same cabin without its lowered glass: the frame draws the pane itself once the window moves. */
 const interiorBare = document.createElement('canvas');
-const hand2d = new Hand2D();
 // The picture is always 16:9, like the reference, and covers the window (cropping
 // whatever doesn't fit). Pixels: 2 screen pixels each on a big screen, 1 on a small one.
 let lowW = 1;
@@ -101,6 +101,10 @@ const sky = new Sky(scene);
 measure();
 const car = new Car(rng.fork(), lowW / lowH);
 scene.add(car.group);
+// The child's arm: a lit 3D arm in the car (hand3d.ts), drawn in its own pass and laid in by compose.ts.
+const arm = new Hand3D(seed);
+car.body.add(arm.root);
+pass.hand = arm;
 const drive = new Drive(route, num('s') ?? 30);
 const view: CarView = { x: 0, z: 0, s: drive.s, h: 0, speed: 0, night: 0 };
 // Everything else by the road and in the fields plugs in here (decor.ts).
@@ -159,6 +163,8 @@ let betterFor = 0;
 let idle = 99;
 const held = new Set<string>();
 const play = new Play();
+/** What the fingertips feel on the lines (feedback.ts): the plucked wire, the posts ticking past, the light on the rail. */
+const feel = new Feedback({ route, world, play, sound: (k, pan) => audio.sfx(k, pan) });
 let best = 0;
 let prompt = '';
 try {
@@ -211,7 +217,8 @@ function moveHand(dt: number, t: number) {
     handVX += (dx * 0.8 - handVX) * Math.min(1, dt * 7);
   } else {
     // Autopilot: a child's hand, a little behind the line and a little loose.
-    const target = line ? line.y + Math.sin(t * 1.7) * 0.006 : -0.08 + Math.sin(t * 0.8) * 0.04;
+    // (Not above the middle of the window: a child's arm held up high for long looks strained.)
+    const target = Math.min(0.45, line ? line.y + Math.sin(t * 1.7) * 0.006 : -0.08 + Math.sin(t * 0.8) * 0.04);
     const w = line ? 7 : 2.5;
     handV += (w * w * (target - handY) - 2 * 0.85 * w * handV) * dt;
     // ...and drifting slowly about a comfortable column.
@@ -221,6 +228,16 @@ function moveHand(dt: number, t: number) {
   }
   handX += handVX * dt;
   handY += handV * dt;
+  // The arm's reach: past it the hand stops where the stretched arm put it (hand3d.ts).
+  const [rx, ry] = arm.reachAt;
+  const gap = Math.hypot(rx - handTip[0], ry - handTip[1]);
+  if (arm.stretched && gap > 8) {
+    const k = Math.min(1, (gap - 8) / gap);
+    handX += ((rx / REF_W) * 2 - 1 - handX) * k;
+    handY += (1 - (ry / REF_H) * 2 - handY) * k;
+    handV *= 0.5;
+    handVX *= 0.5;
+  }
   // Keep the fingertips in the window: stop the motion that pushes out.
   let tx = ((handX + 1) / 2) * REF_W;
   let ty = ((1 - handY) / 2) * REF_H;
@@ -253,6 +270,7 @@ addEventListener('keydown', (e) => {
   }
   if (mode === 'play' && play.key(k, true)) e.preventDefault();
   if (k === 'escape' && mode !== 'title') showCard();
+  if (k === 'n' && mode !== 'title' && !e.repeat) skipLandscape();
   if (k === 'k') {
     pixelLook = !pixelLook;
     localStorage.setItem('rt.pixel', pixelLook ? '1' : '0');
@@ -305,7 +323,7 @@ let hintId = '';
 play.onEvent = (e) => progress.emit(e);
 play.onAward = (pts, x, y) => {
   progress.emit({ kind: 'toast', text: `+${pts}`, at: [x / REF_W, y / REF_H] });
-  audio.sfx('chime', clamp((x / REF_W) * 2 - 1, -1, 1) * 0.6);
+  if (pts >= 12) audio.sfx('chime', clamp((x / REF_W) * 2 - 1, -1, 1) * 0.6);
 };
 
 // ---- Each frame ----
@@ -344,6 +362,7 @@ function step(dt: number) {
     dt,
     t,
     play: mode === 'play',
+    ride: mode === 'ride',
     auto: mode === 'ride' && idle >= 5,
     shut: env.window > 0.3 || (env as { windowWant?: number }).windowWant === 1,
     hits,
@@ -358,6 +377,7 @@ function step(dt: number) {
     night: sky.night,
   });
   intent = mode === 'title' ? undefined : out.intent;
+  feel.update({ dt, t, mode, shut: env.window > 0.3, hits, tracks, tip: handTip, handX, camera: car.camera, pose: play.pose, night: sky.night });
   prompt = out.prompt;
   const hint = mode === 'play' ? play.hint : null;
   const hid = hint ? hint.id : '';
@@ -503,7 +523,6 @@ function draw() {
   sunDir.copy(sunL.position).sub(sunL.target.position).normalize().applyQuaternion(carQ.copy(car.group.quaternion).invert());
   const blue = sunL.color.b / Math.max(1e-3, sunL.color.r);
   paintLight(o, { ahead: sunDir.x, up: sunDir.y, right: sunDir.z }, Math.min(1, Math.max(0, (0.8 - blue) / 0.55)), sky.night, t);
-  hand2d.draw(o, lowW / REF_W, lowH / REF_H, handTip, { t, speed: drive.v / CRUISE, vy: handV, onLine: handOn, pitch: aim(handLift), night: sky.night, steer: mode === 'play' || idle < 5, ...({ intent } as object) });
   // Inside the car the light follows the sky: warm in the evening, dim and blue at night.
   const n = sky.night;
   const h = sky.horizon;
@@ -515,9 +534,11 @@ function draw() {
   // The cabin's own lights: the dash glows as night falls; the tablet's screen wakes for a while
   // when there's news (an achievement, something new seen) and while it's up.
   pass.u.glowK.value = smoothstep(0.35, 0.9, n);
+  pass.u.shadowK.value = 0.55 * (1 - n * 0.7);
   tabWake = Math.max(ui.paused ? 1 : 0, tabWake - (performance.now() - tabLast) / 1000 / 6);
   tabLast = performance.now();
   pass.u.tabK.value = Math.min(1, tabWake * 1.5) * (0.35 + 0.65 * n);
+  arm.update({ t, tip: handTip, lift: aim(handLift), speed: drive.v, vy: handV, onLine: handOn, steer: mode === 'play' || idle < 5, auto: mode === 'ride' && idle >= 5, intent, night: n, glow: pass.u.glowK.value, tab: pass.u.tabK.value, sun: sky.light.sun, ambient: sky.light.ambient, camera: car.camera });
   pass.render(scene, car.camera);
 }
 let tabWake = 0;
@@ -532,6 +553,23 @@ for (let k = 0; k < 400 && !land.settled; k++) land.update(0, 0, { ...view, ...{
 requestAnimationFrame(frame);
 if (params.has('play')) begin('play');
 
+/** N: on to the next landscape. The road is planned before the land is built, and the land and strips around the new spot are built at once. */
+function skipLandscape() {
+  const st = route.stretchAt(drive.s);
+  route.ensure(st.s1 + 7000);
+  const next = route.stretches[st.i + 1];
+  if (!next) return;
+  drive.s = next.s0 + 60;
+  drive.v = CRUISE;
+  const p = route.at(drive.s);
+  Object.assign(view, { x: p.x, z: p.z, s: drive.s, h: p.h, speed: drive.v });
+  route.ensure(drive.s + 7000);
+  // (The first call queues the tiles around the new spot; then build until the near ones are done.)
+  land.update(0, t, view, 50);
+  for (let k = 0; k < 400 && !land.settled; k++) land.update(0, t, view, 50);
+  strips.update(0, t, view, 1e9);
+}
+
 // ---- Testing aids: __rt.step(n) runs n frames at once; __rt.drive.s jumps along the road ----
 Object.assign(window, {
   __rt: {
@@ -539,6 +577,8 @@ Object.assign(window, {
     route,
     drive,
     car,
+    pass,
+    arm,
     land,
     strips,
     sky,
@@ -550,7 +590,7 @@ Object.assign(window, {
       return hits;
     },
     get hand() {
-      return { handX, handY, tip: [...handTip], drawn: hand2d.tipAt, ms: hand2d.ms, gesture: (k: 'spread' | 'wave') => hand2d.poke(k), following, score: play.score, mode, intent, pose: play.pose, targets: play.targets.map((x) => `${x.name}:${Math.round(x.err)}`) };
+      return { handX, handY, tip: [...handTip], drawn: arm.tipAt, ms: arm.ms, outside: arm.outside, gesture: (k: 'spread' | 'wave') => arm.poke(k), following, score: play.score, mode, intent, pose: play.pose, targets: play.targets.map((x) => `${x.name}:${Math.round(x.err)}`) };
     },
     step(n: number, dt = 1 / 60) {
       for (let k = 0; k < n; k++) step(dt);
@@ -559,5 +599,6 @@ Object.assign(window, {
     jump(s: number) {
       drive.s = s;
     },
+    skip: () => skipLandscape(),
   },
 });

@@ -18,8 +18,9 @@ import type { Junction } from './route';
 import { hooks, stopSpeed, zoneSpeed, stopLog, Limit } from './traffic-lib';
 import { lightState, crossLight } from './drive';
 import { Site, SITE, Arm } from './traffic-site';
-import { makeVehicle, Built, VehicleKind } from './traffic-veh';
+import { makeVehicle, Built, VehicleKind, Zone, zoneOf } from './traffic-veh';
 import { lamp } from './traffic-geo';
+import { VEH_SHARED, syncSky, vehU, releaseVehicleMaterial } from './vehicle-mat';
 import { Herd, setHerdLight } from './traffic-herd';
 import { Works } from './traffic-works';
 import { styleOf } from './crossings-pick';
@@ -49,6 +50,13 @@ interface Veh {
   glow: THREE.Sprite[];
   beam: THREE.Mesh | null;
   beacon: THREE.Object3D | null;
+  /** Its own materials (wheels, brake and indicator lamps are uniforms on them). */
+  mats: THREE.Material[];
+  /** 0..1 brake lamps (eased), -1 left / 0 / 1 right indicator. */
+  brake: number;
+  turn: number;
+  /** Distance its wheels have rolled (kept small-ish and smooth for the spokes). */
+  dist: number;
   s: number;
   d: number;
   v: number;
@@ -108,6 +116,47 @@ function lights(): void {
   beamMat = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(b), color: 0xffe8b0, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, opacity: 0 });
 }
 const beamGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2).translate(0.5, 0, 0);
+
+// The soft dark patch under each vehicle that sits it on the road.
+const shadowGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+let shadowMat: THREE.MeshBasicMaterial | null = null;
+function contactShadow(): THREE.MeshBasicMaterial {
+  if (shadowMat) return shadowMat;
+  const cv = document.createElement('canvas');
+  cv.width = 128;
+  cv.height = 64;
+  const c = cv.getContext('2d')!;
+  // Opaque black, then the blurred white patch: alphaMap reads the green channel.
+  c.fillStyle = '#000';
+  c.fillRect(0, 0, 128, 64);
+  c.filter = 'blur(7px)';
+  c.fillStyle = '#fff';
+  c.beginPath();
+  c.roundRect(14, 12, 100, 40, 14);
+  c.fill();
+  // White on clear, read as the alpha of a black patch.
+  shadowMat = new THREE.MeshBasicMaterial({ alphaMap: new THREE.CanvasTexture(cv), color: 0x000000, transparent: true, opacity: 0.62, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  return shadowMat;
+}
+
+/** What drives past, by part of the world and by role. */
+const PICK: Record<Zone, Record<'oncoming' | 'cross' | 'lead', VehicleKind[]>> = {
+  us: {
+    oncoming: ['sedan', 'sedan', 'suv', 'suv', 'suv', 'pickup', 'pickup', 'pickup', 'hatch', 'minivan', 'van', 'truck', 'semi', 'semi', 'camper', 'schoolbus', 'moto'],
+    cross: ['sedan', 'sedan', 'suv', 'pickup', 'pickup', 'minivan', 'van', 'truck', 'schoolbus'],
+    lead: ['sedan', 'pickup', 'suv', 'camper', 'minivan'],
+  },
+  eu: {
+    oncoming: ['hatch', 'hatch', 'hatch', 'estate', 'estate', 'estate', 'sedan', 'sedan', 'suv', 'van', 'van', 'truck', 'semi', 'semi', 'bus', 'camper', 'moto'],
+    cross: ['hatch', 'hatch', 'estate', 'sedan', 'van', 'truck', 'scooter', 'bus'],
+    lead: ['hatch', 'estate', 'van', 'camper'],
+  },
+  cn: {
+    oncoming: ['microvan', 'microvan', 'microvan', 'sedan', 'sedan', 'suv', 'suv', 'scooter', 'scooter', 'scooter', 'truck', 'truck', 'truck', 'bus', 'bus', 'van', 'hatch'],
+    cross: ['microvan', 'microvan', 'scooter', 'scooter', 'sedan', 'truck', 'suv'],
+    lead: ['microvan', 'truck', 'sedan', 'scooter'],
+  },
+};
 
 /** Which light a driver sees: the road's own (through) or the cross road's, by the way it approaches the crossing. */
 const through = (j: Junction, t: number, axis: boolean) => (axis ? lightState(j, t) : crossLight(j, t));
@@ -190,7 +239,9 @@ export default function traffic(c: DecorCtx): Decor {
   const seed = R.seed;
   const rng = c.rng;
   lights();
+  contactShadow();
   const world = c.world;
+  const zoneAt = (s: number): Zone => zoneOf(R.stretchAt(s).region);
 
   let lastCarS = -1e9;
   const road: Veh[] = [];
@@ -201,30 +252,46 @@ export default function traffic(c: DecorCtx): Decor {
 
   // ---- Vehicles ---------------------------------------------------------------------------
 
-  function mk(kind: VehicleKind, role: Role, r: RNG, extra?: VehicleKind): Veh {
-    const built = makeVehicle(kind, r);
+  /** The road's contact shadow under one vehicle body. */
+  function underShadow(obj: THREE.Object3D, b: Built, x: number): void {
+    const g = b.geometry;
+    if (!g.boundingBox) g.computeBoundingBox();
+    const bb = g.boundingBox!;
+    const sh = new THREE.Mesh(shadowGeo, shadowMat!);
+    sh.scale.set((bb.max.x - bb.min.x) * 1.22, 1, (bb.max.z - bb.min.z) * 1.5);
+    sh.position.set(x + (bb.max.x + bb.min.x) / 2, 0.025, 0);
+    sh.renderOrder = 1;
+    sh.userData.dynamic = true;
+    obj.add(sh);
+  }
+
+  function mk(kind: VehicleKind, role: Role, r: RNG, extra?: VehicleKind, zone: Zone = 'us'): Veh {
+    const built = makeVehicle(kind, r, zone);
     const obj = new THREE.Group();
     let len = built.len;
     let w: Built | null = null;
-    const m = built.geo.mesh(true);
+    const m = built.mesh(true);
+    const mats: THREE.Material[] = [m.material as THREE.Material];
     if (extra) {
       // A wagon towed behind: the pair is centred as one.
-      w = makeVehicle(extra, r);
+      w = makeVehicle(extra, r, zone);
       const total = built.len + 0.3 + w.len;
-      if (m) {
-        m.position.x = total / 2 - built.len / 2;
-        obj.add(m);
-      }
-      const wm = w.geo.mesh(true);
-      if (wm) {
-        wm.position.x = -total / 2 + w.len / 2;
-        obj.add(wm);
-      }
+      m.position.x = total / 2 - built.len / 2;
+      obj.add(m);
+      underShadow(obj, built, m.position.x);
+      const wm = w.mesh(true);
+      mats.push(wm.material as THREE.Material);
+      wm.position.x = -total / 2 + w.len / 2;
+      obj.add(wm);
+      underShadow(obj, w, wm.position.x);
       for (const p of built.front) p[0] += total / 2 - built.len / 2;
       for (const p of built.rear) p[0] += total / 2 - built.len / 2;
       if (built.beacon) built.beacon[0] += total / 2 - built.len / 2;
       len = total;
-    } else if (m) obj.add(m);
+    } else {
+      obj.add(m);
+      underShadow(obj, built, 0);
+    }
     const glow: THREE.Sprite[] = [];
     for (const p of built.front) {
       const sp = new THREE.Sprite(glowMat!);
@@ -259,18 +326,18 @@ export default function traffic(c: DecorCtx): Decor {
       beacon = b;
     }
     world.add(obj);
-    return { role, kind, built, len, obj, glow, beam, beacon, s: 0, d: 0, v: 0, vt: 0, dir: 1, served: -1, wait: 0, why: '', runLeft: 0, pull: 0, hazard: false, u: 0, through: false };
+    return { role, kind, built, len, obj, glow, beam, beacon, mats, brake: 0, turn: 0, dist: 0, s: 0, d: 0, v: 0, vt: 0, dir: 1, served: -1, wait: 0, why: '', runLeft: 0, pull: 0, hazard: false, u: 0, through: false };
   }
 
   function drop(v: Veh): void {
     v.obj.removeFromParent();
+    // Vehicle geometry is cached per kind and the materials go back to their pool.
+    for (const m of v.mats) releaseVehicleMaterial(m);
     v.obj.traverse((o) => {
       const m = o as THREE.Mesh;
-      if (m.isMesh) {
-        if (m.geometry !== beamGeo) m.geometry.dispose();
-        if (m.material !== undefined && (m.material as THREE.Material).userData?.own) (m.material as THREE.Material).dispose();
-      }
+      if (m.isMesh && m.material !== undefined && (m.material as THREE.Material).userData?.own) (m.material as THREE.Material).dispose();
     });
+    if (v.beacon) ((v.beacon as THREE.Sprite).material as THREE.Material).dispose();
   }
 
   function place(v: Veh, night: number, t: number): void {
@@ -287,6 +354,20 @@ export default function traffic(c: DecorCtx): Decor {
       const p = R.at(v.s);
       o.position.set(p.x - Math.sin(p.h) * v.d, R.roadY(v.s) + 0.03, p.z + Math.cos(p.h) * v.d);
       o.rotation.y = -(p.h + (v.dir < 0 ? Math.PI : 0));
+      // Lean with the grade (front up the hill).
+      const half = Math.max(1, v.len / 2);
+      o.rotation.z = Math.atan2(R.roadY(v.s + v.dir * half) - R.roadY(v.s - v.dir * half), 2 * half);
+    }
+    // Wheels turn, brake lamps, indicators (and hazards).
+    const blink = Math.sin(t * Math.PI * 3) > 0 ? 1 : 0;
+    const left = v.hazard || v.turn < 0 ? blink : 0;
+    const right = v.hazard || v.turn > 0 ? blink : 0;
+    for (const m of v.mats) {
+      const u = vehU(m);
+      u.uDist.value = v.dist;
+      u.uSpeed.value = v.v;
+      u.uBrake.value = v.brake;
+      u.uBlink.value.set(left, right);
     }
     // Lamps at night.
     const on = night > 0.25;
@@ -391,10 +472,13 @@ export default function traffic(c: DecorCtx): Decor {
   const spawnClock = new Map<Site, number>();
   function newCross(site: Site, entry: Arm, exit: Arm, u0: number, t: number): Veh {
     const r = new RNG(hash3(seed, Math.floor(t * 10), site.index + 99));
-    const kind = r.pick(['sedan', 'sedan', 'hatch', 'pickup', 'van', 'truck', 'sedan'] as const);
-    const v = mk(kind, 'cross', r);
+    const zone = zoneAt(site.j.s);
+    const kind = r.pick(PICK[zone].cross);
+    const v = mk(kind, 'cross', r, undefined, zone);
     v.site = site;
     v.path = crossPath(entry, exit, 160);
+    const cz = -entry.dx * exit.dz + entry.dz * exit.dx;
+    v.turn = Math.abs(cz) > 0.5 ? Math.sign(cz) : 0;
     v.through = Math.abs(entry.dx) > 0.5;
     v.u = u0;
     v.vt = r.range(9, 14);
@@ -466,9 +550,13 @@ export default function traffic(c: DecorCtx): Decor {
         const gap = o.u - o.len / 2 - front;
         if (gap < 30) allow = Math.min(allow, o.v + stopSpeed(Math.max(0, gap - 3), 1.6));
       }
+      v.brake += clamp((allow < v.v - 0.4 || (v.v < 0.3 && allow < 0.5) ? 1 : 0) - v.brake, -dt * 8, dt * 8);
       v.v += clamp(allow - v.v, -2.6 * dt, 1.6 * dt);
       v.v = Math.max(0, v.v);
       v.u += v.v * dt;
+      v.dist = (v.dist + v.v * dt) % 6283.185;
+      // Signal the turn until through the crossing.
+      if (v.u > p.boxEnd + 6) v.turn = 0;
       place(v, night, t);
       if (v.u > p.len - 4) {
         drop(v);
@@ -481,12 +569,14 @@ export default function traffic(c: DecorCtx): Decor {
 
   function spawnOncoming(car: CarView, t: number): void {
     const r = new RNG(hash3(seed, Math.floor(t * 3), 31337));
-    const kind = r.pick(['sedan', 'sedan', 'sedan', 'hatch', 'pickup', 'pickup', 'van', 'truck', 'semi'] as const);
-    const v = mk(kind, 'oncoming', r);
+    const zone = zoneAt(car.s + 700);
+    const kind = r.pick(PICK[zone].oncoming);
+    const big = kind === 'semi' || kind === 'truck' || kind === 'bus' || kind === 'schoolbus' || kind === 'camper';
+    const v = mk(kind, 'oncoming', r, undefined, zone);
     v.dir = -1;
     v.d = LANE.oncoming;
     v.s = car.s + r.range(600, 800);
-    v.vt = (kind === 'semi' || kind === 'truck' ? r.range(13, 17) : r.range(12, 19)) ;
+    v.vt = big ? r.range(13, 17) : kind === 'scooter' ? r.range(8, 12) : r.range(12, 19);
     v.v = v.vt;
     // Not on top of another.
     for (const o of road) if (o.dir < 0 && Math.abs(o.s - v.s) < o.len + v.len + 40) return drop(v);
@@ -505,9 +595,12 @@ export default function traffic(c: DecorCtx): Decor {
       if (v.role === 'lead') want = leadSpeed(v, car, t, dt);
       else want = roadSpeed(v, t, dt);
       v.why = want.why;
+      v.brake += clamp((want.v < v.v - 0.4 || (v.v < 0.3 && want.v < 0.5) ? 1 : 0) - v.brake, -dt * 8, dt * 8);
+      if (v.role === 'lead') v.turn = v.pull > 0 && !v.hazard ? 1 : 0;
       v.v += clamp(want.v - v.v, -3 * dt, 1.5 * dt);
       v.v = Math.max(0, v.v);
       v.s += v.dir * v.v * dt;
+      v.dist = (v.dist + v.v * dt) % 6283.185;
       place(v, night, t);
       const gone = v.dir < 0 ? v.s < car.s - 160 : v.s < car.s - 160 || (v.s > car.s + 1200);
       if (gone) {
@@ -591,8 +684,9 @@ export default function traffic(c: DecorCtx): Decor {
         world.add(ev.works.group);
       } else {
         const tractor = ev.kind === 'tractor';
-        const kind: VehicleKind = tractor ? 'tractor' : r.pick(['sedan', 'pickup', 'hatch', 'van'] as const);
-        const v = mk(kind, 'lead', r, tractor && r.chance(0.55) ? 'wagon' : undefined);
+        const zone = zoneAt(ev.s);
+        const kind: VehicleKind = tractor ? 'tractor' : r.pick(PICK[zone].lead);
+        const v = mk(kind, 'lead', r, tractor && r.chance(0.55) ? 'wagon' : undefined, zone);
         v.s = Math.max(ev.s, car.s + 380);
         v.d = LANE.ours;
         v.vt = tractor ? r.range(4.6, 6.2) : r.range(10, 12.5);
@@ -633,7 +727,21 @@ export default function traffic(c: DecorCtx): Decor {
 
   // ---- What the driving asks ----------------------------------------------------------------
 
-  const NAMES: Record<string, string> = { tractor: 'tractor ahead', sedan: 'car ahead', hatch: 'car ahead', pickup: 'truck ahead', van: 'van ahead' };
+  const NAMES: Record<string, string> = {
+    tractor: 'tractor ahead',
+    sedan: 'car ahead',
+    hatch: 'car ahead',
+    estate: 'car ahead',
+    suv: 'car ahead',
+    pickup: 'truck ahead',
+    van: 'van ahead',
+    minivan: 'van ahead',
+    microvan: 'van ahead',
+    truck: 'truck ahead',
+    camper: 'motorhome ahead',
+    scooter: 'scooter ahead',
+    moto: 'motorbike ahead',
+  };
   hooks.limits = (s: number, v: number, _t: number, out: Limit[]) => {
     void v;
     const front = s + CARF;
@@ -687,6 +795,10 @@ export default function traffic(c: DecorCtx): Decor {
   const api = {
     update(dt: number, t: number, car: CarView) {
       lamp.night.value = car.night;
+      VEH_SHARED.uNight.value = car.night;
+      VEH_SHARED.uWet.value = env.wet;
+      VEH_SHARED.uTime.value = t;
+      syncSky(world);
       setHerdLight(car.night);
       lastCarS = car.s;
       updateSites(car, t, dt);

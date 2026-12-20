@@ -1,16 +1,18 @@
 // The pop-ups: objective (top right), combo (bottom left), key prompt (beside the hand),
-// toasts ("+12" floating up), achievement banners (top centre). Each appears for a
+// toasts ("+12" floating up), achievement banners (top centre), the place card (top left,
+// on coming into a new landscape: "Southwest · Desert"). Each appears for a
 // moment and fades; at most three cards show at once, the oldest giving way.
 
 import { iconEl, type Icon } from './ui-icons';
 
-type Card = 'obj' | 'combo' | 'prompt' | 'ach';
+type Card = 'obj' | 'combo' | 'prompt' | 'ach' | 'place';
 
 const OBJ_HOLD = 3.6;
 const OBJ_DONE_HOLD = 2.8;
 const COMBO_HOLD = 3.2;
 const PROMPT_HOLD = 9;
 const ACH_HOLD = 4.8;
+const PLACE_HOLD = 4.2;
 const MAX_CARDS = 3;
 const MAX_TOASTS = 3;
 
@@ -54,6 +56,10 @@ export class Popups {
   private promptXY: [number, number] | null = null;
   // Achievements
   private ach: HTMLDivElement;
+  // The place card
+  private place: HTMLDivElement;
+  private placeK: HTMLDivElement;
+  private placeT: HTMLDivElement;
   private achQueue: { title: string; text?: string; icon: Icon }[] = [];
   private toasts: HTMLDivElement[] = [];
   private notes: { text: string; sub?: string; icon: Icon }[] = [];
@@ -122,6 +128,14 @@ export class Popups {
     // Achievement banner.
     this.ach = div('rtui-card rtui-ach rtui-pop', root);
     this.ach.setAttribute('role', 'status');
+
+    // The place card: the part of the world, small, over the landscape's name.
+    this.place = div('rtui-card rtui-place rtui-pop', root);
+    this.place.setAttribute('role', 'status');
+    this.place.appendChild(iconEl('map', 'rtui-ico', 32));
+    const pc = div('', this.place);
+    this.placeK = div('k', pc);
+    this.placeT = div('t', pc);
   }
 
   // ---- Card bookkeeping: at most three on screen; the oldest objective/combo gives way. ----
@@ -145,7 +159,7 @@ export class Popups {
     if (c === 'ach') this.achWait = 0.9;
   }
   private el(c: Card): HTMLElement {
-    return c === 'obj' ? this.obj : c === 'combo' ? this.combo : c === 'prompt' ? this.prompt : this.ach;
+    return c === 'obj' ? this.obj : c === 'combo' ? this.combo : c === 'prompt' ? this.prompt : c === 'place' ? this.place : this.ach;
   }
 
   objective(e: { id: string; title: string; value: number; goal: number; unit?: string; done?: boolean }): void {
@@ -177,6 +191,15 @@ export class Popups {
       this.objQuarter = quarter;
       this.show('obj', this.obj, e.done ? OBJ_DONE_HOLD : fresh ? OBJ_HOLD : OBJ_HOLD * 0.7);
     }
+  }
+
+  /** Into a new landscape: "Southwest" over "Desert", for a few seconds. */
+  placeCard(region: string, landscape: string): void {
+    this.placeK.textContent = region;
+    this.placeT.textContent = landscape;
+    this.place.classList.remove('on');
+    void this.place.offsetWidth;
+    this.show('place', this.place, PLACE_HOLD);
   }
 
   comboEvent(name: string, n: number): void {

@@ -37,7 +37,7 @@ The back seat of a family car on an endless drive, looking out of the right side
 
 **URL options:**
 - `?seed=7`: the world (random if left out).
-- `?biome=desert`: start in that landscape (farm, pasture, meadow, prairie, forest, pine, birch, lake, wetland, coast, desert, canyon, mountain, vineyard, paddy, bamboo).
+- `?biome=desert`: start in that landscape (only the start: the drive moves on to other landscapes as usual) (farm, pasture, meadow, prairie, forest, pine, birch, lake, wetland, coast, desert, canyon, mountain, vineyard, paddy, bamboo).
 - `?region=alps`: start in that part of the world (american-west, midwest, new-england, pacific-northwest, alps, mediterranean, wine-country, scandinavia, southern-china, tibetan-plateau, southwest).
 - `?weather=rain`: hold one weather (clear, fair, overcast, drizzle, rain, storm, fog, snow, blizzard, clearing).
 - `?season=0..4`: hold the time of year (0 spring, 1 summer, 2 autumn, 3 winter; fractions blend).
@@ -46,9 +46,13 @@ The back seat of a family car on an endless drive, looking out of the right side
 - `?bridge=through-truss`: every bridge one style (stone-arch, slab, trestle, culvert, pony-truss, through-truss, concrete-arch, girder, suspension, viaduct, cable-stayed).
 - `?play`: skip the title card and start playing. `?px=1`: one screen pixel per art pixel (the default is 2 on screens 900 px tall or more). `?silent`: no sound.
 
-**Controls:** arrow keys or WASD move the hand anywhere in the window. In play: space pinches or grips, Z points, X turns the palm over, C makes a fist, V waves. P (or Tab) brings up the tablet with the score and badges (the trip pauses). Esc goes back to the title.
+**Controls:** arrow keys or WASD move the hand anywhere in the window. In play: space pinches or grips, Z points, X turns the palm over, C makes a fist, V waves. N skips on to the next landscape. P (or Tab) brings up the tablet with the score and badges (the trip pauses). Esc goes back to the title.
 
-**Testing hooks (dev):** `__rt.step(n)` runs n frames at once, `__rt.jump(s)` moves along the road, `__rt.route.stretches` lists the landscapes ahead, `__rt.land.settled` says the land near the car is built. `__wx.set('rain')` eases into a weather (`__wx.set('rain', true)` at once, `'auto'` resumes). `__hand.force(intent)` holds a hand pose.
+**Touching the lines (`feedback.ts`):** whatever the fingertips are on answers at once, in ride and play alike. A power line is plucked (a wave runs out along the strand from the touch and dies away, `pluckWire` in `strips.ts`) and a glint runs along it into the fingers; birds on it go up. A fence ticks at each post with a puff of dust and a sparkle (a stone wall knocks). A bridge rail rumbles as the hand takes it, a light streak with marks fixed to the rail slides into the fingers, and each joint knocks. Tree tops shed leaves (autumn colours in autumn). A streak that keeps going gets the combo card ("Wire rider × 12"); a small "+N" floats up from the fingers about once a second. Riding along scores trip points at half the rate of play, so objectives, badges and the journal fill in either mode.
+
+**The journey:** each landscape lasts about 1.3 to 2.3 km (a mountain pass 3.8 to 5 km), a minute or two at cruising speed. The next landscape always looks different from the last (open fields, woods, water, dry country, mountains), and there are never more than two gentle ones (fields, woods) in a row before water, desert or canyon, or a pass. A region is left as soon as it has no such change to offer (`terrain-regions.ts`). A card at top left names the region and the landscape on the way in.
+
+**Testing hooks (dev):** `__rt.step(n)` runs n frames at once, `__rt.jump(s)` moves along the road, `__rt.skip()` is N, `__rt.route.stretches` lists the landscapes ahead, `__rt.land.settled` says the land near the car is built. `__wx.set('rain')` eases into a weather (`__wx.set('rain', true)` at once, `'auto'` resumes). `__hand.force(intent)` holds a hand pose.
 
 **Which file does what:**
 - `main.ts`: the frame (drive, land, light, hand, score, draw), input, music choice, the hooks.
@@ -59,7 +63,7 @@ The back seat of a family car on an endless drive, looking out of the right side
 - Sky and weather: `sky.ts` (sun, moon, haze), `skylife.ts` and `weather.ts` (weather, seasons, rain and snow, the window going up), `env.ts` (shared weather state).
 - The car: `car.ts` (camera and bumps), `interior.ts` (the cabin layout, `LAYOUT`) with `cabin-front/side/seat/kit.ts` (the painting) and `cabin-light.ts` (sun patches, and the dashboard and tablet glow), `compose.ts` (world plus cabin, the rising glass with drops and frost, the night tint, the dither).
 - The hand: `hand2d.ts`, `hand-paint.ts`, `hand-motion.ts`, `hand-intent.ts`.
-- Game and interface: `score.ts` (gestures and points), `progress.ts` (events), `ui*.ts` (pop-ups, the tablet, badges), `soundscape*.ts` (road and weather sounds).
+- Game and interface: `score.ts` (gestures and points), `feedback.ts` (what a touched line does), `progress.ts` (events), `ui*.ts` (pop-ups, the place card, the tablet, badges), `soundscape*.ts` (road and weather sounds).
 
 **What's left:**
 - Speed (average of stepped frames, measured while other tabs were busy, so rough): about 8 ms at 1344×756 on the start road and up to about 15 ms in thick grass (paddy, pasture). At 1080p (2-px art) it's about 7 ms in pasture and 5 ms in a meadow in rain. With `?px=1` at 1080p it's about 11 ms. Most of it is the painted overlay: the cabin and hand are drawn on a 2D canvas and uploaded every frame (the hand alone is 1.3 to 3 ms). Drawing the hand in WebGL, or uploading only the part that changes, would cut it a lot.

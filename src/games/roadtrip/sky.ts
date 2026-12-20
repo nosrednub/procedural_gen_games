@@ -10,6 +10,7 @@ import { DayCycle, LightKey, OFF } from '../../engine/kit';
 import { RNG, smoothstep, lerp, clamp } from '../../engine/rng';
 import { env } from './env';
 import { summerness, airLight } from './weather';
+import { ATMO, auditFog } from './fog';
 
 /**
  * The day, 0..1. A drive starts in the late afternoon (golden light, like the
@@ -307,6 +308,20 @@ export class Sky {
   };
   private a = new THREE.Color();
   private b = new THREE.Color();
+  /** Sky above, warm bounce below: forms read in shadow (the AmbientLight keeps its colour for readers, at lower intensity). */
+  readonly hemi = new THREE.HemisphereLight(0xffffff, 0xffffff, 1);
+  /**
+   * A small cube of the sky (refreshed about once a second) for reflective materials:
+   * `material.envMap = sky.env` on MeshStandard/Physical (cars, glass, wet things). Not set as
+   * scene.environment, because Lambert would pick that up and restyle the whole world.
+   */
+  readonly env: THREE.Texture;
+  private envRT = new THREE.WebGLCubeRenderTarget(64, { type: THREE.HalfFloatType });
+  private envCam = new THREE.CubeCamera(1, 6000, this.envRT);
+  private envScene = new THREE.Scene();
+  private envAge = 1e9;
+  private renderer: THREE.WebGLRenderer | null = null;
+  private audited = 0;
   /** The horizon colour right now (things far away fade to it). */
   readonly horizon = new THREE.Color();
   /** The keys the light runs on (DayCycle holds this array; each day rewrites it in place). */
@@ -330,6 +345,19 @@ export class Sky {
     this.dome.frustumCulled = false;
     this.dome.renderOrder = -1;
     scene.add(this.dome);
+    scene.add(this.hemi);
+    // Softer shadow edges (the renderer's type is set in main.ts; PCF reads the radius).
+    this.light.sun.shadow.radius = 2.5;
+    // The env cube sees only the dome (same material, so it is the same sky).
+    this.env = this.envRT.texture;
+    const envDome = new THREE.Mesh(this.dome.geometry, this.dome.material);
+    envDome.frustumCulled = false;
+    this.envScene.add(envDome);
+    this.envScene.add(this.envCam);
+    // The dome hands over the renderer when it is first drawn; the cube refreshes between frames (in apply).
+    this.dome.onBeforeRender = (r) => {
+      this.renderer = r;
+    };
     this.fog = new THREE.Fog(0xdde4ee, 250, 4200);
     scene.fog = this.fog;
     this.newDay(0);
@@ -454,7 +482,69 @@ export class Sky {
     this.u.fogPull.value = smoothstep(0.15, 0.85, fe) * 0.9;
     // The light in the air, for the falling rain and snow.
     airLight.setRGB(1, 1, 1).multiplyScalar(clamp(lum(hor) * 1.1 + 0.05, 0.08, 1));
+
+    // ---- The atmosphere for every material (fog.ts): the sky's own colours, haze and height fog ----
+    const A = ATMO;
+    const sd = this.u.sunDir.value;
+    A[0] = sd.x;
+    A[1] = sd.y;
+    A[2] = sd.z;
+    const sc = this.u.sunCol.value;
+    A[4] = sc.r;
+    A[5] = sc.g;
+    A[6] = sc.b;
+    const gc = this.u.glowCol.value;
+    A[8] = gc.r;
+    A[9] = gc.g;
+    A[10] = gc.b;
+    A[11] = this.u.glow.value;
+    A[12] = this.u.glowDir.value.x;
+    A[13] = this.u.glowDir.value.z;
+    // Height fog: a little always (valleys and water hold haze), more at dawn, in mist and at night.
+    const mist = Math.max(fe * 0.7, dawnG * 0.55, duskG * 0.15, night * 0.25);
+    A[14] = 0.00006 + mist * 0.0009;
+    A[15] = 1 / lerp(110, 45, mist);
+    A[16] = hor.r;
+    A[17] = hor.g;
+    A[18] = hor.b;
+    A[19] = -6;
+    A[20] = top.r;
+    A[21] = top.g;
+    A[22] = top.b;
+    const bc = this.u.beltCol.value;
+    A[24] = bc.r;
+    A[25] = bc.g;
+    A[26] = bc.b;
+    A[27] = this.u.fogPull.value;
+    // Haze: clear close by, closing in toward the old fog's far distance (exp², so the middle distance stays legible);
+    // fog and falling weather add a plain exponential veil.
+    const farD = this.fog.far;
+    A[28] = this.fog.near * 0.5;
+    A[29] = 1.2 / farD;
+    A[30] = (0.06 + kf * 2.2) / farD;
+    A[31] = lerp(0.94, 1, smoothstep(0.05, 0.5, fe));
+
+    // ---- Hemisphere light: the sky's colour from above, a warm bounce from below ----
+    const ac = this.light.ambient.color;
+    const sunUp = Math.max(0, sd.y);
+    this.hemi.color.copy(ac).multiply(this.a.setRGB(0.86, 0.96, 1.16)).multiplyScalar(0.72);
+    this.hemi.groundColor
+      .copy(ac)
+      .multiply(this.a.setRGB(1.12, 0.96, 0.74))
+      .multiplyScalar(0.42)
+      .add(this.b.copy(sun.color).multiplyScalar(0.05 * sunUp));
+    this.light.ambient.intensity = 0.45;
+
+    // ---- The sky cube for reflective materials, about once a second ----
+    if (this.renderer && ++this.envAge > 60) {
+      this.envAge = 0;
+      this.envCam.update(this.renderer, this.envScene);
+      (this.envRT.texture as THREE.Texture & { needsPMREMUpdate?: boolean }).needsPMREMUpdate = true;
+    }
+    if (this.audited++ === 600 && this.dome.parent) this.fogMissing = auditFog(this.dome.parent);
   }
+  /** ShaderMaterials found without the atmosphere uniform (checked once, ten seconds in). */
+  fogMissing: string[] = [];
 
   get night(): number {
     return this.light.night;

@@ -20,12 +20,16 @@ import type { TileCtx } from './land';
 import type { StripCtx } from './strips';
 import { WATER, Biome, Route, ROAD } from './route';
 import { env } from './env';
-import { floraAtlas, grassAtlas, flowerAtlas, CELL, FCOLS, FLORA, FLORA_SIZE, GRASS_KINDS, FLOWER_KINDS } from './flora-paint';
-import { floraMaterial, tuftMaterial, pixelTexture, floraU } from './flora-mat';
+import { floraAtlases, grassAtlas, flowerAtlas, CELL, FCOLS, FLORA, FLORA_SIZE, GRASS_KINDS, FLOWER_KINDS } from './flora-paint';
+import { floraMaterial, tuftMaterial, smoothTexture, floraU } from './flora-mat';
 import { groundU } from './ground-shade';
 import { updateWater } from './water';
 import { pointsOfInterest } from './scenery-poi';
 import { fallingLeaves, Crown } from './scenery-leaves';
+import { bladeClumps, BLADE_FADE, BLADE_FAR, Clump } from './grass-blades';
+import { GRASS_FAMILY } from './grass-colors';
+import { TreePool, Tree3 } from './tree-pool';
+import { TREES } from './flora-paint';
 
 // ---- What grows where ----------------------------------------------------------------------
 
@@ -236,12 +240,14 @@ interface Plant {
   r: number;
   /** For tufts: width multiplier. */
   w?: number;
+  /** 1: a tree drawn in 3D near the camera (its billboard only shows beyond the 3D range). */
+  lod?: number;
 }
 
 export default function scenery(c: DecorCtx): Decor {
   const seed = c.route.seed;
   const r = c.route;
-  const floraCanvas = floraAtlas(seed);
+  const { colour: floraCanvas, normal: floraNormals } = floraAtlases(seed);
   // Where each tree's crown tops out in its cell (fraction of the card's height, the tallest season),
   // read from the painting itself, so trees can be sized to put their tops exactly on a line.
   const crownTop: number[] = (() => {
@@ -266,14 +272,14 @@ export default function scenery(c: DecorCtx): Decor {
   })();
   /** Billboards are sunk by 3% of their height (see billboards): a tree of height h tops out this far above its foot. */
   const topOf = (cell: number) => (crownTop[cell] ?? 0.95) - 0.03;
-  const floraMat = floraMaterial(pixelTexture(floraCanvas), FCOLS, 2, CELL);
+  const floraMat = floraMaterial(smoothTexture(floraCanvas), smoothTexture(floraNormals, false), FCOLS, 2, CELL);
   const grassCanvas = grassAtlas(seed);
   const flowerCanvas = flowerAtlas(seed);
-  const grassMat = tuftMaterial(pixelTexture(grassCanvas), GRASS_KINDS, 'grass');
-  const flowerMat = tuftMaterial(pixelTexture(flowerCanvas), FLOWER_KINDS, 'flower');
+  const grassMat = tuftMaterial(smoothTexture(grassCanvas), GRASS_KINDS, 'grass');
+  const flowerMat = tuftMaterial(smoothTexture(flowerCanvas), FLOWER_KINDS, 'flower');
   /** Time spent dressing tiles (ms), for checking the cost: near, far, strips. */
   const cost = { near: 0, far: 0, strip: 0, nearTiles: 0, farTiles: 0 };
-  Object.assign(window, { __flora: { floraCanvas, grassCanvas, flowerCanvas, floraU, groundU, env, cost } });
+  Object.assign(window, { __flora: { floraCanvas, grassCanvas, flowerCanvas, floraU, groundU, env, cost, get pool() { return pool; } } });
   const timed = <T extends unknown[]>(k: 'near' | 'far' | 'strip', fn: (...a: T) => void) => (...a: T) => {
     const t0 = performance.now();
     fn(...a);
@@ -291,13 +297,66 @@ export default function scenery(c: DecorCtx): Decor {
   const crowns = new Map<string, { crowns: Crown[]; seen: number }>();
   let frame = 0;
 
+  // Near trees are 3D (tree-pool.ts); their billboards only show beyond the 3D range.
+  const pool = new TreePool((name) => topOf(FLORA[name]));
+  c.world.add(pool.group);
+  /** Hand a tile's (or strip's) trees to the 3D pool, marking their billboards as hand-overs. */
+  const to3d = (owner: THREE.Object3D, list: Plant[]) => {
+    const out: Tree3[] = [];
+    for (const p of list) {
+      if (p.cell >= TREES.length) continue;
+      p.lod = 1;
+      out.push({ name: TREES[p.cell], x: p.x, y: p.y, z: p.z, h: p.h, yaw: p.r * 6.283 * 7, r: p.r });
+    }
+    pool.add(owner, out);
+  };
+
+  // Soft contact shadows under trees: a dark radial blot on the ground, so trunks stand in the land.
+  const blotMat = (() => {
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = 64;
+    const g = cv.getContext('2d')!;
+    const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    gr.addColorStop(0, 'rgba(0,0,0,1)');
+    gr.addColorStop(0.45, 'rgba(0,0,0,0.6)');
+    gr.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = gr;
+    g.fillRect(0, 0, 64, 64);
+    const tex = new THREE.CanvasTexture(cv);
+    const m = new THREE.MeshBasicMaterial({ map: tex, color: 0x101808, transparent: true, opacity: 0.42, depthWrite: false, fog: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
+    // Unfogged (fog would turn a dark blot pale): fade them out with distance instead.
+    m.onBeforeCompile = (sh) => {
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying float vBlot;').replace('#include <project_vertex>', '#include <project_vertex>\nvBlot = 1.0 - smoothstep(35.0, 80.0, length(mvPosition.xyz));');
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vBlot;').replace('#include <opaque_fragment>', 'diffuseColor.a *= vBlot;\n#include <opaque_fragment>');
+    };
+    m.customProgramCacheKey = () => 'tree-blot';
+    return m;
+  })();
+  const blotGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+  const blots = (group: THREE.Group, list: Plant[]) => {
+    const trees = list.filter((p) => p.cell < TREES.length && p.cell !== FLORA.saguaro);
+    if (!trees.length) return;
+    const im = new THREE.InstancedMesh(blotGeo.clone(), blotMat, trees.length);
+    trees.forEach((p, i) => {
+      const w = p.h * (p.cell === FLORA.poplar || p.cell === FLORA.cypress ? 0.32 : 0.6);
+      m4.compose(v.set(p.x, p.y + 0.06, p.z), q.identity(), sc.set(w, 1, w));
+      im.setMatrixAt(i, m4);
+    });
+    im.computeBoundingSphere();
+    im.renderOrder = -1;
+    im.receiveShadow = false;
+    group.add(im);
+  };
+
   /** One instanced mesh of billboards (trees, shrubs) for a tile. */
   const billboards = (group: THREE.Group, list: Plant[]) => {
     if (!list.length) return;
     const im = new THREE.InstancedMesh(card, floraMat, list.length);
     const cells = new Float32Array(list.length);
     const rnd = new Float32Array(list.length);
+    const lod = new Float32Array(list.length);
     list.forEach((p, i) => {
+      lod[i] = p.lod ?? 0;
       // Sunk a little, so the trunk's foot meets the ground on a slope.
       m4.compose(v.set(p.x, p.y - p.h * 0.03, p.z), q.identity(), sc.set(p.h, p.h, 1));
       im.setMatrixAt(i, m4);
@@ -307,6 +366,7 @@ export default function scenery(c: DecorCtx): Decor {
     const own = card.clone();
     own.setAttribute('aCell', new THREE.InstancedBufferAttribute(cells, 1));
     own.setAttribute('aRnd', new THREE.InstancedBufferAttribute(rnd, 1));
+    own.setAttribute('aLod', new THREE.InstancedBufferAttribute(lod, 1));
     im.geometry = own;
     im.computeBoundingSphere();
     if (im.boundingSphere) im.boundingSphere.radius += 25;
@@ -475,6 +535,9 @@ export default function scenery(c: DecorCtx): Decor {
       plants.push({ x, y, z, h: size(FLORA.cattail, rng), cell: rng.chance(0.7) ? FLORA.cattail : FLORA.miscanthus, r: rng.next() });
     }
     rows(t, plants, near, ground, steep, flooded);
+    blades(t, near, ground, steep, flooded, fl);
+    to3d(t.group, plants);
+    blots(t.group, plants);
     billboards(t.group, plants);
     tufts(t.group, grass, grassMat);
     tufts(t.group, flowers, flowerMat);
@@ -487,6 +550,63 @@ export default function scenery(c: DecorCtx): Decor {
       });
     }
   }));
+
+  /** The blade clumps of a near tile: thick along the verge, thinning into the fields, gone by BLADE_FADE. */
+  type BiomeAt = Map<number, { a: Biome; b: Biome; w: number; fa: Flora; fb: Flora }>;
+  const blades = (t: TileCtx, near: (x: number, z: number) => NearC, ground: (x: number, z: number) => number, steep: At, flooded: At, fl: BiomeAt) => {
+    const reach = BLADE_FADE[1] + 4;
+    // Skip tiles wholly beyond the blades' reach (cheap test at the corners and centre).
+    let any = false;
+    for (const [u, w] of [[0.5, 0.5], [0, 0], [1, 0], [0, 1], [1, 1]]) if (near(t.x0 + u * t.size, t.z0 + w * t.size).dist < reach + 46) any = true;
+    if (!any) return;
+    const rng = new RNG(hash3(seed, t.x0 * 3 + 11, t.z0 + 5));
+    const list: Clump[] = [];
+    const farList: Clump[] = [];
+    const G = 1.25;
+    for (let gx = 0; gx < t.size; gx += G)
+      for (let gz = 0; gz < t.size; gz += G) {
+        const x = t.x0 + gx + rng.next() * G;
+        const z = t.z0 + gz + rng.next() * G;
+        const n = near(x, z);
+        const dist = n.dist;
+        if (dist < 1.9 || dist > reach) continue;
+        const sk = Math.floor(Math.max(0, n.s) / 8);
+        const bi = fl.get(sk);
+        const pickB = bi ? rng.next() < bi.w : false;
+        const biome = bi ? (pickB ? bi.b : bi.a) : 'meadow';
+        const f = bi ? (pickB ? bi.fb : bi.fa) : MEADOW;
+        const lush = Math.min(1.25, f.lush);
+        const p = (dist < 10 ? 3 : dist < BLADE_FAR ? 2 : dist < 45 ? 1.1 : 0.75) * lush;
+        let k = Math.floor(p) + (rng.next() < p % 1 ? 1 : 0);
+        if (!k) continue;
+        // Ploughed and cropped fields stay bare beyond the verge; stubble is short.
+        let short = 1;
+        if (biome === 'farm' && dist > 8) {
+          const crop = c.land.field(x, z).kind % 7;
+          if (crop === 2 || (crop !== 0 && crop !== 4 && rng.chance(0.7))) continue;
+          short = 0.55;
+        }
+        const y = ground(x, z);
+        if (y < WATER + 0.25 || flooded(x, z) || steep(x, z)) continue;
+        const fam = GRASS_FAMILY[biome] ?? 0;
+        const far = smoothstep(8, 60, dist);
+        const tall = (fam === 2 ? 0.7 : fam === 1 ? 1.35 : fam === 4 ? 1.4 : 1) * short * (dist < 6 ? 1.3 : 1);
+        while (k-- > 0) {
+          const ox = k ? rng.range(-0.62, 0.62) : 0;
+          const oz = k ? rng.range(-0.62, 0.62) : 0;
+          (dist < BLADE_FAR ? list : farList).push({ x: x + ox, y: y + (k ? ground(x + ox, z + oz) - y : 0), z: z + oz, yaw: rng.next() * 6.283, s: rng.range(0.8, 1.2) * (1 + far * 0.6), fam, h: tall * rng.range(0.7, 1.25), r: rng.next() });
+        }
+      }
+    for (const im of [bladeClumps(t.group, list), bladeClumps(t.group, farList, true)]) {
+      if (!im) continue;
+      const cx = t.x0 + t.size / 2;
+      const cz = t.z0 + t.size / 2;
+      // Beyond the fade the clumps are all shrunk to nothing: don't draw them at all.
+      t.tick((_dt, _t, car) => {
+        im.visible = Math.hypot(cx - car.x, cz - car.z) < BLADE_FADE[1] + t.size * 0.75;
+      });
+    }
+  };
 
   /**
    * Planted rows: vines in the vineyards, apple orchards and sunflowers on some
@@ -577,6 +697,8 @@ export default function scenery(c: DecorCtx): Decor {
       const h = clamp((r.treeY(s) - y) / topOf(cell), 6, 30);
       list.push({ x: p.x, y, z: p.z, h, cell, r: rng.next() });
     }
+    to3d(sc2.group, list);
+    blots(sc2.group, list);
     billboards(sc2.group, list);
   }));
 
@@ -615,6 +737,9 @@ export default function scenery(c: DecorCtx): Decor {
       const al = amb as THREE.AmbientLight | null;
       if (sl && al) {
         sunDir.copy(sl.position).sub(sl.target.position).normalize();
+        // For light through the leaves: the sun in view space, and its colour (fading as it sets).
+        U.uSunV.value.copy(sunDir).transformDirection(c.car.camera.matrixWorldInverse);
+        U.uSunC.value.copy(sl.color).multiplyScalar(sl.intensity * smoothstep(-0.02, 0.12, sunDir.y));
         const k = Math.max(sunDir.y, 0.35) * 0.85;
         L.setRGB((al.color.r + sl.color.r * k) / Math.PI, (al.color.g + sl.color.g * k) / Math.PI, (al.color.b + sl.color.b * k) / Math.PI);
         // (Sprites keep their painted light from the upper left: mirroring them all when the sun
@@ -632,6 +757,7 @@ export default function scenery(c: DecorCtx): Decor {
       updateWater(c, car, t, sl, al);
       poi.update(dt, t, car);
       leaves.update(dt, t, car);
+      pool.update(car);
     },
   };
 }

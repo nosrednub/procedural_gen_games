@@ -37,6 +37,13 @@ export const CSS = `
   opacity: 0; transform: scale(.4) rotate(-20deg); transition: opacity .3s, transform .5s cubic-bezier(.3,1.6,.5,1); }
 #rtui .rtui-obj.done .chk { opacity: 1; transform: none; }
 
+/* The place card: top left, on coming into a new landscape. */
+#rtui .rtui-place { left: 2.6%; top: 11%; transform: translateX(calc(-14px * var(--u))); padding-right: calc(20px * var(--u)); }
+#rtui .rtui-place.on { transform: none; }
+#rtui .rtui-place .rtui-ico { width: calc(38px * var(--u)); height: calc(38px * var(--u)); }
+#rtui .rtui-place .k { font-size: .62em; text-transform: uppercase; letter-spacing: .16em; color: #b8642e; font-weight: 700; }
+#rtui .rtui-place .t { font-size: 1.12em; }
+
 /* Combo: bottom left, beside the notebook-and-compass. */
 #rtui .rtui-combo { position: absolute; left: 2.6%; bottom: max(6.5%, 44px); display: flex; align-items: center; gap: calc(8px * var(--u)); opacity: 0; transform: translateY(calc(10px * var(--u))); }
 #rtui .rtui-combo.on { opacity: 1; transform: none; }

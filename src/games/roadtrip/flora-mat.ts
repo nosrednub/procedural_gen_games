@@ -24,7 +24,29 @@ export const floraU = {
   uFlip: { value: 0 },
   /** Wrapped world offset of the scene origin (the car), for world-fixed patterns. */
   uOrigin: { value: new THREE.Vector2() },
+  /** The sun's direction in view space and its colour (intensity included), for light through leaves. */
+  uSunV: { value: new THREE.Vector3(0, 1, 0) },
+  uSunC: { value: new THREE.Color(1, 1, 1) },
+  /** Near trees are 3D up to uLodNear metres from the camera, billboards beyond (a dithered band uLodBand wide). */
+  uLodNear: { value: 100 },
+  uLodBand: { value: 16 },
 };
+
+/**
+ * Alpha-tested textures thin out in their small mipmaps (coverage averages away), so
+ * distant leaves sparkle and trunks go see-through. Scale alpha up with the mip level
+ * (Golus) to keep the coverage. `size` is the texture's size in texels.
+ */
+export const MIPALPHA_GLSL = /* glsl */ `
+  float mipAlpha(float a, vec2 uv, vec2 size) {
+    vec2 dx = dFdx(uv * size), dy = dFdy(uv * size);
+    float lod = max(0.0, 0.5 * log2(max(dot(dx, dx), dot(dy, dy))));
+    return a * (1.0 + lod * 0.28);
+  }`;
+
+/** A stable screen-space dither 0..1 (interleaved gradient noise), for dissolving one level of detail into another. */
+export const DITHER_GLSL = /* glsl */ `
+  float lodDither() { return fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))); }`;
 
 /**
  * The wind waves: bright bands rolling across the fields as gusts bend the grass.
@@ -83,24 +105,31 @@ const SNOW_GLSL = /* glsl */ `
 /**
  * Billboards that face the camera with an atlas cell per instance (aCell: column
  * + band * cols), the season row picked in the shader. `rows` is rows per band
- * (4 seasons). Instances: aCell, aRnd (0..1).
+ * (4 seasons). Instances: aCell, aRnd (0..1), aLod (1: a near tree that hands
+ * over to its 3D self inside uLodNear; 0: always a billboard).
+ *
+ * Lit like a volume, not a sprite: every pixel carries the normal and occlusion
+ * it was painted with (`nrm`), so the crown is lit by the scene's sun and sky
+ * (Lambert), darker inside, glowing at its fringe when the sun is behind it.
  */
-export function floraMaterial(map: THREE.Texture, cols: number, bands: number, cellPx = 128): THREE.MeshBasicMaterial {
-  const m = new THREE.MeshBasicMaterial({ map, alphaTest: 0.5, side: THREE.DoubleSide });
+export function floraMaterial(map: THREE.Texture, nrm: THREE.Texture, cols: number, bands: number, cellPx = 128): THREE.MeshLambertMaterial {
+  const m = new THREE.MeshLambertMaterial({ map, alphaTest: 0.5, side: THREE.DoubleSide });
   m.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, floraU);
     sh.uniforms.uCols = { value: cols };
     sh.uniforms.uRows = { value: bands * 4 };
+    sh.uniforms.uNrm = { value: nrm };
     sh.vertexShader = sh.vertexShader
       .replace(
         '#include <common>',
         `#include <common>
         attribute float aCell;
         attribute float aRnd;
-        uniform float uCols, uRows, uTime, uSeason, uWind, uFlip, uWindPhase, uSnowLine;
+        attribute float aLod;
+        uniform float uCols, uRows, uTime, uSeason, uWind, uFlip, uWindPhase, uSnowLine, uLodNear, uLodBand;
         uniform vec2 uWindDir;
         varying vec2 vUvA, vUvB;
-        varying float vF, vRnd, vAlt;
+        varying float vF, vRnd, vAlt, vShow;
         ${ALT_GLSL}
         ${SEASON_GLSL}
         ${WIND_GLSL}`,
@@ -131,34 +160,66 @@ export function floraMaterial(map: THREE.Texture, cols: number, bands: number, c
         float sway = (sin(uTime * 1.3 + aRnd * 6.28 + wc.x * 0.05) * 0.5 + gust * 0.8) * (0.15 + uWind) * 0.035;
         vec2 q = position.xy;
         q.x += sway * q.y * q.y;
-        mvPosition.xy += q * scl;
+        // Near trees are drawn in 3D: the billboard fades in (dithered) only beyond uLodNear.
+        vShow = aLod > 0.5 ? smoothstep(uLodNear, uLodNear + uLodBand, length(mvPosition.xyz)) : 1.0;
+        mvPosition.xy += q * scl * step(0.001, vShow);
         gl_Position = projectionMatrix * mvPosition;`,
       );
     sh.fragmentShader = sh.fragmentShader
       .replace(
         '#include <common>',
         `#include <common>
-        uniform vec3 uLight;
         uniform float uSnow, uRows, uCols;
+        uniform sampler2D uNrm;
+        uniform vec3 uSunV, uSunC;
         varying vec2 vUvA, vUvB;
-        varying float vF, vRnd, vAlt;
+        varying float vF, vRnd, vAlt, vShow;
         ${HASH_GLSL}
-        ${SNOW_GLSL}`,
+        ${SNOW_GLSL}
+        ${DITHER_GLSL}
+        ${MIPALPHA_GLSL}`,
       )
       .replace(
         '#include <map_fragment>',
-        `{
+        `if (vShow < 0.999 && lodDither() >= vShow) discard;
+        vec3 fN = vec3(0.0, 0.0, 1.0);
+        float fAO = 1.0;
+        {
           // Which season's pixel: a stable dither per texel, so the change spreads leaf by leaf.
           vec2 tex = floor(vUvA * vec2(uCols, uRows) * ${cellPx.toFixed(1)});
-          vec4 ca = texture2D(map, vUvA);
-          vec4 cb = texture2D(map, vUvB);
-          vec4 c = fh(tex + vRnd * 91.0) < vF ? cb : ca;
+          bool useB = fh(tex + vRnd * 91.0) < vF;
+          vec2 uvS = useB ? vUvB : vUvA;
+          // Mip level from the continuous uv (the season dither jumps whole rows between pixels).
+          vec2 gx = dFdx(vUvA), gy = dFdy(vUvA);
+          vec4 c = textureGrad(map, uvS, gx, gy);
+          float ma = mipAlpha(c.a, vUvA, vec2(textureSize(map, 0)));
+          c.a = c.a < 0.5 && ma >= 0.5 ? 0.95 : c.a;
+          vec3 nm = textureGrad(uNrm, uvS, gx, gy).rgb;
+          vec2 nxy = nm.rg * 2.0 - 1.0;
+          fN = normalize(vec3(nxy, sqrt(max(0.05, 1.0 - dot(nxy, nxy)))));
+          fAO = nm.b;
           c = withSnow(c, max(uSnow, vAlt), fh(tex * 0.37 + 3.1));
-          diffuseColor = vec4(c.rgb * uLight * (0.92 + vRnd * 0.16), c.a);
+          diffuseColor = vec4(c.rgb * (0.92 + vRnd * 0.16), c.a);
+        }`,
+      )
+      .replace('#include <normal_fragment_maps>', `normal = fN;`)
+      .replace(
+        '#include <lights_fragment_end>',
+        `#include <lights_fragment_end>
+        {
+          // The heart of the crown is shaded by the rest of it.
+          float ao = mix(0.42, 1.0, fAO);
+          reflectedLight.indirectDiffuse *= ao;
+          reflectedLight.directDiffuse *= mix(0.6, 1.0, fAO);
+          // Sun through the leaves: most where we look toward the sun, most at the thin fringe.
+          float edge = 1.0 - fN.z;
+          float back = pow(saturate(dot(normalize(-vViewPosition), uSunV)), 4.0);
+          float wrap = saturate(dot(-fN, uSunV) * 0.6 + 0.4);
+          reflectedLight.directDiffuse += uSunC * diffuseColor.rgb * RECIPROCAL_PI * (back * (0.5 + 1.6 * edge) * 1.8 + wrap * 0.22 * ao);
         }`,
       );
   };
-  m.customProgramCacheKey = () => 'flora-billboard';
+  m.customProgramCacheKey = () => 'flora-billboard-lit';
   return m;
 }
 
@@ -222,7 +283,8 @@ export function tuftMaterial(map: THREE.Texture, kinds: number, key: string): TH
         varying vec2 vUvA, vUvB;
         varying float vF, vRnd, vGust, vAlt;
         ${HASH_GLSL}
-        ${SNOW_GLSL}`,
+        ${SNOW_GLSL}
+        ${MIPALPHA_GLSL}`,
       )
       .replace(
         '#include <map_fragment>',
@@ -231,6 +293,7 @@ export function tuftMaterial(map: THREE.Texture, kinds: number, key: string): TH
           vec4 ca = texture2D(map, vUvA);
           vec4 cb = texture2D(map, vUvB);
           vec4 c = fh(tex + vRnd * 53.0) < vF ? cb : ca;
+          c.a = c.a < 0.5 && mipAlpha(c.a, vUvA, vec2(textureSize(map, 0))) >= 0.5 ? 0.95 : c.a;
           c = withSnow(c, max(uSnow, vAlt), fh(tex * 0.41 + 1.7));
           // Bent grass shows its paler side in a gust.
           c.rgb *= 1.0 + vGust * 0.16;
@@ -240,6 +303,17 @@ export function tuftMaterial(map: THREE.Texture, kinds: number, key: string): TH
   };
   m.customProgramCacheKey = () => `flora-tuft-${key}`;
   return m;
+}
+
+/** A painted canvas as a smooth, mipmapped texture (the full-resolution look). `srgb`: colour data. */
+export function smoothTexture(cv: HTMLCanvasElement, srgb = true): THREE.CanvasTexture {
+  const tex = new THREE.CanvasTexture(cv);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  tex.generateMipmaps = true;
+  tex.anisotropy = 4;
+  return tex;
 }
 
 /** Make a canvas into a crisp pixel-art texture. */

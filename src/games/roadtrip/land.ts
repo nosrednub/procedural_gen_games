@@ -10,6 +10,7 @@
 // above a snow line that comes down in winter and with snow cover).
 import * as THREE from 'three';
 import { RNG, hash3, clamp, lerp, smoothstep } from '../../engine/rng';
+import './fog';
 import { freeGeometry } from './free';
 import { paintedGround } from './ground-shade';
 import { makeWater } from './water';
@@ -20,7 +21,7 @@ import { Route, Biome, BIOMES, BIOME_INDEX, WATER, ROAD, TerrainSample } from '.
 export const NEAR_TILE = 64;
 export const FAR_TILE = 512;
 const NEAR_RES = 2;
-const FAR_RES = 32;
+const FAR_RES = 16;
 /** Radii (metres from the car) within which tiles are kept. */
 export const NEAR_R = 340;
 export const FAR_R = 3200;
@@ -257,6 +258,7 @@ export class Land {
     const col = new Float32Array(N * 3);
     const snow = new Float32Array(N);
     const wet = new Float32Array(N);
+    const red = new Float32Array(N);
     let v = 0;
     for (let j = 0; j <= n; j++)
       for (let i = 0; i <= n; i++, v++) {
@@ -288,6 +290,7 @@ export class Land {
         col[v * 3 + 2] = cc.b;
         snow[v] = (1 - smoothstep(0.55, 1.1, slope)) * (h > WATER + 0.3 ? 1 : 0) * (1 - T.wet);
         wet[v] = T.wet;
+        red[v] = Math.min(1, T.w[BIOME_INDEX.canyon] + T.w[BIOME_INDEX.desert] * 0.8);
       }
     const idx: number[] = [];
     for (let j = 0; j < n; j++)
@@ -304,6 +307,7 @@ export class Land {
     g.setAttribute('color', new THREE.BufferAttribute(col, 3));
     g.setAttribute('aSnowW', new THREE.BufferAttribute(snow, 1));
     g.setAttribute('aWet', new THREE.BufferAttribute(wet, 1));
+    g.setAttribute('aRed', new THREE.BufferAttribute(red, 1));
     g.setIndex(idx);
     const m = new THREE.Mesh(g, mat);
     m.receiveShadow = true;

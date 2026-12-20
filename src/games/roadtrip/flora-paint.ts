@@ -83,6 +83,16 @@ const hash = (x: number, y: number, k = 0) => {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 };
 
+/** A colour part-way along a ramp (0 darkest .. 1 lightest), interpolated. */
+function rampAt(R: RGB[], t: number): RGB {
+  const f = Math.max(0, Math.min(0.9999, t)) * (R.length - 1);
+  const i = Math.floor(f);
+  const u = f - i;
+  const a = R[i];
+  const b = R[Math.min(R.length - 1, i + 1)];
+  return [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u];
+}
+
 /** Material ids for the shading pass. */
 const BARK = 1;
 const LEAF = 2;
@@ -213,7 +223,7 @@ class Buf {
    * Light every pixel from the upper left and dither into the ramps. `ramps[r]` is
    * the ramp for ramp id r. Writes RGBA into `out` at (ox, oy) of an image `ow` wide.
    */
-  shade(ramps: RGB[][], out: Uint8ClampedArray, ow: number, ox: number, oy: number, opt: { light?: [number, number, number]; contrast?: number; noise?: number } = {}): void {
+  shade(ramps: RGB[][], out: Uint8ClampedArray, ow: number, ox: number, oy: number, opt: { light?: [number, number, number]; contrast?: number; noise?: number; nrm?: Uint8ClampedArray } = {}): void {
     const [lx0, ly0, lz0] = opt.light ?? [-0.55, -0.62, 0.56];
     const ll = Math.hypot(lx0, ly0, lz0);
     const lx = lx0 / ll, ly = ly0 / ll, lz = lz0 / ll;
@@ -227,8 +237,23 @@ class Buf {
         if (!m) continue;
         const o = ((oy + py) * ow + ox + px) * 4;
         let rgb: RGB;
+        const nrm = opt.nrm;
+        if (nrm) {
+          // The relit look: the shader lights each pixel from its painted normal, so write
+          // albedo (no light, no dither, no outline) here and the normal and occlusion beside it.
+          nrm[o] = Math.round((this.NX[i] * 0.5 + 0.5) * 255);
+          nrm[o + 1] = Math.round((-this.NY[i] * 0.5 + 0.5) * 255);
+          nrm[o + 2] = Math.round(Math.max(0, Math.min(1, this.O[i])) * 255);
+          nrm[o + 3] = 255;
+        }
         if (m === PAINT) rgb = [this.C[i * 3], this.C[i * 3 + 1], this.C[i * 3 + 2]];
-        else {
+        else if (nrm) {
+          const R = ramps[this.R[i]] ?? ramps[0];
+          // Albedo: a little above the ramp's middle, varied per pixel (and per leaf cluster
+          // through the occlusion) so the crown reads as many leaves, not one colour.
+          const t = 0.56 + (hash(px, py, 7) - 0.5) * noise * 0.32 + (this.O[i] - 0.6) * 0.12;
+          rgb = rampAt(R, t);
+        } else {
           const R = ramps[this.R[i]] ?? ramps[0];
           const n = R.length;
           const diff = Math.max(0, this.NX[i] * lx + this.NY[i] * ly + this.NZ[i] * lz);
@@ -948,6 +973,12 @@ const SHRUB_SPECIES: Species[] = [
   { name: 'sunflower', size: [2, 2.6], look: { leaves: [['#6a9a38', '#78a640'], ['#4e7e2e', '#5a8a34'], ['#7a7a3a', '#6a6a34'], null], bark: '#5a4a32' }, shape: sunflower() },
 ];
 
+/** The look of a tree species (its leaf colours per season, blossom, autumn thinning), for the 3D trees. */
+export function treeLook(name: string): { leaves: (string[] | null)[]; blossom?: (string[] | null)[]; keep?: number[]; evergreen: boolean } | null {
+  const sp = SPECIES.find((x) => x.name === name);
+  return sp ? { leaves: sp.look.leaves, blossom: sp.look.blossom, keep: sp.look.keep, evergreen: !!sp.evergreen } : null;
+}
+
 /** Index of each species in the flora atlas (trees 0..15, shrubs 16..31). */
 export const FLORA: Record<string, number> = Object.fromEntries([...TREES.map((n, i) => [n, i]), ...SHRUBS.map((n, i) => [n, 16 + i])]);
 /** Billboard sizes (metres) per flora index, and which never lose their leaves. */
@@ -955,15 +986,25 @@ export const FLORA_SIZE: [number, number][] = [...SPECIES, ...SHRUB_SPECIES].map
 export const EVERGREEN: boolean[] = [...SPECIES, ...SHRUB_SPECIES].map((s) => !!s.evergreen);
 
 /**
- * Paint the flora atlas: 16 columns; rows 0..3 the trees in spring, summer,
- * autumn, winter; rows 4..7 the shrubs. Each cell CELL × CELL.
+ * Paint the flora atlases: 16 columns; rows 0..3 the trees in spring, summer,
+ * autumn, winter; rows 4..7 the shrubs. Each cell CELL × CELL. `colour` is the
+ * albedo (alpha: cut-out, SNOWY where snow can sit); `normal` holds each pixel's
+ * painted normal (r, g: x right, y up; z is the rest) and its occlusion (b).
  */
-export function floraAtlas(seed: number): HTMLCanvasElement {
-  const cv = document.createElement('canvas');
-  cv.width = CELL * FCOLS;
-  cv.height = CELL * 8;
+export function floraAtlases(seed: number): { colour: HTMLCanvasElement; normal: HTMLCanvasElement } {
+  const mk = () => {
+    const cv = document.createElement('canvas');
+    cv.width = CELL * FCOLS;
+    cv.height = CELL * 8;
+    return cv;
+  };
+  const cv = mk();
+  const nv = mk();
   const c = cv.getContext('2d')!;
   const img = c.createImageData(cv.width, cv.height);
+  const nimg = nv.getContext('2d')!.createImageData(nv.width, nv.height);
+  // Empty pixels face the viewer, unoccluded (so mipmaps at the edges stay sensible).
+  for (let i = 0; i < nimg.data.length; i += 4) (nimg.data[i] = 128), (nimg.data[i + 1] = 128), (nimg.data[i + 2] = 255), (nimg.data[i + 3] = 255);
   const all = [...SPECIES, ...SHRUB_SPECIES];
   all.forEach((sp, idx) => {
     const col = idx % FCOLS;
@@ -975,11 +1016,12 @@ export function floraAtlas(seed: number): HTMLCanvasElement {
       const keep = sp.look.keep?.[s] ?? 1;
       sp.shape.build(b, rng, s, sp.look, keep);
       clipMargin(b);
-      b.shade(rampsFor(sp.look, s), img.data, cv.width, col * CELL, (band * 4 + s) * CELL, { noise: 0.55 });
+      b.shade(rampsFor(sp.look, s), img.data, cv.width, col * CELL, (band * 4 + s) * CELL, { noise: 0.55, nrm: nimg.data });
     }
   });
   c.putImageData(img, 0, 0);
-  return cv;
+  nv.getContext('2d')!.putImageData(nimg, 0, 0);
+  return { colour: cv, normal: nv };
 }
 
 /** Keep a clear pixel border so mipmaps don't bleed between cells. */

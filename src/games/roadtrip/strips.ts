@@ -53,6 +53,59 @@ function paved(m: THREE.MeshLambertMaterial, grain: number): THREE.MeshLambertMa
 const PAINT_Y = new THREE.MeshBasicMaterial({ color: 0xd8b040 });
 const PAINT_W = new THREE.MeshBasicMaterial({ color: 0xd8d8d0 });
 export const WIRE = new THREE.LineBasicMaterial({ color: 0x2a2420 });
+
+// ---- The power lines can be plucked: a wave runs out along the strand from where the
+// fingers touched it and dies away; the poles hold still (each span carries aU, 0 at one
+// pole and 1 at the next). A few plucks at once, in a ring (the finger slides along).
+const PLUCKS = 4;
+const pluckU = {
+  uPl: { value: Array.from({ length: PLUCKS }, () => new THREE.Vector4(0, -1e4, 0, -99)) },
+  uPa: { value: new Array<number>(PLUCKS).fill(0) },
+  uT: { value: 0 },
+};
+let pluckNext = 0;
+/** The pluck uniforms (read for testing). */
+export const wirePluck = pluckU;
+/** Pluck the power line at world (x, y, z), at game time t, with amplitude amp (metres). */
+export function pluckWire(x: number, y: number, z: number, t: number, amp: number): void {
+  pluckU.uPl.value[pluckNext].set(x, y, z, t);
+  pluckU.uPa.value[pluckNext] = amp;
+  pluckNext = (pluckNext + 1) % PLUCKS;
+}
+/** The wire's clock (game seconds). */
+export function wireClock(t: number): void {
+  pluckU.uT.value = t;
+}
+const POWER = new THREE.LineBasicMaterial({ color: 0x2a2420 });
+POWER.onBeforeCompile = (sh) => {
+  Object.assign(sh.uniforms, pluckU);
+  sh.vertexShader = sh.vertexShader
+    .replace('#include <common>', `#include <common>
+attribute float aU;
+uniform vec4 uPl[${PLUCKS}];
+uniform float uPa[${PLUCKS}];
+uniform float uT;
+varying float vPl;`)
+    .replace('#include <begin_vertex>', `#include <begin_vertex>
+vPl = 0.0;
+float node = sin(3.14159 * clamp(aU, 0.0, 1.0));
+for (int i = 0; i < ${PLUCKS}; i++) {
+  float age = uT - uPl[i].w;
+  if (age < 0.0 || age > 3.5 || uPa[i] <= 0.0) continue;
+  float d = distance(position.xz, uPl[i].xz);
+  // The front runs out at 22 m/s; behind it the strand swings, fading with time and distance.
+  float front = smoothstep(age * 22.0 + 1.0, age * 22.0 - 4.0, d);
+  float a = uPa[i] * exp(-age * 1.2) * exp(-d * 0.012) * front * node;
+  float sw = sin(d * 0.6 - age * 15.0);
+  transformed.y += a * sw;
+  transformed.x += a * 0.3 * cos(d * 0.45 - age * 11.0);
+  // The swinging strand catches the light.
+  vPl = max(vPl, a * abs(sw));
+}`);
+  sh.fragmentShader = sh.fragmentShader
+    .replace('#include <common>', '#include <common>\nvarying float vPl;')
+    .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, vec3(1.0, 0.93, 0.76), smoothstep(0.08, 0.7, vPl) * 0.75);');
+};
 const POLE = 0x6e5a44;
 const POLE_DARK = 0x5a4a3a;
 const INSUL = 0x8aa0a8;
@@ -195,16 +248,22 @@ export class Strips {
         const pts: THREE.Vector3[] = [];
         const ya = r.groundAt(ps, run.d) + run.height - drop;
         const yb = r.groundAt(next, run.d) + run.height - drop;
-        const n = Math.ceil((next - ps) / 3);
+        const n = Math.ceil((next - ps) / 1.5); // fine enough to carry a pluck's wave
         for (let q = 0; q <= n; q++) {
           const u = q / n;
           const s = lerp(ps, next, u);
           r.worldOf(s, d, p);
           pts.push(new THREE.Vector3(p.x, lerp(ya, yb, u) - run.sag * sagK * 4 * u * (1 - u) * ((next - ps) / run.spacing) ** 2, p.z));
         }
-        group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), WIRE));
+        const us = pts.map((_, q) => q / n);
+        const strand = (vs: THREE.Vector3[]) => {
+          const g = new THREE.BufferGeometry().setFromPoints(vs);
+          g.setAttribute('aU', new THREE.Float32BufferAttribute(us, 1));
+          group.add(new THREE.Line(g, POWER));
+        };
+        strand(pts);
         // A second strand a hair below: wires read about two pixels thick, like the pictures.
-        group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts.map((v) => v.clone().setY(v.y - 0.045))), WIRE));
+        strand(pts.map((v) => v.clone().setY(v.y - 0.045)));
       };
       // The road-side wire is the guide: it uses exactly the route's own curve (wireY).
       wire(run.d, 0, 1);

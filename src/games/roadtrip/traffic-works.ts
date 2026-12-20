@@ -10,6 +10,7 @@ import { RNG } from '../../engine/rng';
 import type { Route } from './route';
 import { PGeo, SK } from './traffic-geo';
 import { person, makeVehicle } from './traffic-veh';
+import { releaseVehicleMaterial } from './vehicle-mat';
 
 const ORANGE = 0xe8661a;
 const VEST = 0xd8e02a;
@@ -79,18 +80,16 @@ export class Works {
     const fm = flagger.mesh(true);
     if (fm) this.group.add(fm);
     const pk = makeVehicle('pickup', rng);
-    const pm = pk.geo.mesh(true);
-    if (pm) {
-      pm.position.set(26, base, 6.2);
-      pm.rotation.y = rng.range(-0.12, 0.12);
-      this.group.add(pm);
-    }
+    const pm = pk.mesh(true);
+    pm.position.set(26, base, 6.2);
+    pm.rotation.y = rng.range(-0.12, 0.12);
+    this.group.add(pm);
     // Beacon on the pickup: an amber lamp that flashes.
     const bg = new PGeo();
-    bg.box(-0.15, 0.15, 1.7, 1.95, -0.15, 0.15, 0xffb020, SK.head);
+    bg.box(-0.15, 0.15, 1.84, 2.06, -0.15, 0.15, 0xffb020, SK.head);
     this.beacon = bg.mesh(false);
     if (this.beacon) {
-      this.beacon.position.set(26 - 0.5, base, 6.2);
+      this.beacon.position.set(26 + 0.3, base, 6.2);
       this.group.add(this.beacon);
     }
     // The excavator: tracks, a cab, a boom and arm and a bucket.
@@ -164,7 +163,10 @@ export class Works {
     this.group.removeFromParent();
     this.group.traverse((o) => {
       const m = o as THREE.Mesh;
-      if (m.isMesh) m.geometry.dispose();
+      if (!m.isMesh) return;
+      // Vehicle geometry is cached per kind; its material goes back to the pool.
+      if (!m.geometry.userData.cached) m.geometry.dispose();
+      releaseVehicleMaterial(m.material as THREE.Material);
     });
   }
 }

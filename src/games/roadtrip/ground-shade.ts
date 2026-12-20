@@ -1,17 +1,139 @@
 // How the ground is painted: the texture laid over the land's vertex colours.
 // Owned by the scenery/surfaces work; land.ts only applies it.
 //
-// Up close: a painterly grass texture of short strokes in clumps, dithered into
-// a few tones so it reads as pixel painting and meets the tufts standing on it.
-// Across the fields: long soft patches of warmer and cooler green, and the wind
-// waves (bright bands where gusts bend the grass) rolling over them. The year
-// tints whatever is green (fresh in spring, gold in autumn, dun in winter) and
-// snow settles on the flatter ground. Under the water line the ground becomes
-// the lake bed (pale shallows, caustics, dark depths) with foam lapping at the
-// shore; the water sheet over it is see-through close by (water.ts).
+// The land's colour comes from its landscape (vertex colours, land.ts); this
+// shader lays photographed detail over it (CC0 scans from Poly Haven, see
+// public/roadtrip/CREDITS.md), normalised to their own average so they only
+// add texture and never change the landscape's palette:
+// - growing ground: a scan of grass and leaf litter, at two scales and a
+//   turn so it never visibly repeats, plus long soft patches at field scale
+//   (from a blurred level of the same scan) and the wind's waves rolling over;
+// - bare ground (sand, desert, fields, earth): a scan of soil and stones;
+// - steep ground: a scan of layered cliff, projected from the side (triplanar)
+//   so it isn't stretched, coloured per pixel by height: red sandstone strata
+//   in the canyons and among the mesas, grey granite elsewhere, with lit
+//   ledges and dark seams, so a mesa reads as a mesa.
+// Their normal maps tip the lighting. The year tints whatever is green (fresh
+// in spring, gold in autumn, dun in winter) and snow settles on the flatter
+// ground. Under the water line the ground becomes the lake bed, seen through
+// the water: light is absorbed along the path through it (red first), so
+// shallows are clear and green, depths darken to blue-black; caustics dance on
+// the shallow bed and lacy foam laps at the shore. The water sheet over it
+// (water.ts) only adds the reflection.
 import * as THREE from 'three';
 import { floraU, WIND_GLSL } from './flora-mat';
 import { WATER } from './route';
+
+// ---- The scanned textures, packed for the shader --------------------------------
+
+function blank(r: number, g: number, b: number, a: number): THREE.DataTexture {
+  const t = new THREE.DataTexture(new Uint8Array([r, g, b, a]), 1, 1);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.needsUpdate = true;
+  return t;
+}
+
+/**
+ * - uGrassT: rgb the grass scan relative to its own average (x0.5), a the soil scan's lightness (x0.5)
+ * - uNorT: rg the grass normal, ba the soil normal
+ * - uRockT: r the cliff scan's lightness (x0.5), g its raw lightness, ba its normal
+ * Until the scans load these are flat (no detail).
+ */
+export const groundTex = {
+  uGrassT: { value: blank(128, 128, 128, 128) as THREE.Texture },
+  uNorT: { value: blank(128, 128, 128, 128) as THREE.Texture },
+  uRockT: { value: blank(128, 128, 128, 128) as THREE.Texture },
+};
+
+const TEX_DIR = `${import.meta.env.BASE_URL ?? '/'}roadtrip/tex/`;
+const SIZE = 1024;
+
+async function pixels(name: string): Promise<Uint8ClampedArray> {
+  const img = new Image();
+  img.src = TEX_DIR + name;
+  await img.decode();
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = SIZE;
+  const ctx = cv.getContext('2d', { willReadFrequently: true })!;
+  ctx.drawImage(img, 0, 0, SIZE, SIZE);
+  return ctx.getImageData(0, 0, SIZE, SIZE).data;
+}
+
+const LIN = new Float32Array(256).map((_, i) => {
+  const c = i / 255;
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+});
+
+function dataTex(data: Uint8Array): THREE.DataTexture {
+  const t = new THREE.DataTexture(data, SIZE, SIZE);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.magFilter = THREE.LinearFilter;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true;
+  t.anisotropy = 8;
+  t.needsUpdate = true;
+  return t;
+}
+
+/** Each channel relative to its own mean (so the scan adds texture, not colour), x0.5 into a byte. */
+function ratios(src: Uint8ClampedArray, ch: number[], lumOnly: boolean): Float32Array[] {
+  const n = SIZE * SIZE;
+  const out = ch.map(() => new Float32Array(n));
+  if (lumOnly) {
+    const l = out[0];
+    let m = 0;
+    for (let i = 0; i < n; i++) {
+      l[i] = LIN[src[i * 4]] * 0.3 + LIN[src[i * 4 + 1]] * 0.59 + LIN[src[i * 4 + 2]] * 0.11;
+      m += l[i];
+    }
+    m /= n;
+    for (let i = 0; i < n; i++) l[i] /= m;
+    return out;
+  }
+  ch.forEach((c, k) => {
+    let m = 0;
+    for (let i = 0; i < n; i++) m += out[k][i] = LIN[src[i * 4 + c]];
+    m /= n;
+    for (let i = 0; i < n; i++) out[k][i] /= m;
+  });
+  return out;
+}
+
+const byte = (r: number) => Math.min(255, Math.round(r * 127.5));
+
+async function loadGround(): Promise<void> {
+  const [gD, gN, sD, sN, rD, rN] = await Promise.all(
+    ['leafy_grass_diff_1k.jpg', 'leafy_grass_nor_gl_1k.jpg', 'forest_ground_04_diff_1k.jpg', 'forest_ground_04_nor_gl_1k.jpg', 'cliff_side_diff_1k.jpg', 'cliff_side_nor_gl_1k.jpg'].map(pixels),
+  );
+  const n = SIZE * SIZE;
+  const [gr, gg, gb] = ratios(gD, [0, 1, 2], false);
+  const [sl] = ratios(sD, [0], true);
+  const [rl] = ratios(rD, [0], true);
+  const A = new Uint8Array(n * 4);
+  const B = new Uint8Array(n * 4);
+  const C = new Uint8Array(n * 4);
+  for (let i = 0; i < n; i++) {
+    const j = i * 4;
+    A[j] = byte(gr[i]);
+    A[j + 1] = byte(gg[i]);
+    A[j + 2] = byte(gb[i]);
+    A[j + 3] = byte(sl[i]);
+    B[j] = gN[j];
+    B[j + 1] = gN[j + 1];
+    B[j + 2] = sN[j];
+    B[j + 3] = sN[j + 1];
+    C[j] = byte(rl[i]);
+    C[j + 1] = rD[j + 1];
+    C[j + 2] = rN[j];
+    C[j + 3] = rN[j + 1];
+  }
+  groundTex.uGrassT.value = dataTex(A);
+  groundTex.uNorT.value = dataTex(B);
+  groundTex.uRockT.value = dataTex(C);
+}
+if (typeof document !== 'undefined') loadGround().catch((e) => console.warn('ground textures not loaded', e));
+
+// ---- Frame values ------------------------------------------------------------------
 
 /** Frame values for the ground (set by scenery's update). The time and wind are the plants' own. */
 export const groundU = {
@@ -33,6 +155,32 @@ export const NOISE_GLSL = /* glsl */ `
     return mix(mix(gh(i), gh(i + vec2(1, 0)), f.x), mix(gh(i + vec2(0, 1)), gh(i + vec2(1, 1)), f.x), f.y);
   }`;
 
+const W = WATER.toFixed(2);
+
+const PARS = /* glsl */ `
+  uniform sampler2D uGrassT, uNorT, uRockT;
+  // Sandstone strata, bottom to top, repeating (linear colour): reds, oranges, a pale cream band.
+  vec3 strata(float i) {
+    i = mod(i, 9.0);
+    vec3 c;
+    if (i < 1.0) c = vec3(0.40, 0.12, 0.05);
+    else if (i < 2.0) c = vec3(0.47, 0.16, 0.065);
+    else if (i < 3.0) c = vec3(0.52, 0.22, 0.10);
+    else if (i < 4.0) c = vec3(0.36, 0.10, 0.045);
+    else if (i < 5.0) c = vec3(0.44, 0.15, 0.06);
+    else if (i < 6.0) c = vec3(0.58, 0.34, 0.18);
+    else if (i < 7.0) c = vec3(0.42, 0.13, 0.055);
+    else if (i < 8.0) c = vec3(0.49, 0.19, 0.08);
+    else c = vec3(0.38, 0.11, 0.05);
+    // Close in tone: sandstone layers differ subtly; the rock's own texture carries the rest.
+    return mix(vec3(0.44, 0.15, 0.065), c, 0.55);
+  }
+  // Lacy foam: coverage eating into a few octaves of cells, so its edge is lace, not a blob.
+  float foamLace(vec2 p, float amt) {
+    float c = gn(p * 1.7) * 0.5 + gn(p * 4.1 + 3.0) * 0.3 + gn(p * 9.3 + 7.0) * 0.2;
+    return smoothstep(0.0, 0.25, amt * 1.15 - (1.0 - c));
+  }`;
+
 const FRAG = /* glsl */ `
 {
   float dd = length(vViewPosition);
@@ -44,26 +192,49 @@ const FRAG = /* glsl */ `
   float mid = 1.0 - smoothstep(0.4, 1.6, px);
   vec3 col = diffuseColor.rgb;
   float lum = dot(col, vec3(0.3, 0.59, 0.11));
+  vec3 nG = normalize(vWN);
   // Greenness: how much of this ground is growing (sand, rock and earth aren't).
   // (Colours here are linear: a mid green is about 0.1.)
   float green = clamp((col.g - max(col.r * 0.88, col.b * 1.05)) * 16.0 + 0.35, 0.0, 1.0) * smoothstep(0.008, 0.04, lum);
 
-  // ---- The painted grass: clumps, then strokes in them, then single blades ----
-  float clump = gn(p * 0.55 + 3.0);
-  float tuft = gh(floor(p * vec2(3.2, 3.2) + floor(clump * 3.0) * 17.0));
-  float blade = gh(floor(p * vec2(9.0, 7.0)));
-  float field = gn(p * 0.045 + 11.0) * 0.6 + gn(p * 0.011 + 5.0) * 0.4;
-  float bright = 0.9 + (field - 0.5) * 0.3;
-  bright += (clump - 0.5) * 0.26 * mid;
-  bright += (tuft - 0.5) * 0.2 * fine * (0.4 + green * 0.6);
-  bright += (blade - 0.5) * 0.12 * fine * green;
-  // Long warm bands across the fields (the light lying on them).
+  // ---- Photographed detail: grass on growing ground, soil on bare ground ----
+  // Two scales of the scan, the second turned, crossfading with distance so no tile repeats.
+  mat2 rot = mat2(0.8, -0.6, 0.6, 0.8);
+  vec2 uA = p / 2.4;
+  vec2 uB = rot * p / 9.7 + 0.37;
+  float farK = smoothstep(10.0, 70.0, dd);
+  vec4 tA = texture2D(uGrassT, uA) * 2.0;
+  vec4 tB = texture2D(uGrassT, uB) * 2.0;
+  vec4 tg = mix(tA, tB, 0.3 + farK * 0.5);
+  // Field-scale patches: a blurred level of the same scan, metres across.
+  float macro = dot(textureLod(uGrassT, rot * rot * p / 60.0 + 0.11, 6.0).rgb, vec3(0.33)) * 2.0;
+  float macro2 = dot(textureLod(uGrassT, p / 260.0 + 0.6, 6.5).rgb, vec3(0.33)) * 2.0;
+  vec3 detail = mix(vec3(tg.a), tg.rgb, green);
+  // Hold the grass scan's hue shifts to a whisper on dry fields (crops, straw), fuller on lawns and meadows.
+  detail = mix(vec3(dot(detail, vec3(0.33))), detail, 0.55 + green * 0.35);
+  detail = 1.0 + (detail - 1.0) * (1.0 + green * 0.3);
+  col *= mix(vec3(1.0), detail, 0.85 * (0.35 + 0.65 * mid));
+  col *= 1.0 + ((macro - 1.0) * 0.9 + (macro2 - 1.0) * 1.1) * (0.6 + 0.4 * green);
+  // Clumps in growing ground: darker hollows and lighter tops a metre or two across, so a meadow
+  // in the middle distance reads as grass, not a green sheet.
+  float clumps = gn(rot * p * 0.38 + 5.0) * 0.55 + gn(p * 1.15 + 9.0) * 0.3 + gn(p * 3.1) * 0.15 * mid;
+  col *= mix(1.0, mix(0.66, 1.16, smoothstep(0.2, 0.8, clumps)), green * (1.0 - smoothstep(250.0, 700.0, dd)));
+  // Normals from the scans, fading out as the pixel grows.
+  vec4 nA = texture2D(uNorT, uA) * 2.0 - 1.0;
+  vec4 nB = texture2D(uNorT, uB) * 2.0 - 1.0;
+  vec4 nT = mix(nA, nB, 0.3 + farK * 0.5);
+  vec2 nxy = mix(nT.zw, nT.xy, green) * (0.25 + 0.75 * fine) * mid;
+  gNP += vec3(nxy.x, 0.0, -nxy.y) * 0.9;
+
+  // Bare dry ground a shade less saturated (sun-bleached), so red earth isn't paint.
+  col = mix(vec3(dot(col, vec3(0.3, 0.59, 0.11))), col, mix(0.82, 1.0, green));
+  // Long warm bands across the fields (the light lying on them), and patches leaning yellow-green or blue-green.
   float band = gn(p * vec2(0.03, 0.011) + 11.0);
-  vec3 warm = vec3(1.18, 1.08, 0.82);
-  col = mix(col, col * warm, smoothstep(0.55, 0.75, band) * 0.5);
-  // Patches leaning yellow-green or blue-green, so a field is never one flat colour.
+  col = mix(col, col * vec3(1.15, 1.07, 0.84), smoothstep(0.55, 0.75, band) * 0.45);
   float hue = gn(p * 0.02 + 40.0);
   col *= mix(vec3(1.0), mix(vec3(0.93, 1.02, 1.04), vec3(1.07, 1.03, 0.88), hue), green);
+  // Far growing ground reads as dense cover: a touch darker and deeper (the shade inside the grass).
+  col = mix(col, col * vec3(0.8, 0.88, 0.8), green * smoothstep(60.0, 400.0, dd) * 0.55);
 
   // ---- The year ----
   float s = mod(uSeason, 4.0);
@@ -79,74 +250,118 @@ const FRAG = /* glsl */ `
 
   // ---- Wind waves: gusts bend the grass, showing its paler side ----
   float gust = windWave(vWorld.xz) * green * (1.0 - smoothstep(300.0, 900.0, dd));
-  bright += gust * 0.13;
+  col *= 1.0 + gust * 0.14;
 
-  // Dither the brightness into a few steps, like paint laid in strokes.
-  vec2 sp = floor(gl_FragCoord.xy);
-  float bay = mod(sp.x + sp.y * 2.0, 4.0) / 4.0 - 0.375;
-  float steps = 9.0;
-  bright = floor(bright * steps + bay * fine + 0.5) / steps;
-  col *= bright;
+  // ---- Steep ground: rock, projected from the side, coloured by height ----
+  float rockK = smoothstep(0.9, 0.55, nG.y);
+  if (rockK > 0.01) {
+    vec3 wt = pow(abs(nG), vec3(4.0));
+    wt /= wt.x + wt.y + wt.z;
+    float y = vWorld.y;
+    vec2 ux = vec2(vWorld.z, y) / 7.0, uz = vec2(vWorld.x, y) / 7.0, uy = p / 7.0;
+    vec4 rx = texture2D(uRockT, ux), rz = texture2D(uRockT, uz), ry = texture2D(uRockT, uy);
+    vec4 r = rx * wt.x + rz * wt.z + ry * wt.y;
+    // Coarser scale for far faces (a mesa a mile off still shows its ledges).
+    vec4 rf = texture2D(uRockT, vec2(vWorld.z, y) / 31.0) * wt.x + texture2D(uRockT, vec2(vWorld.x, y) / 31.0) * wt.z + texture2D(uRockT, p / 31.0) * wt.y;
+    float rl = mix(r.r, rf.r, smoothstep(40.0, 250.0, dd)) * 2.0;
+    rl = 1.0 + (rl - 1.0) * 1.35;
+    // Strata: bands by height (wavering a little), softened where a band would be under a pixel.
+    float fy = fwidth(y);
+    float yy = y + (gn(p * 0.012 + 71.0) - 0.5) * 7.0 + (gn(p * 0.06) - 0.5) * 1.2;
+    float bi = floor(yy / 5.5);
+    float bf = fract(yy / 5.5);
+    vec3 sa = strata(bi), sb = strata(bi + 1.0);
+    vec3 red = mix(sa, sb, smoothstep(0.78, 1.0, bf));
+    red = mix(red, vec3(0.44, 0.15, 0.065), smoothstep(1.5, 5.0, fy));
+    // Desert varnish: dark streaks running down the face from the ledges.
+    float hz = dot(vWorld.xz, normalize(vec2(-nG.z, nG.x) + 1e-4));
+    float varnish = smoothstep(0.55, 0.85, gn(vec2(hz * 0.35, yy * 0.025)) * 0.7 + gn(vec2(hz * 1.3, yy * 0.08)) * 0.3) * (1.0 - smoothstep(0.0, 0.5, bf) * 0.5);
+    red *= 1.0 - varnish * 0.45;
+    // Ledges: a lit lip at the top of each band, a dark seam under it.
+    float ledge = smoothstep(0.88, 0.97, bf) - (1.0 - smoothstep(0.0, 0.1, bf)) * 0.35;
+    ledge *= 1.0 - smoothstep(1.0, 4.0, fy);
+    vec3 granite = mix(vec3(0.25, 0.24, 0.23), vec3(0.14, 0.135, 0.13), gn(p * 0.05 + 70.0) * 0.7);
+    vec3 rockC = mix(granite, red, clamp(vRed, 0.0, 1.0));
+    rockC *= max(rl, 0.15) * (1.0 + ledge * 0.25);
+    col = mix(col, rockC, rockK * 0.95);
+    // The rock's own relief in the light.
+    vec4 nb = (rx * wt.x + rz * wt.z + ry * wt.y) * 2.0 - 1.0;
+    gNP += (vec3(0.0, nb.w, nb.z) * wt.x + vec3(nb.z, nb.w, 0.0) * wt.z + vec3(nb.z, 0.0, nb.w) * wt.y) * rockK * 0.8 * mid;
+  }
 
   // Wet ground is darker and richer.
   col *= 1.0 - uWet * 0.22;
 
   // ---- Snow on the flatter ground, patchy while thin ----
-  float flatG = smoothstep(0.3, 0.62, vWN.y);
+  float flatG = smoothstep(0.3, 0.62, nG.y);
+  float blade = gh(floor(p * vec2(9.0, 7.0)));
+  float clump = gn(p * 0.55 + 3.0);
   // Drifts in soft, rounded patches (two rotated layers, so no grid shows), grass poking through.
-  vec2 pr = mat2(0.8, -0.6, 0.6, 0.8) * p;
+  vec2 pr = rot * p;
   float patchG = gn(pr * 0.21 + 7.0) * 0.45 + gn(p * vec2(0.37, 0.53) + 3.0) * 0.25 + gn(pr * 1.9) * 0.18 + blade * 0.12 * fine;
-  float snow = flatG * smoothstep(patchG - 0.04, patchG + 0.04, uSnow * 1.2 - 0.05) * step(${WATER.toFixed(2)} + 0.05, vWorld.y);
-  vec3 snowCol = vec3(0.93, 0.94, 0.97) * (0.93 + (clump - 0.5) * 0.1 * mid);
+  float snow = flatG * smoothstep(patchG - 0.04, patchG + 0.04, uSnow * 1.2 - 0.05) * step(${W} + 0.05, vWorld.y);
+  vec3 snowCol = vec3(0.93, 0.94, 0.97) * (0.93 + (clump - 0.5) * 0.1 * mid) * (0.94 + tA.a * 0.06);
   col = mix(col, snowCol, snow);
 
   // ---- Shore and lake bed ----
-  float depth = ${WATER.toFixed(2)} - vWorld.y;
+  float depth = ${W} - vWorld.y;
   float lap = sin(uTime * 1.1 + gn(p * 0.2) * 8.0) * 0.07;
   if (depth > -0.6) {
     // Wet sand darkens just above the water line.
-    col *= 1.0 - smoothstep(-0.6, -0.05, depth) * 0.28;
+    col *= 1.0 - smoothstep(-0.6, -0.05, depth) * 0.35;
     if (depth > 0.0) {
-      vec3 shallow = col * vec3(0.72, 0.86, 0.82);
-      vec3 deep = vec3(0.035, 0.09, 0.12);
-      col = mix(shallow, deep, smoothstep(0.0, 3.2, depth));
-      // Caustics in the shallows: bright shifting lines of sunlight on the bed.
+      // Caustics: bright shifting lines of sunlight on the shallow bed (added as light, before the water takes it).
       float c1 = gn(p * 1.3 + vec2(uTime * 0.21, uTime * 0.13));
       float c2 = gn(p * 1.7 - vec2(uTime * 0.17, -uTime * 0.11) + 5.0);
-      float ca = pow(1.0 - abs(c1 - c2) * 2.0, 10.0);
-      col += vec3(0.32, 0.36, 0.3) * ca * (1.0 - smoothstep(0.1, 1.8, depth)) * fine;
+      float ca = pow(1.0 - abs(c1 - c2) * 2.0, 9.0);
+      col += vec3(0.3, 0.33, 0.28) * ca * (1.0 - smoothstep(0.2, 2.5, depth)) * mid;
+      // Weed and algae tint the bed below the line.
+      col *= vec3(0.82, 0.92, 0.8);
+      // The light came down through the water, and our view goes back up through it:
+      // absorbed along the path (red first), scattered back as the water's own colour.
+      vec3 Vw = normalize(transpose(mat3(viewMatrix)) * vViewPosition);
+      vec3 ab = vec3(0.5, 0.13, 0.11);
+      col *= exp(-ab * depth * 1.2);
+      float path = depth / max(Vw.y, 0.12);
+      vec3 Tr = exp(-ab * path);
+      vec3 body = vec3(0.006, 0.03, 0.036);
+      col = col * Tr + body * (1.0 - Tr);
     }
-    // Foam lapping at the edge.
+    // Lacy foam lapping at the edge.
     float edgeD = abs(depth + lap);
-    float foam = (1.0 - smoothstep(0.0, 0.09, edgeD)) * smoothstep(0.35, 0.65, gn(p * vec2(2.5, 2.5) + uTime * 0.3));
-    col = mix(col, vec3(0.92, 0.95, 0.96), foam * 0.85);
+    float amt = 1.0 - smoothstep(0.0, 0.16, edgeD);
+    float foam = foamLace(p * 2.2 + uTime * vec2(0.13, 0.07), amt) * mid;
+    col = mix(col, vec3(0.82, 0.86, 0.86), foam * 0.8);
   }
   diffuseColor.rgb = col;
 }`;
 
 export /**
- * The ground's painted look: texture fixed in the world, strong up close and
- * fading with distance so far fields stay calm.
+ * The ground's look: photographed texture fixed in the world, rock on the steep
+ * faces, the lake bed under the water line.
  */
 function paintedGround(m: THREE.MeshLambertMaterial): THREE.MeshLambertMaterial {
   m.onBeforeCompile = (sh) => {
-    Object.assign(sh.uniforms, groundU);
+    Object.assign(sh.uniforms, groundU, groundTex);
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vWorld;\nvarying vec3 vWN;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWorld = position;\nvWN = normal;');
+      .replace('#include <common>', '#include <common>\nattribute float aRed;\nvarying vec3 vWorld;\nvarying vec3 vWN;\nvarying float vRed;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWorld = position;\nvWN = normal;\nvRed = aRed;');
     sh.fragmentShader = sh.fragmentShader
       .replace(
         '#include <common>',
         `#include <common>
         varying vec3 vWorld;
         varying vec3 vWN;
+        varying float vRed;
         uniform float uTime, uWind, uSeason, uSnow, uWet, uWindPhase;
         uniform vec2 uWindDir;
         ${NOISE_GLSL}
-        ${WIND_GLSL}`,
+        ${WIND_GLSL}
+        ${PARS}`,
       )
-      .replace('#include <color_fragment>', `#include <color_fragment>\n${FRAG}`);
+      .replace('#include <color_fragment>', `vec3 gNP = vec3(0.0);\n#include <color_fragment>\n${FRAG}`)
+      .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize(normal + mat3(viewMatrix) * gNP);');
   };
-  m.customProgramCacheKey = () => 'painted-ground-' + (m.polygonOffset ? 'far' : 'near');
+  m.customProgramCacheKey = () => 'painted-ground-2-' + (m.polygonOffset ? 'far' : 'near');
   return m;
 }

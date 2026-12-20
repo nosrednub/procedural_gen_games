@@ -475,7 +475,8 @@ export class Route {
     const r = new RNG(hash3(this.seed, i, 3));
     const s0 = this.planned;
     const mountain = biome === 'mountain';
-    const len = mountain ? r.range(5600, 7400) : i === 0 ? r.range(1500, 2000) : r.range(2000, 3600);
+    // A landscape lasts a minute or two at cruising speed (a pass a few minutes), so the view keeps changing.
+    const len = mountain ? r.range(3800, 5000) : i === 0 ? r.range(1200, 1600) : r.range(1300, 2300);
     const yin = this.Y.length ? this.Y[this.Y.length - 1] : 0;
     const cliff = biome === 'coast' && r.chance(0.5);
     const st: Stretch = { i, biome, s0, s1: s0 + len, hills: r.range(...HILLS[biome]), region, level: 0, cliff };
@@ -528,7 +529,7 @@ export class Route {
     let riverAt = Infinity;
     if (!mountain && room > 300) {
       if (i > 0 && r.chance(0.85)) junctionAt = flat[0] + 100 + room * r.range(0, 0.4);
-      if (rivers && room > 900) riverAt = flat[0] + room * r.range(0.55, 0.8) - 300;
+      if (rivers && room > 560) riverAt = flat[0] + room * r.range(0.55, 0.8) - 300;
       if (Math.abs(riverAt - junctionAt) < 700) {
         if (r.chance(0.2)) riverAt = Infinity;
         else junctionAt = Infinity;

@@ -247,7 +247,8 @@ export class HandMotion {
         this.wv[i] += a * h;
         this.w[i] += this.wv[i] * h;
       }
-      const wa = 5 * ((this.wantIn ? 1 : 0) - this.withdraw) - 2 * 1.0 * Math.sqrt(5) * this.withdrawV;
+      // (Quick enough that the arm is in well before the glass, which starts 2.5 s after the first drops.)
+      const wa = 10 * ((this.wantIn ? 1 : 0) - this.withdraw) - 2 * 1.0 * Math.sqrt(10) * this.withdrawV;
       this.withdrawV += wa * h;
       this.withdraw += this.withdrawV * h;
     }

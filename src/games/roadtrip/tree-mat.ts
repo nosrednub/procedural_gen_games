@@ -1,0 +1,201 @@
+// Materials for the 3D trees (tree-geo.ts): bark and leaf cards, one pair per
+// species. Both are Lambert (the scene's sun, sky, shadows and fog), with:
+//   - wind: the whole tree leans with the same gusts that roll over the grass,
+//     more toward the top; leaf cards flutter on their own;
+//   - seasons in the shader: each card takes this season's or the next season's
+//     colour (a few at a time, so trees turn leaf by leaf), blossom in spring on
+//     the fruit trees, cards fall away through autumn (bare branches in winter);
+//   - snow on whatever faces up;
+//   - a dithered hand-over to the billboards beyond uLodNear (flora-mat.ts).
+import * as THREE from 'three';
+import { floraU, WIND_GLSL, DITHER_GLSL, MIPALPHA_GLSL } from './flora-mat';
+import { treeLook } from './flora-paint';
+import { leafAtlas, barkMaps } from './tree-tex';
+import { TREE_SPECS } from './tree-geo';
+
+/** Shared GLSL: the instance's sway (world space), the LOD fade and the snow line. Needs aI (rnd, -). */
+const TREE_VS = /* glsl */ `
+  attribute vec2 aI;
+  uniform float uTime, uWind, uWindPhase, uSeason, uSnowLine, uLodNear, uLodBand;
+  uniform vec2 uWindDir;
+  varying float vFade, vUpN, vAlt;
+  ${WIND_GLSL}
+  float tAlH(vec2 p) { p = mod(p, 4096.0); p = fract(p * vec2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
+  float tAlN(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(tAlH(i), tAlH(i + vec2(1, 0)), f.x), mix(tAlH(i + vec2(0, 1)), tAlH(i + vec2(1, 1)), f.x), f.y);
+  }
+  float tAbove(vec3 base) {
+    vec2 tp = mod(base.xz, 4096.0);
+    float line = uSnowLine + (tAlN(tp * 0.004) - 0.5) * 140.0 + (tAlN(tp * 0.03) - 0.5) * 40.0;
+    return smoothstep(line - 20.0, line + 60.0, base.y);
+  }`;
+
+/** Replaces project_vertex: sway the tree in world space; `extra` adds per-vertex motion (leaf flutter). */
+const sway = (extra = '') => /* glsl */ `
+  vec4 wp = instanceMatrix * vec4(transformed, 1.0);
+  vec3 io = instanceMatrix[3].xyz;
+  float sc = length(instanceMatrix[1].xyz);
+  float hn = max(0.0, (wp.y - io.y) / sc);
+  {
+    float gust = windWave(io.xz);
+    float sw = (sin(uTime * 1.1 + aI.x * 6.28) * 0.5 + sin(uTime * 2.3 + aI.x * 17.0) * 0.2 + gust * 0.9) * (0.15 + uWind);
+    wp.xz += uWindDir * sw * hn * hn * sc * 0.022;
+    ${extra}
+  }
+  vec4 mvPosition = modelViewMatrix * wp;
+  gl_Position = projectionMatrix * mvPosition;
+  vFade = smoothstep(uLodNear, uLodNear + uLodBand, length((modelMatrix * vec4(io, 1.0)).xyz - cameraPosition));
+  vUpN = normal.y;
+  vAlt = tAbove(io);`;
+
+/** Fragment helpers: the snow and the dither. */
+const TREE_FS = /* glsl */ `
+  uniform float uSnow;
+  uniform vec3 uSunV, uSunC;
+  varying float vFade, vUpN, vAlt;
+  ${DITHER_GLSL}
+  ${MIPALPHA_GLSL}`;
+
+const lin = (hex: string) => new THREE.Color(hex);
+
+export interface TreeMats {
+  bark: THREE.MeshLambertMaterial;
+  leaves: THREE.MeshLambertMaterial | null;
+  leafDepth: THREE.MeshDepthMaterial | null;
+}
+
+const made = new Map<string, TreeMats>();
+
+/** The bark and leaf materials of a species. */
+export function treeMats(name: string): TreeMats {
+  const had = made.get(name);
+  if (had) return had;
+  const sp = TREE_SPECS[name];
+  const look = treeLook(name);
+  // ---- Bark ----
+  const { map, normal } = barkMaps(sp.bark);
+  const bark = new THREE.MeshLambertMaterial({ map, color: new THREE.Color(sp.tint) });
+  if (normal) {
+    bark.normalMap = normal;
+    bark.normalScale.set(1.2, 1.2);
+  }
+  bark.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, floraU);
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', `#include <common>\n${TREE_VS}`).replace('#include <project_vertex>', sway());
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>\n${TREE_FS}`)
+      .replace('#include <map_fragment>', `if (lodDither() < vFade) discard;\n#include <map_fragment>`)
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          // Snow on the tops of limbs.
+          float sn = max(uSnow, vAlt) * smoothstep(0.25, 0.7, vUpN);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.9, 0.92, 0.96), sn * 0.9);
+        }`,
+      );
+  };
+  bark.customProgramCacheKey = () => `tree-bark-${normal ? 'n' : 'p'}`;
+
+  // ---- Leaves ----
+  let leaves: THREE.MeshLambertMaterial | null = null;
+  let leafDepth: THREE.MeshDepthMaterial | null = null;
+  if (look) {
+    // Season colours: 4 seasons × 2 tones (a bare season borrows autumn's, its cards are gone anyway).
+    const cols: THREE.Color[] = [];
+    for (let s = 0; s < 4; s++) {
+      const c = look.leaves[s] ?? look.leaves[2] ?? look.leaves[1] ?? ['#4d7028'];
+      cols.push(lin(c[0]), lin(c[1] ?? c[0]));
+    }
+    const keep = look.keep ?? [1, 1, 1, look.evergreen ? 1 : 0];
+    const bloomCol = look.blossom?.[0]?.[0] ?? '#ffffff';
+    const bloom = [0, 1, 2, 3].map((s) => (look.blossom?.[s] ? 0.7 : 0));
+    const U = {
+      uCol: { value: cols },
+      uKeep: { value: keep.slice(0, 4) },
+      uBloom: { value: bloom },
+      uBloomCol: { value: lin(bloomCol) },
+    };
+    /** Season pick and card fall, shared by the colour pass and the shadow pass. */
+    const seasonVS = /* glsl */ `
+      attribute vec3 aCtr;
+      attribute vec3 aLeaf;
+      uniform float uKeep[4];
+      uniform float uBloom[4];
+      uniform vec3 uCol[8];
+      uniform vec3 uBloomCol;
+      varying vec3 vCol;
+      varying float vAO;`;
+    const seasonBegin = /* glsl */ `
+      {
+        float s = mod(uSeason + (aI.x - 0.5) * 0.3, 4.0);
+        int a = int(floor(s));
+        int b = int(mod(floor(s) + 1.0, 4.0));
+        float f = smoothstep(0.15, 0.85, fract(s));
+        // This card shows next season's look once the turn reaches it.
+        bool late = fract(aLeaf.y * 7.31 + aI.x * 3.7) < f;
+        int k = late ? b : a;
+        // A bare season has no colour of its own: its last or first leaves are the other season's.
+        if (uKeep[k] < 0.01) k = k == a ? b : a;
+        float keep = mix(uKeep[a], uKeep[b], f);
+        float show = step(aLeaf.y, keep);
+        transformed = mix(aCtr, transformed, show);
+        vCol = mix(uCol[k * 2], uCol[k * 2 + 1], aLeaf.z);
+        float bl = mix(uBloom[a], uBloom[b], f);
+        if (fract(aLeaf.y * 13.7) < bl) vCol = uBloomCol * (0.85 + aLeaf.z * 0.2);
+        vCol *= 0.9 + aI.x * 0.2;
+        vAO = aLeaf.x;
+      }`;
+    leaves = new THREE.MeshLambertMaterial({ map: leafAtlas(), alphaTest: 0.5, side: THREE.DoubleSide, alphaToCoverage: true });
+    leaves.onBeforeCompile = (sh) => {
+      Object.assign(sh.uniforms, floraU, U);
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', `#include <common>\n${TREE_VS}\n${seasonVS}`)
+        .replace('#include <begin_vertex>', `#include <begin_vertex>\n${seasonBegin}`)
+        .replace('#include <project_vertex>', sway(`wp.xyz += normalize(normal + vec3(0.3)) * sin(uTime * 5.3 + aLeaf.y * 40.0 + io.x) * (0.25 + uWind) * 0.035 * hn;`));
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', `#include <common>\n${TREE_FS}\nvarying vec3 vCol;\nvarying float vAO;`)
+        .replace(
+          '#include <map_fragment>',
+          `if (lodDither() < vFade) discard;
+          {
+            vec4 tx = texture2D(map, vMapUv);
+            diffuseColor = vec4(vCol * tx.rgb * 1.55, mipAlpha(tx.a, vMapUv, vec2(textureSize(map, 0))));
+            float sn = max(uSnow, vAlt) * smoothstep(0.1, 0.6, vUpN);
+            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.9, 0.92, 0.96) * (0.7 + tx.r * 0.4), sn * 0.85);
+          }`,
+        )
+        .replace('#include <normal_fragment_maps>', `normal = normalize(vNormal);`)
+        .replace(
+          '#include <lights_fragment_end>',
+          `#include <lights_fragment_end>
+          {
+            // The crown's heart is in its own shade; the sun shines through the leaves toward us.
+            float ao = mix(0.3, 1.0, vAO);
+            reflectedLight.indirectDiffuse *= ao;
+            reflectedLight.directDiffuse *= mix(0.45, 1.0, vAO);
+            vec3 L = normalize(uSunV);
+            float back = pow(saturate(dot(normalize(-vViewPosition), L)), 4.0);
+            float wrap = saturate(dot(-normal, L) * 0.6 + 0.4);
+            reflectedLight.directDiffuse += uSunC * diffuseColor.rgb * RECIPROCAL_PI * (back * 2.2 * (0.4 + 0.6 * vAO) + wrap * 0.3 * ao);
+          }`,
+        );
+    };
+    leaves.customProgramCacheKey = () => 'tree-leaves';
+    // The shadow pass: the same cards (fallen ones cast nothing), cut out by the same alpha.
+    leafDepth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: leafAtlas(), alphaTest: 0.5, side: THREE.DoubleSide });
+    leafDepth.onBeforeCompile = (sh) => {
+      Object.assign(sh.uniforms, floraU, U);
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', `#include <common>\n${TREE_VS}\n${seasonVS}`)
+        .replace('#include <begin_vertex>', `#include <begin_vertex>\n${seasonBegin}`);
+      sh.vertexShader = sh.vertexShader.replace('#include <project_vertex>', sway());
+    };
+    leafDepth.customProgramCacheKey = () => 'tree-leaves-depth';
+  }
+  const out = { bark, leaves, leafDepth };
+  made.set(name, out);
+  return out;
+}

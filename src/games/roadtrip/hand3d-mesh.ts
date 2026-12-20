@@ -1,0 +1,626 @@
+// The child's arm as one smooth skinned surface, sculpted once at load.
+//
+// The shape is a signed distance field (round cones for the finger bones, a domed
+// slab and pads for the palm, a lofted oval forearm, the upper arm in a T-shirt
+// sleeve), blended where flesh joins flesh, then meshed with surface nets on a
+// 1.2 mm grid (a coarse pass first, exact values only near the surface) and given
+// smooth normals from the field's gradient. Each vertex also gets skin weights
+// (by which part of the body it belongs to and where along that part's bones),
+// baked ambient occlusion, and a few masks the skin shader uses: nails, flushed
+// skin (knuckles, fingertips, palm), thin parts that glow against the light, cloth.
+//
+// Bind space: the wrist joint at the origin, the hand along +x, the back of the hand
+// +y, the little finger's side +z (a right hand, palm down: the thumb is at -z), the
+// forearm and upper arm straight back along -x. The fingers are spread in the bind
+// pose (more than any pose spreads them) so no finger is meshed fused to the next.
+import * as THREE from 'three';
+
+type V3 = [number, number, number];
+
+// ---- The skeleton (metres; an 8-year-old) ----
+export const UPPER = 0.215;
+export const FORE = 0.185;
+export const ELBOW_X = -FORE;
+export const SHOULDER_X = -FORE - UPPER;
+export interface FingerDef {
+  /** The knuckle (MCP joint). */
+  mcp: V3;
+  /** Lengths of the three bones, knuckle to tip. */
+  len: [number, number, number];
+  /** Radius at the knuckle, the middle joint, the last joint, the tip. */
+  r: [number, number, number, number];
+  /** Spread in the bind pose (radians, + toward the little finger). */
+  bindFan: number;
+}
+export const FINGERS: FingerDef[] = [
+  { mcp: [0.0655, 0.0, -0.0215], len: [0.026, 0.0155, 0.0145], r: [0.0082, 0.0074, 0.0066, 0.0057], bindFan: -0.4 },
+  { mcp: [0.069, 0.0005, -0.0068], len: [0.029, 0.018, 0.0152], r: [0.0084, 0.0076, 0.0068, 0.0058], bindFan: -0.13 },
+  { mcp: [0.0665, 0.0, 0.0078], len: [0.027, 0.0172, 0.0146], r: [0.008, 0.0072, 0.0064, 0.0055], bindFan: 0.13 },
+  { mcp: [0.0605, -0.0012, 0.0215], len: [0.0212, 0.0135, 0.0125], r: [0.0071, 0.0064, 0.0058, 0.005], bindFan: 0.4 },
+];
+/** The thumb: its base (CMC joint) in the heel of the hand, its three bones, its bind direction and nail side. */
+export const THUMB = {
+  cmc: [0.011, -0.0075, -0.0155] as V3,
+  len: [0.03, 0.0225, 0.0195] as [number, number, number],
+  r: [0.0106, 0.0094, 0.0083, 0.0069],
+  dir: new THREE.Vector3(0.7, -0.32, -0.64).normalize(),
+  nail: new THREE.Vector3(0.2, 0.55, -0.81),
+};
+
+// Bone indices.
+export const B_UPPER = 0;
+/** Four forearm bones from the elbow to the wrist, carrying the forearm's twist in steps. */
+export const B_FA = 1;
+export const FA_X = [ELBOW_X, ELBOW_X * (2 / 3), ELBOW_X / 3, 0];
+export const B_HAND = 5;
+/** Finger k, bone j (0 proximal .. 2 distal). */
+export const B_FINGER = 6;
+export const B_THUMB = 18;
+export const NBONES = 21;
+
+/** Bind frames of every bone: a joint position and an orientation (x along the bone, y its back, z = x × y). */
+export function bindFrames(): THREE.Matrix4[] {
+  const m: THREE.Matrix4[] = [];
+  const frame = (p: V3 | THREE.Vector3, x: THREE.Vector3, yHint: THREE.Vector3) => {
+    const X = x.clone().normalize();
+    const Y = yHint.clone().addScaledVector(X, -yHint.dot(X)).normalize();
+    const Z = new THREE.Vector3().crossVectors(X, Y);
+    const M = new THREE.Matrix4().makeBasis(X, Y, Z);
+    const P = Array.isArray(p) ? new THREE.Vector3(...p) : p;
+    M.setPosition(P);
+    return M;
+  };
+  const X = new THREE.Vector3(1, 0, 0);
+  const Y = new THREE.Vector3(0, 1, 0);
+  m[B_UPPER] = frame([SHOULDER_X, 0, 0], X, Y);
+  for (let i = 0; i < 4; i++) m[B_FA + i] = frame([FA_X[i], 0, 0], X, Y);
+  m[B_HAND] = frame([0, 0, 0], X, Y);
+  FINGERS.forEach((f, k) => {
+    const d = new THREE.Vector3(Math.cos(f.bindFan), 0, Math.sin(f.bindFan));
+    let p = new THREE.Vector3(...f.mcp);
+    for (let j = 0; j < 3; j++) {
+      m[B_FINGER + k * 3 + j] = frame(p.clone(), d, Y);
+      p = p.clone().addScaledVector(d, f.len[j]);
+    }
+  });
+  let p = new THREE.Vector3(...THUMB.cmc);
+  for (let j = 0; j < 3; j++) {
+    m[B_THUMB + j] = frame(p.clone(), THUMB.dir, THUMB.nail);
+    p = p.clone().addScaledVector(THUMB.dir, THUMB.len[j]);
+  }
+  return m;
+}
+
+// ---- Distance field ----
+const smin = (a: number, b: number, k: number) => {
+  if (k <= 0) return Math.min(a, b);
+  const h = Math.max(k - Math.abs(a - b), 0) / k;
+  return Math.min(a, b) - h * h * k * 0.25;
+};
+const smax = (a: number, b: number, k: number) => -smin(-a, -b, k);
+
+/** A round cone from a (radius r1) to b (radius r2). */
+interface Cone {
+  ax: number; ay: number; az: number;
+  bx: number; by: number; bz: number;
+  r1: number; r2: number;
+  // derived
+  ux: number; uy: number; uz: number; l: number;
+  lo: V3; hi: V3;
+}
+function cone(a: V3 | THREE.Vector3, b: V3 | THREE.Vector3, r1: number, r2: number): Cone {
+  const A = Array.isArray(a) ? a : [a.x, a.y, a.z];
+  const Bv = Array.isArray(b) ? b : [b.x, b.y, b.z];
+  const dx = Bv[0] - A[0], dy = Bv[1] - A[1], dz = Bv[2] - A[2];
+  const l = Math.hypot(dx, dy, dz);
+  const R = Math.max(r1, r2);
+  return {
+    ax: A[0], ay: A[1], az: A[2], bx: Bv[0], by: Bv[1], bz: Bv[2], r1, r2,
+    ux: dx / l, uy: dy / l, uz: dz / l, l,
+    lo: [Math.min(A[0], Bv[0]) - R, Math.min(A[1], Bv[1]) - R, Math.min(A[2], Bv[2]) - R],
+    hi: [Math.max(A[0], Bv[0]) + R, Math.max(A[1], Bv[1]) + R, Math.max(A[2], Bv[2]) + R],
+  };
+}
+/** Exact round-cone distance (iq's sdRoundCone). */
+function dCone(c: Cone, px: number, py: number, pz: number): number {
+  const bax = c.bx - c.ax, bay = c.by - c.ay, baz = c.bz - c.az;
+  const l2 = c.l * c.l;
+  const rr = c.r1 - c.r2;
+  const a2 = l2 - rr * rr;
+  const il2 = 1 / l2;
+  const pax = px - c.ax, pay = py - c.ay, paz = pz - c.az;
+  const y = pax * bax + pay * bay + paz * baz;
+  const z = y - l2;
+  const qx = pax * l2 - bax * y, qy = pay * l2 - bay * y, qz = paz * l2 - baz * y;
+  const x2 = qx * qx + qy * qy + qz * qz;
+  const y2 = y * y * l2;
+  const z2 = z * z * l2;
+  const k = Math.sign(rr) * rr * rr * x2;
+  if (Math.sign(z) * a2 * z2 > k) return Math.sqrt(x2 + z2) * il2 - c.r2;
+  if (Math.sign(y) * a2 * y2 < k) return Math.sqrt(x2 + y2) * il2 - c.r1;
+  return (Math.sqrt(x2 * a2 * il2) + y * rr) * il2 - c.r1;
+}
+/** Lower bound of the distance to a box (0 inside). */
+function boxLB(lo: V3, hi: V3, x: number, y: number, z: number): number {
+  const dx = Math.max(lo[0] - x, 0, x - hi[0]);
+  const dy = Math.max(lo[1] - y, 0, y - hi[1]);
+  const dz = Math.max(lo[2] - z, 0, z - hi[2]);
+  return Math.sqrt(dx * dx + dy * dy + dz * dz);
+}
+/** An ellipsoid (approximate distance, iq). */
+function dEll(px: number, py: number, pz: number, c: V3, r: V3): number {
+  const x = px - c[0], y = py - c[1], z = pz - c[2];
+  const k0 = Math.hypot(x / r[0], y / r[1], z / r[2]);
+  const k1 = Math.hypot(x / (r[0] * r[0]), y / (r[1] * r[1]), z / (r[2] * r[2]));
+  return k1 > 1e-9 ? (k0 * (k0 - 1)) / k1 : -Math.min(r[0], r[1], r[2]);
+}
+
+// The forearm's cross-section (half width across, half thickness) from the elbow (t 0) to past the wrist (t 1).
+const FA0 = ELBOW_X - 0.004;
+const FA1 = 0.016;
+const PROF: [number, number, number][] = [
+  // t, half width (z), half thickness (y)
+  [0.0, 0.0265, 0.025],
+  [0.22, 0.0305, 0.027],
+  [0.5, 0.029, 0.024],
+  [0.78, 0.0245, 0.0185],
+  [0.92, 0.0228, 0.0152],
+  [1.0, 0.0215, 0.0118],
+];
+function prof(t: number): [number, number] {
+  t = Math.min(1, Math.max(0, t));
+  let i = 0;
+  while (i < PROF.length - 2 && t > PROF[i + 1][0]) i++;
+  const a = PROF[i], b = PROF[i + 1];
+  let f = (t - a[0]) / (b[0] - a[0]);
+  f = f * f * (3 - 2 * f);
+  return [a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
+}
+function dForearm(px: number, py: number, pz: number): number {
+  const t = (px - FA0) / (FA1 - FA0);
+  const [A, Bt] = prof(t);
+  // A slight flattening of the back (the radius and ulna side by side), offset a touch toward the palm.
+  const yc = -0.0015 * Math.min(1, Math.max(0, t));
+  const y = py - yc, z = pz;
+  const k0 = Math.hypot(y / Bt, z / A);
+  const k1 = Math.hypot(y / (Bt * Bt), z / (A * A));
+  const de = k1 > 1e-9 ? (k0 * (k0 - 1)) / k1 : -Math.min(A, Bt);
+  return smax(smax(de, px - FA1, 0.01), FA0 - 0.02 - px, 0.01);
+}
+
+// Regions: which part of the body a point belongs to (for skinning and masks).
+export const R_ARM = 0, R_PALM = 1, R_THUMB = 2, R_FINGER = 3, R_SLEEVE = 7;
+
+interface Field {
+  upper: Cone;
+  sleeve: Cone;
+  sleeveIn: Cone;
+  mc: Cone[];
+  knuckle: { c: V3; r: number }[];
+  dimple: V3[];
+  fingers: Cone[][];
+  thumb: Cone[];
+  thenar: { c: V3; r: V3 };
+  hypo: { c: V3; r: V3 };
+  palmLo: V3;
+  palmHi: V3;
+  handLo: V3;
+  handHi: V3;
+}
+
+function buildField(): Field {
+  const fingers = FINGERS.map((f) => {
+    const d = [Math.cos(f.bindFan), 0, Math.sin(f.bindFan)];
+    const pts: V3[] = [f.mcp];
+    for (let j = 0; j < 3; j++) {
+      const p = pts[j];
+      pts.push([p[0] + d[0] * f.len[j], p[1] + d[1] * f.len[j], p[2] + d[2] * f.len[j]]);
+    }
+    // The tip is rounded by the last cone's end; pull it in by its radius so the length is the finger's.
+    const tip = pts[3];
+    pts[3] = [tip[0] - d[0] * f.r[3] * 0.85, tip[1], tip[2] - d[2] * f.r[3] * 0.85];
+    // The pad of the last bone sits a little toward the palm.
+    return [0, 1, 2].map((j) => {
+      const a = pts[j];
+      const b = pts[j + 1];
+      const drop = j === 2 ? -0.0006 : 0;
+      return cone(a, [b[0], b[1] + drop, b[2]], f.r[j], f.r[j + 1]);
+    });
+  });
+  const tp: THREE.Vector3[] = [new THREE.Vector3(...THUMB.cmc)];
+  for (let j = 0; j < 3; j++) tp.push(tp[j].clone().addScaledVector(THUMB.dir, THUMB.len[j]));
+  tp[3].addScaledVector(THUMB.dir, -THUMB.r[3] * 0.85);
+  const thumb = [0, 1, 2].map((j) => cone(tp[j], tp[j + 1], THUMB.r[j], THUMB.r[j + 1]));
+  const mc = FINGERS.map((f) => cone([0.01, 0.0015, f.mcp[2] * 0.55], [f.mcp[0] - 0.004, f.mcp[1] + 0.001, f.mcp[2]], 0.0074, f.r[0] * 0.92));
+  return {
+    upper: cone([SHOULDER_X + 0.02, 0.0, 0.0], [ELBOW_X, 0.0, 0.0], 0.033, 0.0265),
+    sleeve: cone([SHOULDER_X + 0.0, 0.002, 0.0], [ELBOW_X - 0.11, 0.002, 0.0], 0.042, 0.0405),
+    sleeveIn: cone([SHOULDER_X - 0.03, 0.002, 0.0], [ELBOW_X - 0.1, 0.002, 0.0], 0.0395, 0.0385),
+    mc,
+    knuckle: FINGERS.map((f) => ({ c: [f.mcp[0] - 0.0015, f.mcp[1] + 0.0004, f.mcp[2]] as V3, r: f.r[0] * 1.04 })),
+    dimple: FINGERS.slice(0, 4).map((f) => [f.mcp[0] - 0.002, f.mcp[1] + f.r[0] + 0.0022, f.mcp[2]] as V3),
+    fingers,
+    thumb,
+    thenar: { c: [0.027, -0.0115, -0.0145], r: [0.021, 0.0105, 0.0125] },
+    hypo: { c: [0.031, -0.0085, 0.019], r: [0.025, 0.0085, 0.0095] },
+    palmLo: [-0.02, -0.03, -0.045],
+    palmHi: [0.085, 0.02, 0.04],
+    handLo: [-0.03, -0.06, -0.09],
+    handHi: [0.16, 0.03, 0.08],
+  };
+}
+
+/** The palm's slab: a rounded box, narrower at the wrist, its back domed across. */
+function dSlab(px: number, py: number, pz: number): number {
+  const cx = 0.035, hx = 0.031;
+  const u = Math.min(1, Math.max(0, (px - 0.004) / 0.062));
+  const hz = 0.0215 + 0.0075 * u;
+  const hy = 0.0082 - 0.0012 * u;
+  const yy = py + 0.0024 * (pz / 0.028) * (pz / 0.028) + 0.0003;
+  const r = 0.0055;
+  const qx = Math.abs(px - cx) - hx + r;
+  const qy = Math.abs(yy) - hy + r;
+  const qz = Math.abs(pz) - hz + r;
+  const ox = Math.max(qx, 0), oy = Math.max(qy, 0), oz = Math.max(qz, 0);
+  return Math.hypot(ox, oy, oz) + Math.min(Math.max(qx, qy, qz), 0) - r;
+}
+
+const out = { d: 0, region: 0, sub: 0 };
+/** The field at a point; `out.region`/`out.sub` say which part is nearest (sub: finger index or bone). */
+function field(F: Field, x: number, y: number, z: number, cut = 1e9): number {
+  // ---- The arm ----
+  let arm = 1e9;
+  let region = R_ARM;
+  let sub = 0;
+  {
+    // (No hard cut-offs here: every part is always in, so the surface never steps.)
+    const fa = dForearm(x, y, z);
+    const up = dCone(F.upper, x, y, z);
+    arm = smin(fa, up, 0.012);
+    // The sleeve: a loose solid tube with a rounded hem over the upper arm.
+    const sl = smax(dCone(F.sleeve, x, y, z), x - (ELBOW_X - 0.107), 0.004);
+    if (sl < arm) (arm = sl), (region = R_SLEEVE);
+  }
+  if (boxLB(F.handLo, F.handHi, x, y, z) > Math.min(arm, cut) + 0.012) {
+    out.region = region;
+    out.sub = sub;
+    return (out.d = arm);
+  }
+  // ---- The palm ----
+  let palm = 1e9;
+  let best = arm;
+  if (boxLB(F.palmLo, F.palmHi, x, y, z) < 0.03) {
+    palm = dSlab(x, y, z);
+    for (let k = 0; k < 4; k++) {
+      const c = F.mc[k];
+      if (boxLB(c.lo, c.hi, x, y, z) < 0.012) palm = smin(palm, dCone(c, x, y, z), 0.007);
+      const kn = F.knuckle[k];
+      const dk = Math.hypot(x - kn.c[0], y - kn.c[1], z - kn.c[2]) - kn.r;
+      if (dk < 0.012) palm = smin(palm, dk, 0.0055);
+    }
+    palm = smin(palm, dEll(x, y, z, F.thenar.c, F.thenar.r), 0.011);
+    palm = smin(palm, dEll(x, y, z, F.hypo.c, F.hypo.r), 0.01);
+    // Soft dimples over the knuckles, as a child's hand has.
+    for (const d of F.dimple) {
+      const dd = Math.hypot((x - d[0]) * 0.8, y - d[1], (z - d[2]) * 1.3) - 0.0034;
+      if (dd < 0.004) palm = smax(palm, -dd, 0.0022);
+    }
+    if (palm < best) (best = palm), (region = R_PALM);
+  }
+  let hand = region === R_SLEEVE ? Math.min(arm, palm) : smin(arm, palm, 0.014);
+  // ---- The thumb ----
+  let th = 1e9;
+  for (let j = 0; j < 3; j++) {
+    const c = F.thumb[j];
+    if (boxLB(c.lo, c.hi, x, y, z) > 0.01) continue;
+    const dj = dCone(c, x, y, z);
+    th = smin(th, dj, 0.003);
+  }
+  if (th < best) (best = th), (region = R_THUMB), (sub = 0);
+  hand = smin(hand, th, 0.009);
+  // ---- The fingers: each blends into the hand, never into its neighbour ----
+  let d = hand;
+  for (let k = 0; k < 4; k++) {
+    const cs = F.fingers[k];
+    let f = 1e9;
+    for (let j = 0; j < 3; j++) {
+      const c = cs[j];
+      if (boxLB(c.lo, c.hi, x, y, z) > 0.008) continue;
+      f = smin(f, dCone(c, x, y, z), 0.0022);
+    }
+    if (f > 0.02) continue;
+    if (f < best) (best = f), (region = R_FINGER), (sub = k);
+    d = Math.min(d, smin(hand, f, 0.0055));
+  }
+  out.region = region;
+  out.sub = sub;
+  return (out.d = d);
+}
+
+// ---- Meshing ----
+export interface ArmGeometry {
+  geometry: THREE.BufferGeometry;
+  /** Milliseconds it took. */
+  ms: number;
+}
+
+const H = 0.0012;
+
+export function buildArmGeometry(): ArmGeometry {
+  const t0 = performance.now();
+  const F = buildField();
+  const lo: V3 = [SHOULDER_X - 0.05, -0.056, -0.09];
+  const hi: V3 = [0.152, 0.054, 0.062];
+  const nx = Math.ceil((hi[0] - lo[0]) / H) + 1;
+  const ny = Math.ceil((hi[1] - lo[1]) / H) + 1;
+  const nz = Math.ceil((hi[2] - lo[2]) / H) + 1;
+  // Three passes: every 4th point, every 2nd, then all; exact values only where the surface may be
+  // (elsewhere the coarser grid's interpolation is enough: only the sign matters there).
+  const level = (step: number, prev: Float32Array | null, band: number): [Float32Array, number, number, number] => {
+    const mx = Math.ceil((nx - 1) / step) + 1, my = Math.ceil((ny - 1) / step) + 1, mz = Math.ceil((nz - 1) / step) + 1;
+    const g = new Float32Array(mx * my * mz);
+    const px = Math.ceil((mx - 1) / 2) + 1, py = Math.ceil((my - 1) / 2) + 1;
+    for (let k = 0; k < mz; k++) {
+      const k0 = k >> 1, fk = (k & 1) * 0.5;
+      for (let j = 0; j < my; j++) {
+        const j0 = j >> 1, fj = (j & 1) * 0.5;
+        const z = lo[2] + k * step * H, y = lo[1] + j * step * H;
+        for (let i = 0; i < mx; i++) {
+          let v = 1e9;
+          if (prev) {
+            const i0 = i >> 1, fi = (i & 1) * 0.5;
+            const b0 = i0 + px * (j0 + py * k0);
+            const di = fi > 0 ? 1 : 0, dj = fj > 0 ? px : 0, dk = fk > 0 ? px * py : 0;
+            const c000 = prev[b0], c100 = prev[b0 + di], c010 = prev[b0 + dj], c110 = prev[b0 + di + dj];
+            const c001 = prev[b0 + dk], c101 = prev[b0 + di + dk], c011 = prev[b0 + dj + dk], c111 = prev[b0 + di + dj + dk];
+            v = (1 - fk) * ((1 - fj) * ((1 - fi) * c000 + fi * c100) + fj * ((1 - fi) * c010 + fi * c110)) + fk * ((1 - fj) * ((1 - fi) * c001 + fi * c101) + fj * ((1 - fi) * c011 + fi * c111));
+          }
+          g[i + mx * (j + my * k)] = prev && Math.abs(v) > band ? v : field(F, lo[0] + i * step * H, y, z);
+        }
+      }
+    }
+    return [g, mx, my, mz];
+  };
+  const [g4] = level(4, null, 0);
+  const [g2] = level(2, g4, 4 * H * 1.35);
+  const [val] = level(1, g2, 2 * H * 1.15);
+  // One vertex per cell the surface passes through.
+  const cellV = new Int32Array((nx - 1) * (ny - 1) * (nz - 1)).fill(-1);
+  const pos: number[] = [];
+  const idx = (i: number, j: number, k: number) => i + nx * (j + ny * k);
+  const cidx = (i: number, j: number, k: number) => i + (nx - 1) * (j + (ny - 1) * k);
+  const corner = new Float32Array(8);
+  const E: [number, number][] = [
+    [0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7],
+  ];
+  for (let k = 0; k < nz - 1; k++)
+    for (let j = 0; j < ny - 1; j++)
+      for (let i = 0; i < nx - 1; i++) {
+        let mask = 0;
+        for (let c = 0; c < 8; c++) {
+          const v = val[idx(i + (c & 1), j + ((c >> 1) & 1), k + ((c >> 2) & 1))];
+          corner[c] = v;
+          if (v < 0) mask |= 1 << c;
+        }
+        if (mask === 0 || mask === 255) continue;
+        let sx = 0, sy = 0, sz = 0, n = 0;
+        for (const [a, b] of E) {
+          const va = corner[a], vb = corner[b];
+          if (va < 0 === vb < 0) continue;
+          const t = va / (va - vb);
+          sx += (a & 1) + ((b & 1) - (a & 1)) * t;
+          sy += ((a >> 1) & 1) + (((b >> 1) & 1) - ((a >> 1) & 1)) * t;
+          sz += ((a >> 2) & 1) + (((b >> 2) & 1) - ((a >> 2) & 1)) * t;
+          n++;
+        }
+        cellV[cidx(i, j, k)] = pos.length / 3;
+        pos.push(lo[0] + (i + sx / n) * H, lo[1] + (j + sy / n) * H, lo[2] + (k + sz / n) * H);
+      }
+  // Quads across every edge with a sign change.
+  const index: number[] = [];
+  const quad = (a: number, b: number, c: number, d: number, flip: boolean) => {
+    if (a < 0 || b < 0 || c < 0 || d < 0) return;
+    if (flip) index.push(a, c, b, a, d, c);
+    else index.push(a, b, c, a, c, d);
+  };
+  for (let k = 1; k < nz - 1; k++)
+    for (let j = 1; j < ny - 1; j++)
+      for (let i = 1; i < nx - 1; i++) {
+        const v0 = val[idx(i, j, k)];
+        const in0 = v0 < 0;
+        // +x edge
+        if (i < nx - 1 && in0 !== val[idx(i + 1, j, k)] < 0)
+          quad(cellV[cidx(i, j - 1, k - 1)], cellV[cidx(i, j, k - 1)], cellV[cidx(i, j, k)], cellV[cidx(i, j - 1, k)], !in0);
+        if (j < ny - 1 && in0 !== val[idx(i, j + 1, k)] < 0)
+          quad(cellV[cidx(i - 1, j, k - 1)], cellV[cidx(i - 1, j, k)], cellV[cidx(i, j, k)], cellV[cidx(i, j, k - 1)], !in0);
+        if (k < nz - 1 && in0 !== val[idx(i, j, k + 1)] < 0)
+          quad(cellV[cidx(i - 1, j - 1, k)], cellV[cidx(i, j - 1, k)], cellV[cidx(i, j, k)], cellV[cidx(i - 1, j, k)], !in0);
+      }
+
+  // ---- Per vertex: onto the surface, normal, region, weights, masks, occlusion ----
+  const nv = pos.length / 3;
+  const P = new Float32Array(pos);
+  const N = new Float32Array(nv * 3);
+  const SI = new Uint16Array(nv * 4);
+  const SW = new Float32Array(nv * 4);
+  const AO = new Float32Array(nv);
+  const MAT = new Float32Array(nv * 4); // nail, flush, thin, cloth
+  const SIDE = new Float32Array(nv * 2); // finger side facing a neighbour (k-1, k+1 sides), palm side
+  const e = 0.0004;
+  const frames = bindFrames();
+  const inv = frames.map((m) => m.clone().invert());
+  const tmp = new THREE.Vector3();
+  const tmpN = new THREE.Vector3();
+  for (let v = 0; v < nv; v++) {
+    let x = P[v * 3], y = P[v * 3 + 1], z = P[v * 3 + 2];
+    // Tetrahedral gradient.
+    const g = (px: number, py: number, pz: number) => {
+      const a = field(F, px + e, py - e, pz - e);
+      const b = field(F, px - e, py - e, pz + e);
+      const c = field(F, px - e, py + e, pz - e);
+      const d = field(F, px + e, py + e, pz + e);
+      tmpN.set(a - b - c + d, -a - b + c + d, -a + b - c + d);
+      return tmpN;
+    };
+    // One Newton step onto the surface: p -= f * grad / |grad|^2 (the tetrahedral sum is 4e * grad).
+    const d0 = field(F, x, y, z);
+    let n = g(x, y, z);
+    const gl2 = n.lengthSq() / (16 * e * e);
+    if (gl2 > 1e-6) {
+      const s = d0 / gl2 / (4 * e);
+      x -= n.x * s;
+      y -= n.y * s;
+      z -= n.z * s;
+    }
+    n = g(x, y, z).normalize();
+    P[v * 3] = x;
+    P[v * 3 + 1] = y;
+    P[v * 3 + 2] = z;
+    N[v * 3] = n.x;
+    N[v * 3 + 1] = n.y;
+    N[v * 3 + 2] = n.z;
+    const nx_ = n.x, ny_ = n.y, nz_ = n.z;
+    field(F, x, y, z);
+    const region = out.region;
+    const sub = out.sub;
+    // Occlusion: how much of the field closes in along the normal.
+    let occ = 0;
+    const H3 = [0.003, 0.007, 0.013];
+    for (let s = 0; s < 3; s++) {
+      const h = H3[s];
+      const dd = field(F, x + nx_ * h, y + ny_ * h, z + nz_ * h);
+      occ += Math.max(0, h - dd) / h / (s + 1.5);
+    }
+    AO[v] = Math.max(0.25, 1 - occ * 0.9);
+
+    // ---- Skin weights ----
+    const w = new Map<number, number>();
+    const add = (b: number, a: number) => a > 1e-4 && w.set(b, (w.get(b) ?? 0) + a);
+    const ss = (a: number, b: number, t: number) => {
+      const u = Math.min(1, Math.max(0, (t - a) / (b - a)));
+      return u * u * (3 - 2 * u);
+    };
+    /** Distance along a bone (in its bind frame) and across it. */
+    const local = (b: number) => tmp.set(x, y, z).applyMatrix4(inv[b]);
+    let nail = 0, flush = 0, thin = 0.12, cloth = 0, sideA = 0, sideB = 0;
+    if (region === R_ARM || region === R_SLEEVE) {
+      if (x < ELBOW_X + 0.016) {
+        const a = ss(ELBOW_X - 0.016, ELBOW_X + 0.016, x);
+        add(B_UPPER, 1 - a);
+        add(B_FA, a);
+      } else {
+        // The twist steps along the forearm; the wrist hands over to the hand.
+        const hw = ss(-0.008, 0.014, x);
+        // (Starting where the elbow's blend ends, so the weights run on without a step.)
+        let f = ((x - (ELBOW_X + 0.016)) / (FA_X[3] - (ELBOW_X + 0.016))) * 3;
+        f = Math.min(3, Math.max(0, f));
+        const i0 = Math.min(2, Math.floor(f));
+        const fr = f - i0;
+        add(B_FA + i0, (1 - fr) * (1 - hw));
+        add(B_FA + i0 + 1, fr * (1 - hw));
+        add(B_HAND, hw);
+      }
+      cloth = region === R_SLEEVE ? 1 : 0;
+      // The elbow flushes a little.
+      flush = Math.max(0, 1 - Math.abs(x - ELBOW_X) / 0.03) * 0.5;
+    } else if (region === R_PALM) {
+      const hw = ss(-0.012, 0.012, x);
+      add(B_FA + 3, 1 - hw);
+      // Near the knuckles, shared with the nearest fingers' first bones (softly across them).
+      let tot = 0;
+      const wz: number[] = [];
+      for (let k = 0; k < 4; k++) {
+        const q = Math.exp(-(((z - FINGERS[k].mcp[2]) / 0.009) ** 2));
+        wz.push(q);
+        tot += q;
+      }
+      let used = 0;
+      for (let k = 0; k < 4; k++) {
+        const s = local(B_FINGER + k * 3).x;
+        const a = ss(-0.008, 0.006, s) * (wz[k] / tot) * hw;
+        add(B_FINGER + k * 3, a);
+        used += a;
+      }
+      // The heel of the thumb moves with the thumb a little.
+      const tl = local(B_THUMB);
+      const near = Math.max(0, 1 - Math.hypot(tl.y, tl.z) / 0.018) * ss(-0.006, 0.012, tl.x) * 0.55 * hw;
+      add(B_THUMB, near);
+      used += near;
+      add(B_HAND, hw - used);
+      flush = (ny_ < -0.4 ? 0.55 : 0) + Math.max(0, 1 - Math.min(...FINGERS.map((f) => Math.hypot(x - f.mcp[0], y - f.mcp[1] - 0.009, z - f.mcp[2]))) / 0.007) * 0.6;
+      thin = 0.18 + 0.3 * Math.max(0, Math.abs(z) / 0.03 - 0.7);
+    } else if (region === R_THUMB) {
+      const l = local(B_THUMB);
+      const s = l.x;
+      const j1 = THUMB.len[0], j2 = j1 + THUMB.len[1];
+      const base = ss(-0.004, 0.012, s);
+      const a1 = ss(j1 - 0.005, j1 + 0.004, s);
+      const a2 = ss(j2 - 0.004, j2 + 0.0035, s);
+      add(B_HAND, 1 - base);
+      add(B_THUMB, base * (1 - a1));
+      add(B_THUMB + 1, base * a1 * (1 - a2));
+      add(B_THUMB + 2, base * a2);
+      thin = 0.35 + 0.65 * ss(j1 - 0.01, j2, s);
+      flush = ss(j2, j2 + 0.015, s) * 0.7;
+      // The nail: on the thumb's back, over the last bone.
+      const ld = tmp.set(x, y, z).applyMatrix4(inv[B_THUMB + 2]);
+      const nl = THUMB.len[2];
+      const u = (ld.x - nl * 0.58) / (nl * 0.42);
+      const r = THUMB.r[3] * 0.98;
+      const nb = new THREE.Vector3(nx_, ny_, nz_).transformDirection(inv[B_THUMB + 2]);
+      if (nb.y > 0.25) nail = Math.max(0, 1 - Math.hypot(u, ld.z / (r * 0.95)) ** 6) * ss(0.25, 0.55, nb.y);
+    } else {
+      // A finger.
+      const k = sub;
+      const f = FINGERS[k];
+      const s = local(B_FINGER + k * 3).x;
+      const j1 = f.len[0], j2 = j1 + f.len[1];
+      const base = ss(-0.007, 0.006, s);
+      const a1 = ss(j1 - 0.0032, j1 + 0.0032, s);
+      const a2 = ss(j2 - 0.0028, j2 + 0.0028, s);
+      add(B_HAND, 1 - base);
+      add(B_FINGER + k * 3, base * (1 - a1));
+      add(B_FINGER + k * 3 + 1, base * a1 * (1 - a2));
+      add(B_FINGER + k * 3 + 2, base * a2);
+      thin = 0.55 + 0.45 * ss(0.005, j1, s);
+      const ld = tmp.set(x, y, z).applyMatrix4(inv[B_FINGER + k * 3 + 2]);
+      const nl = f.len[2];
+      flush = ss(nl * 0.25, nl * 0.9, ld.x) * (ld.x > 0 ? 0.8 : 0);
+      // Joints flush a touch on the back.
+      const nb = new THREE.Vector3(nx_, ny_, nz_).transformDirection(inv[B_FINGER + k * 3 + 2]);
+      if (ny_ > 0.3) flush = Math.max(flush, (Math.max(0, 1 - Math.abs(s - j1) / 0.0045) * 0.45 + Math.max(0, 1 - Math.abs(s - j2) / 0.0035) * 0.3) * ny_);
+      // The nail: an oval on the back of the last bone, out to the tip.
+      const u = (ld.x - nl * 0.55) / (nl * 0.47);
+      const r = f.r[3];
+      if (nb.y > 0.2) nail = Math.max(0, 1 - Math.hypot(u, ld.z / (r * 0.86)) ** 6) * ss(0.2, 0.55, nb.y);
+      // Sides that face a neighbour (darkened when the fingers close up).
+      const ln = new THREE.Vector3(nx_, ny_, nz_).transformDirection(inv[B_FINGER + k * 3]);
+      if (k > 0) sideA = Math.max(0, -ln.z);
+      if (k < 3) sideB = Math.max(0, ln.z);
+    }
+    // Keep the four strongest weights.
+    const list = [...w.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4);
+    let sum = 0;
+    for (const [, a] of list) sum += a;
+    for (let i = 0; i < 4; i++) {
+      SI[v * 4 + i] = list[i]?.[0] ?? 0;
+      SW[v * 4 + i] = list[i] ? list[i][1] / sum : 0;
+    }
+    MAT[v * 4] = nail;
+    MAT[v * 4 + 1] = Math.min(1, flush);
+    MAT[v * 4 + 2] = Math.min(1, thin);
+    MAT[v * 4 + 3] = cloth;
+    SIDE[v * 2] = sideA;
+    SIDE[v * 2 + 1] = sideB;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(P, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(N, 3));
+  geo.setAttribute('skinIndex', new THREE.BufferAttribute(SI, 4));
+  geo.setAttribute('skinWeight', new THREE.BufferAttribute(SW, 4));
+  geo.setAttribute('aAO', new THREE.BufferAttribute(AO, 1));
+  geo.setAttribute('aMat', new THREE.BufferAttribute(MAT, 4));
+  geo.setAttribute('aSide', new THREE.BufferAttribute(SIDE, 2));
+  geo.setIndex(nv > 65535 ? new THREE.Uint32BufferAttribute(index, 1) : new THREE.Uint16BufferAttribute(index, 1));
+  return { geometry: geo, ms: performance.now() - t0 };
+}

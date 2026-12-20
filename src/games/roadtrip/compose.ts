@@ -8,6 +8,7 @@ import * as THREE from 'three';
 import { LAYOUT, TABLET_BOX } from './interior';
 import { env } from './env';
 import { clock } from './weather';
+import { GRADE, GRADE_GLSL } from './grade';
 
 const MAXP = 10;
 type P2 = [number, number];
@@ -48,7 +49,18 @@ const FRAG = /* glsl */ `
   uniform float mist;
   uniform float soft;
   uniform float flash;
+  // The child's arm (hand3d.ts), drawn in its own pass: the part past the window plane, and the part in the car
+  // (premultiplied, display colour); and its shadow on the door and sill.
+  uniform sampler2D handA;
+  uniform sampler2D handB;
+  uniform vec2 shadowOff;
+  uniform float shadowK;
+  // The film grade (grade.ts).
+  uniform float exposure;
+  uniform float grain;
+  uniform float vignette;
   varying vec2 vUv;
+  ${GRADE_GLSL}
   vec3 toSRGB(vec3 c) {
     c = clamp(c, 0.0, 1.0);
     return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
@@ -78,11 +90,16 @@ const FRAG = /* glsl */ `
     return length(p - a - ab * t);
   }
   vec3 worldAt(vec2 uv) {
-    vec3 w = toSRGB(texture2D(world, uv).rgb);
+    // Graded once per tap without grain (the grain goes on once, below).
+    vec3 w = rtGrade(texture2D(world, uv).rgb, uv, gl_FragCoord.xy, time, exposure, 0.0, vignette);
     return mix(w, w * vec3(1.06, 1.0, 0.9) + vec3(0.02, 0.012, 0.0), warm);
   }
   void main() {
     vec3 w = worldAt(vUv);
+    w += (rtGradeHash(gl_FragCoord.xy + fract(time * 0.618) * 311.0) - 0.5) * grain * (1.0 - 0.6 * dot(w, vec3(0.333)));
+    // The arm out in the air is part of the world out there: behind the glass, the frame, the pillar.
+    vec4 ha = texture2D(handA, vUv);
+    w = w * (1.0 - ha.a) + ha.rgb;
     vec4 o = texture2D(over, vUv);
     vec2 texel = 1.0 / res;
     // Reference coordinates (1344 x 756, y down) and the size of one screen pixel in them.
@@ -229,7 +246,16 @@ const FRAG = /* glsl */ `
     float gk = (r.x > tabBox.x && r.x < tabBox.z && r.y > tabBox.y && r.y < tabBox.w) ? max(glowK, tabK) : glowK;
     vec3 L = gl.rgb * gk;
     // The light falls on the painted surfaces (and a little glows on its own, over the open glass too).
-    vec3 c = mix(w, o.rgb * (tint + L * 1.5), o.a) + L * 0.3;
+    // The arm lying over the door casts a soft shadow on it.
+    float sh = 0.0;
+    if (shadowK > 0.0) {
+      vec2 so = shadowOff / vec2(1344.0, -756.0);
+      sh = texture2D(handB, vUv - so).a * 0.4 + (texture2D(handB, vUv - so * 1.6 + vec2(texel.x * 3.0, 0.0)).a + texture2D(handB, vUv - so * 1.6 - vec2(texel.x * 3.0, 0.0)).a + texture2D(handB, vUv - so * 0.6 + vec2(0.0, texel.y * 3.0)).a) * 0.2;
+    }
+    vec3 c = mix(w, o.rgb * (tint + L * 1.5) * (1.0 - sh * shadowK), o.a) + L * 0.3;
+    // The arm in the car, over everything painted.
+    vec4 hb = texture2D(handB, vUv);
+    c = c * (1.0 - hb.a) + hb.rgb;
     c = floor(c * levels + 0.5 + (bayer4(gl_FragCoord.xy) - 0.5) * dith) / levels;
     gl_FragColor = vec4(c, 1.0);
   }`;
@@ -241,7 +267,8 @@ const pad = (pts: [number, number][]) => {
 };
 
 export class Compose {
-  readonly target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+  /** The world (4× MSAA: leaves and grass use alpha-to-coverage). */
+  readonly target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, samples: 4, depthBuffer: true });
   readonly overlay = document.createElement('canvas');
   readonly octx: CanvasRenderingContext2D;
   /** The cabin's own lights (see paintGlow): repaint it, then call glowChanged(). */
@@ -283,12 +310,26 @@ export class Compose {
     mist: { value: 0 },
     soft: { value: 0 },
     flash: { value: 0 },
+    exposure: { value: GRADE.exposure },
+    grain: { value: GRADE.grain },
+    vignette: { value: GRADE.vignette },
+    handA: { value: null as THREE.Texture | null },
+    handB: { value: null as THREE.Texture | null },
+    shadowOff: { value: new THREE.Vector2(5, 9) },
+    shadowK: { value: 0.0 },
   };
+  /** The child's arm, drawn in its own pass (hand3d.ts) into two layers: outside the window and inside the car. */
+  hand: { render(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void } | null = null;
+  private handT: THREE.WebGLRenderTarget;
+  private handSamples = 4;
+  private size = [1, 1];
+  private keepC = new THREE.Color();
   /** How far the glass rises when closed (reference px): enough to fill the whole opening. */
   private full: number;
   private lastT = -1;
 
   constructor(private renderer: THREE.WebGLRenderer) {
+    this.handT = this.makeHandTarget();
     this.octx = this.overlay.getContext('2d')!;
     this.tex = new THREE.CanvasTexture(this.overlay);
     this.tex.colorSpace = THREE.NoColorSpace;
@@ -318,10 +359,33 @@ export class Compose {
     this.quadScene.add(quad);
   }
 
+  /** The arm's layers: antialiased (4 samples) in the full-resolution look, hard pixels in the pixel-art one. */
+  private makeHandTarget(): THREE.WebGLRenderTarget {
+    const t = new THREE.WebGLRenderTarget(this.size[0], this.size[1], {
+      count: 2,
+      samples: this.handSamples,
+      type: THREE.UnsignedByteType,
+      minFilter: THREE.NearestFilter,
+      magFilter: THREE.NearestFilter,
+      depthBuffer: true,
+    });
+    for (const x of t.textures) (x.colorSpace = THREE.NoColorSpace), (x.generateMipmaps = false);
+    this.u.handA.value = t.textures[0];
+    this.u.handB.value = t.textures[1];
+    return t;
+  }
+
   /** Pixel art (stepped colour, strong dither) or full resolution (fine grain only). */
   setLook(pixel: boolean): void {
+    const samples = pixel ? 0 : 4;
+    if (samples !== this.handSamples) {
+      this.handSamples = samples;
+      this.handT.dispose();
+      this.handT = this.makeHandTarget();
+    }
     this.u.levels.value = pixel ? 44 : 160;
     this.u.dith.value = pixel ? 0.9 : 0.6;
+    this.u.grain.value = pixel ? 0 : GRADE.grain;
   }
 
   setSize(w: number, h: number, cssW: number, cssH: number): void {
@@ -330,10 +394,17 @@ export class Compose {
     c.style.width = `${cssW}px`;
     c.style.height = `${cssH}px`;
     this.target.setSize(w, h);
+    this.size = [w, h];
+    this.handT.setSize(w, h);
     this.overlay.width = w;
     this.overlay.height = h;
     this.glow.width = w;
     this.glow.height = h;
+    // (Textures keep their GPU storage at the old size: drop it so the next upload allocates the new one.)
+    this.tex.dispose();
+    this.gtex.dispose();
+    this.tex.needsUpdate = true;
+    this.gtex.needsUpdate = true;
     this.u.res.value.set(w, h);
   }
 
@@ -371,9 +442,18 @@ export class Compose {
   render(scene: THREE.Scene, camera: THREE.Camera): void {
     this.glass();
     this.tex.needsUpdate = true;
-    this.renderer.setRenderTarget(this.target);
-    this.renderer.render(scene, camera);
-    this.renderer.setRenderTarget(null);
+    const r = this.renderer;
+    r.setRenderTarget(this.target);
+    r.render(scene, camera);
+    // The arm's two layers, cleared to nothing first.
+    r.setRenderTarget(this.handT);
+    r.getClearColor(this.keepC);
+    const ca = r.getClearAlpha();
+    r.setClearColor(0x000000, 0);
+    r.clear(true, true, false);
+    if (this.hand) this.hand.render(r, camera);
+    r.setClearColor(this.keepC, ca);
+    r.setRenderTarget(null);
     this.renderer.render(this.quadScene, this.quadCam);
   }
 }
