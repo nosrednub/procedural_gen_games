@@ -25,6 +25,13 @@ import { LAYOUT } from './interior';
 import { WS, pr } from './cabin-geom';
 import { tunnelLight } from './tunnel-light';
 import type { HandIntent } from './hand-intent';
+import { REACH_SHUT, inShutReach } from './hand3d';
+
+/** The box round the arm's reach on the glass with the window up (reference px): where drawings are tried. */
+const SHUT_X0 = Math.min(...REACH_SHUT.map((p) => p[0]));
+const SHUT_X1 = Math.max(...REACH_SHUT.map((p) => p[0]));
+const SHUT_Y0 = Math.min(...REACH_SHUT.map((p) => p[1]));
+const SHUT_Y1 = Math.max(...REACH_SHUT.map((p) => p[1]));
 
 const RW = 1344;
 const RH = 756;
@@ -885,11 +892,12 @@ export class Glass {
     let bestK = 0;
     const size = 38 + rng.next() * 20;
     const e = size + 10;
-    for (let k = 0; k < 24; k++) {
-      const c: [number, number] = [640 + rng.next() * 170, 150 + rng.next() * 220];
-      // All of it on the glass, in the fog.
+    for (let k = 0; k < 48; k++) {
+      // (Anywhere the arm reaches on the glass, the window up: hand3d.ts REACH_SHUT.)
+      const c: [number, number] = [SHUT_X0 + rng.next() * (SHUT_X1 - SHUT_X0), SHUT_Y0 + rng.next() * (SHUT_Y1 - SHUT_Y0)];
+      // All of it on the glass, in the fog, where the finger reaches.
       const at = [c, [c[0] - e, c[1]], [c[0] + e, c[1]], [c[0], c[1] - e], [c[0], c[1] + e]];
-      if (!at.every(([x, y]) => this.onGlass(x, y, this.full) && this.frameDist(x, y) > 12)) continue;
+      if (!at.every(([x, y]) => this.onGlass(x, y, this.full) && this.frameDist(x, y) > 12 && inShutReach([x, y], 4))) continue;
       const f = Math.min(...at.map(([x, y]) => this.fogAt(x, y))) * 0.6 + this.fogAt(c[0], c[1]) * 0.4;
       if (f > bestK) (bestK = f), (best = c);
     }
