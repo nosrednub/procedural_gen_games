@@ -255,12 +255,24 @@ const FRAG = /* glsl */ `
         float bl = dot(b, vec3(0.3, 0.55, 0.15));
         vec3 fc = vec3(0.79, 0.82, 0.85) * (0.16 + 0.62 * lightK) + vec3(bl) * 0.3;
         vec3 fogged = mix(b, fc, 0.55 + 0.3 * fog);
+        // (Over bright snow or sky the fog greys a little, so what's drawn in it reads clear.)
+        fogged *= 1.0 - 0.16 * smoothstep(0.45, 0.9, bl) * fog;
         fogged += (h1(floor(r * 1.4)) - 0.5) * 0.045 * (0.3 + lightK);
         // (The drops and flakes outside show through it, softened.)
         w = mix(w, fogged + (w - worldAt(vUv)) * 0.6, fog * 0.95);
       }
+      // The line's edges: water gathered where the finger pushed the fog aside, dark against the
+      // world (darker the brighter it is behind), with a thin bright rim on its outer side.
       float lip = fog0 * smoothstep(0.08, 0.4, mk.r) * (1.0 - smoothstep(0.45, 0.9, mk.r));
-      w += (vec3(0.07, 0.075, 0.08) * lightK - w * 0.05) * lip;
+      // (Only a finger's line, wiped right through, gets the dark edge: a drop's run wipes it half clear
+      // at most, and keeps the faint pale lip.)
+      vec2 mo = 5.0 / vec2(textureSize(maskT, 0));
+      float nearR = max(max(texture2D(maskT, fUv + vec2(mo.x, 0.0)).r, texture2D(maskT, fUv - vec2(mo.x, 0.0)).r), max(texture2D(maskT, fUv + vec2(0.0, mo.y)).r, texture2D(maskT, fUv - vec2(0.0, mo.y)).r));
+      float finger = smoothstep(0.7, 0.95, max(nearR, mk.r));
+      float wl = dot(w, vec3(0.3, 0.55, 0.15));
+      w = mix(w, w * (0.5 - 0.12 * smoothstep(0.4, 0.9, wl)), clamp(lip * 1.6 * finger, 0.0, 1.0));
+      w += (vec3(0.07, 0.075, 0.08) * lightK - w * 0.05) * lip * (1.0 - finger);
+      w += vec3(0.05, 0.055, 0.06) * lightK * fog0 * finger * smoothstep(0.03, 0.12, mk.r) * (1.0 - smoothstep(0.12, 0.25, mk.r));
       // ---- The pane's top edge, catching the light ----
       if (win > 0.01 && inPane) {
         // Distance in from the edge (reference px): the top, the front, and round the corner.

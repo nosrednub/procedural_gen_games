@@ -295,7 +295,7 @@ export default function soundscape(c: DecorCtx): Decor {
   function frame(dt: number, car: { s: number; speed: number; night: number }): void {
     const S = syn!;
     const now = S.now;
-    const rt = (window as unknown as { __rt?: { audio?: { setBedMuffle(c: number, h: number): void }; drive?: { why: string; holding: unknown } }; __rtTraffic?: { road?: (Veh & { d: number })[] } }).__rt;
+    const rt = (window as unknown as { __rt?: { audio?: { setBedMuffle(c: number, h: number, echo?: number): void }; drive?: { why: string; holding: unknown } }; __rtTraffic?: { road?: (Veh & { d: number })[] } }).__rt;
     const closed = env.window;
     const sp = clamp(car.speed / 17, 0, 1.2);
     const night = car.night;
@@ -312,15 +312,18 @@ export default function soundscape(c: DecorCtx): Decor {
       set('tunnelRoar', 0.09 * tun * (0.3 + 0.7 * sp) * (1 - 0.4 * closed));
       set('tunnelHiss', 0.025 * tun * sp * (1 - 0.5 * closed));
       set('trainRumble', 0.06 * trainSound.clatter);
-      rt?.audio?.setBedMuffle(closed, env.snow * 0.8);
+      // (In a tunnel the road's own roar is muffled too, and rings round the walls.)
+      rt?.audio?.setBedMuffle(closed, env.snow * 0.8 * (1 - tunnelLight.roof), tun);
       motor.g.gain.setTargetAtTime(winMoving > 0.5 ? 0.02 : 0, now, 0.06);
       motor.hz.setTargetAtTime(vel > 0 ? 165 : 128, now, 0.1);
 
       // Rain on the roof and glass: more of it with the window up.
-      const rain = env.rain * env.rain * 0.3 + env.rain * 0.7;
+      // (None of it under a tunnel's roof.)
+      const fall = env.rain * (1 - tunnelLight.roof);
+      const rain = fall * fall * 0.3 + fall * 0.7;
       set('rain', 0.022 * rain * (0.35 + 0.65 * closed));
       set('roof', 0.03 * rain * (0.2 + 0.8 * closed));
-      set('downpour', 0.012 * env.rain * env.rain * env.rain * (0.5 + 0.5 * closed));
+      set('downpour', 0.012 * fall * fall * fall * (0.5 + 0.5 * closed));
       // Tyres on wet road.
       set('wetRoad', 0.025 * clamp(env.wet * 1.3 - 0.1) * sp * (1 + 0.4 * env.rain));
       // Wind: the weather's, with gusts; passes and open land whistle.
@@ -376,7 +379,7 @@ export default function soundscape(c: DecorCtx): Decor {
 
       // Splashes in the rain, drops on the glass.
       if (due('splash', env.wet > 0.5 && sp > 0.4 ? env.rain * 0.9 + 0.1 : 0)) S.puff({ type: 'lowpass', freq: 900, q: 0.7, dur: 0.22, attack: 0.04, peak: 0.07 * sp, pan: rand(0.4, 0.9), to: outside });
-      if (due('drop', Math.min(8, env.rain * 9) * (0.4 + 0.6 * closed))) S.puff({ type: 'bandpass', freq: rand(2200, 5000), q: 2, dur: rand(0.015, 0.03), attack: 0.002, peak: rand(0.04, 0.08), pan: rand(0.5, 0.9), to: inside });
+      if (due('drop', Math.min(8, env.rain * (1 - tunnelLight.roof) * 9) * (0.4 + 0.6 * closed))) S.puff({ type: 'bandpass', freq: rand(2200, 5000), q: 2, dur: rand(0.015, 0.03), attack: 0.002, peak: rand(0.04, 0.08), pan: rand(0.5, 0.9), to: inside });
     }
 
     // A train's wheels: clickety-clack over the rail joints, a pair of clicks for each bogie.

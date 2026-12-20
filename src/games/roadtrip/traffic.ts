@@ -15,7 +15,7 @@ import { RNG, hash3, clamp } from '../../engine/rng';
 import type { DecorCtx, Decor, Warm } from './decor';
 import type { CarView } from './land';
 import type { Junction } from './route';
-import { hooks, stopSpeed, zoneSpeed, stopLog, Limit } from './traffic-lib';
+import { hooks, stopSpeed, zoneSpeed, stopLog, Limit, levelGates } from './traffic-lib';
 import { lightState, crossLight } from './drive';
 import { Site, SITE, SITE_U, Arm } from './traffic-site';
 import { makeVehicle, Built, VehicleKind, Zone, zoneOf } from './traffic-veh';
@@ -440,6 +440,15 @@ export default function traffic(c: DecorCtx): Decor {
       }
       break;
     }
+    // A level crossing's gates down (or coming down) ahead: wait at them, unless already too close to stop short of the rails.
+    for (const g of levelGates) {
+      if (!g.shut) continue;
+      const stopAt = v.dir > 0 ? g.ourStop : g.farStop;
+      const gap = v.dir > 0 ? stopAt - front : front - stopAt;
+      if (gap < -1 || gap > 220 || gap < (v.v * v.v) / 8 - 2) continue;
+      const a = stopSpeed(Math.max(0, gap - 0.3), 1.8);
+      if (a < allow) (allow = a), (why = 'level crossing');
+    }
     // Others ahead in the same lane.
     for (const o of road) {
       if (o === v || o.dir !== v.dir || o.role === 'cross') continue;
@@ -600,8 +609,9 @@ export default function traffic(c: DecorCtx): Decor {
     v.s = car.s + r.range(600, 800);
     v.vt = big ? r.range(13, 17) : kind === 'scooter' ? r.range(8, 12) : r.range(12, 19);
     v.v = v.vt;
-    // Not on top of another.
+    // Not on top of another, nor between a level crossing's gates while they're down.
     for (const o of road) if (o.dir < 0 && Math.abs(o.s - v.s) < o.len + v.len + 40) return drop(v);
+    for (const g of levelGates) if (g.shut && v.s > g.ourStop - 10 && v.s < g.farStop + v.len + 10) return drop(v);
     road.push(v);
   }
 
@@ -659,6 +669,9 @@ export default function traffic(c: DecorCtx): Decor {
     R.ensure(s + 1500);
     for (const j of R.junctions) if (j.s > s - 420 && j.s < s + len + 480) return false;
     for (const cr of R.crossings) if (cr.s1 > s - 320 && cr.s0 < s + len + 320) return false;
+    // Nor at a railway's level crossing (a herd over the rails, works by the gates), nor in or by a tunnel.
+    for (const rw of R.railways) for (const q of rw.crossings) if (q.s > s - 260 && q.s < s + len + 260) return false;
+    if (R.tunnelAt(s, 200) || R.tunnelAt(s + len, 200)) return false;
     if (kind === 'works') for (let a = s - 30; a < s + len + 20; a += 20) if (Math.abs(R.curve(a)) > 1e-5) return false;
     if (herd) {
       for (const f of R.fences) if (f.s1 > s - 40 && f.s0 < s + 40) return false;
@@ -868,6 +881,6 @@ export default function traffic(c: DecorCtx): Decor {
       updateCross(t, dt, car.night);
     },
   };
-  (window as unknown as Record<string, unknown>).__rtTraffic = { ...api, road, cross, sites, active, stopLog, events };
+  (window as unknown as Record<string, unknown>).__rtTraffic = { ...api, road, cross, sites, active, stopLog, events, levelGates, /** Testing: an oncoming vehicle now. */ oncoming: () => (nextOncoming = 0) };
   return api;
 }

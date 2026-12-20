@@ -204,9 +204,9 @@ function portal(g: PGeo, R: Route, s: number, exit: boolean, style: 'stone' | 'c
   g.place(w.x, y0, w.z, yaw);
   const { half, crown, wall, face } = BORE;
   const H = crown + 2.1;
-  const col = style === 'stone' ? 0x968e80 : 0x8c8984;
-  const kind = style === 'stone' ? SK.stone : SK.plain;
-  const trim = style === 'stone' ? 0x7e776c : 0x77746f;
+  const col = style === 'stone' ? 0x968e80 : 0x7c7972;
+  const kind = style === 'stone' ? SK.stone : SK.concrete;
+  const trim = style === 'stone' ? 0x7e776c : 0x6a6762;
   const x0 = -0.45;
   const x1 = 1.2;
   const archY = (z: number) => (Math.abs(z) >= half ? wall : wall + Math.sqrt(Math.max(0, 1 - (z / half) ** 2)) * (crown - wall));
@@ -411,6 +411,7 @@ export function buildTunnel(c: DecorCtx, p: TunnelPlan): Sight {
       if (inside) {
         tunnelLight.owner = p.index;
         tunnelLight.k = smoothstep(-6, 26, depth) * (len < 40 ? 0.6 : 1);
+        tunnelLight.roof = smoothstep(-0.5, 3, depth);
         tunnelLight.color.copy(lamp);
         // The child sits a little behind the car's middle; the lamps are on the right-hand wall.
         const ph = (s - 0.6 - (t.s0 + off)) / sp;
@@ -421,6 +422,7 @@ export function buildTunnel(c: DecorCtx, p: TunnelPlan): Sight {
       } else if (tunnelLight.owner === p.index) {
         tunnelLight.owner = -1;
         tunnelLight.k = 0;
+        tunnelLight.roof = 0;
         tunnelLight.pulse = 0;
       }
       mat.uniforms.uDay.value.copy(outsideLight);
@@ -482,9 +484,9 @@ export function buildTunnel(c: DecorCtx, p: TunnelPlan): Sight {
       const ww = { x: 0, z: 0 };
       return [
         {
-          kind: 'wire',
+          kind: 'lamps',
           id,
-          rank: RANK.wire,
+          rank: RANK.lamps,
           from,
           to,
           step: 1.5,
@@ -500,6 +502,7 @@ export function buildTunnel(c: DecorCtx, p: TunnelPlan): Sight {
       if (tunnelLight.owner === p.index) {
         tunnelLight.owner = -1;
         tunnelLight.k = 0;
+        tunnelLight.roof = 0;
       }
       group.removeFromParent();
       group.traverse((o) => {

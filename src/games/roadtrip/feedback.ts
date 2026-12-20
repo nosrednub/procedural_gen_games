@@ -57,15 +57,15 @@ export interface FeelIn {
 }
 
 type Kind = Hit['kind'];
-const NAMES: Record<Kind, string> = { wire: 'Wire rider', fence: 'Post counter', bridge: 'Bridge glider', trees: 'Treetop skimmer', clouds: 'Cloud surfer' };
+const NAMES: Record<Kind, string> = { wire: 'Wire rider', fence: 'Post counter', bridge: 'Bridge glider', trees: 'Treetop skimmer', clouds: 'Cloud surfer', train: 'Train surfer', lamps: 'Lamplighter' };
 /** How far ahead of the fingers (metres along the line) the light runs. */
-const STREAK: Record<Kind, number> = { wire: 16, fence: 8, bridge: 12, trees: 0, clouds: 0 };
+const STREAK: Record<Kind, number> = { wire: 16, fence: 8, bridge: 12, trees: 0, clouds: 0, train: 10, lamps: 14 };
 /** Within this many reference pixels of the line the fingers are on it (and stay on it, a little further). */
 const ON = 26;
 const STAY = 40;
 
 /** Labels for what the streak bonus was for. */
-const WORD: Record<Kind, string> = { wire: 'wire', fence: 'fence', bridge: 'bridge rail', trees: 'treetops', clouds: 'clouds' };
+const WORD: Record<Kind, string> = { wire: 'wire', fence: 'fence', bridge: 'bridge rail', trees: 'treetops', clouds: 'clouds', train: 'train roof', lamps: 'tunnel lamps' };
 /** Open, grassy landscapes where the verge has tall grass and flowers. */
 const VERGE = ['meadow', 'pasture', 'farm', 'prairie', 'vineyard'] as const;
 
@@ -480,6 +480,33 @@ export class Feedback {
         this.count('bridge', i.dt * 0.5);
         break;
       }
+      case 'train': {
+        // The roofs going by under the palm: a hollow knock on the steel, sparks off the edge
+        // (train.ts says which car it is: "boxcars", "the engine", and gives the points for them).
+        if (fresh) {
+          this.o.sound('tap', pan);
+          this.burst(P, 'spark', 6, 0.35);
+          on.tNext = t + 0.25;
+        } else if (t >= on.tNext) {
+          on.tNext = t + 0.25 + Math.random() * 0.2;
+          this.burst(P, 'dust', 1, 0.3);
+        }
+        this.count('train', i.dt);
+        break;
+      }
+      case 'lamps': {
+        // The row of lamps along the tunnel wall: a soft tick and a glint as each one passes.
+        if (fresh) {
+          this.o.sound('tap', pan);
+          this.burst(P, 'spark', 4, 0.25);
+          on.tNext = t + 0.3;
+        } else if (t >= on.tNext) {
+          on.tNext = t + 0.4;
+          this.burst(P, 'spark', 1, 0.2);
+        }
+        this.count('lamps', i.dt);
+        break;
+      }
       case 'trees': {
         if (t >= on.tNext) {
           on.tNext = t + 0.09;
@@ -672,7 +699,7 @@ export class Feedback {
     if (this.glow > 0.01) {
       const [x, y] = this.glowAt;
       const pulse = 0.85 + 0.15 * Math.sin(i.t * 9);
-      const R = this.kindNow === 'bridge' ? 30 : 22;
+      const R = this.kindNow === 'bridge' || this.kindNow === 'train' ? 30 : 22;
       const gr = g.createRadialGradient(x, y, 0, x, y, R);
       gr.addColorStop(0, `rgba(255,246,214,${(0.55 + night * 0.2) * this.glow * pulse})`);
       gr.addColorStop(0.35, `rgba(255,220,150,${0.22 * this.glow * pulse})`);

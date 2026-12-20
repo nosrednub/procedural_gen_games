@@ -13,6 +13,7 @@ import type { DecorCtx, Decor } from './decor';
 import { env } from './env';
 import { Weather, WeatherName, clock, airLight } from './weather';
 import { limitSpeed, CRUISE } from './drive';
+import { tunnelLight } from './tunnel-light';
 import { RNG, clamp } from '../../engine/rng';
 
 /** The box of air around the car the drops live in (car coordinates: x forward, y up, z right). */
@@ -260,7 +261,9 @@ export default function skylife(c: DecorCtx): Decor {
       const blow = w * (1 + gust * 0.9);
       // Rain: falls ~9 m/s, slanted by the wind, streaming back past the car. Heavy rain: more, bigger,
       // longer streaks; light rain: a few short faint ones.
-      const r = env.rain;
+      // (Under a tunnel's roof nothing falls.)
+      const open = 1 - tunnelLight.roof;
+      const r = env.rain * open;
       const rv = ru.vel.value.set(-v, -9.5 - r * 2, -blow * 3.5);
       off.addScaledVector(rv, dt);
       wrap(off);
@@ -271,7 +274,7 @@ export default function skylife(c: DecorCtx): Decor {
       rg.setDrawRange(0, Math.ceil(RAIN_N * Math.min(1, 0.06 + 0.94 * r ** 1.6)) * 2);
       ru.color.value.copy(airLight).multiply(RAIN_TINT);
       // Snow: drifts down slowly, swept sideways and along in the gusts.
-      const s = env.snow;
+      const s = env.snow * open;
       snowOff.addScaledVector(tmp.set(-v * (1 + blow * 0.1), -1.0 - blow * 0.5, -blow * 2.6), dt);
       wrap(snowOff, SNOW_SIZE);
       su.amount.value = Math.min(1, s * 1.8);
@@ -287,7 +290,7 @@ export default function skylife(c: DecorCtx): Decor {
       fg.setDrawRange(0, Math.ceil(FAR_N * Math.min(1, s * 1.2)));
 
       // Spray off the wet road: from the front and back wheels on this side, thrown up and back.
-      const wetK = clamp(env.wet * 1.1 - 0.15, 0, 1) * clamp((v - 4) / 10, 0, 1) * (1 - env.roadSnow);
+      const wetK = clamp(env.wet * 1.1 - 0.15, 0, 1) * clamp((v - 4) / 10, 0, 1) * (1 - env.roadSnow) * open;
       spAcc += wetK * (90 + 260 * r) * dt;
       while (spAcc >= 1) {
         spAcc -= 1;

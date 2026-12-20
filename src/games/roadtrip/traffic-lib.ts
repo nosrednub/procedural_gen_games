@@ -21,6 +21,18 @@ export interface Hooks {
 }
 export const hooks: Hooks = {};
 
+/** A level crossing's gates (train.ts keeps them up to date): where traffic each way stops, and whether they're down or coming down. */
+export interface LevelGate {
+  /** The crossing's road position. */
+  s: number;
+  /** Where a vehicle going our way stops (its front), and one coming the other way. */
+  ourStop: number;
+  farStop: number;
+  shut: boolean;
+}
+/** The level crossings built now (train.ts adds and removes them). */
+export const levelGates = new Set<LevelGate>();
+
 /** The speed from which a car can brake to a stop within `dist` at deceleration `a`. */
 export const stopSpeed = (dist: number, a = 1.5) => Math.sqrt(2 * a * Math.max(0, dist));
 /** The speed to have `dist` metres before a zone limited to `vz`, braking at `a`. */

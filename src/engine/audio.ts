@@ -1474,7 +1474,7 @@ export class Ambience {
   // ---- hooks for a scene that makes its own layers (Road Trip's soundscape)
 
   private scapeBus: GainNode | null = null;
-  private bedFx: { lp: BiquadFilterNode; g: GainNode } | null = null;
+  private bedFx: { lp: BiquadFilterNode; g: GainNode; send: GainNode } | null = null;
 
   /**
    * A bus under the ambience fader, the audio context and the shared noise buffer, for a scene's own
@@ -1493,9 +1493,10 @@ export class Ambience {
   /**
    * Muffle the bed (the road's tyres and rushing air) like a closed window: `closed` 0..1 darkens and
    * quiets it, `hush` 0..1 thins it further (snow). The filter is wedged in front of the ambience fader
-   * the first time this is called; scenes that never call it are untouched.
+   * the first time this is called; scenes that never call it are untouched. `echo` 0..1 (a tunnel)
+   * darkens it further and sends it round a short feedback delay, so it rings off close walls.
    */
-  setBedMuffle(closed: number, hush = 0): void {
+  setBedMuffle(closed: number, hush = 0, echo = 0): void {
     const ctx = this.ctx;
     if (!this.started || !ctx) return;
     if (!this.bedFx) {
@@ -1503,13 +1504,23 @@ export class Ambience {
       const g = gain(ctx, 1);
       this.bedBus.disconnect(this.ambienceGain);
       this.bedBus.connect(lp).connect(g).connect(this.ambienceGain);
-      this.bedFx = { lp, g };
+      // The echo: a send off the muffled bed into a short delay feeding back on itself.
+      const send = gain(ctx, 0);
+      const delay = ctx.createDelay(0.5);
+      delay.delayTime.value = 0.085;
+      const fb = gain(ctx, 0.42);
+      const wet = filter(ctx, 'lowpass', 1800, 0.6);
+      g.connect(send).connect(delay).connect(fb).connect(delay);
+      delay.connect(wet).connect(this.ambienceGain);
+      this.bedFx = { lp, g, send };
     }
     const c = clamp(closed, 0, 1);
     const h = clamp(hush, 0, 1);
+    const e = clamp(echo, 0, 1);
     const t = ctx.currentTime;
-    this.bedFx.lp.frequency.setTargetAtTime(12000 * Math.pow(0.07, c), t, 0.25);
-    this.bedFx.g.gain.setTargetAtTime((1 - 0.5 * c) * (1 - 0.45 * h), t, 0.4);
+    this.bedFx.lp.frequency.setTargetAtTime(12000 * Math.pow(0.07, c) * (1 - 0.82 * e), t, 0.25);
+    this.bedFx.g.gain.setTargetAtTime((1 - 0.5 * c) * (1 - 0.45 * h) * (1 - 0.2 * e), t, 0.4);
+    this.bedFx.send.gain.setTargetAtTime(0.55 * e, t, 0.3);
   }
 
   // ---- sound effects

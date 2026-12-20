@@ -28,6 +28,34 @@ export const FAR_R = 3200;
 /** Far tiles whose nearest point is within this (m) are built before the first frame too. */
 const SETTLE_FAR = 900;
 
+/**
+ * The ground's height at world (x, z) as the tiles draw it (not the terrain's own smooth height):
+ * across the near tiles' 2 m triangles, or, `far`, the coarse 16 m ones (sunk beside the roads as
+ * they are). For standing something on the drawn ground so its feet neither float nor sink.
+ */
+export function drawnGround(route: Route, x: number, z: number, far = false): number {
+  const res = far ? FAR_RES : NEAR_RES;
+  const i = Math.floor(x / res);
+  const j = Math.floor(z / res);
+  const fx = x / res - i;
+  const fz = z / res - j;
+  const h = (ii: number, jj: number) => {
+    const X = ii * res;
+    const Z = jj * res;
+    const g = route.ground(X, Z);
+    if (!far) return g;
+    const T = route.terrain(X, Z);
+    return T.fillCore ? T.fill : Math.min(g, T.low - 2 + Math.max(0, T.dist - 46) * 0.6);
+  };
+  // (Each cell is cut corner (i+1, j) to (i, j+1), as groundMesh lays its two triangles.)
+  if (fx + fz <= 1) {
+    const ha = h(i, j);
+    return ha + (h(i + 1, j) - ha) * fx + (h(i, j + 1) - ha) * fz;
+  }
+  const hd = h(i + 1, j + 1);
+  return hd + (h(i, j + 1) - hd) * (1 - fx) + (h(i + 1, j) - hd) * (1 - fz);
+}
+
 /** What a decorator gets to dress a near tile with. */
 export interface TileCtx {
   route: Route;

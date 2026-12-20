@@ -12,6 +12,7 @@ import type { HandIntent, HandPose } from './hand-intent';
 import { animalsNear, animalsLook } from './animals';
 import { canSee, waterBelow } from './sight';
 import { REF_W, REF_H } from './paint';
+import { rideWord } from './moments';
 import type { GameEvent } from './progress';
 import { clamp } from '../../engine/rng';
 
@@ -66,10 +67,10 @@ export interface PlayOut {
   prompt: string;
 }
 
-const NAME: Record<string, string> = { wire: 'power line', bridge: 'bridge', fence: 'fence', trees: 'tree tops', clouds: 'clouds' };
+const NAME: Record<string, string> = { wire: 'power line', bridge: 'bridge', fence: 'fence', trees: 'tree tops', clouds: 'clouds', train: 'train roof', lamps: 'tunnel lamps' };
 /** The word shown under the points: what earned them. */
-const LABEL: Record<string, string> = { 'power line': 'wire', bridge: 'bridge rail', fence: 'fence', 'tree tops': 'treetops', clouds: 'clouds', water: 'water' };
-const labelOf = (tg: Target) => (tg.id.startsWith('post:') ? 'fence post' : LABEL[tg.name] ?? tg.name);
+const LABEL: Record<string, string> = { 'power line': 'wire', bridge: 'bridge rail', fence: 'fence', 'tree tops': 'treetops', clouds: 'clouds', water: 'water', 'tunnel lamps': 'tunnel lamps' };
+const labelOf = (tg: Target) => (tg.id.startsWith('post:') ? 'fence post' : tg.name === 'train roof' ? rideWord.train : LABEL[tg.name] ?? tg.name);
 const W = new THREE.Vector3();
 const WAVES: Record<string, HandPose> = { cow: 'wave', sheep: 'wave', lamb: 'wave', horse: 'point', goat: 'point' };
 const P = new THREE.Vector3();
@@ -80,7 +81,7 @@ const MULT_RIDE = 2;
 const MULT_PLAY = 4;
 /** Streak names for what feedback.ts doesn't name itself (it names the lines). */
 const COMBO: Partial<Record<string, string>> = { water: 'River skimmer', animal: 'Friendly waves' };
-type Act = 'wire' | 'fence' | 'post' | 'bridge' | 'water' | 'animal' | 'other';
+type Act = 'wire' | 'fence' | 'post' | 'bridge' | 'train' | 'lamps' | 'water' | 'animal' | 'other';
 const OBJ: { id: Act; title: string; goal: number; unit?: string }[] = [
   { id: 'wire', title: 'Tracing the wires', goal: 500, unit: 'm' },
   { id: 'post', title: 'Pluck fence posts', goal: 10 },
@@ -93,7 +94,7 @@ function actOf(tg: Target): Act {
   if (tg.id.startsWith('a:')) return 'animal';
   if (tg.id === 'water') return 'water';
   const n = tg.name;
-  return n === 'power line' ? 'wire' : n === 'fence' ? 'fence' : n === 'bridge' ? 'bridge' : 'other';
+  return n === 'power line' ? 'wire' : n === 'fence' ? 'fence' : n === 'bridge' ? 'bridge' : n === 'train roof' ? 'train' : n === 'tunnel lamps' ? 'lamps' : 'other';
 }
 
 export class Play {
@@ -361,6 +362,7 @@ export class Play {
       const base = { id: h.id, name: NAME[h.kind], aim: [tx, y] as [number, number], err, reach: 34, once: 0 };
       if (h.kind === 'wire') out.push({ ...base, poses: { flat: 1 }, auto: 'flat' });
       else if (h.kind === 'bridge') out.push({ ...base, poses: { grip: 1.6, flat: 0.5 }, auto: 'grip' });
+      else if (h.kind === 'train' || h.kind === 'lamps') out.push({ ...base, poses: { flat: 1 }, auto: 'flat' });
       else if (h.kind === 'fence') {
         out.push({ ...base, poses: { flat: 0.7 }, auto: 'flat' });
         // Each post, as it passes the fingertips, can be pinched.

@@ -45,7 +45,8 @@ export type FenceKind = 'rail' | 'wire' | 'stone';
 /** Landscapes with a tree line along the road. */
 export const WOODED: ReadonlySet<Biome> = new Set<Biome>(['forest', 'pine', 'birch', 'bamboo']);
 
-export type GuideKind = 'wire' | 'bridge' | 'fence' | 'trees' | 'clouds';
+/** (A train's roofs going by and a tunnel's row of wall lamps are lines of their own, with their own names and combos.) */
+export type GuideKind = 'wire' | 'bridge' | 'fence' | 'trees' | 'clouds' | 'train' | 'lamps';
 
 /** Lane layout across the road (d, metres). The car's lane is centred on d = 0. */
 export const ROAD = { near: 2.6, far: -5.4, centre: -1.8, shoulder: 4.2, verge: 7 };
@@ -110,7 +111,7 @@ const TOWN_ALL = typeof location !== 'undefined' && new URLSearchParams(location
 const RAIL_ALL = typeof location !== 'undefined' && new URLSearchParams(location.search).has('train');
 const TUNNEL_ALL = typeof location !== 'undefined' && new URLSearchParams(location.search).has('tunnel');
 /** Landscapes a railway runs through, and how often. */
-const RAILISH: Partial<Record<Biome, number>> = { farm: 0.55, prairie: 0.7, pasture: 0.35, meadow: 0.3, desert: 0.6, coast: 0.45, canyon: 0.5 };
+const RAILISH: Partial<Record<Biome, number>> = { farm: 0.7, prairie: 0.6, pasture: 0.5, meadow: 0.45, desert: 0.5, coast: 0.45, canyon: 0.4 };
 /** Landscapes a tunnel can bore through a ridge in, and how often one is looked for. */
 const TUNNELISH: Partial<Record<Biome, number>> = { mountain: 0.9, canyon: 0.35, pine: 0.35, forest: 0.25, birch: 0.2, bamboo: 0.3, vineyard: 0.2, meadow: 0.12 };
 /** Landscapes a small town grows in. */
@@ -186,7 +187,7 @@ export interface Guide {
 }
 
 /** Rank of a guide kind: lower is preferred when several are in view. */
-export const RANK: Record<GuideKind, number> = { bridge: 0, wire: 1, fence: 2, trees: 3, clouds: 4 };
+export const RANK: Record<GuideKind, number> = { bridge: 0, train: 0, wire: 1, lamps: 1, fence: 2, trees: 3, clouds: 4 };
 
 const HILLS: Record<Biome, [number, number]> = {
   farm: [3, 7], pasture: [5, 11], meadow: [8, 16], prairie: [1, 4],
@@ -875,7 +876,7 @@ export class Route {
   /** Is the road from a to b clear for a railway beside it: no crossroads, no river, no hairpins, gentle bends only? */
   private railFree(a: number, b: number, kmax = 1 / 420): boolean {
     if (this.junctions.some((j) => j.s > a - 120 && j.s < b + 120)) return false;
-    if (this.crossings.some((c) => c.s1 > a - 600 && c.s0 < b + 600)) return false;
+    if (this.crossings.some((c) => c.s1 > a - 400 && c.s0 < b + 400)) return false;
     if (this.switchbacks.some((z) => z.s1 > a - 300 && z.s0 < b + 300)) return false;
     for (let s = Math.max(0, a); s <= Math.min(b, this.planned - 2); s += 10) if (Math.abs(this.curve(s)) > kmax) return false;
     return true;
@@ -934,14 +935,15 @@ export class Route {
     const cross0 = coast || rng.chance(0.3);
     const cross1 = coast || rng.chance(RAIL_ALL ? 0.75 : 0.35);
     const lead = (c: boolean) => 80 + (c ? 240 : 0);
-    for (let k = 0; k < 24; k++) {
-      const P = rng.range(450, 1000);
+    for (let k = 0; k < 40; k++) {
+      // (Shorter runs alongside fit between the farm country's crossroads.)
+      const P = rng.range(k < 20 ? 450 : 350, 1000);
       const slack = st.s1 - st.s0 - P - lead(cross0) - lead(cross1);
       if (slack < 0) continue;
       const sa = Math.max(st.s0 + lead(cross0), 260) + rng.range(0, slack);
       const sb = sa + P;
       if (sb > st.s1 - lead(cross1)) continue;
-      if (!this.railFree(sa - 300, sb + 300)) continue;
+      if (!this.railFree(sa - 200, sb + 200)) continue;
       const a = this.railTail(sa, D, -1, cross0);
       const b = this.railTail(sb, D, 1, cross1);
       if (!a || !b) continue;
@@ -1389,7 +1391,8 @@ export class Route {
         if (lat <= 0) break;
         // Beside the portal the hillside comes forward round it; over the bore it rises just behind the face.
         const out = Math.max(0, a - BORE.face);
-        const len = 1.5 + out * 0.9;
+        // (A ramp long enough for the 2 m ground grid to follow smoothly: no teeth along the wing walls.)
+        const len = 3 + out * 1.15;
         const e0 = tn.s0 + 3.5 - out * 1.1;
         const e1 = tn.s1 - 3.5 + out * 1.1;
         const w = smoothstep(e0 - len, e0, s) * (1 - smoothstep(e1, e1 + len, s)) * lat;

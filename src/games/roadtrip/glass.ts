@@ -23,6 +23,7 @@ import { env } from './env';
 import { clock, winterness } from './weather';
 import { LAYOUT } from './interior';
 import { WS, pr } from './cabin-geom';
+import { tunnelLight } from './tunnel-light';
 import type { HandIntent } from './hand-intent';
 
 const RW = 1344;
@@ -529,9 +530,11 @@ export class Glass {
     this.grid();
     // New drops and flakes (only on the glass when it's up).
     if (up) {
-      const rain = env.rain;
+      // (Under a tunnel's roof none arrive.)
+      const open = 1 - tunnelLight.roof;
+      const rain = env.rain * open;
       this.rainAcc += 240 * rain ** 1.6 * (0.65 + 0.35 * Math.min(1, sp)) * dt;
-      this.snowAcc += 110 * env.snow ** 1.1 * (0.55 + 0.45 * Math.min(1, sp)) * dt;
+      this.snowAcc += 110 * (env.snow * open) ** 1.1 * (0.55 + 0.45 * Math.min(1, sp)) * dt;
       const rMax = 1.6 + 2.2 * rain;
       for (let tries = 0; this.rainAcc >= 1 && tries < 400; tries++) {
         const x = 548 + rng.next() * (RW - 548);
@@ -655,7 +658,7 @@ export class Glass {
 
   /** The wiper: sweeps more often the harder it falls; where it passes, the windscreen is wiped. */
   private wipe(dt: number): void {
-    const p = env.rain + env.snow * 0.8;
+    const p = (env.rain + env.snow * 0.8) * (1 - tunnelLight.roof);
     const W = this.wiper;
     for (let b = 0; b < WIPE_BINS; b++) this.since[b] += dt;
     if (this.wipeT < 0) {
@@ -693,10 +696,11 @@ export class Glass {
       this.u.wsSince.value[b] = this.since[b];
       this.u.wsSeed.value[b] = this.passes[b];
     }
-    this.u.wsRain.value = env.rain;
-    this.u.wsSnow.value = env.snow;
+    const open = 1 - tunnelLight.roof;
+    this.u.wsRain.value = env.rain * open;
+    this.u.wsSnow.value = env.snow * open;
     // Snow builds up where the blade doesn't reach, and the defroster slowly melts it.
-    this.u.wsCrust.value = clamp(this.u.wsCrust.value + (env.snow * dt) / 50 - dt / 400, 0, 0.85);
+    this.u.wsCrust.value = clamp(this.u.wsCrust.value + (env.snow * open * dt) / 50 - dt / 400, 0, 0.85);
   }
 
   /** Each frame, before the finishing pass: run the glass on to now and draw its two textures. */
@@ -721,7 +725,7 @@ export class Glass {
     dt = Math.min(dt, 3);
     this.fog(dt, win, false);
     this.wipe(dt);
-    const bt = up ? Math.min(1, env.rain * 1.3 + env.snow * 0.2) : 0;
+    const bt = up ? Math.min(1, env.rain * 1.3 + env.snow * 0.2) * (1 - tunnelLight.roof) : 0;
     const b = this.u.beads.value;
     this.u.beads.value = dt === 0 && b === 0 ? bt : b + (bt - b) * Math.min(1, dt / (bt > b ? 12 : up ? 60 : 3));
     const sub = Math.ceil(dt / (1 / 30));

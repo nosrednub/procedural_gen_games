@@ -14,6 +14,8 @@ export const tunnelLight = {
   sweep: 672,
   /** The lamps' colour (linear). */
   color: new THREE.Color(1, 0.55, 0.2),
+  /** 0..1 the car is under the tunnel's roof (sharp at the portal: rain, snow and drops on the glass stop there). */
+  roof: 0,
   /** Which tunnel is writing (its index), or -1. */
   owner: -1,
 };

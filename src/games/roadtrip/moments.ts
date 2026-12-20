@@ -40,3 +40,6 @@ export function moment(m: Moment): void {
 export function takeMoments(): Moment[] {
   return queue.splice(0, queue.length);
 }
+
+/** What the line under the fingers is called right now, where its own module knows better than its kind (train.ts: the car going by, "boxcars", "the engine"). */
+export const rideWord = { train: 'train roof' };

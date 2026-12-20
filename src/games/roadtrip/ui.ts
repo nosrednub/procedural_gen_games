@@ -15,6 +15,7 @@ import { Tablet } from './ui-tablet';
 import { iconEl } from './ui-icons';
 import { installStart } from './ui-start';
 import type { Route } from './route';
+import { inWindow } from './sight';
 
 const REF_W = 1344;
 const REF_H = 756;
@@ -176,8 +177,17 @@ function install(): typeof ui {
     switch (e.kind) {
       case 'toast': {
         if (quiet) break;
-        const xy: [number, number] = e.at ? [e.at[0] * frame.cw + frame.ox, e.at[1] * frame.ch + frame.oy] : handXY() ?? [frame.w * 0.6, frame.h * 0.5];
-        pops.toast(e.text, e.sub, xy);
+        // Points sit on what earned them, in a window: one with no place, or a place outside the
+        // window openings, is dropped (logged for testing), never parked somewhere else.
+        if (frame.cw < 100 || !e.at || !Number.isFinite(e.at[0]) || !Number.isFinite(e.at[1]) || !inWindow(e.at[0] * REF_W, e.at[1] * REF_H)) {
+          strayToast(e.text, e.sub, e.at, 'no place in a window');
+          break;
+        }
+        const xy: [number, number] = [e.at[0] * frame.cw + frame.ox, e.at[1] * frame.ch + frame.oy];
+        // (Where it ended up, after stepping clear of the others, must still be in a window.)
+        const inWin = (x: number, y: number) => frame.u > 0 && inWindow((x - frame.ox) / frame.u, (y - frame.oy) / frame.u);
+        const end = pops.toast(e.text, e.sub, xy, undefined, inWin);
+        if (!end || !inWin(end[0], end[1])) strayToast(e.text, e.sub, end ? [(end[0] - frame.ox) / frame.cw, (end[1] - frame.oy) / frame.ch] : undefined, 'placed outside the windows');
         break;
       }
       case 'objective': {
@@ -254,6 +264,15 @@ function install(): typeof ui {
     if (env.snow > 0.25 || env.snowCover > 0.6) store.max('snow', 1);
     check();
     store.save();
+  }
+
+  /** Toasts that had nowhere in a window to go (window.__toastStray, for testing; a console warning too). */
+  const strays: { t: number; text: string; sub?: string; at?: [number, number]; why: string }[] = [];
+  Object.assign(window, { __toastStray: strays });
+  function strayToast(text: string, sub: string | undefined, at: [number, number] | undefined, why: string): void {
+    strays.push({ t: Math.round(performance.now()), text, sub, at, why });
+    if (strays.length > 100) strays.shift();
+    console.warn(`[toast] ${why}: ${text} ${sub ?? ''} at ${at ? at.map((v) => v.toFixed(3)).join(',') : 'none'}`);
   }
 
   // ---- The frame we draw over: the game canvas's box on screen ----

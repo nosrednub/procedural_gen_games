@@ -190,7 +190,7 @@ export class SightPlans {
     // On the near bank, so the child sees him coming up to the bridge (not through its rails).
     const side = -1;
     for (let k = 0; k < 12; k++) {
-      const out = rng.range(13, 24);
+      const out = rng.range(8, 15);
       // From the middle of the river out toward the bank: the first ground above the water is the edge.
       let edge = NaN;
       for (let a = 0; a < c.water + 30; a += 1) {
@@ -210,7 +210,7 @@ export class SightPlans {
       const g = R.ground(p.x, p.z);
       if (!wading && (g < WATER + 0.05 || g > WATER + 2.4)) continue;
       const n = R.near(p.x, p.z);
-      if (n.dist < 10) continue;
+      if (n.dist < 6) continue;
       // Facing across the water toward the river's middle, a little upstream or down.
       const face = Math.atan2(fz * -side, fx * -side) + rng.range(-0.45, 0.45);
       // Downstream: either way along the river, fixed by the crossing.
@@ -343,7 +343,7 @@ export class SightPlans {
       if (!this.quiet(s, 40) || R.amount(s, 'lake') + R.amount(s, 'coast') < 0.6) continue;
       // Walk out from the road on the child's side to the water's edge.
       let last = -1;
-      for (let d = 10; d < 90; d += 2) {
+      for (let d = 6; d < 60; d += 1) {
         const w = R.worldOf(s, d);
         const g = R.ground(w.x, w.z);
         if (g < WATER) {
@@ -352,7 +352,7 @@ export class SightPlans {
         }
       }
       // Near enough to make out (a lake shore far out from the road would leave him a speck).
-      if (last < 14 || last > 36) continue;
+      if (last < 11 || last > 23) continue;
       const d = last - rng.range(0.6, 1.6);
       const w = R.worldOf(s, d);
       const g = R.ground(w.x, w.z);

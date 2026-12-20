@@ -13,7 +13,7 @@ import { REF_W, REF_H } from './paint';
 import { LAYOUT } from './interior';
 
 /** Lines further than this are too far to feel (metres from the eye). */
-const FAR: Record<Hit['kind'], number> = { wire: 140, fence: 110, bridge: 160, trees: 90, clouds: 1e9 };
+const FAR: Record<Hit['kind'], number> = { wire: 140, fence: 110, bridge: 160, trees: 90, clouds: 1e9, train: 160, lamps: 140 };
 
 let cam: THREE.Camera | null = null;
 let route: Route | null = null;

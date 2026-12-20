@@ -251,7 +251,8 @@ export class Popups {
   }
 
   /** "+12" floating up from `xy` (layer px), or a small note card if it isn't a number. */
-  toast(text: string, sub: string | undefined, xy: [number, number], note?: Icon): void {
+  /** `ok` says whether a layer point is a fit place for it (in a window): stepping clear of others never takes it past one. Returns where it went (layer px). */
+  toast(text: string, sub: string | undefined, xy: [number, number], note?: Icon, ok?: (x: number, y: number) => boolean): [number, number] {
     while (this.toasts.length >= MAX_TOASTS) this.toasts.shift()!.remove();
     const isNum = /^[+-]?\d/.test(text) && !note;
     const t = div(`rtui-toast rtui-pop${isNum ? '' : ' note'}`, this.root);
@@ -275,13 +276,15 @@ export class Popups {
         const hit = this.toasts.find((o) => {
           if (o.classList.contains('note') || !o.isConnected) return false;
           const b = o.getBoundingClientRect();
+          // (One not laid out, hidden while outside the car, has no box to step clear of.)
+          if (b.width < 1 || b.height < 1) return false;
           return b.right > box.left - 6 && b.left < box.right + 6 && b.bottom > y0 - 4 && b.top < y0 + box.height + 4;
         });
         if (!hit) break;
         top = hit.getBoundingClientRect().bottom - base.top + 4;
       }
-      // (Not pushed far from where it was earned: the oldest gives way instead.)
-      if (top > xy[1] + box.height * 3) {
+      // (Not pushed far from where it was earned, nor out of the window: the oldest gives way instead.)
+      if (top > xy[1] + box.height * 3 || (ok && !ok(xy[0], top))) {
         top = xy[1];
         const old = this.toasts.find((o) => !o.classList.contains('note'));
         if (old) old.remove(), (this.toasts = this.toasts.filter((x) => x !== old));
@@ -293,6 +296,7 @@ export class Popups {
       t.remove();
       this.toasts = this.toasts.filter((x) => x !== t);
     });
+    return [xy[0], parseFloat(t.style.top)];
   }
 
   /** A small note card ("New in the journal: Desert"), queued so they never pile up. */

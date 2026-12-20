@@ -17,6 +17,7 @@ import type { DecorCtx } from './decor';
 import type { FisherPlan } from './sights-plan';
 import type { Sight, SightCtx } from './sights';
 import { WATER } from './route';
+import { drawnGround, NEAR_R } from './land';
 import { moment } from './moments';
 import { limitSpeed } from './drive';
 import { Figure, parkedCar } from './sight-people';
@@ -408,6 +409,8 @@ export function buildFisher(c: DecorCtx, p: FisherPlan): Sight {
     }
   };
 
+  /** Which tiles his feet were last put on (null: not yet). */
+  let onFar: boolean | null = null;
   // Where he is for the hand: his head and shoulders.
   const top = new THREE.Vector3(p.x, p.y + 1.5, p.z);
 
@@ -418,6 +421,14 @@ export function buildFisher(c: DecorCtx, p: FisherPlan): Sight {
     update(x) {
       // Only animated while near enough to see.
       const dist = Math.hypot(p.x - x.car.x, p.z - x.car.z);
+      // Feet on the ground as it is drawn: the near tiles' fine mesh, or the coarse far one out past them.
+      const far = dist > NEAR_R - 20;
+      if (far !== onFar && !p.wading) {
+        onFar = far;
+        const y = drawnGround(R, p.x, p.z, far);
+        fig.root.position.y = y;
+        top.y = y + 1.5;
+      }
       if (dist > 260) return;
       step(x);
       // In view ahead: the car eases off a little so there's time to watch a cast (a few seconds at most).

@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 
 /** Surface kinds (the shader switches on them). */
-export const SK = { paint: 0, glass: 1, tyre: 2, chrome: 3, head: 4, tail: 5, board: 6, shingle: 7, window: 8, plain: 9, cone: 10, ind: 11, plate: 12, rim: 13, grille: 14, rubber: 15, interior: 16, log: 17, stone: 18, warm: 19 } as const;
+export const SK = { paint: 0, glass: 1, tyre: 2, chrome: 3, head: 4, tail: 5, board: 6, shingle: 7, window: 8, plain: 9, cone: 10, ind: 11, plate: 12, rim: 13, grille: 14, rubber: 15, interior: 16, log: 17, stone: 18, warm: 19, concrete: 20 } as const;
 
 /** A station of a vehicle's hull (a cross-section at x): sill and waist height, roof height, half-width at the waist and at the roof. */
 export interface HSt {
@@ -483,6 +483,11 @@ PAINTED.onBeforeCompile = (sh) => {
       varying float vKind;
       varying vec3 vP;
       float ph(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float vnP(vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(ph(i), ph(i + vec2(1, 0)), f.x), mix(ph(i + vec2(0, 1)), ph(i + vec2(1, 1)), f.x), f.y);
+      }
       float bayer(vec2 p) {
         int i = int(mod(p.y, 4.0)) * 4 + int(mod(p.x, 4.0));
         float m[16] = float[16](0., 8., 2., 10., 12., 4., 14., 6., 3., 11., 1., 9., 15., 7., 13., 5.);
@@ -524,6 +529,20 @@ PAINTED.onBeforeCompile = (sh) => {
           vec2 fq = fract(q);
           float m = step(0.08, fq.x) * step(fq.x, 0.94) * step(0.1, fq.y) * step(fq.y, 0.92);
           c *= (0.55 + 0.5 * ph(cell)) * (0.45 + 0.55 * m);
+        } else if (k == 20.0) {
+          // Weathered concrete: form-panel joints and lift lines (dark), soft mottling, rain stains
+          // running down from each lift line, seepage and lime bloom here and there, grimier low down.
+          float hz = vP.x + vP.z * 0.618;
+          float pj = fract(hz / 2.4);
+          float lj = fract(vP.y / 1.25);
+          float joint = max(1.0 - smoothstep(0.0, 0.035, min(pj, 1.0 - pj)), 1.0 - smoothstep(0.0, 0.04, min(lj, 1.0 - lj)));
+          float mott = vnP(vec2(hz, vP.y) * 0.45) * 0.6 + vnP(vec2(hz, vP.y) * 1.7) * 0.4;
+          float streak = vnP(vec2(hz * 2.6, vP.y * 0.18));
+          float run = smoothstep(0.55, 0.85, streak) * (0.4 + 0.6 * (1.0 - lj));
+          float seep = smoothstep(0.62, 0.8, vnP(vec2(hz * 0.35, vP.y * 0.5) + 9.0));
+          c *= (0.78 + 0.24 * mott) * (1.0 - 0.32 * run) * (1.0 - 0.45 * joint);
+          c = mix(c, c * vec3(0.62, 0.6, 0.52), 0.55 * seep);
+          c = mix(c, vec3(0.8, 0.79, 0.74) * c / max(0.001, dot(c, vec3(0.333))) * 0.5, 0.25 * smoothstep(0.7, 0.85, vnP(vec2(hz * 0.8, vP.y * 2.0) + 3.0)) * joint);
         } else if (k == 10.0) {
           // Traffic cone: white reflective bands.
           float f = fract(vP.y / 0.7);
