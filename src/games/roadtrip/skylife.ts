@@ -331,8 +331,9 @@ export default function skylife(c: DecorCtx): Decor {
       // ahead is hard to see), refreshed every second or so.
       if ((limitT -= dt) <= 0) {
         limitT = 1;
-        const rs = env.roadSnow;
-        if (rs > 0.03 || s > 0.2) {
+        // (A dusting left by the ploughs doesn't slow it: only snow lying on the road, above that.)
+        const rs = clamp((env.roadSnow - 0.12) / 0.88, 0, 1);
+        if (rs > 0.01 || s > 0.2) {
           const vis = clamp(1 - s * 0.45 - Math.max(0, env.fog - 0.3) * 0.5, 0.3, 1);
           limitSpeed('snow', CRUISE * (1 - 0.5 * rs) * (0.7 + 0.3 * vis), 1.6);
         }

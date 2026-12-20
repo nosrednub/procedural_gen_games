@@ -25,6 +25,16 @@ const FAR_RES = 16;
 /** Radii (metres from the car) within which tiles are kept. */
 export const NEAR_R = 340;
 export const FAR_R = 3200;
+/**
+ * From the back seat the view runs from a little left of straight ahead round to the right: the far
+ * tiles more than this (m) behind the car are never seen, so they're let go (FAR_R is kept all round
+ * only while `Land.wide`, the view from outside the car).
+ */
+export const FAR_BEHIND = 800;
+/** ...and those already built are kept until they're this much further behind (m)... */
+const FAR_SLACK = 400;
+/** ...along every way the car has headed in this long (s): a winding road's swings don't let tiles go and build them again. */
+const FAR_MEMORY = 45;
 /** Far tiles whose nearest point is within this (m) are built before the first frame too. */
 const SETTLE_FAR = 900;
 
@@ -171,6 +181,12 @@ export class Land {
   private queue: { far: boolean; ix: number; iz: number; key: string; d: number; dn: number }[] = [];
   readonly water: THREE.Mesh;
   private decorators: TileDecorator[] = [];
+  /** Keep the far tiles all round (the view from outside the car), not only those ahead and beside. */
+  wide = false;
+  private heads: number[] = [];
+  private headT = -1e9;
+  private lastX = 0;
+  private lastZ = 0;
 
   constructor(private route: Route, private seed: number) {
     // One sheet of water at the water line, following the car: it shows wherever the land dips under it.
@@ -203,11 +219,31 @@ export class Land {
     const flood = [0.95, 0.45, 0.08, 0.55];
     terrainU.uFlood.value = lerp(flood[k], flood[(k + 1) % 4], sn - k);
     terrainU.uCar.value.set(car.x, car.z);
+    const fx = Math.cos(car.h);
+    const fz = Math.sin(car.h);
+    // The ways the car has headed lately (one a second), for keeping far tiles behind.
+    // (A jump along the road, a new landscape: what was behind back there doesn't count.)
+    if (Math.hypot(car.x - this.lastX, car.z - this.lastZ) > 200) this.heads.length = 0;
+    this.lastX = car.x;
+    this.lastZ = car.z;
+    if (t - this.headT >= 1 || t < this.headT || !this.heads.length) {
+      this.headT = t;
+      this.heads.push(car.h);
+      if (this.heads.length > FAR_MEMORY) this.heads.shift();
+    }
+    const behind = (mx: number, mz: number) => {
+      let a = mx * fx + mz * fz;
+      for (const h of this.heads) a = Math.max(a, mx * Math.cos(h) + mz * Math.sin(h));
+      return a;
+    };
     const want = (far: boolean) => {
       const S = far ? FAR_TILE : NEAR_TILE;
       const R = far ? FAR_R : NEAR_R;
       const map = far ? this.far : this.near;
       const keep = new Set<string>();
+      // (Behind the car, from the back seat: no new far tile wholly more than FAR_BEHIND back, and one
+      // already built kept until it's FAR_SLACK further behind every way the car has lately headed.)
+      const back = far && !this.wide ? FAR_BEHIND + S * 0.71 : Infinity;
       const cx = Math.floor(car.x / S);
       const cz = Math.floor(car.z / S);
       const n = Math.ceil(R / S);
@@ -219,12 +255,12 @@ export class Land {
           const mz = (iz + 0.5) * S - car.z;
           const d = Math.hypot(mx, mz);
           if (d > R + S * 0.71) continue;
+          const along = mx * fx + mz * fz;
           const key = `${ix},${iz}`;
+          if (along < -back && (!map.has(key) || behind(mx, mz) < -back - FAR_SLACK)) continue;
           keep.add(key);
           if (!map.has(key) && !this.queue.some((q) => q.far === far && q.key === key)) {
             // Ahead of the car (and the side the child looks at) first.
-            const fx = Math.cos(car.h);
-            const fz = Math.sin(car.h);
             const ahead = (mx * fx + mz * fz) / (d || 1);
             // Far tiles by their nearest point (they carry the roadside beyond the near tiles' reach),
             // after the near tiles close by.
@@ -243,6 +279,8 @@ export class Land {
     want(false);
     want(true);
     this.queue.sort((a, b) => a.d - b.d);
+    // (Stepping outside, the tiles behind are wanted again: built a little faster while they're due.)
+    if (this.wide && this.queue.some((q) => q.far)) budgetMs = Math.max(budgetMs, 10);
     const t0 = performance.now();
     while (this.queue.length && performance.now() - t0 < budgetMs) {
       const q = this.queue.shift()!;
@@ -256,6 +294,11 @@ export class Land {
    * the near tiles, and the far tiles within SETTLE_FAR (their roadside trees are the ones
    * just beyond the near tiles).
    */
+  /** Tiles built now, near and far (testing). */
+  get counts(): { near: number; far: number; queued: number } {
+    return { near: this.near.size, far: this.far.size, queued: this.queue.length };
+  }
+
   get settled(): boolean {
     return !this.queue.some((q) => !q.far || q.dn < SETTLE_FAR);
   }

@@ -77,6 +77,11 @@ const GLASS_CLEAR = 0.024;
 const COMFY = 34 * DEG;
 /** How far past the window plane (m) the arm may carry the hand out along the eye's ray: not far, so the forearm runs forward along the door rather than straight out. */
 const OUT_MAX = 0.14;
+/** Seen from outside the car, how much further out along the ray (m) the hand may go, the arm held longer (COMFY_OUT): out in the air. */
+const OUT_FAR = 0.3;
+const COMFY_OUT = 16 * DEG;
+/** ...and the hand carried this much further out from the door (m, car z), off the eye's ray. */
+const PUSH_OUT = 0.16;
 /** How far out over the lowered glass (m, past the plane) the elbow may rest, when it is clear above the lip. */
 const ELBOW_OUT = 0.06;
 /** The upper arm at most this far above horizontal. */
@@ -153,7 +158,7 @@ export interface Hand3DInput {
   sun: THREE.DirectionalLight;
   ambient: THREE.Light;
   camera: THREE.PerspectiveCamera;
-  /** 0..1 how far the view has stepped outside the car (outside-view.ts). Unused: seen from outside, the arm is the same rig. */
+  /** 0..1 how far the view has stepped outside the car (outside-view.ts): the same rig, reaching further out. */
   outsideK?: number;
 }
 
@@ -268,6 +273,10 @@ export class Hand3D {
   private bank = 0;
   private bankV = 0;
   private outK = 0;
+  /** 0..1 eased: the outside view's longer reach (update). */
+  private reachOut = 0;
+  /** How much of the outside view's push out from the door is taken (eased; update). */
+  private pushK = 0;
   private stiff = 1;
   private lightT = -1;
   private glowS = 0;
@@ -382,11 +391,18 @@ export class Hand3D {
     // ---- Where the fingertips go: on the eye's ray, as far out as the arm and the window allow ----
     const at = dbg.tip ?? o.tip;
     const r = this.ray(cam, at[0], at[1]);
+    // Seen from outside the car (eased with the view), the arm reaches on out along the same ray and
+    // then a little further out from the door (PUSH_OUT, below): the forearm over the door's top and
+    // the hand out in the wind, not just past the glass's plane. (From the back seat that would read
+    // as the arm thrust straight out of the window; from out here, as a child's arm out in the air.)
+    const ok = clamp(o.outsideK ?? 0, 0, 1);
+    this.reachOut += (ok - this.reachOut) * Math.min(1, dt * 4);
+    const ro = this.reachOut * this.reachOut * (3 - 2 * this.reachOut);
     // How much the hand is kept in: the glass up (or on its way), or drawing back for it.
     const inK = Math.max(smooth(0, 0.03, E.window), wd);
     // Out past the glass by a hand's breadth when it's down; a hand's breadth inside it when it's up.
     const outT = 0.08 + 0.015 * Math.sin(o.t * 0.11);
-    const zOut = WIN_Z + outT + (-0.075 - outT) * inK;
+    const zOut = WIN_Z + outT + OUT_FAR * 0.5 * ro + (-0.075 - outT - OUT_FAR * 0.5 * ro) * inK;
     const zIn = WIN_Z - 0.075;
     const uz = Math.max(0.05, r.u.z);
     // The anchor (fingertip, pinch, knuckle...) in the hand's frame, from the base pose.
@@ -413,9 +429,9 @@ export class Hand3D {
     let dLong = 0;
     if (inK < 0.99) {
       this.qKeep.copy(this.handQ);
-      const rc = span(COMFY);
+      const rc = span(COMFY + (COMFY_OUT - COMFY) * ro);
       let lo = dZ;
-      let hi = Math.max(dZ, (WIN_Z + OUT_MAX - r.o.z) / uz);
+      let hi = Math.max(dZ, (WIN_Z + OUT_MAX + OUT_FAR * ro - r.o.z) / uz);
       this.place(r, hi, anchor, null, false);
       if (this.W.distanceTo(this.S) < rc) lo = hi;
       else
@@ -458,6 +474,22 @@ export class Hand3D {
     // (The motion's offsets are in the picture's pixels: as far in metres as a pixel is at this depth.)
     const px = this.depth / 565;
     const push = V().set((this.ox - D[OX] * px) * hold, (this.oy - D[OY] * px) * hold, 0);
+    // (Seen from outside, carried out from the door only as far as the arm still clears the window's
+    // opening and the door: where the push would take it through, less, or none; eased, so it never jumps.)
+    const pz = PUSH_OUT * ro * (1 - inK);
+    let pf = 0;
+    if (pz > 1e-4) {
+      this.qKeep.copy(this.handQ);
+      for (const f of [1, 0.65, 0.35, 0]) {
+        pf = f;
+        push.z = pz * f;
+        this.place(r, this.depth, anchor, push, false);
+        if (this.pen < 0.004) break;
+      }
+      this.handQ.copy(this.qKeep);
+    }
+    this.pushK += (pf - this.pushK) * Math.min(1, dt * 6);
+    push.z = pz * this.pushK;
     this.place(r, this.depth, anchor, push, true);
     // ---- Pose every bone ----
     this.pose(D);
@@ -469,6 +501,11 @@ export class Hand3D {
     this.tipAt = this.toScreen(aw.copy(anchor).applyQuaternion(this.handQ).add(this.W), cam);
     // ...and where it would be without the wind: if that is short of the target, the arm can't reach it.
     this.reachAt = this.toScreen(aw.sub(push), cam);
+    // (Seen from outside, the hand is off the back seat's ray on purpose: no holding it back for that.)
+    if (ro > 1e-3) {
+      this.reachAt = [at[0], at[1]];
+      this.tipAt = [at[0], at[1]];
+    }
 
     // ---- Light ----
     const U = this.mat.uniforms;

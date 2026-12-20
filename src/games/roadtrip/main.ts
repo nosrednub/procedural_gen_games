@@ -392,6 +392,8 @@ function step(dt: number) {
   // Nose up on a climb, down on a descent (a touch less than the true grade: it reads better).
   car.group.rotation.z = Math.atan(route.grade(drive.s)) * 0.8;
   car.update(dt, t, drive.v, route.curve(drive.s), drive.brake, extra.bump(drive.s));
+  // (From the back seat the land behind is let go; outside, it's kept all round: land.ts FAR_BEHIND.)
+  land.wide = outside.want || outside.active;
   land.update(dt, t, view);
   strips.update(dt, t, view);
   extra.update(dt, t, view);

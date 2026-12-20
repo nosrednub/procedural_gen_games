@@ -172,6 +172,13 @@ const through = (j: Junction, t: number, axis: boolean) => (axis ? lightState(j,
 
 const rightOf = (x: number, z: number): [number, number] => [-z, x];
 
+/**
+ * How far out along a side road cross traffic comes in from and goes off to: the drawn road's far
+ * end (route.ts lays them 350-600 m), short of it, so a car appears and leaves where it is a few
+ * pixels across at most (and out of the back seat's view, spawnCross), not a stone's throw away.
+ */
+const armFar = (a: Arm) => Math.max(40, Math.min(a.len - 6, 600));
+
 function crossPath(a: Arm, b: Arm, start: number): Path {
   const pts: [number, number][] = [];
   const o1 = rightOf(-a.dx, -a.dz).map((k) => k * 1.8) as [number, number];
@@ -179,7 +186,7 @@ function crossPath(a: Arm, b: Arm, start: number): Path {
   const P = (u: number): [number, number] => [a.dx * u + o1[0], a.dz * u + o1[1]];
   const Q = (u: number): [number, number] => [b.dx * u + o2[0], b.dz * u + o2[1]];
   const through = Math.abs(a.dx + b.dx) < 0.01 && Math.abs(a.dz + b.dz) < 0.01;
-  const end = Math.min(b.len, 150);
+  const end = armFar(b);
   if (through) {
     for (let u = start; u > -end; u -= 10) pts.push(P(u));
     pts.push(Q(end));
@@ -256,6 +263,8 @@ export default function traffic(c: DecorCtx): Decor {
   const sites = new Map<number, Site>();
   const events = new Map<number, Ev | null>();
   let nextOncoming = 6;
+  // Testing: __traffic.cross (each with .obj, .u, .path), __traffic.road.
+  Object.assign(window, { __traffic: { cross, road, sites } });
 
   // ---- Vehicles ---------------------------------------------------------------------------
 
@@ -500,7 +509,7 @@ export default function traffic(c: DecorCtx): Decor {
       }
       if (site) {
         site.setLights(j.kind === 'light' ? lightState(j, t) : 'red', crossLight(j, t));
-        if (car.s > j.s - 420 && car.s < j.s + 60) spawnCross(site, t, dt);
+        if (car.s > j.s - 1200 && car.s < j.s + 60) spawnCross(site, car, t);
       }
     });
   }
@@ -512,7 +521,7 @@ export default function traffic(c: DecorCtx): Decor {
     const kind = r.pick(PICK[zone].cross);
     const v = mk(kind, 'cross', r, undefined, zone);
     v.site = site;
-    v.path = crossPath(entry, exit, 160);
+    v.path = crossPath(entry, exit, armFar(entry));
     const cz = -entry.dx * exit.dz + entry.dz * exit.dx;
     v.turn = Math.abs(cz) > 0.5 ? Math.sign(cz) : 0;
     v.through = Math.abs(entry.dx) > 0.5;
@@ -534,6 +543,15 @@ export default function traffic(c: DecorCtx): Decor {
     // A car or two waiting at their line when the light is against them, so the crossing has life from the start.
     const r = new RNG(hash3(seed, Math.floor(site.j.s), 7001));
     spawnClock.set(site, t + r.range(2, 12));
+    // (Built while the car is still far off: a car or two already on their way in along the side
+    // roads, so the crossing's traffic is under way, not starting up as we come into view.)
+    for (let k = r.int(1, 2); k > 0; k--) {
+      const arms = pickArms(site, r);
+      if (!arms) break;
+      const v = newCross(site, arms[0], arms[1], 0, t + k * 3.1);
+      v.u = r.range(0, Math.max(0, v.path!.stopU - 60));
+      v.v = v.vt;
+    }
     if (site.j.kind !== 'light') return;
     if (crossLight(site.j, t) === 'green') return;
     for (const a of site.arms) {
@@ -545,13 +563,26 @@ export default function traffic(c: DecorCtx): Decor {
       v.v = 0;
     }
   }
-  function spawnCross(site: Site, t: number, _dt: number): void {
+  function spawnCross(site: Site, car: CarView, t: number): void {
     if ((spawnClock.get(site) ?? 0) > t) return;
     const r = new RNG(hash3(seed, Math.floor(t * 7), site.index));
     spawnClock.set(site, t + r.range(9, 24));
     const arms = pickArms(site, r);
     if (!arms) return;
-    if (cross.filter((v) => v.site === site).length > 4) return;
+    if (cross.filter((v) => v.site === site).length > 5) return;
+    // Not where the back seat would see it appear: the side road's far end in view (the child looks
+    // from a little left of ahead round to the right) and near enough to make out. Another arm soon.
+    const far = armFar(arms[0]);
+    const w = site.world(arms[0].dx * far, arms[0].dz * far);
+    const px = w.x - car.x;
+    const pz = w.z - car.z;
+    const ahead = px * Math.cos(car.h) + pz * Math.sin(car.h);
+    const right = -px * Math.sin(car.h) + pz * Math.cos(car.h);
+    const ang = Math.atan2(right, ahead);
+    if (Math.hypot(px, pz) < 700 && ang > -0.3 && ang < 1.7) {
+      spawnClock.set(site, t + r.range(1, 3));
+      return;
+    }
     const v = newCross(site, arms[0], arms[1], 0, t);
     // Don't pop up on top of another vehicle on the same arm.
     for (const o of cross) if (o !== v && o.site === site && o.path!.pts[0][0] === v.path!.pts[0][0] && o.path!.pts[0][1] === v.path!.pts[0][1] && o.u < v.len + 8) {

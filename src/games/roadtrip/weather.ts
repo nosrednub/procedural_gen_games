@@ -75,6 +75,8 @@ const FORCED = (params.get('weather') ?? '') as string;
 const SEASON_Q = parseFloat(params.get('season') ?? '');
 /** Seconds of driving for a whole year. */
 const YEAR = 7200;
+/** How white a ploughed road stays in the cold (env.roadSnow): a dusting at the edges, too little to slow the car (skylife.ts). */
+const ROAD_DUST = 0.1;
 
 /** Circular distance between two season values (0..2). */
 const sdist = (a: number, b: number) => Math.abs(((a - b + 6) % 4) - 2);
@@ -91,6 +93,8 @@ export class Weather {
   private fixedSeason: number | null = null;
   private dryFor = 99;
   private wetFor = 0;
+  /** Seconds since snow last fell (the ploughs and the traffic have been at the road this long). */
+  private sinceSnow = 999;
   private winTarget = 0;
   private nextFlash = 5;
   private flashT = 99;
@@ -128,6 +132,7 @@ export class Weather {
     env.wind = st.wind;
     env.wet = env.rain > 0.1 ? 0.9 : 0;
     if (env.snow > 0.1) env.snowCover = Math.max(env.snowCover, 0.75);
+    this.sinceSnow = env.snow > 0.05 ? 0 : 999;
     env.roadSnow = this.roadSnowTarget();
     env.rainbow = st.rainbow ? 1 : 0;
     this.winTarget = env.rain + env.snow > 0.12 ? 1 : 0;
@@ -239,9 +244,14 @@ export class Weather {
     const warm = 1 - this.cold;
     env.snowCover = clamp(env.snowCover + (env.snow * dt) / 80 - (warm * warm * dt * (0.6 + (1 - env.cover))) / 200, 0, 1);
     // The road whitens after the ground does (traffic and its warmth keep it clear a while), from its
-    // edges and the centre line in; it clears faster than the fields once it's warm.
+    // edges and the centre line in; it clears faster than the fields once it's warm. Once the snow
+    // stops, the ploughs and the traffic clear it even in the cold (the fields stay white): a
+    // dusting is left at the edges, and the car is back to its speed within a few minutes.
+    if (env.snow > 0.05) this.sinceSnow = 0;
+    else this.sinceSnow += dt;
     const rs = this.roadSnowTarget();
-    env.roadSnow = clamp(env.roadSnow + (rs > env.roadSnow ? (rs - env.roadSnow) * Math.min(1, dt / 45) : -dt * (0.004 + warm * warm * 0.012)), 0, 1);
+    const plough = smoothstep(20, 120, this.sinceSnow);
+    env.roadSnow = clamp(env.roadSnow + (rs > env.roadSnow ? (rs - env.roadSnow) * Math.min(1, dt / 45) : -dt * (0.004 + warm * warm * 0.012 + plough * 0.008)), 0, 1);
     // Lightning: soft, distant flashes now and then in a storm.
     this.flashT += dt;
     if (st.lightning && env.storm > 0.6 && env.rain > 0.5 && (this.nextFlash -= dt) <= 0) {
@@ -272,7 +282,9 @@ export class Weather {
 
   /** How white the road would get under the snow lying now (it lags behind). */
   private roadSnowTarget(): number {
-    return clamp((env.snowCover - 0.2) * 1.35 + env.snow * 0.25, 0, 1) * (env.snowCover > 0.05 ? 1 : 0);
+    const lying = clamp((env.snowCover - 0.2) * 1.35 + env.snow * 0.25, 0, 1) * (env.snowCover > 0.05 ? 1 : 0);
+    // (Ploughed: down to a dusting, ROAD_DUST, a while after the snow stops.)
+    return Math.min(lying, lerp(1, ROAD_DUST, smoothstep(20, 120, this.sinceSnow)));
   }
 
   /** How much the weather in the air slows the car (rain, falling snow, fog); the snow on the road slows it apart (skylife.ts). */
