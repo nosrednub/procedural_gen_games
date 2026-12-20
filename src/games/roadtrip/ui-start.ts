@@ -3,6 +3,7 @@
 // when they are built), and the card is waiting again, showing the choice. Ride along and
 // Play then begin in it. The card always waits: ?play is dropped when a choice is made.
 
+import { mountPrefs } from './ui-prefs';
 import { BIOMES, BIOME_NAMES } from './ui-achievements';
 
 const SEASONS: [string, string][] = [
@@ -60,4 +61,6 @@ export function installStart(): void {
   row('Start in', 'biome', [['', 'Somewhere gentle'], ...BIOMES.map((b): [string, string] => [b, BIOME_NAMES[b]])], q.get('biome') && (BIOMES as string[]).includes(q.get('biome')!) ? q.get('biome')! : '');
   row('Season', 'season', SEASONS, seasonNow);
   row('Weather', 'weather', WEATHERS, q.get('weather') ?? '');
+  // How much is written over the picture, and whether touches glint (saved; no reload needed).
+  mountPrefs(host, 'srow-prefs');
 }

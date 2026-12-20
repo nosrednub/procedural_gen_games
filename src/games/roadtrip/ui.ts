@@ -16,6 +16,7 @@ import { iconEl } from './ui-icons';
 import { installStart } from './ui-start';
 import type { Route } from './route';
 import { inWindow } from './sight';
+import { prefs } from './ui-prefs';
 
 const REF_W = 1344;
 const REF_H = 756;
@@ -102,12 +103,16 @@ function install(): typeof ui {
     cornerT = 2;
     corner.classList.add('on');
   });
+  // Touch screens have no keyboard and no hovering: the button stays in view (the tablet opens with a tap on it).
+  const touchy = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
+  if (touchy) corner.classList.add('on', 'stay');
+  addEventListener('touchstart', () => corner.classList.add('on', 'stay'), { passive: true, once: true });
 
   function toggle(open = !tablet.open) {
     tablet.toggle(open);
     ui.paused = open;
     root.classList.toggle('hush', open || mode() === 'title');
-    if (open) corner.classList.remove('on');
+    corner.classList.toggle('on', !open && (corner.classList.contains('stay') || corner.classList.contains('on')));
   }
   ui.toggleTablet = toggle;
   /** M: the map. Opens the tablet on it (and so pauses the trip); M again puts it away. */
@@ -153,7 +158,7 @@ function install(): typeof ui {
     store.data.earned[a.id] = Date.now();
     store.dirty = true;
     store.save();
-    pops.achievement(a.title, a.text, iconFor(a.id));
+    if (prefs.words !== 'off') pops.achievement(a.title, a.text, iconFor(a.id));
   }
   function check() {
     for (const a of ACHIEVEMENTS) if (!store.data.earned[a.id] && store.stat(a.stat) >= a.goal) earn(a);
@@ -168,7 +173,7 @@ function install(): typeof ui {
     if (id === 'time:sunrise') store.max('sunrises', 1);
     if (id.includes('snow')) store.max('snow', 1);
     // A quiet note the first time ever, for landscapes and animals.
-    if (ever && /^(biome|animal|bridge):/.test(id) && mode() !== 'title') pops.note('New in the journal', title, 'journal');
+    if (ever && /^(biome|animal|bridge):/.test(id) && mode() !== 'title' && prefs.words !== 'off') pops.note('New in the journal', title, 'journal');
   }
 
   // ---- Events from the game ----
@@ -176,7 +181,7 @@ function install(): typeof ui {
     const quiet = tablet.open || mode() === 'title';
     switch (e.kind) {
       case 'toast': {
-        if (quiet) break;
+        if (quiet || prefs.words !== 'all') break; // (scoring goes on; only the words are hidden)
         // Points sit on what earned them, in a window: one with no place, or a place outside the
         // window openings, is dropped (logged for testing), never parked somewhere else.
         if (frame.cw < 100 || !e.at || !Number.isFinite(e.at[0]) || !Number.isFinite(e.at[1]) || !inWindow(e.at[0] * REF_W, e.at[1] * REF_H)) {
@@ -199,14 +204,14 @@ function install(): typeof ui {
         if (kind === 'post') store.add('posts', d);
         else if (kind === 'animal') store.add('waves', d);
         else if (kind === 'wire') store.max('wireBest', e.value);
-        if (!quiet) pops.objective(e);
+        if (!quiet && (prefs.words === 'all' || (prefs.words === 'milestones' && e.done))) pops.objective(e);
         break;
       }
       case 'combo':
-        if (!quiet) pops.comboEvent(e.name, e.n);
+        if (!quiet && prefs.words === 'all') pops.comboEvent(e.name, e.n);
         break;
       case 'prompt':
-        if (!quiet || e.off) pops.promptEvent(e as typeof e & { value?: number });
+        if ((!quiet && prefs.words !== 'off') || e.off) pops.promptEvent(e as typeof e & { value?: number });
         break;
       case 'achievement':
         earn({ id: e.id.startsWith('game:') || ACHIEVEMENTS.some((a) => a.id === e.id) ? e.id : `game:${e.id}`, title: e.title, text: e.text });
@@ -245,7 +250,7 @@ function install(): typeof ui {
       const place = `${st.region ?? ''}|${b}`;
       if (place !== tripStats.place) {
         tripStats.place = place;
-        pops.placeCard(st.region ?? '', BIOME_NAMES[b] ?? b);
+        if (prefs.words !== 'off') pops.placeCard(st.region ?? '', BIOME_NAMES[b] ?? b);
       }
       const c = r.route.crossingAt(s);
       if (tripStats.cross && c !== tripStats.cross) store.add('bridges', 1);
@@ -322,7 +327,7 @@ function install(): typeof ui {
     root.classList.toggle('hush', pops.quiet);
     pops.update(dt, handXY, frame);
     tablet.update(dt);
-    if ((cornerT -= dt) <= 0 && corner.classList.contains('on') && document.activeElement !== corner) corner.classList.remove('on');
+    if ((cornerT -= dt) <= 0 && corner.classList.contains('on') && !corner.classList.contains('stay') && document.activeElement !== corner) corner.classList.remove('on');
     if ((watchT -= dt) <= 0) {
       watchT = 0.25;
       if (!ui.paused) watch();

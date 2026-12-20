@@ -60,6 +60,8 @@ class Radio {
   index = 0;
   /** Set when a story could not be loaded: the radio shows it instead of the title until the next change. */
   failed = false;
+  /** Paused by hand (the story holds its place; for Music, the music is muted). Cleared by picking or skipping. */
+  paused = false;
   private audio: Ambience | null = null;
   private tip: (text: string, secs: number) => void = () => {};
   private el: HTMLAudioElement | null = null;
@@ -83,7 +85,7 @@ class Radio {
   }
   /** True while a story is audibly on. */
   get playing(): boolean {
-    return !!this.el && !this.el.paused && this.choice === 'stories';
+    return !!this.el && !this.el.paused && this.choice === 'stories' && !this.paused;
   }
   /** The audio element (for tests). */
   get element(): HTMLAudioElement | null {
@@ -109,6 +111,7 @@ class Radio {
   set(c: SoundChoice, say = true, save = true): void {
     this.failed = false;
     this.fails = 0;
+    this.paused = false;
     this.choice = c;
     if (save)
       try {
@@ -131,11 +134,26 @@ class Radio {
    * otherwise quiet), so a story starts playing as soon as it's picked.
    */
   pick(c: SoundChoice): void {
-    if (c !== 'quiet' && !this.silent) {
-      Ambience.optIn();
-      this.audio?.start().then(() => this.sync()).catch(() => {});
-    }
+    if (c !== 'quiet') this.wake();
     this.set(c);
+  }
+
+  /** Turn the sound on (inside a user gesture), if it was not. */
+  private wake(): void {
+    if (this.silent) return;
+    Ambience.optIn();
+    this.audio?.start().then(() => this.sync()).catch(() => {});
+  }
+
+  /** The play/pause button: pauses the story (or mutes the music); pressing again carries on. From Quiet it starts the music. */
+  togglePause(): void {
+    if (this.choice === 'quiet') return this.pick('music');
+    if (this.failed) return this.pick('stories');
+    this.paused = !this.paused;
+    if (!this.paused) this.wake();
+    this.applyDuck();
+    this.sync();
+    this.changed();
   }
 
   next(step = 1, keepFails = false): void {
@@ -145,6 +163,11 @@ class Radio {
     } catch {}
     this.failed = false;
     if (!keepFails) this.fails = 0;
+    if (this.paused) {
+      this.paused = false;
+      this.applyDuck();
+    }
+    if (this.choice === 'stories') this.wake();
     if (this.el) this.el.removeAttribute('src');
     this.sync();
     this.changed();
@@ -155,14 +178,14 @@ class Radio {
   }
 
   private applyDuck(): void {
-    const [m, a] = DUCK[this.choice];
+    const [m, a] = this.paused && this.choice === 'music' ? [0, 1] : DUCK[this.choice];
     this.audio?.setDuck(m, a);
   }
 
   /** Make the audio element agree with the choice: wire it in once the graph exists, play or pause. */
   private sync(): void {
     if (this.silent) return;
-    const want = this.choice === 'stories';
+    const want = this.choice === 'stories' && !this.paused;
     if (!this.el) {
       if (!want) return;
       const rig = this.audio?.radioRig();
@@ -192,7 +215,7 @@ class Radio {
     } else if (!el.paused) {
       g.gain.cancelScheduledValues(ctx.currentTime);
       g.gain.setTargetAtTime(0, ctx.currentTime, 0.25);
-      setTimeout(() => this.choice !== 'stories' && el.pause(), 900);
+      setTimeout(() => (this.choice !== 'stories' || this.paused) && el.pause(), 900);
     }
   }
 
@@ -261,6 +284,75 @@ class Radio {
   }
 }
 
+/**
+ * A compact radio strip for the tablet's footer: Music / Stories / Quiet, back, play-pause, next, the title and the
+ * master volume. Big tap targets. `host` keeps it for good (it is built once and follows the radio).
+ */
+export function mountStrip(host: HTMLElement): void {
+  css();
+  const r = radio;
+  const root = document.createElement('div');
+  root.className = 'rt-strip';
+  const mk = (txt: string, title: string, fn: () => void, cls = '') => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = txt;
+    b.title = title;
+    b.setAttribute('aria-label', title);
+    if (cls) b.className = cls;
+    b.addEventListener('click', fn);
+    return b;
+  };
+  const modes = document.createElement('div');
+  modes.className = 'm';
+  const mb = ORDER.map((c) => mk(LABEL[c], LABEL[c], () => r.pick(c)));
+  modes.append(...mb);
+  const prev = mk('\u23EE\uFE0E', 'previous story', () => r.prev(), 'ic');
+  const pp = mk('\u25B6\uFE0E', 'play / pause', () => r.togglePause(), 'ic pp');
+  const next = mk('\u23ED\uFE0E', 'next story', () => r.next(), 'ic');
+  const tr = document.createElement('div');
+  tr.className = 't';
+  const now = document.createElement('span');
+  now.className = 'now';
+  tr.appendChild(now);
+  const vol = document.createElement('label');
+  vol.className = 'v';
+  const vi = document.createElement('span');
+  vi.textContent = 'Vol';
+  const sl = document.createElement('input');
+  sl.type = 'range';
+  sl.min = '0';
+  sl.max = '1';
+  sl.step = '0.01';
+  sl.setAttribute('aria-label', 'volume');
+  vol.append(vi, sl);
+  const src = document.getElementById('v-master') as HTMLInputElement | null;
+  if (src) {
+    sl.value = src.value;
+    sl.addEventListener('input', () => {
+      src.value = sl.value;
+      src.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    src.addEventListener('input', () => (sl.value = src.value));
+    setInterval(() => document.activeElement !== sl && (sl.value = src.value), 400);
+  } else sl.disabled = true;
+  const hint = document.createElement('div');
+  hint.className = 'h';
+  hint.textContent = 'tap Music or Stories to turn the sound on';
+  root.append(modes, prev, pp, next, tr, vol, hint);
+  host.appendChild(root);
+  const draw = () => {
+    ORDER.forEach((c, i) => mb[i].classList.toggle('on', c === r.choice));
+    const off = r.choice === 'quiet' || r.paused;
+    pp.textContent = off ? '\u25B6\uFE0E' : '\u275A\u275A\uFE0E';
+    prev.disabled = next.disabled = r.choice !== 'stories';
+    now.textContent = r.failed ? 'the radio has lost its signal' : r.choice === 'stories' ? `${r.paused ? '\u275A\u275A ' : r.playing ? '' : '\u2026 '}${r.story.title}` : r.choice === 'music' ? (r.paused ? 'music paused' : 'music') : 'quiet: just the road';
+    hint.style.display = !new URLSearchParams(location.search).has('silent') && Ambience.quietDev() ? '' : 'none';
+  };
+  r.on(draw);
+  draw();
+}
+
 let styled = false;
 function css(): void {
   if (styled) return;
@@ -275,6 +367,17 @@ function css(): void {
 .rt-snd-now { display: flex; align-items: center; gap: 8px; font-size: 0.9em; opacity: 0.9; max-width: 360px; }
 .rt-snd-now span { flex: 1; text-align: left; line-height: 1.25; }
 .rt-snd-now button { padding: 1px 8px; border-radius: 10px; }
+.rt-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 14px; color: #4b3a2a; }
+.rt-strip button { font: inherit; font-weight: 700; color: #4b3a2a; background: #fff7e2; border: 0; border-radius: 12px; min-height: 40px; min-width: 40px; padding: 0 12px; cursor: pointer; box-shadow: 0 2px 0 rgba(90,67,48,.25); touch-action: manipulation; }
+.rt-strip button.on { background: #e3a24f; color: #2a1c10; box-shadow: 0 2px 0 #b07a30; }
+.rt-strip button:disabled { opacity: .4; cursor: default; }
+.rt-strip .m { display: flex; gap: 6px; }
+.rt-strip .ic { padding: 0 8px; font-size: 16px; }
+.rt-strip .t { flex: 1 1 120px; min-width: 0; }
+.rt-strip .now { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: .85; }
+.rt-strip .v { display: flex; align-items: center; gap: 6px; flex: 0 1 150px; min-width: 100px; }
+.rt-strip .v input { flex: 1; min-width: 0; height: 40px; accent-color: #e3a24f; touch-action: none; }
+.rt-strip .h { flex: 1 1 100%; font-size: 12px; font-style: italic; opacity: .7; }
 .rt-snd-hint { font-size: 0.85em; opacity: 0.75; font-style: italic; }
 `;
   document.head.appendChild(s);

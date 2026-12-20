@@ -5,7 +5,8 @@
 import { ACHIEVEMENTS, BIOMES, BIOME_NAMES } from './ui-achievements';
 import { iconEl, type Icon } from './ui-icons';
 import { store } from './ui-store';
-import { radio } from './stories';
+import { mountStrip } from './stories';
+import { mountPrefs } from './ui-prefs';
 import { drawMap, mapFacts, type MapData } from './ui-map';
 
 type Page = 'score' | 'map' | 'badges' | 'journal' | 'settings';
@@ -58,11 +59,18 @@ export class Tablet {
       const b = el('button', '', bar);
       b.type = 'button';
       b.appendChild(iconEl(p.icon));
-      b.append(p.label);
+      el('span', 'lab', b, p.label);
       b.addEventListener('click', () => this.go(i));
       this.tabs.push(b);
     });
+    const x = el('button', 'rtui-x', bar);
+    x.type = 'button';
+    x.textContent = '\u2715';
+    x.title = x.ariaLabel = 'Put the tablet away';
+    x.addEventListener('click', () => this.toggle(false));
     this.body = el('div', 'rtui-page', screen);
+    // The radio, on every page: so the sound can be started, paused or turned down without leaving the tablet.
+    mountStrip(el('div', 'rtui-radio', screen));
     // Stickers on the case, and the child's thumbs holding it.
     const s1 = el('img', 'rtui-sticker', dev);
     s1.src = iconEl('star', '', 24).src;
@@ -290,9 +298,10 @@ export class Tablet {
         out.textContent = `${Math.round(+inp.value * 100)}%`;
       });
     });
-    const sr = el('div', 'rtui-row', b);
-    el('label', '', sr, 'Listen to');
-    radio.mount(el('div', '', sr));
+    // (Music / Stories / Quiet live in the radio strip below, on every page.)
+    el('h3', '', b, 'What shows');
+    mountPrefs(b, 'rtui-prefs');
+    el('div', 'rtui-hint', b, 'Words and scores: the +N points, combos, goals, place cards and badge pop-ups. Touch effects: the glints and sparks over things you touch. Wires still swing and birds still fly either way.');
     el('h3', '', b, 'Progress');
     const rs = el('div', 'rtui-reset', b);
     if (!this.armed) {

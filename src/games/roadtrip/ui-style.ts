@@ -171,6 +171,34 @@ body.outside #rtui .rtui-toast:not(.note) { display: none; }
 #rtui .rtui-btn { font: inherit; font-weight: 700; font-size: .95em; color: #4b3a2a; border: 0; cursor: pointer; padding: calc(7px * var(--u)) calc(16px * var(--u)); border-radius: calc(14px * var(--u)) calc(16px * var(--u)) calc(13px * var(--u)) calc(15px * var(--u));
   background: #fff7e2; box-shadow: 0 calc(3px * var(--u)) 0 rgba(90,67,48,.25); }
 #rtui .rtui-btn.danger { background: #e8745a; color: #fff; box-shadow: 0 calc(3px * var(--u)) 0 #a8432e; }
+/* Touch: big enough to tap (at least 40 px), nothing only on hover. */
+#rtui .rtui-tabs button { min-height: 40px; }
+#rtui .rtui-tabs .rtui-x { flex: none; width: max(40px, calc(44px * var(--u))); padding: 0; font-size: 1.1em; color: #8a5a3a; background: rgba(255,255,255,.7); }
+#rtui .rtui-radio { flex: none; padding: calc(8px * var(--u)) calc(14px * var(--u)) calc(10px * var(--u)); border-top: calc(2px * var(--u)) solid rgba(122,92,58,.2); background: rgba(255,248,228,.7); }
+#rtui .rtui-radio .rt-strip { font-size: max(12px, calc(15px * var(--u))); }
+#rtui .rtui-row input { min-height: 40px; touch-action: none; }
+#rtui .rtui-btn { min-height: 40px; }
+#rtui .rtui-corner { min-height: 40px; min-width: 40px; }
+#rtui .rtui-prefs-row { display: grid; grid-template-columns: calc(190px * var(--u)) 1fr; gap: calc(10px * var(--u)); align-items: center; margin: calc(8px * var(--u)) 0; }
+#rtui .rtui-prefs-row > span { font-weight: 600; font-size: .9em; }
+#rtui .rtui-prefs-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+#rtui .rtui-prefs-chips button { font: inherit; font-weight: 700; font-size: .85em; color: #4b3a2a; background: #fff7e2; border: 0; border-radius: 12px; min-height: 40px; min-width: 40px; padding: 0 14px; cursor: pointer; box-shadow: 0 2px 0 rgba(90,67,48,.25); touch-action: manipulation; }
+#rtui .rtui-prefs-chips button.on { background: #e3a24f; color: #2a1c10; box-shadow: 0 2px 0 #b07a30; }
+body.rt-nowords #rtui .rtui-pop, body.rt-nowords #rtui .rtui-toast { display: none !important; }
+@media (max-width: 700px) { #rtui .rtui-prefs-row { grid-template-columns: 1fr; } }
+@media (max-width: 700px) {
+  #rtui .rtui-tabs { gap: 4px; padding-left: 8px; padding-right: 8px; }
+  #rtui .rtui-tabs button { padding: 0; min-width: 40px; }
+  #rtui .rtui-tabs button .lab { display: none; }
+  #rtui .rtui-tabs button:not(.on):not(.rtui-x) { flex: 0 1 auto; width: 100%; }
+  #rtui .rtui-page { padding-left: 14px; padding-right: 14px; }
+  #rtui .rtui-radio .rt-strip .m { flex: 1 1 100%; }
+  #rtui .rtui-radio .rt-strip .m button { flex: 1; }
+  #rtui .rtui-radio .rt-strip .t { order: 6; flex: 1 1 100%; }
+  #rtui .rtui-radio .rt-strip .v { flex: 1 1 100px; }
+  #rtui .rtui-radio .rt-strip .h { order: 7; }
+  #rtui .rtui-row { grid-template-columns: 70px 1fr 40px; gap: 8px; }
+}
 @media (prefers-reduced-motion: reduce) {
   #rtui *, #rtui *::before { animation-duration: .01s !important; transition-duration: .2s !important; }
 }

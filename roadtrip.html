@@ -31,6 +31,13 @@
   #start { margin-top: 16px; max-width: 760px; display: grid; gap: 8px; text-align: left; }
   #start .srow { display: grid; grid-template-columns: 74px 1fr; gap: 10px; align-items: start; font-size: 11px; }
   #start .srow > span { opacity: 0.75; padding-top: 5px; letter-spacing: 0.06em; text-transform: uppercase; }
+  body.rt-nowords #hud, body.rt-nowords #line, body.rt-nowords #tip { display: none !important; }
+  #start .srow-prefs { display: contents; }
+  #start .srow-prefs-row { display: grid; grid-template-columns: 74px 1fr; gap: 10px; align-items: start; font-size: 11px; }
+  #start .srow-prefs-row > span { opacity: 0.75; padding-top: 5px; letter-spacing: 0.06em; text-transform: uppercase; }
+  #start .srow-prefs-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+  #start .srow-prefs-chips button, #start .chips button { min-height: 32px; }
+  @media (pointer: coarse) { #start button { min-height: 40px; } }
   #start .chips { display: flex; flex-wrap: wrap; gap: 5px; }
   #start button { font: inherit; font-size: 11px; color: #eef2ff; background: rgba(18, 20, 38, 0.5); border: 1px solid rgba(238, 242, 255, 0.28);
                   border-radius: 12px; padding: 4px 10px; cursor: pointer; }

@@ -35,6 +35,7 @@ import { takeMoments } from './moments';
 import { limitSpeed, CRUISE } from './drive';
 import { canSee, inWindow } from './sight';
 import { seasonW, dayParts, fair } from './wildlife-lib';
+import { prefs } from './ui-prefs';
 
 export interface FeelIn {
   dt: number;
@@ -695,8 +696,10 @@ export class Feedback {
     g.clearRect(0, 0, this.cv.width, this.cv.height);
     g.setTransform(this.sc, 0, 0, this.sc, 0, 0);
     const night = i.night;
+    // (Touch effects off: no glow, lit line, sparks or glints; dust, leaves and the like are physical and stay.)
+    const fx = prefs.touchFx;
     // The light at the fingertips: warm, a little stronger at night.
-    if (this.glow > 0.01) {
+    if (fx && this.glow > 0.01) {
       const [x, y] = this.glowAt;
       const pulse = 0.85 + 0.15 * Math.sin(i.t * 9);
       const R = this.kindNow === 'bridge' || this.kindNow === 'train' ? 30 : 22;
@@ -719,7 +722,7 @@ export class Feedback {
     g.clip();
     // The line lit ahead of the fingers.
     const S = this.streak;
-    if (S.length > 1) {
+    if (fx && S.length > 1) {
       g.globalCompositeOperation = 'lighter';
       g.lineCap = 'round';
       for (const [w, a0] of [[8, 0.2], [2.6, 0.95]] as const) {
@@ -748,6 +751,7 @@ export class Feedback {
     const focal = REF_H / 2 / Math.tan(((cam.fov ?? 50) * Math.PI) / 360);
     const wp = this.o.world.position;
     for (const m of this.motes) {
+      if (!fx && m.kind === 'spark') continue;
       A.set(m.x + wp.x, m.y + wp.y, m.z + wp.z);
       const depth = A.distanceTo(E);
       const p = this.screen(i.camera, A);
@@ -839,7 +843,7 @@ export class Feedback {
     }
     // Glints: a soft star on the thing that earned the points.
     g.globalCompositeOperation = 'lighter';
-    for (const gl of this.glints) {
+    for (const gl of fx ? this.glints : []) {
       A.set(gl.x + wp.x, gl.y + wp.y, gl.z + wp.z);
       const p = gl.at ?? this.screen(i.camera, A);
       if (!p) continue;
