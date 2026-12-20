@@ -456,7 +456,7 @@ export default function scenery(c: DecorCtx): Decor {
       let bi = fl.get(sk);
       if (!bi) {
         const ab = r.biomeAt(sk * 8 + 4);
-        bi = { ...ab, fa: variant(r, sk * 8 + 4, ab.a), fb: variant(r, sk * 8 + 4, ab.b), forest: r.amount(sk * 8 + 4, 'forest'), mountain: r.amount(sk * 8 + 4, 'mountain'), eye: r.roadY(sk * 8 + 4) + 1.2, guide: r.treeY(sk * 8 + 4) };
+        bi = { ...ab, fa: variant(r, sk * 8 + 4, ab.a), fb: variant(r, sk * 8 + 4, ab.b), forest: r.woods(sk * 8 + 4).amount, mountain: r.amount(sk * 8 + 4, 'mountain'), eye: r.roadY(sk * 8 + 4) + 1.2, guide: r.treeY(sk * 8 + 4) };
         fl.set(sk, bi);
       }
       const pickB = rng.next() < bi.w;
@@ -697,12 +697,13 @@ export default function scenery(c: DecorCtx): Decor {
     const list: Plant[] = [];
     const rng = sc2.rng;
     for (let s = sc2.s0; s < sc2.s1; s += rng.range(4.5, 7)) {
-      if (r.amount(s, 'forest') <= 0.6 || r.crossingAt(s, 40)) continue;
+      const wd = r.woods(s);
+      if (wd.amount <= 0.6 || r.crossingAt(s, 40)) continue;
       if (!clearOfLines(s, r.treeD)) continue;
       const d = r.treeD + rng.range(-0.8, 0.8);
       const p = r.worldOf(s, d);
       const y = r.groundAt(s, d);
-      const f = F.forest;
+      const f = F[wd.biome];
       const cell = pickW(rng, f.trees);
       // Size the tree so its crown's top (measured from the painting) is on the guide.
       const h = clamp((r.treeY(s) - y) / topOf(cell), 6, 30);

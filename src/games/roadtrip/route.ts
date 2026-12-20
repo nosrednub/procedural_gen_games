@@ -42,6 +42,9 @@ export type Biome =
 export const BIOMES: readonly Biome[] = ['farm', 'pasture', 'meadow', 'prairie', 'forest', 'pine', 'birch', 'lake', 'wetland', 'coast', 'desert', 'canyon', 'mountain', 'vineyard', 'paddy', 'bamboo'];
 export const BIOME_INDEX = Object.fromEntries(BIOMES.map((b, i) => [b, i])) as Record<Biome, number>;
 export type FenceKind = 'rail' | 'wire' | 'stone';
+/** Landscapes with a tree line along the road. */
+export const WOODED: ReadonlySet<Biome> = new Set<Biome>(['forest', 'pine', 'birch', 'bamboo']);
+
 export type GuideKind = 'wire' | 'bridge' | 'fence' | 'trees' | 'clouds';
 
 /** Lane layout across the road (d, metres). The car's lane is centred on d = 0. */
@@ -810,6 +813,14 @@ export class Route {
   }
 
   /** 0..1: how much of a biome there is at s. */
+  /** How wooded the road is at s (forest, pine, birch, bamboo), and which of those leads: these have a tree line the hand can ride. */
+  woods(s: number): { amount: number; biome: Biome } {
+    const { a, b, w } = this.biomeAt(s);
+    const wa = WOODED.has(a) ? 1 - w : 0;
+    const wb = WOODED.has(b) ? w : 0;
+    return { amount: wa + wb, biome: wb > wa ? b : a };
+  }
+
   amount(s: number, biome: Biome): number {
     const { a, b, w } = this.biomeAt(s);
     return (a === biome ? 1 - w : 0) + (b === biome ? w : 0);
@@ -1091,7 +1102,7 @@ export class Route {
     for (const run of this.poles) if (run.s1 > a && run.s0 < b) out.push({ kind: 'wire', s0: run.s0, s1: run.s1, d: run.d, y: (s) => this.wireY(run, s) });
     // Bridges give their own line (crossings.ts: each bridge style has its own shape).
     for (const f of this.fences) if (f.s1 > a && f.s0 < b) out.push({ kind: 'fence', s0: f.s0, s1: f.s1, d: f.d, y: (s) => this.fenceY(f, s) });
-    out.push({ kind: 'trees', s0: a, s1: b, d: this.treeD, y: (s) => (this.amount(s, 'forest') > 0.6 && !this.crossingAt(s, 40) ? this.treeY(s) : null) });
+    out.push({ kind: 'trees', s0: a, s1: b, d: this.treeD, y: (s) => (this.woods(s).amount > 0.6 && !this.crossingAt(s, 40) ? this.treeY(s) : null) });
     return out;
   }
 }
