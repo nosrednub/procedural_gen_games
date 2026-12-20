@@ -106,8 +106,12 @@ function terrainLayer(m: THREE.MeshLambertMaterial, far: boolean): THREE.MeshLam
           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.58, 0.68, 0.7) + (tlN(tp * 0.3) - 0.5) * 0.06, wet * 0.85);
           // Snow above the snow line: ragged, deeper on the flats, thin on the steeper ground.
           float line = uSnowLine + (tlN(tp * 0.004) - 0.5) * 140.0 + (tlN(tp * 0.03) - 0.5) * 40.0;
-          float lie = smoothstep(line - 30.0, line + 50.0, vTW.y) * smoothstep(0.1, 0.5, vSnowW + (tlN(tp * 0.2) - 0.5) * 0.3);
-          vec3 snowC = vec3(0.9, 0.93, 0.98) * (0.94 + (tlN(tp * 0.9) - 0.5) * 0.1);
+          // (The small-scale breakup fades out where a pixel spans metres, so far snow doesn't speckle.)
+          vec2 tfw = fwidth(vTW.xz);
+          float tpx = max(tfw.x, tfw.y);
+          float tfine = 1.0 - smoothstep(0.5, 2.5, tpx);
+          float lie = smoothstep(line - 30.0, line + 50.0, vTW.y) * smoothstep(0.1, 0.5, vSnowW + (tlN(tp * 0.2) - 0.5) * 0.3 * tfine);
+          vec3 snowC = vec3(0.9, 0.93, 0.98) * (0.94 + (tlN(tp * 0.9) - 0.5) * 0.1 * tfine);
           diffuseColor.rgb = mix(diffuseColor.rgb, snowC, clamp(lie, 0.0, 1.0));
         }`,
       );
@@ -259,6 +263,7 @@ export class Land {
     const snow = new Float32Array(N);
     const wet = new Float32Array(N);
     const red = new Float32Array(N);
+    const rock = new Float32Array(N);
     let v = 0;
     for (let j = 0; j <= n; j++)
       for (let i = 0; i <= n; i++, v++) {
@@ -291,6 +296,9 @@ export class Land {
         snow[v] = (1 - smoothstep(0.55, 1.1, slope)) * (h > WATER + 0.3 ? 1 : 0) * (1 - T.wet);
         wet[v] = T.wet;
         red[v] = Math.min(1, T.w[BIOME_INDEX.canyon] + T.w[BIOME_INDEX.desert] * 0.8);
+        // Canyon walls and their ledges are rock all the way up (the ledges' treads too, so the rock
+        // doesn't stop in a saw-tooth where the tread meets the wall on the 2 m grid).
+        rock[v] = T.w[BIOME_INDEX.canyon] * smoothstep(T.bed + 3, T.bed + 10, h);
       }
     const idx: number[] = [];
     for (let j = 0; j < n; j++)
@@ -308,6 +316,7 @@ export class Land {
     g.setAttribute('aSnowW', new THREE.BufferAttribute(snow, 1));
     g.setAttribute('aWet', new THREE.BufferAttribute(wet, 1));
     g.setAttribute('aRed', new THREE.BufferAttribute(red, 1));
+    g.setAttribute('aRock', new THREE.BufferAttribute(rock, 1));
     g.setIndex(idx);
     const m = new THREE.Mesh(g, mat);
     m.receiveShadow = true;

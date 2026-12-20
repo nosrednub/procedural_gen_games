@@ -9,17 +9,20 @@
 // cabin-seat (front seat, the child's seat and things), cabin-light (the light
 // that moves through the car each frame).
 import { Painter, Pt } from './paint';
-import { paintRoof, paintWindscreen, paintAPillar, paintDash, paintFrontDoor, paintVisor } from './cabin-front';
+import { paintRoof, paintWindscreen, paintBonnet, paintAPillar, paintDash, paintFrontDoor, paintVisor } from './cabin-front';
+import { RNG } from '../../engine/rng';
 import { paintBPillar, paintFrame, paintPane, paintRearDoor, paneFrontX, GLASS_TOP } from './cabin-side';
 export { paneShape } from './cabin-side';
 import { paintFrontBelt, paintFrontSeat, paintChildSeat } from './cabin-seat';
+import { WINDSCREEN, FRONT_GLASS } from './cabin-geom';
 export { paintLight, paintGlow, TABLET_BOX } from './cabin-light';
 export type { SunInCar } from './cabin-light';
 
 /** Where things are, in reference coordinates (shared with the hand, the camera and the weather). */
 export const LAYOUT = {
-  windscreen: [[0, 182], [150, 179], [318, 177], [340, 200], [360, 392], [0, 392]] as Pt[],
-  front: [[386, 182], [404, 176], [432, 208], [462, 322], [476, 424], [398, 426]] as Pt[],
+  /** The windscreen's opening and the front door's window (projected from the cabin box, cabin-geom.ts). */
+  windscreen: WINDSCREEN,
+  front: FRONT_GLASS,
   rear: [[548, 80], [566, 40], [600, 12], [634, 0], [1086, 0], [1172, 684], [604, 500]] as Pt[],
   quarter: [[1142, 0], [1152, 0], [1344, 188], [1344, 740], [1192, 692]] as Pt[],
   /** The top edge of the lowered glass (from its rounded front corner to the divider), and the sill. */
@@ -34,7 +37,12 @@ export const LAYOUT = {
 export interface InteriorOptions {
   /** Paint the lowered side glass into the interior (default true). */
   glass?: boolean;
+  /** The car's paint (car.paint), for the bonnet seen through the windscreen. */
+  paint?: number;
 }
+
+/** The paint car.ts picks for this seed (main.ts's first fork, then Car's first pick); pass `paint` to be sure. */
+const paintFor = (seed: number) => new RNG(seed).fork().pick([0x8a2a2a, 0x2e4a6a, 0x4a6a3a, 0xc8c0b0, 0x6a5a8a]);
 
 /** Paint the whole cabin onto a canvas (any size; 16:9). Pure: the same seed always paints the same picture. */
 export function paintInterior(canvas: HTMLCanvasElement, seed: number, opts: InteriorOptions = {}): void {
@@ -44,10 +52,11 @@ export function paintInterior(canvas: HTMLCanvasElement, seed: number, opts: Int
   // Back to front: the roof lining with the windows cut out of it, then what's
   // furthest forward, the right side, and the seats nearest the eye.
   paintRoof(P, seed, [LAYOUT.windscreen, LAYOUT.front, LAYOUT.rear, LAYOUT.quarter]);
+  paintBonnet(P, LAYOUT.windscreen, opts.paint ?? paintFor(seed));
   paintWindscreen(P, LAYOUT.windscreen);
   paintDash(P);
-  paintAPillar(P, LAYOUT.front);
   paintFrontDoor(P);
+  paintAPillar(P);
   paintVisor(P);
   if (opts.glass !== false) paintPane(P, LAYOUT.glass[0], LAYOUT.glass[1]);
   paintRearDoor(P, seed, LAYOUT.sill[0], LAYOUT.sill[1]);

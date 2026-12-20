@@ -70,6 +70,7 @@ const FRAG = /* glsl */ `
   uniform float uTogether[4];
   uniform float uWarm;
   uniform float uDim;
+  uniform float uAll;
   const float PI = 3.14159265;
 
   float hash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
@@ -139,7 +140,9 @@ const FRAG = /* glsl */ `
     alb = mix(alb, uCloth * (0.9 + 0.15 * vnoise(vBind * 1400.0)), cloth);
     // Occlusion: baked, plus the sides of fingers closed up against their neighbours.
     float ao = vAO;
-    ao *= 1.0 - 0.45 * clamp(vSide.x + vSide.y, 0.0, 1.0) * 0.8;
+    // (Strongest right where a finger's side faces its neighbour: a dark line between the fingers.)
+    float side = clamp(vSide.x + vSide.y, 0.0, 1.0);
+    ao *= 1.0 - 0.62 * side * side;
     float NL = dot(N, L);
     // Diffuse wrapping further in red: the scatter under the skin.
     vec3 wrap = mix(vec3(0.32, 0.13, 0.08), vec3(0.1), cloth);
@@ -177,11 +180,10 @@ const FRAG = /* glsl */ `
     float fr = pow(1.0 - NV, 3.0);
     col += uAmb * vec3(0.95, 1.0, 1.1) * fr * 0.12 * ao * mix(0.4, 1.0, open) * (1.0 - cloth * 0.5);
     col *= uDim;
-    // To display colour, with the same warm grade the world gets.
-    vec3 s = toSRGB(col);
-    s = mix(s, s * vec3(1.06, 1.0, 0.9) + vec3(0.02, 0.012, 0.0), uWarm);
-    outA = vec4(s, 1.0) * outside;
-    outB = vec4(s, 1.0) * (1.0 - outside);
+    // Linear light, premultiplied; compose.ts grades it as it grades the world. (In the view from
+    // outside the car the arm is in the world itself, all of it in the first output.)
+    outA = vec4(col, 1.0) * max(outside, uAll);
+    outB = vec4(col, 1.0) * (1.0 - outside) * (1.0 - uAll);
   }`;
 
 export function skinMaterial(): THREE.ShaderMaterial {
@@ -206,6 +208,7 @@ export function skinMaterial(): THREE.ShaderMaterial {
       uTogether: { value: [1, 1, 1, 1] },
       uWarm: { value: 0.3 },
       uDim: { value: 1 },
+      uAll: { value: 0 },
     },
   });
 }

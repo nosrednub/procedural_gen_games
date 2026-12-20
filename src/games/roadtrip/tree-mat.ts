@@ -8,7 +8,7 @@
 //   - snow on whatever faces up;
 //   - a dithered hand-over to the billboards beyond uLodNear (flora-mat.ts).
 import * as THREE from 'three';
-import { floraU, WIND_GLSL, DITHER_GLSL, MIPALPHA_GLSL } from './flora-mat';
+import { floraU, WIND_GLSL, DITHER_GLSL, MIPALPHA_GLSL, HANDOVER_GLSL } from './flora-mat';
 import { treeLook } from './flora-paint';
 import { leafAtlas, barkMaps } from './tree-tex';
 import { TREE_SPECS } from './tree-geo';
@@ -16,10 +16,11 @@ import { TREE_SPECS } from './tree-geo';
 /** Shared GLSL: the instance's sway (world space), the LOD fade and the snow line. Needs aI (rnd, -). */
 const TREE_VS = /* glsl */ `
   attribute vec2 aI;
-  uniform float uTime, uWind, uWindPhase, uSeason, uSnowLine, uLodNear, uLodBand;
+  uniform float uTime, uWind, uWindPhase, uSeason, uSnowLine, uLodNear, uLodBand, uLodShrub, uLodJit;
   uniform vec2 uWindDir;
   varying float vFade, vUpN, vAlt;
   ${WIND_GLSL}
+  ${HANDOVER_GLSL}
   float tAlH(vec2 p) { p = mod(p, 4096.0); p = fract(p * vec2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
   float tAlN(vec2 p) {
     vec2 i = floor(p), f = fract(p);
@@ -46,7 +47,8 @@ const sway = (extra = '') => /* glsl */ `
   }
   vec4 mvPosition = modelViewMatrix * wp;
   gl_Position = projectionMatrix * mvPosition;
-  vFade = smoothstep(uLodNear, uLodNear + uLodBand, length((modelMatrix * vec4(io, 1.0)).xyz - cameraPosition));
+  float ho = handOver(aI.x, aI.y);
+  vFade = smoothstep(ho, ho + uLodBand, length((modelMatrix * vec4(io, 1.0)).xyz - cameraPosition));
   vUpN = normal.y;
   vAlt = tAbove(io);`;
 
@@ -92,12 +94,18 @@ export function treeMats(name: string): TreeMats {
         `#include <color_fragment>
         {
           // Snow on the tops of limbs.
+          #ifdef ROCK
+          // The scan is warm sandstone: weather it toward grey granite, lichen-pale on top.
+          float lum = dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11));
+          diffuseColor.rgb = mix(vec3(lum), diffuseColor.rgb, 0.3) * 1.6 * mix(vec3(1.0), vec3(1.05, 1.08, 0.95), smoothstep(0.5, 0.9, vUpN));
+          #endif
           float sn = max(uSnow, vAlt) * smoothstep(0.25, 0.7, vUpN);
           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.9, 0.92, 0.96), sn * 0.9);
         }`,
       );
   };
-  bark.customProgramCacheKey = () => `tree-bark-${normal ? 'n' : 'p'}`;
+  if (sp.bark === 'rock') bark.defines = { ROCK: '' };
+  bark.customProgramCacheKey = () => `tree-bark-${normal ? 'n' : 'p'}-${sp.bark === 'rock' ? 'r' : 'b'}`;
 
   // ---- Leaves ----
   let leaves: THREE.MeshLambertMaterial | null = null;
@@ -110,13 +118,14 @@ export function treeMats(name: string): TreeMats {
       cols.push(lin(c[0]), lin(c[1] ?? c[0]));
     }
     const keep = look.keep ?? [1, 1, 1, look.evergreen ? 1 : 0];
-    const bloomCol = look.blossom?.[0]?.[0] ?? '#ffffff';
-    const bloom = [0, 1, 2, 3].map((s) => (look.blossom?.[s] ? 0.7 : 0));
+    // Blossom: spring's full bloom; a lighter scatter of a later flowering (lilac on the flowering shrubs).
+    const bloomCol = [0, 1, 2, 3].map((s) => lin(look.blossom?.[s]?.[0] ?? '#ffffff'));
+    const bloom = [0, 1, 2, 3].map((s) => (look.blossom?.[s] ? (s === 0 ? 0.62 : 0.22) : 0));
     const U = {
       uCol: { value: cols },
       uKeep: { value: keep.slice(0, 4) },
       uBloom: { value: bloom },
-      uBloomCol: { value: lin(bloomCol) },
+      uBloomCol: { value: bloomCol },
     };
     /** Season pick and card fall, shared by the colour pass and the shadow pass. */
     const seasonVS = /* glsl */ `
@@ -125,7 +134,7 @@ export function treeMats(name: string): TreeMats {
       uniform float uKeep[4];
       uniform float uBloom[4];
       uniform vec3 uCol[8];
-      uniform vec3 uBloomCol;
+      uniform vec3 uBloomCol[4];
       varying vec3 vCol;
       varying float vAO;`;
     const seasonBegin = /* glsl */ `
@@ -144,7 +153,7 @@ export function treeMats(name: string): TreeMats {
         transformed = mix(aCtr, transformed, show);
         vCol = mix(uCol[k * 2], uCol[k * 2 + 1], aLeaf.z);
         float bl = mix(uBloom[a], uBloom[b], f);
-        if (fract(aLeaf.y * 13.7) < bl) vCol = uBloomCol * (0.85 + aLeaf.z * 0.2);
+        if (fract(aLeaf.y * 13.7) < bl) vCol = uBloomCol[f > 0.5 ? b : a] * (0.85 + aLeaf.z * 0.2);
         vCol *= 0.9 + aI.x * 0.2;
         vAO = aLeaf.x;
       }`;

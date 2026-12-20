@@ -1,11 +1,13 @@
-// The front half of the painted cabin: the roof lining with its soft folds and the
-// dome light, the windscreen's frame and tint band, the sun visor and its clip, the
-// grab handle, the rear-view mirror (the road behind in it) and the air freshener,
-// the windscreen pillar, the little front side window with the side mirror, the
-// dashboard with its vent, and the front door panel (switch, handle, pull, and a
-// map in the pocket). All in reference coordinates.
+// The front half of the painted cabin: the roof lining, the windscreen's frame and
+// tint band, the passenger's sun visor folded up and the grab handle over the front
+// door, the windscreen pillar, the front door's window (the side mirror outside it),
+// the dashboard with the centre stack's vent and clock, and the front door panel
+// (almost all of it hidden behind the front seat). All drawn from the cabin box in
+// cabin-geom.ts, so its lines run where the world's do. The rear-view mirror, the
+// dome light and the driver's side are out of the frame to the left at this angle.
 import { Painter, Pt } from './paint';
-import { bands, rings, specks, poly, line, rrect, oval, within } from './cabin-kit';
+import { bands, rings, specks, poly, line, oval, within, offset, lerpPt } from './cabin-kit';
+import { pr, sideZ, belt, onSide, A, WS, DASH, B, BONNET, A_PILLAR, FRONT_GLASS } from './cabin-geom';
 
 // The cabin's palette: warm greys and browns, as in the references.
 export const PAL = {
@@ -21,21 +23,28 @@ export const PAL = {
   chrome: ['#e6e4de', '#b9b6b0', '#85827e', '#57554f'],
 };
 
+/** A rectangle on the dash's face (the vertical face under its lip), across z and up y. */
+const onFace = (z0: number, z1: number, y0: number, y1: number): Pt[] => [pr(DASH.lipX, y1, z0), pr(DASH.lipX, y1, z1), pr(DASH.lipX, y0, z1), pr(DASH.lipX, y0, z0)];
+
+/** Where the instruments glow at night: the centre stack's middle, and the lit faces (polygons). */
+export const DASH_GLOW: Pt = pr(DASH.lipX, 0.72, 0.06);
+export const INSTRUMENTS: Pt[][] = [onFace(0.0, 0.16, 0.695, 0.725), onFace(0.04, 0.07, 0.62, 0.65), onFace(0.1, 0.13, 0.62, 0.65)];
+/** The foot of the windscreen, across the car (the dash top's glare, the glow's reflection). */
+export const WS_FOOT: Pt[] = [pr(WS.footX, WS.footY, -0.4), pr(WS.footX, WS.footY, 0.74)];
+/** The middle of the windscreen's header (the roof by the glass, lit by what comes through it). */
+export const WS_HEAD: Pt = pr(WS.headX, WS.headY, 0.2);
+
 export function paintRoof(P: Painter, seed: number, windows: Pt[][]): void {
   const all = poly(P, [[0, 0], [1344, 0], [1344, 756], [0, 756]]);
   // Light from the windscreen and the side window: brighter low and to the right, darker up in the roof.
-  rings(P, all, 230, 250, 640, 330, PAL.roof, [0, 0.3, 0.46, 0.6, 0.74, 0.88]);
-  // Soft folds of the lining: long gentle swells, each a lit crest over a shadowed trough.
-  const folds: Pt[][] = [
-    [[-20, 74], [120, 58], [260, 52], [380, 38], [470, 10]],
-    [[-20, 128], [100, 112], [230, 104], [340, 92], [420, 64], [470, 30]],
-    [[160, 20], [260, 14], [360, 4]],
-  ];
+  rings(P, all, 300, 200, 640, 330, PAL.roof, [0, 0.3, 0.46, 0.6, 0.74, 0.88]);
+  // Soft folds of the lining, running along the car (toward the road's vanishing point).
+  const folds: Pt[][] = [0.5, 0.62, 0.74].map((z) => [pr(-0.3, 1.66, z), pr(0.2, 1.66, z), pr(0.66, 1.66, z)]);
   for (const f of folds) {
     // Broad and soft: a lit swell, dithered, over a shadowed trough.
-    line(P, f.map(([x, y]) => [x, y + 9] as Pt), '#3e352d', 12, 0.12, true);
+    line(P, f.map(([x, y]) => [x + 9, y] as Pt), '#3e352d', 12, 0.12, true);
     line(P, f, '#b09f86', 14, 0.1, true);
-    line(P, f.map(([x, y]) => [x, y - 2] as Pt), '#b09f86', 6, 0.1, true);
+    line(P, f.map(([x, y]) => [x - 2, y] as Pt), '#b09f86', 6, 0.1, true);
   }
   // The weave of the lining: fine flecks of light and dark.
   specks(P, all, '#5a4e42', 0.008, seed + 2);
@@ -44,50 +53,113 @@ export function paintRoof(P: Painter, seed: number, windows: Pt[][]): void {
 }
 
 export function paintWindscreen(P: Painter, ws: Pt[]): void {
+  const glass = poly(P, ws);
   // The tinted sun band across the top of the glass (see-through: it stays translucent).
-  const band = poly(P, [[0, 182], [318, 177], [324, 184], [334, 212], [0, 214]]);
-  P.fill(band, 'rgba(58,74,92,0.34)');
-  within(P, band, () => {
+  const g = (t: number, z: number) => pr(WS.headX + (WS.footX - WS.headX) * t, WS.headY + (WS.footY - WS.headY) * t, z);
+  within(P, glass, () => {
+    const band = poly(P, [g(-0.05, -0.6), g(-0.05, 0.9), g(0.11, 0.9), g(0.11, -0.6)]);
+    P.fill(band, 'rgba(58,74,92,0.34)');
     // A dithered lower edge so the band fades in pixels, not a gradient.
-    const c = P.ctx;
-    c.fillStyle = 'rgba(58,74,92,0.3)';
-    for (let x = 0; x < P.X(340); x += 2) c.fillRect(x, P.Y(214), 1, Math.max(1, P.ky * 2));
+    const edge = [g(0.11, -0.6), g(0.11, 0.9)];
+    line(P, edge, 'rgba(58,74,92,0.3)', 4, 1);
+    // A faint sheen across the glass, the windscreen's own reflection of the dash.
+    P.fill(poly(P, [g(0.1, 0.05), g(0.1, 0.2), g(1, -0.05), g(1, -0.2)]), 'rgba(255,248,236,0.06)');
   });
-  // A faint sheen across the glass, the windscreen's own reflection of the dash.
-  const sheen = poly(P, [[80, 214], [150, 214], [40, 392], [-30, 392]]);
-  P.fill(sheen, 'rgba(255,248,236,0.06)');
   // The lip of the lining folding down over the top of the glass, and the seal.
-  const lip = poly(P, [[0, 168], [150, 166], [318, 166], [336, 178], [344, 196], [320, 186], [150, 184], [0, 186]], true, 0.4);
-  bands(P, lip, 0, 166, 0, 186, ['#9c8b74', '#85755f', '#6a5c4c'], [0, 0.4, 0.75], 2);
-  line(P, [[0, 186], [150, 184], [318, 182], [340, 202]], PAL.rubber, 5);
-  line(P, [[0, 184], [150, 182], [316, 180]], '#3a3436', 1.2, 0.8);
-  // The seal down the windscreen's right edge.
-  line(P, [[340, 200], [360, 392]], PAL.rubber, 5);
+  const head: Pt[] = [ws[0], ws[1]];
+  const up = offset(head, -14);
+  const lip = poly(P, [...up, ...head.slice().reverse()]);
+  const la = lerpPt(up[0], up[1], 0.6);
+  const lb = lerpPt(head[0], head[1], 0.6);
+  bands(P, lip, la[0], la[1], lb[0], lb[1], ['#9c8b74', '#85755f', '#6a5c4c'], [0, 0.4, 0.75], 2);
+  line(P, head, PAL.rubber, 5);
+  line(P, offset(head, -2), '#3a3436', 1.2, 0.8);
+  // The seal down the windscreen's right edge, and along its foot.
+  line(P, [ws[1], ws[2]], PAL.rubber, 5);
   P.stroke(P.path(ws), PAL.ink, 2, 0.8);
 }
 
-export function paintAPillar(P: Painter, front: Pt[]): void {
-  const pillar = poly(P, [[318, 177], [388, 180], [404, 176], [400, 426], [362, 426], [340, 200]]);
-  bands(P, pillar, 336, 300, 402, 300, ['#a48c70', '#8f7a62', '#786652', '#5f5144'], [0, 0.3, 0.6, 0.85]);
-  P.texture(pillar, 0.08, 0.18);
-  line(P, [[344, 204], [366, 392]], '#c2a986', 1.5, 0.7);
-  P.stroke(pillar, PAL.line, 2, 0.9);
+const hex = (c: number) => `#${c.toString(16).padStart(6, '0')}`;
+/** A paint colour shaded toward black (k < 1) or white (k > 1). */
+function shade(c: number, k: number): string {
+  const ch = [(c >> 16) & 255, (c >> 8) & 255, c & 255].map((v) => Math.round(k <= 1 ? v * k : v + (255 - v) * (k - 1)));
+  return hex((ch[0] << 16) | (ch[1] << 8) | ch[2]);
+}
 
-  // The side mirror outside the little window: its housing, and the road behind in its glass.
-  const housing = poly(P, [[418, 350], [452, 340], [482, 346], [490, 384], [482, 422], [426, 424], [414, 390]], true, 0.5);
-  bands(P, housing, 418, 340, 486, 424, ['#3a383c', '#2a282c', '#1c1b1e'], [0, 0.35, 0.7]);
-  const g = poly(P, [[428, 358], [470, 353], [478, 388], [472, 414], [432, 415], [424, 388]], true, 0.5);
-  mirrorView(P, g, 450, 384, 54, 62, 0.9);
-  line(P, [[432, 362], [464, 358]], '#ffffff', 1.5, 0.55);
-  P.stroke(g, '#0e0d0f', 1.5);
+/**
+ * The bonnet, out through the windscreen: the car's own paint from the foot of the glass to
+ * its nose, the sky in its lacquer toward the front, the two creases along it, and the
+ * wipers parked along the foot. Without it the road would run straight up under the dash.
+ */
+export function paintBonnet(P: Painter, ws: Pt[], paint: number): void {
+  const { rearX, rearY, noseX, noseY, halfW } = BONNET;
+  const at = (x: number, z: number) => pr(x, rearY + (noseY - rearY) * ((x - rearX) / (noseX - rearX)) + 0.03 * (1 - (z / halfW) ** 2), z);
+  const outline: Pt[] = [];
+  for (let i = 0; i <= 8; i++) outline.push(at(rearX, -halfW - 0.3 + ((2 * halfW + 0.3) * i) / 8));
+  for (let i = 0; i <= 6; i++) outline.push(at(rearX + ((noseX - 0.25 - rearX) * i) / 6, halfW));
+  for (let i = 0; i <= 10; i++) {
+    const a = (i / 10) * Math.PI;
+    const z = halfW * Math.cos(a);
+    outline.push(at(noseX - 0.25 + 0.25 * Math.sin(a) ** 0.6, z));
+  }
+  for (let i = 0; i <= 4; i++) outline.push(at(noseX - 0.25 - ((noseX - 0.25 - rearX) * i) / 4, -halfW - 0.3));
+  const glass = poly(P, ws);
+  within(P, glass, () => {
+    const bon = poly(P, outline, true, 0.2);
+    const near = at(rearX, 0.2);
+    const far = at(noseX, 0.2);
+    // Darker close to the glass (the dash's shadow in the paint), the sky reflected toward the nose.
+    bands(P, bon, near[0], near[1], far[0], far[1], [shade(paint, 0.55), shade(paint, 0.72), shade(paint, 0.86), shade(paint, 1.0), shade(paint, 1.18)], [0, 0.2, 0.45, 0.7, 0.9], 2);
+    P.texture(bon, 0.06, 0.15);
+    // The two creases running out along it, each a lit edge over a shadowed one.
+    for (const z of [-0.38, 0.38]) {
+      const c = [at(rearX + 0.05, z), at(noseX - 0.4, z * 0.92)];
+      line(P, c, shade(paint, 0.5), 2, 0.6);
+      line(P, c.map(([x, y]) => [x, y - 1.5] as Pt), shade(paint, 1.35), 1, 0.7);
+    }
+    // Its nose: a lit lip against the road.
+    line(P, outline.slice(15, 26), shade(paint, 1.45), 1.5, 0.8, true);
+    P.stroke(bon, PAL.ink, 1.5, 0.7);
+    // The wipers, parked along the foot of the glass: dark arms and their rubber blades.
+    for (const [z0, z1] of [[-0.62, 0.05], [0.0, 0.62]] as Pt[]) {
+      const arm = [pr(rearX - 0.04, rearY + 0.035, z0), pr(rearX - 0.07, rearY + 0.05, z1)];
+      line(P, arm, '#151414', 4);
+      line(P, arm.map(([x, y]) => [x, y - 2] as Pt), '#5a5858', 1, 0.8);
+    }
+  });
+}
+
+export function paintAPillar(P: Painter): void {
+  // The front door's window: its frame, and the side mirror outside it.
+  const fg = FRONT_GLASS;
+  // The side mirror: its housing on its arm, and the road behind in its glass.
+  const h0 = pr(1.06, 0.92, 0.97);
+  const h1 = pr(1.06, 1.07, 0.97);
+  const h2 = pr(1.15, 1.07, 1.2);
+  const h3 = pr(1.15, 0.92, 1.2);
+  const housing = poly(P, [h0, h1, lerpPt(h1, h2, 0.5), h2, h3, lerpPt(h3, h0, 0.5)], true, 0.3);
+  bands(P, housing, h1[0], h1[1], h3[0], h3[1], ['#3a383c', '#2a282c', '#1c1b1e'], [0, 0.35, 0.7]);
+  const mg = [pr(1.075, 0.935, 0.99), pr(1.075, 1.055, 0.99), pr(1.14, 1.055, 1.18), pr(1.14, 0.935, 1.18)];
+  const glass = poly(P, mg, true, 0.3);
+  const c = lerpPt(mg[0], mg[2], 0.5);
+  mirrorView(P, glass, c[0], c[1], Math.abs(mg[2][0] - mg[0][0]), Math.abs(mg[0][1] - mg[1][1]), 0.9);
+  P.stroke(glass, '#0e0d0f', 1.5);
   P.stroke(housing, PAL.ink, 2);
+  // The window's frame: a fat rubber channel with a lighter lip inside.
+  P.stroke(P.path(fg), PAL.rubber, 10);
+  P.stroke(P.path(fg), '#3c383e', 5);
+  P.stroke(P.path(fg), '#1c1a1d', 2);
+  line(P, offset([fg[0], fg[1]], -6), '#5e5a64', 1.2, 0.9);
 
-  // The little window's frame: a fat rubber channel with a lighter lip inside.
-  P.stroke(P.path(front), PAL.rubber, 18);
-  P.stroke(P.path(front), '#3c383e', 9);
-  P.stroke(P.path(front), '#1c1a1d', 4);
-  P.stroke(P.path([[407, 186], [433, 214], [463, 326], [474, 418]], false), '#5e5a64', 1.2, 0.9);
-  P.stroke(P.path([[392, 188], [396, 418]], false), '#5e5a64', 1.2, 0.8);
+  // The pillar: a padded trim from the dash up to the header, lit from the side glass.
+  const pil = poly(P, A_PILLAR);
+  const [t0, t1, b1, b0] = A_PILLAR;
+  bands(P, pil, t0[0], t0[1], t1[0], t1[1], ['#a48c70', '#8f7a62', '#786652', '#5f5144'], [0, 0.3, 0.6, 0.85]);
+  P.texture(pil, 0.08, 0.18);
+  // Its crest, catching the light, and the shadowed side by the windscreen.
+  line(P, [lerpPt(t0, t1, 0.35), lerpPt(b0, b1, 0.3)], '#c2a986', 1.5, 0.7);
+  line(P, [lerpPt(t0, t1, 0.08), lerpPt(b0, b1, 0.08)], '#5a4a3c', 2, 0.6);
+  P.stroke(pil, PAL.line, 2, 0.9);
 }
 
 /** The road behind, seen in a mirror: sky, a strip of land, the road narrowing to a point. */
@@ -110,163 +182,112 @@ export function mirrorView(P: Painter, glass: Path2D, cx: number, cy: number, w:
 }
 
 export function paintDash(P: Painter): void {
-  const dash = poly(P, [[0, 392], [360, 392], [400, 430], [404, 520], [0, 520]]);
-  bands(P, dash, 0, 392, 0, 520, PAL.dash, [0, 0.07, 0.2, 0.5, 0.8]);
-  specks(P, dash, '#3e3b39', 0.02, 11);
-  // The top of the dash catches the sky: a pale line along its edge.
-  line(P, [[0, 393], [358, 393]], '#7a7470', 2);
-  line(P, [[0, 396], [356, 396]], '#2a2828', 1, 0.8);
-  // The vent: a frame, louvres stepping down, and one tab to aim them.
-  const vent = rrect(P, 296, 412, 80, 42, 6);
-  P.fill(vent, '#141314');
-  within(P, vent, () => {
-    for (let y = 416; y < 454; y += 6) {
-      line(P, [[298, y], [376, y + 1]], '#4e4b4a', 2.5);
-      line(P, [[298, y - 1.5], [376, y - 0.5]], '#6e6a66', 1, 0.8);
-    }
-  });
-  P.fill(rrect(P, 330, 428, 10, 8, 2), '#8a8682');
-  P.stroke(vent, '#5c5856', 2);
-  P.stroke(vent, PAL.ink, 1);
-  // The glovebox seam and its latch, low under the vent.
-  line(P, [[190, 470], [372, 472], [388, 520]], '#121112', 1.5, 0.9, true);
-  line(P, [[190, 472], [372, 474]], '#4e4a48', 1, 0.6);
-  P.fill(rrect(P, 300, 482, 30, 8, 3), '#3c3a3a');
-  line(P, [[302, 482], [328, 482]], '#6c6866', 1);
-  // The edge of the centre stack peeking past the headrest: the clock's little amber display
-  // and a dial (the driver's gauges are further left, out of sight behind the seat).
-  const lcd = rrect(P, 204, 404, 44, 14, 2);
+  // The top, from the foot of the glass back to the lip, and the face under the lip.
+  const zL = -0.6;
+  const zR = sideZ(DASH.topY) - 0.06;
+  const top = poly(P, [pr(WS.footX + 0.02, DASH.topY, zL), pr(WS.footX + 0.02, DASH.topY, zR), pr(DASH.lipX, DASH.topY - 0.02, zR), pr(DASH.lipX, DASH.topY - 0.02, zL)]);
+  const face = poly(P, [pr(DASH.lipX, DASH.topY - 0.02, zL), pr(DASH.lipX, DASH.topY - 0.02, zR), pr(DASH.lipX, 0.2, zR), pr(DASH.lipX, 0.2, zL)]);
+  const f0 = pr(DASH.lipX, 0.86, 0.2);
+  const f1 = pr(DASH.lipX, 0.4, 0.2);
+  bands(P, face, f0[0], f0[1], f1[0], f1[1], PAL.dash, [0, 0.07, 0.2, 0.5, 0.8]);
+  specks(P, face, '#3e3b39', 0.02, 11);
+  const a = pr(WS.footX, DASH.topY, 0.2);
+  const b = pr(DASH.lipX, DASH.topY, 0.2);
+  bands(P, top, a[0], a[1], b[0], b[1], ['#5a5654', '#4a4644', '#3e3b39'], [0, 0.4, 0.8], 2);
+  // The lip catches the sky: a pale line along its edge, and its shadow under it.
+  const lip = [pr(DASH.lipX, DASH.topY - 0.02, zL), pr(DASH.lipX, DASH.topY - 0.02, zR)];
+  line(P, lip, '#7a7470', 2);
+  line(P, lip.map(([x, y]) => [x, y + 3] as Pt), '#2a2828', 1, 0.8);
+  // The centre stack: a pair of vents, the clock's little amber display, and a dial.
+  for (const [z0, z1] of [[-0.12, -0.01], [0.01, 0.12]]) {
+    const v = poly(P, onFace(z0, z1, 0.75, 0.81));
+    P.fill(v, '#141314');
+    within(P, v, () => {
+      for (let y = 0.755; y < 0.81; y += 0.012) {
+        line(P, [pr(DASH.lipX, y, z0), pr(DASH.lipX, y, z1)], '#4e4b4a', 2.5);
+        line(P, [pr(DASH.lipX, y + 0.003, z0), pr(DASH.lipX, y + 0.003, z1)], '#6e6a66', 1, 0.8);
+      }
+    });
+    P.stroke(v, '#5c5856', 2);
+    P.stroke(v, PAL.ink, 1);
+  }
+  const lcd = poly(P, onFace(0.0, 0.16, 0.69, 0.73));
   P.fill(lcd, '#141210');
-  for (const [x, w] of [[209, 6], [217, 6], [228, 6], [236, 6]] as Pt[]) P.fill(rrect(P, x, 407, w, 8, 1), '#c88a3a');
-  P.fill(rrect(P, 225, 408, 1.5, 2, 0.5), '#c88a3a');
-  P.fill(rrect(P, 225, 412, 1.5, 2, 0.5), '#c88a3a');
+  for (let i = 0; i < 4; i++) {
+    const z = 0.02 + i * 0.033 + (i > 1 ? 0.012 : 0);
+    P.fill(poly(P, onFace(z, z + 0.022, 0.698, 0.722)), '#c88a3a');
+  }
   P.stroke(lcd, '#4a4644', 1.2);
-  const dial = oval(P, 224, 444, 11, 11);
-  bands(P, dial, 214, 434, 234, 454, ['#6a6662', '#3e3b39', '#262423'], [0, 0.4, 0.75], 1);
-  line(P, [[224, 444], [229, 437]], '#d8d4ce', 1.2);
-  P.stroke(dial, PAL.ink, 1.2);
-  // The dash's own seams.
-  P.stroke(dash, PAL.ink, 2, 0.8);
+  for (const z of [0.055, 0.115]) {
+    const [x, y] = pr(DASH.lipX, 0.635, z);
+    const dial = oval(P, x, y, 8, 9);
+    bands(P, dial, x - 8, y - 9, x + 8, y + 9, ['#6a6662', '#3e3b39', '#262423'], [0, 0.4, 0.75], 1);
+    line(P, [[x, y], [x + 4, y - 6]], '#d8d4ce', 1.2);
+    P.stroke(dial, PAL.ink, 1.2);
+  }
+  // The passenger's vent at the far end (mostly behind the seat), and the glovebox seam.
+  const pv = poly(P, onFace(0.5, 0.68, 0.76, 0.81));
+  P.fill(pv, '#141314');
+  P.stroke(pv, '#5c5856', 1.5);
+  line(P, [pr(DASH.lipX, 0.66, 0.24), pr(DASH.lipX, 0.66, zR)], '#121112', 1.5, 0.9);
+  P.stroke(top, PAL.ink, 1.5, 0.8);
+  P.stroke(face, PAL.ink, 2, 0.8);
 }
 
 export function paintFrontDoor(P: Painter): void {
-  const door = poly(P, [[398, 426], [478, 424], [486, 756], [340, 756], [344, 520], [404, 520], [402, 440]]);
-  bands(P, door, 0, 426, 0, 756, ['#7a6e60', '#6c6155', '#5c534a', '#4c453e', '#3e3833'], [0, 0.12, 0.3, 0.55, 0.8]);
+  // Almost all of it behind the front seat: the panel under the window, its padded rail along the belt.
+  const z = 0.8;
+  const x0 = B.front;
+  const x1 = A.rearBase;
+  const door = poly(P, [pr(x0, belt(x0) - 0.01, z), pr(x1, belt(x1) - 0.01, z), pr(x1, 0.2, z), pr(x0, 0.2, z)]);
+  const d0 = pr(x0, belt(x0), z);
+  const d1 = pr(x0, 0.4, z);
+  bands(P, door, d0[0], d0[1], d1[0], d1[1], ['#7a6e60', '#6c6155', '#5c534a', '#4c453e', '#3e3833'], [0, 0.12, 0.3, 0.55, 0.8]);
   P.texture(door, 0.1, 0.2);
-  // The upper trim under the window, a padded rail catching the light.
-  const rail = poly(P, [[400, 428], [478, 426], [479, 446], [401, 450]]);
-  bands(P, rail, 0, 428, 0, 450, ['#a09080', '#847566', '#665a4e'], [0, 0.35, 0.7], 2);
+  const rail = poly(P, [pr(x0, belt(x0) - 0.005, z), pr(x1, belt(x1) - 0.005, z), pr(x1, belt(x1) - 0.06, z), pr(x0, belt(x0) - 0.06, z)]);
+  bands(P, rail, d0[0], d0[1], d0[0], d0[1] + 20, ['#a09080', '#847566', '#665a4e'], [0, 0.35, 0.7], 2);
   P.stroke(rail, PAL.line, 1.5, 0.9);
-  // The inner handle: a chrome lever in a dark recess, high on the panel.
-  const rec = poly(P, [[414, 470], [446, 466], [452, 500], [418, 506]], true, 0.4);
-  bands(P, rec, 0, 466, 0, 506, ['#0e0d0d', '#1a1817', '#26221f'], [0, 0.5, 0.8], 2);
-  line(P, [[424, 476], [426, 492], [440, 498]], PAL.chrome[2], 4, 1, true);
-  line(P, [[423, 475], [425, 491], [439, 497]], PAL.chrome[0], 1.5, 1, true);
-  P.stroke(rec, '#8a7c6c', 1.5, 0.8);
-  P.stroke(rec, PAL.ink, 1);
-  // The armrest: a padded ledge standing out of the panel, lit on top, a shadow under it.
-  P.fill(poly(P, [[346, 612], [484, 600], [486, 628], [346, 642]]), 'rgba(20,16,14,0.45)');
-  const top = poly(P, [[356, 556], [480, 546], [484, 562], [352, 574]], true, 0.2);
-  bands(P, top, 0, 546, 0, 574, ['#a69482', '#93826f', '#7e6f5f'], [0, 0.35, 0.75], 1);
-  const face = poly(P, [[352, 574], [484, 562], [486, 600], [348, 614]], true, 0.2);
-  bands(P, face, 0, 562, 0, 614, ['#66594d', '#574c42', '#463d36'], [0, 0.35, 0.75], 2);
-  line(P, [[354, 574], [484, 562]], '#c2ae94', 1.5, 0.9);
-  P.stroke(top, PAL.line, 1.5);
-  P.stroke(face, PAL.line, 1.5);
-  // The window switch at its front, and the pull cup.
-  const sw = poly(P, [[440, 552], [470, 549], [472, 560], [442, 563]]);
-  P.fill(sw, '#2a2624');
-  P.fill(poly(P, [[446, 553], [466, 551], [467, 557], [447, 559]]), '#5a5450');
-  line(P, [[446, 553], [466, 551]], '#8c8680', 1);
-  P.fill(poly(P, [[380, 580], [430, 576], [432, 596], [382, 600]], true, 0.4), '#1a1614');
-  line(P, [[382, 599], [431, 595]], '#8a7a6a', 1.2, 0.8);
-  // The door pocket, with a folded road map tucked in it.
-  const pocket = poly(P, [[350, 684], [484, 674], [486, 756], [346, 756]]);
-  const map = poly(P, [[392, 660], [436, 648], [446, 690], [400, 700]]);
-  P.fill(map, '#e8dcc0');
-  within(P, map, () => {
-    // Folds and the printed roads.
-    for (const x of [404, 418, 432]) line(P, [[x, 640], [x + 6, 704]], '#c4b496', 1.5);
-    line(P, [[394, 690], [412, 672], [428, 676], [444, 660]], '#b85a44', 2, 1, true);
-    line(P, [[400, 664], [416, 684], [440, 686]], '#5a7a98', 1.5, 1, true);
-    P.fill(poly(P, [[420, 652], [436, 648], [438, 660], [422, 664]]), '#8aa070');
-  });
-  P.stroke(map, '#6a5a44', 1.5);
-  bands(P, pocket, 0, 674, 0, 756, ['#4a423b', '#3a3430', '#2c2826'], [0, 0.2, 0.6], 2);
-  line(P, [[350, 684], [484, 674]], '#7e7062', 2);
-  P.stroke(pocket, PAL.line, 1.5, 0.8);
+  // The armrest's top edge.
+  line(P, [pr(x0, 0.62, z - 0.04), pr(x1, 0.6, z - 0.04)], '#a69482', 3);
   P.stroke(door, PAL.line, 2, 0.9);
+  // The window's sill seal along the belt.
+  line(P, [onSide(x0, belt(x0)), onSide(x1, belt(x1))], PAL.rubber, 8);
 }
 
 export function paintVisor(P: Painter): void {
-  // The overhead console with its map-light buttons, at the far left.
-  const con = poly(P, [[-10, 124], [48, 126], [62, 150], [56, 178], [-10, 180]], true, 0.4);
-  bands(P, con, 0, 124, 0, 180, ['#8c7c68', '#76685a', '#5e5348'], [0, 0.4, 0.75], 2);
-  P.fill(rrect(P, 6, 136, 34, 14, 3), '#4e463e');
-  P.fill(rrect(P, 6, 156, 34, 12, 3), '#4e463e');
-  line(P, [[8, 137], [38, 137]], '#a89880', 1);
-  line(P, [[8, 157], [38, 157]], '#a89880', 1);
-  P.stroke(con, PAL.line, 2);
-
-  // The visor: a padded panel, its hinge rod and its clip.
-  const visor = poly(P, [[66, 128], [200, 122], [322, 126], [338, 140], [336, 170], [322, 186], [200, 190], [74, 186], [60, 172], [58, 142]], true, 0.5);
-  bands(P, visor, 0, 122, 0, 190, ['#b3a184', '#9e8d73', '#887962', '#716452', '#5c5144'], [0, 0.12, 0.4, 0.7, 0.88]);
+  // The passenger's sun visor, folded up flat against the lining just behind the header.
+  const zi = 0.1;
+  const zo = 0.66;
+  const v = (x: number, z: number) => pr(x, 1.62, z);
+  const vis = [v(0.52, zi), v(0.52, zo), v(0.73, zo), v(0.73, zi)];
+  const visor = poly(P, [vis[0], lerpPt(vis[0], vis[1], 0.5), vis[1], lerpPt(vis[1], vis[2], 0.5), vis[2], lerpPt(vis[2], vis[3], 0.5), vis[3], lerpPt(vis[3], vis[0], 0.5)], true, 0.15);
+  bands(P, visor, vis[0][0], vis[0][1], vis[3][0], vis[3][1], ['#b3a184', '#9e8d73', '#887962', '#716452', '#5c5144'], [0, 0.12, 0.4, 0.7, 0.88]);
   P.texture(visor, 0.08, 0.25);
-  // Its stitched edge, and the vanity mirror's cover.
-  P.stroke(P.blob([[72, 134], [200, 129], [318, 132], [330, 146], [328, 168], [316, 179], [200, 183], [78, 179], [66, 166], [66, 146]], true, 0.5), '#5e5244', 1, 0.6);
-  const cover = rrect(P, 134, 140, 132, 30, 6);
-  bands(P, cover, 0, 140, 0, 170, ['#a8977c', '#8e7f68', '#7a6c58'], [0, 0.3, 0.75], 2);
+  // Its stitched edge, the vanity mirror's cover, its lit front edge.
+  P.stroke(P.path([v(0.535, zi + 0.02), v(0.535, zo - 0.02), v(0.715, zo - 0.02), v(0.715, zi + 0.02)]), '#5e5244', 1, 0.6);
+  const cover = poly(P, [v(0.57, 0.28), v(0.57, 0.5), v(0.68, 0.5), v(0.68, 0.28)]);
+  bands(P, cover, vis[0][0], vis[0][1], vis[3][0], vis[3][1], ['#a8977c', '#8e7f68', '#7a6c58'], [0, 0.3, 0.75], 2);
   P.stroke(cover, '#4e443a', 1.5);
-  line(P, [[138, 141], [262, 141]], '#c7b598', 1, 0.8);
-  line(P, [[74, 125], [200, 120], [320, 124]], '#d0bd9c', 1.5, 0.8, true);
+  line(P, [vis[3], vis[2]], '#d0bd9c', 1.5, 0.8);
   P.stroke(visor, PAL.line, 2.5);
-  // The hinge at the left and the clip at the right, holding it up.
-  P.fill(rrect(P, 44, 140, 22, 14, 4), '#6e6254');
-  P.stroke(rrect(P, 44, 140, 22, 14, 4), PAL.line, 1.5);
-  const clip = poly(P, [[300, 182], [324, 180], [328, 192], [304, 196]], true, 0.4);
-  bands(P, clip, 0, 180, 0, 196, ['#9a8c7a', '#6e6458', '#4e4640'], [0, 0.4, 0.75], 1);
-  P.stroke(clip, PAL.line, 1.5);
-
-  // The dome light: a frosted lens in a bezel, with its switch.
-  const bez = oval(P, 196, 52, 44, 15);
-  bands(P, bez, 0, 37, 0, 67, ['#a8977e', '#86775f', '#655849'], [0, 0.45, 0.8], 2);
-  const lens = oval(P, 196, 52, 34, 9);
-  bands(P, lens, 0, 43, 0, 61, ['#efe7d4', '#d6ccb6', '#b8ad98'], [0, 0.4, 0.75], 1);
-  line(P, [[176, 48], [204, 46]], '#ffffff', 1.5, 0.7);
-  P.stroke(lens, '#5a4e40', 1.2);
-  P.stroke(bez, PAL.line, 1.5);
-  P.fill(rrect(P, 236, 48, 8, 8, 2), '#5a5046');
-
-  // The grab handle above the side window: a squared C of moulded plastic, open toward the window.
-  const C: Pt[] = [[388, 102], [366, 98], [348, 108], [342, 128], [350, 148], [372, 156]];
-  line(P, C, PAL.line, 20, 1, true);
-  line(P, C, '#6e604e', 15, 1, true);
-  line(P, C.map(([x, y]) => [x + 1, y - 1.5] as Pt), '#8e7d66', 10, 1, true);
-  line(P, C.map(([x, y]) => [x + 1.5, y - 3] as Pt), '#b8a486', 3, 0.9, true);
-  // Its inside face, in shadow.
-  line(P, [[384, 110], [366, 108], [356, 116], [354, 128], [360, 140], [372, 146]], '#3e352c', 3, 0.8, true);
-  for (const [x, y] of [[388, 102], [372, 156]] as Pt[]) {
-    const pad = oval(P, x, y, 10, 8);
-    bands(P, pad, 0, y - 8, 0, y + 8, ['#a08e74', '#7c6c58', '#5e5244'], [0, 0.4, 0.75], 1);
-    P.stroke(pad, PAL.line, 1.5);
+  // The hinge at its outboard end, the clip at its inboard end.
+  for (const [x, z] of [[0.6, zo + 0.02], [0.62, zi - 0.02]] as Pt[]) {
+    const [cx, cy] = v(x, z);
+    const h = oval(P, cx, cy, 9, 6, -0.6);
+    bands(P, h, cx, cy - 6, cx, cy + 6, ['#9a8c7a', '#6e6458', '#4e4640'], [0, 0.4, 0.75], 1);
+    P.stroke(h, PAL.line, 1.5);
   }
 
-  // The rear-view mirror on its stalk, the road behind in it.
-  const stalk = poly(P, [[32, 170], [46, 170], [48, 210], [36, 210]]);
-  bands(P, stalk, 32, 0, 48, 0, ['#4a4648', '#2e2c2e', '#1e1c1e'], [0, 0.35, 0.7], 1);
-  P.stroke(stalk, PAL.ink, 1.2);
-  const body = poly(P, [[-6, 206], [44, 203], [64, 210], [72, 232], [66, 254], [42, 260], [-6, 260]], true, 0.5);
-  bands(P, body, 0, 203, 0, 260, ['#3a383c', '#242226', '#18171a'], [0, 0.3, 0.7], 2);
-  const glass = poly(P, [[-6, 213], [42, 211], [58, 216], [64, 232], [59, 249], [40, 253], [-6, 253]], true, 0.5);
-  mirrorView(P, glass, 26, 232, 70, 42, -1);
-  P.stroke(glass, '#0c0b0c', 1.5);
-  line(P, [[0, 207], [44, 205], [62, 212]], '#6a666c', 1.2, 0.9, true);
-  P.stroke(body, PAL.ink, 2);
-
-  // The air freshener on its string: a little paper pine, turning slowly.
-  line(P, [[46, 258], [50, 276]], '#e8e0d0', 1);
-  const tree = poly(P, [[50, 274], [58, 286], [54, 286], [62, 298], [56, 298], [64, 310], [36, 310], [44, 298], [38, 298], [46, 286], [42, 286]]);
-  bands(P, tree, 40, 280, 62, 306, ['#7eb06a', '#5f9450', '#467a3c'], [0, 0.4, 0.75], 1);
-  P.stroke(tree, '#1e3a1c', 1.2);
-  P.fill(poly(P, [[48, 310], [52, 310], [52, 316], [48, 316]]), '#7a5a3a');
+  // The grab handle over the front door: a squared C of moulded plastic on the roof rail.
+  const z = sideZ(1.58) - 0.09;
+  const C: Pt[] = [pr(0.4, 1.615, z + 0.01), pr(0.41, 1.565, z), pr(0.45, 1.55, z - 0.005), pr(0.51, 1.55, z - 0.005), pr(0.55, 1.565, z), pr(0.56, 1.615, z + 0.01)];
+  line(P, C, PAL.line, 14, 1, true);
+  line(P, C, '#6e604e', 10, 1, true);
+  line(P, C.map(([x, y]) => [x + 1, y - 1] as Pt), '#8e7d66', 6, 1, true);
+  line(P, C.map(([x, y]) => [x + 1.5, y - 2] as Pt), '#b8a486', 2, 0.9, true);
+  for (const p of [C[0], C[5]]) {
+    const pad = oval(P, p[0], p[1], 7, 5);
+    bands(P, pad, 0, p[1] - 5, 0, p[1] + 5, ['#a08e74', '#7c6c58', '#5e5244'], [0, 0.4, 0.75], 1);
+    P.stroke(pad, PAL.line, 1.5);
+  }
 }

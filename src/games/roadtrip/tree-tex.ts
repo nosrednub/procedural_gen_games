@@ -241,7 +241,7 @@ export function leafAtlas(): THREE.DataTexture {
 // ---- Bark --------------------------------------------------------------------------------
 
 /** Bark kinds: scanned (CC0) or painted. */
-export type BarkKind = 'brown' | 'pine' | 'willow' | 'palm' | 'cherry' | 'birch' | 'saguaro' | 'bamboo';
+export type BarkKind = 'brown' | 'pine' | 'willow' | 'palm' | 'cherry' | 'birch' | 'saguaro' | 'bamboo' | 'rock';
 const SCANS: Partial<Record<BarkKind, string>> = { brown: 'bark_brown_02', pine: 'pine_bark', willow: 'bark_willow', palm: 'palm_bark', cherry: 'sakura_bark' };
 
 const loader = new THREE.TextureLoader();
@@ -327,6 +327,8 @@ function painted(kind: BarkKind): THREE.Texture {
 
 /** The colour (and, for scans, normal) maps of a bark. */
 export function barkMaps(kind: BarkKind): { map: THREE.Texture; normal: THREE.Texture | null } {
+  // Rock: the ground agent's CC0 cliff scan (shared, already loaded for the cliffs).
+  if (kind === 'rock') return { map: load('cliff_side_diff_1k.jpg', true), normal: load('cliff_side_nor_gl_1k.jpg', false) };
   const scan = SCANS[kind];
   if (scan) return { map: load(`${scan}_diff_512.jpg`, true), normal: load(`${scan}_nor_gl_512.jpg`, false) };
   return { map: painted(kind), normal: kind === 'birch' ? null : null };

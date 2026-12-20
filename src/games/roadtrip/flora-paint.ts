@@ -703,7 +703,7 @@ const SPECIES: Species[] = [
   { name: 'maple', size: [10, 15], look: { leaves: DECID(AUTUMN_MAPLE), bark: '#584a40', keep: KEEP_DECID }, shape: broadleaf({ trunkH: 28, crownW: 98, crownH: 90, clumps: 24, spread: 0.6, up: 0.3, trunkW: 4 }) },
   { name: 'elm', size: [14, 20], look: { leaves: DECID(AUTUMN_ELM), bark: '#544a42', keep: KEEP_DECID }, shape: broadleaf({ trunkH: 44, crownW: 112, crownH: 70, clumps: 20, spread: 0.75, up: 0.25, trunkW: 4, vase: true }) },
   { name: 'poplar', size: [15, 22], look: { leaves: DECID(AUTUMN_GOLD, ['#8ab040', '#94ba48'], ['#4e7428', '#5a802e']), bark: '#6a6258', keep: KEEP_DECID }, shape: poplar() },
-  { name: 'willow', size: [9, 13], look: { leaves: DECID(['#c0aa3e', '#a8a03a'], ['#9cc048', '#a8c654'], ['#7a9a3a', '#86a446']), bark: '#5a5044', keep: [0.95, 1, 0.8, 0] }, shape: willow() },
+  { name: 'willow', size: [9, 13], look: { leaves: DECID(['#c0aa3e', '#a8a03a'], ['#7e9e44', '#88a64c'], ['#6a8a38', '#76943e']), bark: '#5a5044', keep: [0.95, 1, 0.8, 0] }, shape: willow() },
   { name: 'birch', size: [11, 16], look: { leaves: DECID(['#e0b838', '#d4a42e', '#e8c84c'], ['#98be4a', '#a4c656'], ['#5e8430', '#6a8e38']), bark: '#e4e0d6', keep: KEEP_DECID }, shape: birch() },
   { name: 'pine', size: [15, 24], evergreen: true, look: { leaves: [['#3e5e34', '#466838'], ['#34502e', '#3c5a32'], ['#344c2e', '#3a5430'], ['#2e4430', '#344a32']], bark: '#8a5a3a' }, shape: pine() },
   { name: 'fir', size: [11, 22], evergreen: true, look: { leaves: [['#365a3a', '#3e643e'], ['#2c4a34', '#325238'], ['#2c4632', '#304e36'], ['#283e32', '#2c4434']], bark: '#4e4034' }, shape: fir() },
@@ -975,7 +975,7 @@ const SHRUB_SPECIES: Species[] = [
 
 /** The look of a tree species (its leaf colours per season, blossom, autumn thinning), for the 3D trees. */
 export function treeLook(name: string): { leaves: (string[] | null)[]; blossom?: (string[] | null)[]; keep?: number[]; evergreen: boolean } | null {
-  const sp = SPECIES.find((x) => x.name === name);
+  const sp = [...SPECIES, ...SHRUB_SPECIES].find((x) => x.name === name);
   return sp ? { leaves: sp.look.leaves, blossom: sp.look.blossom, keep: sp.look.keep, evergreen: !!sp.evergreen } : null;
 }
 

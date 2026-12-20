@@ -28,7 +28,7 @@ import { pointsOfInterest } from './scenery-poi';
 import { fallingLeaves, Crown } from './scenery-leaves';
 import { bladeClumps, BLADE_FADE, BLADE_FAR, Clump } from './grass-blades';
 import { GRASS_FAMILY } from './grass-colors';
-import { TreePool, Tree3 } from './tree-pool';
+import { TreePool, Tree3, getFloraCamera } from './tree-pool';
 import { TREES } from './flora-paint';
 
 // ---- What grows where ----------------------------------------------------------------------
@@ -297,6 +297,10 @@ export default function scenery(c: DecorCtx): Decor {
   const crowns = new Map<string, { crowns: Crown[]; seen: number }>();
   let frame = 0;
 
+  /** The camera the scene is drawn from: an outside view's if one is set (setFloraCamera), else the back seat's. */
+  const floraCamera = () => getFloraCamera() ?? c.car.camera;
+  /** Shrubs grown in 3D too (the rest stay painted billboards). */
+  const SHRUB3D = new Map(['bush', 'blossom', 'hedge', 'tea', 'gorse', 'sage', 'juniper', 'boulder'].map((n) => [FLORA[n], n]));
   // Near trees are 3D (tree-pool.ts); their billboards only show beyond the 3D range.
   const pool = new TreePool((name) => topOf(FLORA[name]));
   c.world.add(pool.group);
@@ -304,9 +308,11 @@ export default function scenery(c: DecorCtx): Decor {
   const to3d = (owner: THREE.Object3D, list: Plant[]) => {
     const out: Tree3[] = [];
     for (const p of list) {
-      if (p.cell >= TREES.length) continue;
-      p.lod = 1;
-      out.push({ name: TREES[p.cell], x: p.x, y: p.y, z: p.z, h: p.h, yaw: p.r * 6.283 * 7, r: p.r });
+      const name = p.cell < TREES.length ? TREES[p.cell] : SHRUB3D.get(p.cell);
+      if (!name) continue;
+      const kind = p.cell < TREES.length ? 1 : 2;
+      p.lod = kind;
+      out.push({ name, x: p.x, y: p.y, z: p.z, h: p.h, yaw: p.r * 6.283 * 7, r: p.r, kind });
     }
     pool.add(owner, out);
   };
@@ -661,6 +667,8 @@ export default function scenery(c: DecorCtx): Decor {
     const list: Plant[] = [];
     const G = 14;
     const near = nearSampler(r, t.x0, t.z0, t.size, 16, SPLIT + 40);
+    // Stand the trees on the ground as drawn (the far mesh is coarse: the true height can be metres off).
+    const drawn = meshHeights(t);
     for (let gx = 0; gx < t.size; gx += G)
       for (let gz = 0; gz < t.size; gz += G) {
         const x = t.x0 + gx + rng.next() * G;
@@ -674,8 +682,11 @@ export default function scenery(c: DecorCtx): Decor {
         if (rng.next() > p) continue;
         const y = r.ground(x, z);
         if (y < WATER + 0.6) continue;
+        // No trees stuck on cliffs and rock faces; fewer on steep slopes.
+        const sl = Math.max(Math.abs(r.ground(x + 4, z) - r.ground(x - 4, z)), Math.abs(r.ground(x, z + 4) - r.ground(x, z - 4))) / 8;
+        if (sl > 0.85 || (sl > 0.5 && rng.next() < (sl - 0.5) / 0.35)) continue;
         const cell = pickW(rng, f.trees);
-        list.push({ x, y, z, h: size(cell, rng, 1.15), cell, r: rng.next() });
+        list.push({ x, y: drawn ? drawn(x, z) : y, z, h: size(cell, rng, 1.15), cell, r: rng.next() });
       }
     billboards(t.group, list);
   }));
@@ -738,7 +749,7 @@ export default function scenery(c: DecorCtx): Decor {
       if (sl && al) {
         sunDir.copy(sl.position).sub(sl.target.position).normalize();
         // For light through the leaves: the sun in view space, and its colour (fading as it sets).
-        U.uSunV.value.copy(sunDir).transformDirection(c.car.camera.matrixWorldInverse);
+        U.uSunV.value.copy(sunDir).transformDirection(floraCamera().matrixWorldInverse);
         U.uSunC.value.copy(sl.color).multiplyScalar(sl.intensity * smoothstep(-0.02, 0.12, sunDir.y));
         const k = Math.max(sunDir.y, 0.35) * 0.85;
         L.setRGB((al.color.r + sl.color.r * k) / Math.PI, (al.color.g + sl.color.g * k) / Math.PI, (al.color.b + sl.color.b * k) / Math.PI);
@@ -757,7 +768,7 @@ export default function scenery(c: DecorCtx): Decor {
       updateWater(c, car, t, sl, al);
       poi.update(dt, t, car);
       leaves.update(dt, t, car);
-      pool.update(car);
+      pool.update(car, floraCamera());
     },
   };
 }

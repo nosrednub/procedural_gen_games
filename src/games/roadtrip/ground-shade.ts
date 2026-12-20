@@ -253,16 +253,25 @@ const FRAG = /* glsl */ `
   col *= 1.0 + gust * 0.14;
 
   // ---- Steep ground: rock, projected from the side, coloured by height ----
-  float rockK = smoothstep(0.9, 0.55, nG.y);
+  // Judged on the triangle's own face (not the normal smoothed across it): smoothed normals smear a
+  // ledge's flat top down the wall below in pale wedges ("drips") and saw-teeth.
+  vec3 nF = normalize(cross(dFdx(vWorld), dFdy(vWorld)));
+  nF *= sign(nF.y + 1e-4);
+  float slopeY = mix(nF.y, nG.y, smoothstep(150.0, 900.0, dd));
+  // Red rock shows on gentler slopes; elsewhere grass and scrub hold on until the ground is really steep.
+  float redK = clamp(vRed, 0.0, 1.0);
+  float rockK = max(smoothstep(mix(0.74, 0.86, redK), mix(0.5, 0.62, redK), slopeY), clamp(vRock, 0.0, 1.0) * 0.9);
   if (rockK > 0.01) {
     vec3 wt = pow(abs(nG), vec3(4.0));
     wt /= wt.x + wt.y + wt.z;
     float y = vWorld.y;
-    vec2 ux = vec2(vWorld.z, y) / 7.0, uz = vec2(vWorld.x, y) / 7.0, uy = p / 7.0;
+    // Sandstone keeps the scan's layers level; granite turns them upright (joints and gullies, not strata).
+    bool lay = redK > 0.5;
+    vec2 ux = (lay ? vec2(vWorld.z, y) : vec2(y, vWorld.z)) / 7.0, uz = (lay ? vec2(vWorld.x, y) : vec2(y, vWorld.x)) / 7.0, uy = p / 7.0;
     vec4 rx = texture2D(uRockT, ux), rz = texture2D(uRockT, uz), ry = texture2D(uRockT, uy);
     vec4 r = rx * wt.x + rz * wt.z + ry * wt.y;
     // Coarser scale for far faces (a mesa a mile off still shows its ledges).
-    vec4 rf = texture2D(uRockT, vec2(vWorld.z, y) / 31.0) * wt.x + texture2D(uRockT, vec2(vWorld.x, y) / 31.0) * wt.z + texture2D(uRockT, p / 31.0) * wt.y;
+    vec4 rf = texture2D(uRockT, ux * (7.0 / 31.0)) * wt.x + texture2D(uRockT, uz * (7.0 / 31.0)) * wt.z + texture2D(uRockT, p / 31.0) * wt.y;
     float rl = mix(r.r, rf.r, smoothstep(40.0, 250.0, dd)) * 2.0;
     rl = 1.0 + (rl - 1.0) * 1.35;
     // Strata: bands by height (wavering a little), softened where a band would be under a pixel.
@@ -282,7 +291,8 @@ const FRAG = /* glsl */ `
     ledge *= 1.0 - smoothstep(1.0, 4.0, fy);
     vec3 granite = mix(vec3(0.25, 0.24, 0.23), vec3(0.14, 0.135, 0.13), gn(p * 0.05 + 70.0) * 0.7);
     vec3 rockC = mix(granite, red, clamp(vRed, 0.0, 1.0));
-    rockC *= max(rl, 0.15) * (1.0 + ledge * 0.25);
+    // (Ledges are sandstone's; granite gets only its own texture, softer.)
+    rockC *= max(mix(1.0 + (rl - 1.0) * 0.7, rl, redK), 0.15) * (1.0 + ledge * 0.25 * redK);
     col = mix(col, rockC, rockK * 0.95);
     // The rock's own relief in the light.
     vec4 nb = (rx * wt.x + rz * wt.z + ry * wt.y) * 2.0 - 1.0;
@@ -344,8 +354,8 @@ function paintedGround(m: THREE.MeshLambertMaterial): THREE.MeshLambertMaterial 
   m.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, groundU, groundTex);
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aRed;\nvarying vec3 vWorld;\nvarying vec3 vWN;\nvarying float vRed;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWorld = position;\nvWN = normal;\nvRed = aRed;');
+      .replace('#include <common>', '#include <common>\nattribute float aRed;\nattribute float aRock;\nvarying vec3 vWorld;\nvarying vec3 vWN;\nvarying float vRed;\nvarying float vRock;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWorld = position;\nvWN = normal;\nvRed = aRed;\nvRock = aRock;');
     sh.fragmentShader = sh.fragmentShader
       .replace(
         '#include <common>',
@@ -353,6 +363,7 @@ function paintedGround(m: THREE.MeshLambertMaterial): THREE.MeshLambertMaterial 
         varying vec3 vWorld;
         varying vec3 vWN;
         varying float vRed;
+        varying float vRock;
         uniform float uTime, uWind, uSeason, uSnow, uWet, uWindPhase;
         uniform vec2 uWindDir;
         ${NOISE_GLSL}

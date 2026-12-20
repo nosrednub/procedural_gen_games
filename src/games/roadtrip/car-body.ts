@@ -59,8 +59,11 @@ function shell(zone: Zone, luggage: boolean): PGeo {
     { x: 0.2, yb, belt, top: 1.71, hw, hwt, role: 'cabin', n: 1 },
     { x: 0.72, yb, belt, top: 1.69, hw, hwt, role: 'ws', n: 4 },
     { x: 1.38, yb, belt: 1.0, top: 1.04, hw, hwt: 0.9 },
-    { x: 2.95, yb: 0.34, belt: 0.9, top: 0.94, hw: 0.96, hwt: 0.86, n: 1 },
-    { x: 3.35, yb: 0.42, belt: 0.76, top: 0.8, hw: 0.88, hwt: 0.78 },
+    // The bonnet falls away to a rounded nose (no sharp front edge).
+    { x: 2.75, yb: 0.34, belt: 0.92, top: 0.96, hw: 0.965, hwt: 0.87, n: 1 },
+    { x: 3.08, yb: 0.36, belt: 0.86, top: 0.9, hw: 0.94, hwt: 0.83, n: 1 },
+    { x: 3.28, yb: 0.4, belt: 0.78, top: 0.83, hw: 0.9, hwt: 0.78, n: 1 },
+    { x: 3.37, yb: 0.45, belt: 0.7, top: 0.74, hw: 0.84, hwt: 0.74 },
   ];
   g.hull(st, BODY, SK.paint);
   // Wheels: front under the bonnet, rear under the cargo floor's front.

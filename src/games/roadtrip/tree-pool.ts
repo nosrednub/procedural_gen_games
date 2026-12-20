@@ -18,6 +18,17 @@ export interface Tree3 {
   h: number;
   yaw: number;
   r: number;
+  /** 1 a tree, 2 a shrub, hedge or rock (hands over to its billboard nearer). */
+  kind: 1 | 2;
+}
+
+let activeCamera: THREE.Camera | null = null;
+/** The camera the scene is drawn from (an outside view of the car sets its own; null: the back seat's). */
+export function setFloraCamera(cam: THREE.Camera | null): void {
+  activeCamera = cam;
+}
+export function getFloraCamera(): THREE.Camera | null {
+  return activeCamera;
 }
 
 /** Variants grown per species. */
@@ -44,6 +55,9 @@ interface Slot {
 /** The furthest the 3D trees reach (m from the camera), and how many may be 3D at once. */
 export const LOD_FAR = 100;
 export const MAX_3D = 800;
+/** The same for shrubs, hedges and rocks. */
+export const LOD_SHRUB = 55;
+export const MAX_SHRUB = 700;
 
 /** Trees nearer than this (m) get the full detail; beyond, the far prototype. */
 export const HI_RANGE = 48;
@@ -61,7 +75,12 @@ export class TreePool {
   private dirty = true;
   private lastX = 1e9;
   private lastZ = 0;
-  private lastH = 0;
+  private lastF = new THREE.Vector3();
+  private lastCam: THREE.Camera | null = null;
+  private camP = new THREE.Vector3();
+  private camF = new THREE.Vector3();
+  private frustum = new THREE.Frustum();
+  private sphere = new THREE.Sphere();
   private m4 = new THREE.Matrix4();
   private q = new THREE.Quaternion();
   private v = new THREE.Vector3();
@@ -138,8 +157,13 @@ export class TreePool {
     L.cap = cap;
   }
 
-  /** Each frame: drop trees whose owners have gone; refill when the car has moved (or turned) enough. */
-  update(car: { x: number; z: number; h: number }): void {
+  /**
+   * Each frame: drop trees whose owners have gone; refill when the camera has moved or
+   * turned enough. Culling is relative to `camera` (the view being drawn: the back seat,
+   * or an outside view of the car); without one, to the active camera (setFloraCamera)
+   * or, failing that, the car's heading.
+   */
+  update(car: { x: number; z: number; h: number }, camera?: THREE.Camera | null): void {
     for (const [o, e] of this.owners) {
       if (o.parent) e.live = true;
       else if (e.live) {
@@ -147,44 +171,73 @@ export class TreePool {
         this.dirty = true;
       }
     }
-    const moved = Math.hypot(car.x - this.lastX, car.z - this.lastZ);
-    const turned = Math.abs(((car.h - this.lastH + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
-    if (!this.dirty && moved < 5 && turned < 0.05) return;
-    this.dirty = false;
-    this.lastX = car.x;
-    this.lastZ = car.z;
-    this.lastH = car.h;
-    // In dense woods, only the nearest MAX_3D trees are 3D: the hand-over distance comes in to the last of them.
-    const band = floraU.uLodBand.value;
-    const fx0 = Math.cos(car.h);
-    const fz0 = Math.sin(car.h);
-    const ds: number[] = [];
-    const R0 = LOD_FAR + band;
-    for (const e of this.owners.values())
-      for (const t of e.list) {
-        const dx = t.x - car.x;
-        const dz = t.z - car.z;
-        const d2 = dx * dx + dz * dz;
-        if (d2 < R0 * R0 && dx * fx0 + dz * fz0 > -30 - t.h) ds.push(d2);
-      }
-    let near = LOD_FAR;
-    if (ds.length > MAX_3D) {
-      ds.sort((a, b) => a - b);
-      near = Math.max(45, Math.sqrt(ds[MAX_3D]) - band);
+    const cam = camera ?? activeCamera;
+    // The camera in the pool's own (world) coordinates, and where it looks.
+    if (cam) {
+      cam.updateMatrixWorld();
+      this.group.updateMatrixWorld();
+      this.camP.setFromMatrixPosition(cam.matrixWorld);
+      this.group.worldToLocal(this.camP);
+      cam.getWorldDirection(this.camF);
+    } else {
+      this.camP.set(car.x, 0, car.z);
+      this.camF.set(Math.cos(car.h), 0, Math.sin(car.h));
     }
-    floraU.uLodNear.value = near;
-    const R = near + band + 6;
-    const fx = Math.cos(car.h);
-    const fz = Math.sin(car.h);
+    const moved = Math.hypot(this.camP.x - this.lastX, this.camP.z - this.lastZ);
+    const turned = 1 - this.camF.dot(this.lastF);
+    if (!this.dirty && moved < 5 && turned < 0.002 && cam === this.lastCam) return;
+    this.dirty = false;
+    this.lastX = this.camP.x;
+    this.lastZ = this.camP.z;
+    this.lastF.copy(this.camF);
+    this.lastCam = cam;
+    const cx = this.camP.x;
+    const cz = this.camP.z;
+    // In view: inside the camera's frustum (with room for wind and the hand-over), or for no camera, not behind the car.
+    let inView: (t: Tree3) => boolean;
+    if (cam) {
+      this.m4.multiplyMatrices((cam as THREE.PerspectiveCamera).projectionMatrix, cam.matrixWorldInverse).multiply(this.group.matrixWorld);
+      this.frustum.setFromProjectionMatrix(this.m4);
+      inView = (t) => {
+        this.sphere.center.set(t.x, t.y + t.h * 0.5, t.z);
+        this.sphere.radius = t.h * 0.75 + 4;
+        return this.frustum.intersectsSphere(this.sphere);
+      };
+    } else {
+      const fx = this.camF.x;
+      const fz = this.camF.z;
+      inView = (t) => (t.x - cx) * fx + (t.z - cz) * fz > -30 - t.h;
+    }
+    // In dense woods only the nearest MAX_3D trees (and MAX_SHRUB shrubs) are 3D: the hand-over comes in to the last of them.
+    const band = floraU.uLodBand.value;
+    const jit = floraU.uLodJit.value;
+    const cap = (kind: number, far: number, max: number) => {
+      const ds: number[] = [];
+      const R0 = far + jit * 0.5 + band;
+      for (const e of this.owners.values())
+        for (const t of e.list) {
+          if (t.kind !== kind) continue;
+          const dx = t.x - cx;
+          const dz = t.z - cz;
+          const d2 = dx * dx + dz * dz;
+          if (d2 < R0 * R0 && inView(t)) ds.push(d2);
+        }
+      if (ds.length <= max) return far;
+      ds.sort((a, b) => a - b);
+      return Math.max(30, Math.sqrt(ds[max]) - jit * 0.25);
+    };
+    floraU.uLodNear.value = cap(1, LOD_FAR, MAX_3D);
+    floraU.uLodShrub.value = cap(2, LOD_SHRUB, MAX_SHRUB);
+    const Rt = floraU.uLodNear.value + jit * 0.5 + band + 4;
+    const Rs = floraU.uLodShrub.value + jit * 0.25 + band + 4;
     /** -1: not drawn in 3D; 0 near detail; 1 far detail. */
     const levelOf = (t: Tree3) => {
-      const dx = t.x - car.x;
-      const dz = t.z - car.z;
+      const dx = t.x - cx;
+      const dz = t.z - cz;
       const d2 = dx * dx + dz * dz;
-      if (d2 > R * R) return -1;
-      // Behind the car is never in view (the child looks out of the side and the front).
-      if (dx * fx + dz * fz < -30 - t.h) return -1;
-      return d2 < HI_RANGE * HI_RANGE ? 0 : 1;
+      const R = t.kind === 2 ? Rs : Rt;
+      if (d2 > R * R || !inView(t)) return -1;
+      return d2 < (t.kind === 2 ? HI_RANGE * 0.6 : HI_RANGE) ** 2 ? 0 : 1;
     };
     const want = new Map<string, [number, number]>();
     const lvls: Int8Array[] = [];
@@ -217,7 +270,7 @@ export class TreePool {
         this.m4.compose(this.v.set(t.x, t.y - 0.05, t.z), this.q, this.sc.set(t.h, t.h, t.h));
         L.bark.setMatrixAt(L.n, this.m4);
         L.leaves?.setMatrixAt(L.n, this.m4);
-        L.aI.setXY(L.n, t.r, 0);
+        L.aI.setXY(L.n, t.r, t.kind);
         L.n++;
         drawn++;
       });

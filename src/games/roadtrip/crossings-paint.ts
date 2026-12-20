@@ -174,10 +174,14 @@ export const river = {
 };
 
 /**
- * The current, drawn over the water sheet (water.ts) under a bridge: no colour of
- * its own, so the river is the same water as the lakes, only long sky-coloured
- * glints drawn out downstream and sparkles riding the current. uv is metres
- * (x across the river, y downstream); `aFade` fades it out at the plane's edges.
+ * The current, drawn over the water sheet (water.ts) under a bridge. No colour of
+ * its own: the same water as the lakes (2% Fresnel looking down, a mirror at a
+ * glance, the sky's own colours, sharp sun glints), only its ripples flow
+ * downstream. Two phases of the wave texture slide along the current, offset by
+ * half a period and cross-faded, so the flow never visibly resets; where the
+ * sheet beneath shows still ripples, this one lays moving ones over it, weighted
+ * by Fresnel. A few soft foam threads trail downstream. uv is metres (x across
+ * the river, y downstream); `aFade` fades it out at the plane's edges.
  */
 export const WATER_MAT: THREE.Material = new THREE.ShaderMaterial({
   uniforms: Object.assign(THREE.UniformsUtils.clone(THREE.UniformsLib.fog), {
@@ -185,48 +189,82 @@ export const WATER_MAT: THREE.Material = new THREE.ShaderMaterial({
     uHor: waterU.uHor,
     uTop: waterU.uTop,
     uLight: waterU.uLight,
-    uSunCol: waterU.uSunCol,
+    uSunDir: waterU.uSunDir,
+    uGlint: waterU.uGlint,
+    uRough: waterU.uRough,
+    uNight: waterU.uNight,
     uIce: waterU.uIce,
+    uWaves: waterU.uWaves,
   }),
   vertexShader: /* glsl */ `
     attribute float aFade;
     varying float vFade;
     varying vec2 vSt;
+    varying vec3 vScene;
     #include <fog_pars_vertex>
     void main() {
       vSt = uv;
       vFade = aFade;
-      vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vScene = wp.xyz;
+      vec4 mvPosition = viewMatrix * wp;
       gl_Position = projectionMatrix * mvPosition;
       #include <fog_vertex>
     }`,
   fragmentShader: /* glsl */ `
-    uniform float uTime, uIce;
-    uniform vec3 uHor, uTop, uLight, uSunCol;
+    uniform float uTime, uIce, uRough, uNight;
+    uniform vec3 uHor, uTop, uLight, uSunDir, uGlint;
+    uniform sampler2D uWaves;
     varying float vFade;
+    varying vec3 vScene;
     ${COMMON.replace('varying vec2 vSt;', '').replace('varying vec3 vL;', '')}
     varying vec2 vSt;
     #include <fog_pars_fragment>
+    vec2 slope(vec2 q) { return texture2D(uWaves, q).xy - 0.5; }
     void main() {
-      vec2 wp = vSt;
-      float flow = bn(vec2(wp.x * 0.3, (wp.y - uTime * 0.7) * 0.045));
-      // Long glints of sky drawn out by the current, and darker slicks between them.
-      float gl = bn(vec2(wp.x * 2.4, (wp.y - uTime * 1.15) * 0.1));
-      float streak = smoothstep(0.74, 0.86, gl);
-      vec3 skyC = mix(uHor, uTop, 0.35);
-      // Sparkles riding downstream, each winking on and off.
-      vec2 sc = vec2(vSt.x * 3.0, (vSt.y - uTime * 1.3) * 1.6);
-      vec2 ci = floor(sc);
-      float hs = bh(ci);
-      vec2 f = fract(sc) - 0.5;
-      float tw = max(0.0, sin(uTime * 5.0 + hs * 60.0));
-      float sp = step(0.975, hs) * bar(length(f * vec2(1.0, 1.6)), 0.12) * tw;
+      vec2 st = vSt;
+      vec3 toCam = cameraPosition - vScene;
+      float dist = length(toCam);
+      vec3 V = toCam / dist;
+      vec2 fw = fwidth(st);
+      float px = max(fw.x, fw.y);
+      float fine = 1.0 - smoothstep(0.04, 0.3, px);
+      // Two-phase flow: each phase slides downstream for a period, then fades as the other takes over.
+      float T = uTime * 0.25;
+      float ph0 = fract(T), ph1 = fract(T + 0.5);
+      float w0 = 1.0 - abs(ph0 * 2.0 - 1.0);
+      float sp = 1.4;
+      vec2 a0 = slope(st / vec2(3.2, 5.5) - vec2(0.0, ph0 * sp) + 0.13);
+      vec2 a1 = slope(st / vec2(3.2, 5.5) - vec2(0.0, ph1 * sp) + 0.61);
+      vec2 b0 = slope(st / vec2(1.1, 1.7) - vec2(0.0, ph0 * sp * 2.2) + 0.37);
+      vec2 b1 = slope(st / vec2(1.1, 1.7) - vec2(0.0, ph1 * sp * 2.2) + 0.83);
+      vec2 g = mix(a1, a0, w0) * 0.6 + mix(b1, b0, w0) * 0.45 * (0.3 + 0.7 * fine);
+      g *= (0.3 + uRough * 0.5) * (1.0 - uIce);
+      vec3 n = normalize(vec3(-g.x, 1.0, -g.y));
+      float ndv = max(dot(n, V), 0.0);
+      float fres = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+      vec3 R = reflect(-V, n);
+      R.y = abs(R.y);
+      vec3 refl;
+      #ifdef USE_FOG
+        refl = fogAtmo[7].y > 0.0 ? atmoSky(R) : mix(uHor, uTop, pow(R.y, 0.5));
+      #else
+        refl = mix(uHor, uTop, pow(R.y, 0.5));
+      #endif
+      // The banks and trees mirrored at a glance: darker low in the reflection.
+      refl = mix(refl, vec3(0.03, 0.045, 0.025) * uLight * 1.6, (1.0 - smoothstep(0.02, 0.18, R.y)) * 0.55);
+      float sd = max(dot(R, uSunDir), 0.0);
+      vec3 glint = uGlint * (pow(sd, 380.0) * 6.0 + pow(sd, 60.0) * 0.08) * (1.0 - uIce) * smoothstep(-0.02, 0.06, uSunDir.y);
+      // Soft foam threads drawn out by the current.
+      float th = bn(vec2(st.x * 1.7, (st.y - uTime * 1.2) * 0.09)) * 0.65 + bn(vec2(st.x * 5.0, (st.y - uTime * 1.25) * 0.3)) * 0.35;
+      float foam = smoothstep(0.72, 0.9, th) * 0.35 * fine;
+      vec3 foamC = vec3(0.82, 0.86, 0.88) * uLight;
       float k = (1.0 - uIce) * vFade;
-      float slick = smoothstep(0.55, 0.8, flow) * 0.18;
-      vec3 c = mix(skyC * 0.55, skyC * 1.05 + uSunCol * 0.4, step(0.01, streak + sp));
-      c += uSunCol * sp * 2.0;
-      float a = max(streak * 0.35, max(sp, slick)) * k;
-      if (a < 0.01) discard;
+      float gl = min(dot(glint, vec3(0.33)), 1.0);
+      float a = clamp(fres * 0.85 + gl + foam, 0.0, 1.0);
+      vec3 c = (refl * fres * 0.85 + glint + foamC * foam) / max(a, 1e-3);
+      a *= k;
+      if (a < 0.004) discard;
       gl_FragColor = vec4(c, a);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>

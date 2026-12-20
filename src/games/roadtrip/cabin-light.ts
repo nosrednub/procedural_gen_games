@@ -8,7 +8,8 @@
 // Call it on the overlay right after the interior is drawn and before the hand:
 // patches land only on what's painted (source-atop), never in the open windows.
 import type { Pt } from './paint';
-import { SEAT_BACK, HEADREST, CHILD_SEAT } from './cabin-seat';
+import { SEAT_BACK, HEADREST, CHILD_SEAT, HEAD_RIM, BACK_RIM } from './cabin-seat';
+import { DASH_GLOW, INSTRUMENTS, WS_FOOT, WS_HEAD } from './cabin-front';
 import { paneShape, GLASS_TOP, PILLAR_FACE } from './cabin-side';
 
 // The lowered glass: the light pass leaves it alone (sun patches belong on the cabin, not on the glass).
@@ -170,7 +171,7 @@ export function paintLight(ctx: CanvasRenderingContext2D, sun: SunInCar, warmth:
     const wB = clamp01(-sa * 1.3) * strength;
     if (wB > 0.01) {
       const top = 300 + 260 * el;
-      const edge = 150 - 260 * sr;
+      const edge = 300 - 260 * sr;
       clip([SEAT_BACK, HEADREST], () => {
         // The side window's light, slanting down across the seat, split by the pillar's shadow.
         patch([[edge, top], [edge + 150, top - 24], [edge + 90, 760], [edge - 60, 760]], 0.42 * wB);
@@ -197,10 +198,7 @@ export function paintLight(ctx: CanvasRenderingContext2D, sun: SunInCar, warmth:
       g.strokeStyle = `rgb(${rgb})`;
       g.lineWidth = Math.max(1, 3 * kx);
       g.beginPath();
-      for (const [x, y, m] of [[156, 300, 0], [190, 318, 1], [199, 362, 1], [197, 436, 1]] as [number, number, number][]) (m ? g.lineTo(x * kx, y * ky) : g.moveTo(x * kx, y * ky));
-      g.moveTo(326 * kx, 520 * ky);
-      g.lineTo(348 * kx, 556 * ky);
-      g.lineTo(356 * kx, 640 * ky);
+      for (const rim of [HEAD_RIM, BACK_RIM.slice(0, 4)]) rim.forEach(([x, y], i) => (i ? g.lineTo(x * kx, y * ky) : g.moveTo(x * kx, y * ky)));
       g.stroke();
     }
 
@@ -209,13 +207,14 @@ export function paintLight(ctx: CanvasRenderingContext2D, sun: SunInCar, warmth:
     const wF = clamp01(sa * 1.3) * strength;
     if (wF > 0.01) {
       clip(PILLAR_FACE, () => patch([[380, 60], [620, 40], [620, 470], [380, 470]], 0.36 * wF * (0.6 + 0.4 * w)));
-      patch([[196, 392], [356, 392], [366, 400], [196, 400]], 0.22 * wF);
+      const [fa, fb] = WS_FOOT;
+      patch([fa, fb, [fb[0] - 4, fb[1] + 10], [fa[0] - 4, fa[1] + 10]], 0.22 * wF);
       ctx.globalAlpha = 0.16 * wF;
-      const gr = ctx.createRadialGradient(170 * kx, 180 * ky, 0, 170 * kx, 180 * ky, 260 * kx);
+      const gr = ctx.createRadialGradient(WS_HEAD[0] * kx, WS_HEAD[1] * ky, 0, WS_HEAD[0] * kx, WS_HEAD[1] * ky, 260 * kx);
       gr.addColorStop(0, `rgba(${rgb},1)`);
       gr.addColorStop(1, `rgba(${rgb},0)`);
       ctx.fillStyle = gr;
-      ctx.fillRect(0, 0, 460 * kx, 420 * ky);
+      ctx.fillRect(0, 0, 520 * kx, 420 * ky);
     }
   }
   g.globalAlpha = 1;
@@ -281,23 +280,29 @@ export function paintGlow(ctx: CanvasRenderingContext2D, interior: HTMLCanvasEle
   ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
   // On the dash and the front door beside it.
   ctx.globalAlpha = 0.8;
-  const gr = ctx.createRadialGradient(250 * kx, 430 * ky, 0, 250 * kx, 430 * ky, 150 * kx);
+  const [gx, gy] = DASH_GLOW;
+  const gr = ctx.createRadialGradient(gx * kx, gy * ky, 0, gx * kx, gy * ky, 150 * kx);
   gr.addColorStop(0, 'rgba(160,244,230,0.85)');
   gr.addColorStop(0.4, 'rgba(110,210,200,0.4)');
   gr.addColorStop(1, 'rgba(90,180,180,0)');
   ctx.fillStyle = gr;
-  ctx.fillRect(100 * kx, 330 * ky, 330 * kx, 220 * ky);
+  ctx.fillRect((gx - 160) * kx, (gy - 160) * ky, 320 * kx, 320 * ky);
   // The instrument faces themselves: small bright dials and a strip of digits.
   ctx.globalAlpha = 1;
   ctx.fillStyle = 'rgba(190,255,240,0.9)';
-  for (const [x, y, w, h] of [[196, 384, 30, 6], [205, 412, 8, 8], [232, 404, 10, 10]] as [number, number, number, number][]) ctx.fillRect(Math.round(x * kx), Math.round(y * ky), Math.max(1, Math.round(w * kx)), Math.max(1, Math.round(h * ky)));
+  for (const q of INSTRUMENTS) {
+    ctx.beginPath();
+    q.forEach(([x, y], i) => (i ? ctx.lineTo(x * kx, y * ky) : ctx.moveTo(x * kx, y * ky)));
+    ctx.closePath();
+    ctx.fill();
+  }
   // A faint wash up on the roof lining over the windscreen.
   ctx.globalAlpha = 0.35;
-  const gr2 = ctx.createRadialGradient(220 * kx, 190 * ky, 0, 220 * kx, 190 * ky, 200 * kx);
+  const gr2 = ctx.createRadialGradient(WS_HEAD[0] * kx, WS_HEAD[1] * ky, 0, WS_HEAD[0] * kx, WS_HEAD[1] * ky, 200 * kx);
   gr2.addColorStop(0, 'rgba(140,230,220,0.6)');
   gr2.addColorStop(1, 'rgba(140,230,220,0)');
   ctx.fillStyle = gr2;
-  ctx.fillRect(0, 60 * ky, 440 * kx, 160 * ky);
+  ctx.fillRect(0, 0, 480 * kx, (WS_HEAD[1] + 120) * ky);
   // The front seat's back and headrest face us, away from the dash: no light on them.
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = 'destination-out';
@@ -309,17 +314,11 @@ export function paintGlow(ctx: CanvasRenderingContext2D, interior: HTMLCanvasEle
   }
   ctx.globalCompositeOperation = 'source-over';
   // Rim light round the headrest and the seat's shoulder, silhouetted against the dash.
-  ctx.globalAlpha = 0.9;
+  ctx.globalAlpha = 0.6;
   ctx.strokeStyle = 'rgb(170,250,236)';
   ctx.lineWidth = Math.max(1, 2 * kx);
   ctx.beginPath();
-  ctx.moveTo(190 * kx, 330 * ky);
-  ctx.lineTo(198 * kx, 362 * ky);
-  ctx.lineTo(197 * kx, 438 * ky);
-  ctx.lineTo(186 * kx, 476 * ky);
-  ctx.moveTo(272 * kx, 503 * ky);
-  ctx.lineTo(322 * kx, 517 * ky);
-  ctx.lineTo(344 * kx, 550 * ky);
+  for (const rim of [HEAD_RIM, BACK_RIM.slice(0, 3)]) rim.forEach(([x, y], i) => (i ? ctx.lineTo(x * kx, y * ky) : ctx.moveTo(x * kx, y * ky)));
   ctx.stroke();
   // The tablet awake: its glow spilling on the seat round it, then the screen (painted after the mask).
   ctx.globalAlpha = 0.7;
@@ -335,11 +334,12 @@ export function paintGlow(ctx: CanvasRenderingContext2D, interior: HTMLCanvasEle
   ctx.globalCompositeOperation = 'source-over';
   // The glow's reflection along the foot of the windscreen (over the open glass).
   ctx.globalAlpha = 0.5;
-  const gw = ctx.createRadialGradient(250 * kx, 392 * ky, 0, 250 * kx, 392 * ky, 120 * kx);
+  const [wx, wy] = [WS_FOOT[0][0] + (WS_FOOT[1][0] - WS_FOOT[0][0]) * 0.4, WS_FOOT[0][1] + (WS_FOOT[1][1] - WS_FOOT[0][1]) * 0.4];
+  const gw = ctx.createRadialGradient(wx * kx, wy * ky, 0, wx * kx, wy * ky, 120 * kx);
   gw.addColorStop(0, 'rgba(160,250,236,0.8)');
   gw.addColorStop(1, 'rgba(160,250,236,0)');
   ctx.fillStyle = gw;
-  ctx.fillRect(190 * kx, 360 * ky, 170 * kx, 32 * ky);
+  ctx.fillRect((wx - 130) * kx, (wy - 40) * ky, 260 * kx, 40 * ky);
   // The tablet's screen: a pale page with a picture and a few rows of text on it.
   ctx.globalAlpha = 1;
   const quad = (pts: Pt[], color: string) => {

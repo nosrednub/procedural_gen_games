@@ -6,6 +6,7 @@
 import { Painter, Pt } from './paint';
 import { bands, specks, poly, line, rrect, oval, within, offset, smoothPts } from './cabin-kit';
 import { PAL } from './cabin-front';
+import { B_EDGE, B_CREASE } from './cabin-geom';
 
 /** The rear window's front edge (the channel's centre line), top to bottom. */
 /** The lowered glass's top edge: from its rounded front corner to the divider (LAYOUT.glass). */
@@ -14,43 +15,67 @@ export const SEAL: Pt[] = [[636, 0], [600, 12], [566, 40], [548, 80], [604, 500]
 /** x of the glass's front edge at a height: just inside the front channel. */
 export const paneFrontX = (y: number) => 548 + ((y - 80) * 56) / 420 + 12;
 
-/** The pillar's open face (inside the window frame, above the lower trim): where the sun can fall on it. */
-export const PILLAR_FACE: Pt[] = [[404, 176], [412, 150], [438, 122], [484, 98], [522, 72], ...offset(smoothPts([[570, 37], [553, 70], [550, 100], [578, 300], [604, 500]], 8), 42).filter(([, y]) => y < 476), [482, 470], [478, 424], [464, 322], [432, 208]];
+/** The B-pillar trim's forward edge, from above the picture to below it (cabin-geom's B_EDGE). */
+const EDGE: Pt[] = (() => {
+  const e = B_EDGE.slice();
+  const ext = (a: Pt, b: Pt, y: number): Pt => [a[0] + ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]), y];
+  e[0] = ext(e[0], e[1], -6);
+  e[e.length - 1] = ext(e[e.length - 2], e[e.length - 1], 762);
+  return e;
+})();
+const CREASE: Pt[] = (() => {
+  const c = B_CREASE.slice();
+  c[0] = [c[0][0] + ((c[1][0] - c[0][0]) * (-6 - c[0][1])) / (c[1][1] - c[0][1]), -6];
+  return c;
+})();
+/** x of the pillar's forward edge at a height. */
+const edgeX = (y: number): number => {
+  for (let i = 1; i < EDGE.length; i++) if (y <= EDGE[i][1] || i === EDGE.length - 1) return EDGE[i - 1][0] + ((EDGE[i][0] - EDGE[i - 1][0]) * (y - EDGE[i - 1][1])) / (EDGE[i][1] - EDGE[i - 1][1]);
+  return EDGE[0][0];
+};
+
+/** The pillar's inner face, turned toward the windscreen (where the sun through it can fall), above the lower trim. */
+export const PILLAR_FACE: Pt[] = [...EDGE.filter(([, y]) => y < 476), [edgeX(476), 476], CREASE[CREASE.length - 1], ...CREASE.slice(0, -1).reverse()];
 
 export function paintBPillar(P: Painter, seed: number): void {
-  const top: Pt[] = [[404, 176], [412, 150], [438, 122], [484, 98], [522, 72], [550, 48], [566, 40]];
-  const frontEdge: Pt[] = [[404, 176], [432, 208], [464, 322], [478, 424], [482, 470]];
-  const pillar = poly(P, [...top, [548, 80], [604, 500], [580, 560], [574, 756], [486, 756], [478, 424], [464, 322], [432, 208]], true, 0.2);
-  // Across its face: the main moulding, lit from the front window, darkening toward the seal.
-  bands(P, pillar, 470, 300, 584, 282, PAL.trim.slice(1), [0, 0.22, 0.45, 0.68, 0.86]);
+  const fwd = EDGE.filter(([, y]) => y < 760);
+  const pillar = poly(P, [[CREASE[0][0], -6], [640, -6], [636, 0], [600, 12], [566, 40], [548, 80], [604, 500], [580, 560], [574, 762], [edgeX(762), 762], ...fwd.slice().reverse()]);
+  // Across its rear face: the main moulding, lit from the front window, darkening toward the seal.
+  bands(P, pillar, edgeX(300), 300, 584, 282, PAL.trim.slice(1), [0, 0.22, 0.45, 0.68, 0.86]);
   P.texture(pillar, 0.08, 0.2);
   specks(P, pillar, '#a88e70', 0.012, seed + 5);
-  // The narrow plane turned toward the front window: lighter, with a hard crease where it turns.
-  const crease: Pt[] = [[486, 98], [462, 128], [448, 164], [452, 204], [474, 262], [490, 330], [502, 424], [506, 470]];
-  const plane = poly(P, [...frontEdge.slice().reverse(), [404, 176], [412, 150], [438, 122], [486, 98], ...crease.slice(1)], true, 0.3);
-  bands(P, plane, 0, 120, 0, 470, ['#d2b692', '#c4a886', '#b29878', '#9e8669'], [0, 0.25, 0.55, 0.82]);
-  line(P, crease, '#6e5a48', 2, 0.9, true);
-  line(P, crease.map(([x, y]) => [x + 3, y + 1] as Pt), '#e6cfaa', 1, 0.45, true);
+  // The narrow inner face turned toward the windscreen: lighter, with a hard crease where it turns.
+  const plane = poly(P, [...EDGE.filter(([, y]) => y < 480), [edgeX(480), 480], ...CREASE.slice().reverse()]);
+  bands(P, plane, 0, 0, 0, 480, ['#d2b692', '#c4a886', '#b29878', '#9e8669'], [0, 0.25, 0.55, 0.82]);
+  line(P, CREASE, '#6e5a48', 2, 0.9, true);
+  line(P, CREASE.map(([x, y]) => [x + 3, y + 1] as Pt), '#e6cfaa', 1, 0.45, true);
+  // Its forward edge against the front window: a dark outline with a thin lit rim.
+  line(P, fwd, PAL.line, 2, 0.9);
+  line(P, fwd.map(([x, y]) => [x + 2, y] as Pt), '#e0c8a4', 1, 0.45);
   // The shaded plane along the seal.
   const shade = poly(P, [[566, 40], [548, 80], [604, 500], [586, 498], [532, 90], [548, 52]]);
   P.fill(shade, 'rgba(58,44,34,0.28)');
   line(P, [[548, 52], [532, 90], [586, 498]], '#e0c6a0', 1, 0.35);
-  // Where it flares into the roof: the moulding's outline against the lining.
-  line(P, top, PAL.line, 2, 0.9, true);
-  line(P, top.map(([x, y]) => [x + 2, y + 3] as Pt), '#e0c8a4', 1, 0.45, true);
 
   // The lower trim: dark moulded plastic from the belt line down, its top rounded over the retractor.
-  const low = poly(P, [[482, 474], [484, 460], [520, 462], [560, 470], [592, 482], [604, 500], [580, 560], [574, 760], [486, 760]], true, 0.2);
-  bands(P, low, 486, 600, 580, 600, PAL.plastic, [0, 0.2, 0.45, 0.7, 0.88]);
+  const lx = edgeX(470);
+  const low = poly(P, [[lx, 476], [lx + 3, 462], [540, 466], [566, 474], [592, 484], [604, 500], [580, 560], [574, 760], [edgeX(760), 760], [edgeX(600), 600]], true, 0.2);
+  bands(P, low, lx, 600, 580, 600, PAL.plastic, [0, 0.2, 0.45, 0.7, 0.88]);
   bands(P, low, 0, 458, 0, 540, ['rgba(140,120,100,0.35)', 'rgba(140,120,100,0.15)', 'rgba(0,0,0,0)'], [0, 0.15, 0.4], 2);
   specks(P, low, '#4a4440', 0.02, seed + 6);
-  line(P, [[485, 461], [520, 463], [560, 471], [594, 484]], '#9a8672', 1.5, 0.9, true);
+  line(P, [[lx + 3, 463], [540, 467], [566, 475], [594, 485]], '#9a8672', 1.5, 0.9, true);
   P.stroke(low, PAL.ink, 2);
   // The retractor's slot, where the belt goes down into the trim.
-  P.fill(rrect(P, 514, 476, 34, 7, 3), '#0c0b0b');
-  line(P, [[516, 484], [546, 484]], '#6a625a', 1);
+  P.fill(rrect(P, 536, 482, 28, 6, 3), '#0c0b0b');
+  line(P, [[538, 489], [562, 489]], '#6a625a', 1);
 
-  // The belt's height adjuster: a long slot in the moulding and the D-ring's cover on its slider.
+  // The belt's height adjuster: a long slot in the pillar's inner face and the D-ring's cover on its slider
+  // (painted at its old place, moved up onto the inner face where the front belt leaves it).
+  P.ctx.save();
+  // (Scaled down a little about the cover, so it sits within the narrow face.)
+  P.ctx.translate(P.X(489), P.Y(236));
+  P.ctx.scale(0.75, 0.75);
+  P.ctx.translate(P.X(-479), P.Y(-308));
   const slot = rrect(P, 470, 226, 18, 70, 8);
   bands(P, slot, 470, 0, 488, 0, ['#5e4e40', '#806c58', '#a48c70'], [0, 0.4, 0.8], 1);
   P.stroke(slot, PAL.line, 1.5);
@@ -61,6 +86,7 @@ export function paintBPillar(P: Painter, seed: number): void {
   P.fill(rrect(P, 466, 314, 26, 6, 2), '#151414');
   P.fill(oval(P, 479, 297, 4, 4), '#5a5248');
   P.stroke(cover, PAL.ink, 1.5);
+  P.ctx.restore();
 
   // The rear window's frame and channel, layered as in the references: the pillar trim's edge,
   // the door's dark window frame with a lit edge, the rubber run with a grey bead, and a pale

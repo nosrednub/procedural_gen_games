@@ -59,6 +59,10 @@ const FRAG = /* glsl */ `
   uniform float exposure;
   uniform float grain;
   uniform float vignette;
+  // The part of the 16:9 picture that is on screen (only that is rendered): its offset and size in
+  // the full picture's uv. And 1 for the view from the back seat, 0 for the view from outside the car.
+  uniform vec4 crop;
+  uniform float cabin;
   varying vec2 vUv;
   ${GRADE_GLSL}
   vec3 toSRGB(vec3 c) {
@@ -94,17 +98,25 @@ const FRAG = /* glsl */ `
     vec3 w = rtGrade(texture2D(world, uv).rgb, uv, gl_FragCoord.xy, time, exposure, 0.0, vignette);
     return mix(w, w * vec3(1.06, 1.0, 0.9) + vec3(0.02, 0.012, 0.0), warm);
   }
+  // The arm's layers are linear light, premultiplied: graded like the world.
+  vec4 gradeArm(vec4 h) {
+    if (h.a < 1e-4) return vec4(0.0);
+    vec3 c = rtGrade(h.rgb / h.a, vUv, gl_FragCoord.xy, time, exposure, 0.0, vignette);
+    c = mix(c, c * vec3(1.06, 1.0, 0.9) + vec3(0.02, 0.012, 0.0), warm);
+    return vec4(c * h.a, h.a);
+  }
   void main() {
+    vec2 fUv = crop.xy + vUv * crop.zw;
     vec3 w = worldAt(vUv);
     w += (rtGradeHash(gl_FragCoord.xy + fract(time * 0.618) * 311.0) - 0.5) * grain * (1.0 - 0.6 * dot(w, vec3(0.333)));
     // The arm out in the air is part of the world out there: behind the glass, the frame, the pillar.
-    vec4 ha = texture2D(handA, vUv);
+    vec4 ha = gradeArm(texture2D(handA, vUv) * cabin);
     w = w * (1.0 - ha.a) + ha.rgb;
-    vec4 o = texture2D(over, vUv);
+    vec4 o = texture2D(over, fUv) * cabin;
     vec2 texel = 1.0 / res;
     // Reference coordinates (1344 x 756, y down) and the size of one screen pixel in them.
-    vec2 r = vec2(vUv.x * 1344.0, (1.0 - vUv.y) * 756.0);
-    float rp = 1344.0 / res.x;
+    vec2 r = vec2(fUv.x * 1344.0, (1.0 - fUv.y) * 756.0);
+    float rp = 1344.0 * crop.z / res.x;
     float slope = (g1.y - g0.y) / (g1.x - g0.x);
     float oldEdge = g0.y + (r.x - g0.x) * slope;
     float edge = oldEdge - travel;
@@ -117,7 +129,7 @@ const FRAG = /* glsl */ `
     bool corner = k.x < R && k.y < R && length(vec2(R) - k) > R;
     bool inPane = r.x > leftX && r.y > edge && r.x > fx && r.x < lineX(dv0, dv1, r.y) + 6.0 && !corner;
     bool inQuar = inPoly(r, quarP, quarN);
-    bool side = inPane || inQuar;
+    bool side = cabin > 0.5 && (inPane || inQuar);
     float lightK = clamp(dot(tint, vec3(0.333)), 0.15, 1.0);
     // (Once the window moves, the frame is given the cabin painted without its lowered glass,
     // and the whole pane, edges and all, is drawn here.)
@@ -242,19 +254,19 @@ const FRAG = /* glsl */ `
     }
     // Lightning: a faint flicker on everything outside.
     w += vec3(0.05, 0.055, 0.07) * flash;
-    vec4 gl = texture2D(glowT, vUv);
+    vec4 gl = texture2D(glowT, fUv) * cabin;
     float gk = (r.x > tabBox.x && r.x < tabBox.z && r.y > tabBox.y && r.y < tabBox.w) ? max(glowK, tabK) : glowK;
     vec3 L = gl.rgb * gk;
     // The light falls on the painted surfaces (and a little glows on its own, over the open glass too).
     // The arm lying over the door casts a soft shadow on it.
     float sh = 0.0;
     if (shadowK > 0.0) {
-      vec2 so = shadowOff / vec2(1344.0, -756.0);
+      vec2 so = shadowOff / vec2(1344.0, -756.0) / crop.zw;
       sh = texture2D(handB, vUv - so).a * 0.4 + (texture2D(handB, vUv - so * 1.6 + vec2(texel.x * 3.0, 0.0)).a + texture2D(handB, vUv - so * 1.6 - vec2(texel.x * 3.0, 0.0)).a + texture2D(handB, vUv - so * 0.6 + vec2(0.0, texel.y * 3.0)).a) * 0.2;
     }
     vec3 c = mix(w, o.rgb * (tint + L * 1.5) * (1.0 - sh * shadowK), o.a) + L * 0.3;
     // The arm in the car, over everything painted.
-    vec4 hb = texture2D(handB, vUv);
+    vec4 hb = gradeArm(texture2D(handB, vUv) * cabin);
     c = c * (1.0 - hb.a) + hb.rgb;
     c = floor(c * levels + 0.5 + (bayer4(gl_FragCoord.xy) - 0.5) * dith) / levels;
     gl_FragColor = vec4(c, 1.0);
@@ -313,6 +325,8 @@ export class Compose {
     exposure: { value: GRADE.exposure },
     grain: { value: GRADE.grain },
     vignette: { value: GRADE.vignette },
+    crop: { value: new THREE.Vector4(0, 0, 1, 1) },
+    cabin: { value: 1 },
     handA: { value: null as THREE.Texture | null },
     handB: { value: null as THREE.Texture | null },
     shadowOff: { value: new THREE.Vector2(5, 9) },
@@ -364,7 +378,7 @@ export class Compose {
     const t = new THREE.WebGLRenderTarget(this.size[0], this.size[1], {
       count: 2,
       samples: this.handSamples,
-      type: THREE.UnsignedByteType,
+      type: THREE.HalfFloatType,
       minFilter: THREE.NearestFilter,
       magFilter: THREE.NearestFilter,
       depthBuffer: true,
@@ -388,14 +402,24 @@ export class Compose {
     this.u.grain.value = pixel ? 0 : GRADE.grain;
   }
 
-  setSize(w: number, h: number, cssW: number, cssH: number): void {
+  /**
+   * The picture is w × h (16:9, the cabin painting's size); only the middle visW × visH of it is on
+   * screen (the rest is cropped by the window's shape), so only that is rendered: the world and the
+   * arm through a camera view offset, the finish with a viewport. The canvas keeps the whole
+   * picture's size (the interface lays itself out on it).
+   */
+  setSize(w: number, h: number, cssW: number, cssH: number, visW = w, visH = h): void {
+    visW = Math.max(1, Math.min(w, Math.round(visW)));
+    visH = Math.max(1, Math.min(h, Math.round(visH)));
     this.renderer.setSize(w, h, false);
     const c = this.renderer.domElement;
     c.style.width = `${cssW}px`;
     c.style.height = `${cssH}px`;
-    this.target.setSize(w, h);
-    this.size = [w, h];
-    this.handT.setSize(w, h);
+    this.whole = [w, h];
+    this.vis = [visW, visH, Math.floor((w - visW) / 2), Math.floor((h - visH) / 2)];
+    this.target.setSize(visW, visH);
+    this.size = [visW, visH];
+    this.handT.setSize(visW, visH);
     this.overlay.width = w;
     this.overlay.height = h;
     this.glow.width = w;
@@ -405,8 +429,15 @@ export class Compose {
     this.gtex.dispose();
     this.tex.needsUpdate = true;
     this.gtex.needsUpdate = true;
-    this.u.res.value.set(w, h);
+    this.u.res.value.set(visW, visH);
+    // In uv the y axis runs up: the crop's offset from the bottom.
+    this.u.crop.value.set(this.vis[2] / w, (h - this.vis[3] - visH) / h, visW / w, visH / h);
   }
+  private whole = [1, 1];
+  /** Visible width, height, and its offset in the picture (x from the left, y from the top). */
+  private vis = [1, 1, 0, 0];
+  /** The view from outside the car: no cabin, no side glass, no arm layers (the arm is in the world). */
+  outside = false;
 
   /** The glow layer was repainted: upload it once (it doesn't change frame to frame). */
   glowChanged(): void {
@@ -443,6 +474,12 @@ export class Compose {
     this.glass();
     this.tex.needsUpdate = true;
     const r = this.renderer;
+    const [w, h] = this.whole;
+    const [vw, vh, ox, oy] = this.vis;
+    const cam = camera as THREE.PerspectiveCamera;
+    const crop = !this.outside && cam.isPerspectiveCamera && (vw < w || vh < h);
+    if (crop) cam.setViewOffset(w, h, ox, oy, vw, vh);
+    this.u.cabin.value = this.outside ? 0 : 1;
     r.setRenderTarget(this.target);
     r.render(scene, camera);
     // The arm's two layers, cleared to nothing first.
@@ -451,9 +488,16 @@ export class Compose {
     const ca = r.getClearAlpha();
     r.setClearColor(0x000000, 0);
     r.clear(true, true, false);
-    if (this.hand) this.hand.render(r, camera);
+    if (this.hand && !this.outside) this.hand.render(r, camera);
     r.setClearColor(this.keepC, ca);
+    if (crop) cam.clearViewOffset();
     r.setRenderTarget(null);
-    this.renderer.render(this.quadScene, this.quadCam);
+    // Only the visible part of the canvas is drawn (the rest is off screen).
+    r.setViewport(ox, h - oy - vh, vw, vh);
+    r.setScissor(ox, h - oy - vh, vw, vh);
+    r.setScissorTest(true);
+    r.render(this.quadScene, this.quadCam);
+    r.setScissorTest(false);
+    r.setViewport(0, 0, w, h);
   }
 }

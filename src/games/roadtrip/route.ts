@@ -256,6 +256,8 @@ export class Route {
   private CB: number[] = [];
   private CW: number[] = [];
   private ctrlCells = new Map<number, number[]>();
+  /** Every fourth control point in big cells: the landscapes far from any road blend over these, so they never jump where the nearest road changes. */
+  private wideCells = new Map<number, number[]>();
   private planned = 0;
   private rng: RNG;
   private journey: Journey;
@@ -758,6 +760,12 @@ export class Route {
       const list = this.ctrlCells.get(k);
       if (list) list.push(j);
       else this.ctrlCells.set(k, [j]);
+      if (j % 4 === 0) {
+        const kw = key(Math.floor(this.X[i] / WIDE), Math.floor(this.Z[i] / WIDE));
+        const lw = this.wideCells.get(kw);
+        if (lw) lw.push(j);
+        else this.wideCells.set(kw, [j]);
+      }
     }
   }
 
@@ -975,6 +983,37 @@ export class Route {
       }
     REG.cov = sw;
     if (sw > 0) for (let k = 0; k < w.length; k++) w[k] /= sw;
+    // Far from every road: blend the landscapes of all the roads within a few kilometres, so where
+    // two legs of the road are about as far away the land doesn't jump from one landscape to the
+    // other (a mountain range ending in a kilometre-high wall). Fades into the close blend above.
+    if (sw < 0.3) {
+      const wc = WIDE_W.fill(0);
+      let sc = 0;
+      const wx = Math.floor(x / WIDE);
+      const wz = Math.floor(z / WIDE);
+      const RW2 = WIDE_R * WIDE_R;
+      for (let a = -4; a <= 4; a++)
+        for (let b = -4; b <= 4; b++) {
+          const list = this.wideCells.get(key(wx + a, wz + b));
+          if (!list) continue;
+          for (const j of list) {
+            const dx = x - this.CX[j];
+            const dz = z - this.CZ[j];
+            const q = dx * dx + dz * dz;
+            if (q >= RW2) continue;
+            const u = 1 - q / RW2;
+            const k = u * u * u;
+            sc += k;
+            wc[this.CA[j]] += k * (1 - this.CW[j]);
+            wc[this.CB[j]] += k * this.CW[j];
+          }
+        }
+      if (sc > 0) {
+        const t = sw > 0 ? smoothstep(0, 0.3, sw) : 0;
+        for (let k = 0; k < w.length; k++) w[k] = lerp(wc[k] / sc, w[k], t);
+        REG.cov = Math.max(sw, 1e-6);
+      }
+    }
     const far = 8 + (this.noise(x * 0.0003, z * 0.0003 + 800) - 0.5) * 30;
     return (sy + 0.25 * far) / (sw + 0.25);
   }
@@ -1068,6 +1107,10 @@ const TIERS = [
 /** Control points for the regional land: cell size and reach. */
 const CTRL = 300;
 const CTRL_R = 600;
+/** The far blend's cells and reach (metres). */
+const WIDE = 1200;
+const WIDE_R = 4800;
+const WIDE_W = new Float32Array(64);
 export interface Near {
   s: number;
   d: number;

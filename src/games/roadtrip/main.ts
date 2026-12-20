@@ -26,6 +26,8 @@ import { Compose } from './compose';
 import { ui } from './ui';
 import { paintInterior, paintLight, paintGlow, LAYOUT } from './interior';
 import { Hand3D, REST_TIP, REST_LIFT, handAngle as aim } from './hand3d';
+import { OutsideView } from './outside-view';
+import { setFloraCamera } from './tree-pool';
 import { REF_W, REF_H } from './paint';
 import { Sky, START } from './sky';
 import { Drive, CRUISE } from './drive';
@@ -105,6 +107,8 @@ scene.add(car.group);
 const arm = new Hand3D(seed);
 car.body.add(arm.root);
 pass.hand = arm;
+// O: the view from outside the car (outside-view.ts); its body also casts the car's shadow from inside.
+const outside = new OutsideView({ group: car.group, inside: car.camera, paint: car.paint });
 const drive = new Drive(route, num('s') ?? 30);
 const view: CarView = { x: 0, z: 0, s: drive.s, h: 0, speed: 0, night: 0 };
 // Everything else by the road and in the fields plugs in here (decor.ts).
@@ -114,17 +118,19 @@ function resize() {
   measure();
   const cssW = lowW * scale;
   const cssH = lowH * scale;
-  pass.setSize(lowW, lowH, cssW, cssH);
+  // (Only the part of the picture inside the window is rendered.)
+  pass.setSize(lowW, lowH, cssW, cssH, Math.ceil(innerWidth / scale) + 2, Math.ceil(innerHeight / scale) + 2);
   pass.setLook(pixelLook);
   canvas.style.left = `${(innerWidth - cssW) / 2}px`;
   canvas.style.top = `${(innerHeight - cssH) / 2}px`;
   car.resize(16 / 9);
+  outside.resize(innerWidth / innerHeight);
   for (const cv of [interior, interiorBare]) {
     cv.width = lowW;
     cv.height = lowH;
   }
-  paintInterior(interior, seed);
-  paintInterior(interiorBare, seed, { glass: false });
+  paintInterior(interior, seed, { paint: car.paint });
+  paintInterior(interiorBare, seed, { glass: false, paint: car.paint });
   paintGlow(pass.gctx, interior);
   pass.glowChanged();
 }
@@ -154,7 +160,7 @@ for (const k of ['master', 'music', 'ambience'] as const) {
 type Mode = 'title' | 'ride' | 'play';
 let mode: Mode = 'title';
 /** Hand height on screen (normalised, -1 bottom .. 1 top) and its speed. */
-let handY = -0.2;
+let handY = 0.05;
 let handV = 0;
 /** The line being followed, and since when a better one has been on offer. */
 let following: Hit | null = null;
@@ -201,7 +207,7 @@ const xOn = (a: readonly number[], b: readonly number[], y: number) => a[0] + ((
 // may reach a little over the frame toward the front window. At the back, they stay well short of the
 // divider (the hand and wrist trail behind the tips).
 const OVER_FRONT = 40;
-const SHORT_OF_DIVIDER = 160;
+const SHORT_OF_DIVIDER = 320;
 const rearLeft = (y: number) => xOn(LAYOUT.glassFront[0], LAYOUT.glassFront[1], y) - OVER_FRONT;
 const rearRight = (y: number) => xOn(LAYOUT.divider[0], LAYOUT.divider[3], y) - SHORT_OF_DIVIDER;
 const TIP_TOP = 56;
@@ -218,7 +224,7 @@ function moveHand(dt: number, t: number) {
   } else {
     // Autopilot: a child's hand, a little behind the line and a little loose.
     // (Not above the middle of the window: a child's arm held up high for long looks strained.)
-    const target = Math.min(0.45, line ? line.y + Math.sin(t * 1.7) * 0.006 : -0.08 + Math.sin(t * 0.8) * 0.04);
+    const target = Math.min(0.45, line ? line.y + Math.sin(t * 1.7) * 0.006 : 0.1 + Math.sin(t * 0.8) * 0.05);
     const w = line ? 7 : 2.5;
     handV += (w * w * (target - handY) - 2 * 0.85 * w * handV) * dt;
     // ...and drifting slowly about a comfortable column.
@@ -241,12 +247,15 @@ function moveHand(dt: number, t: number) {
   // Keep the fingertips in the window: stop the motion that pushes out.
   let tx = ((handX + 1) / 2) * REF_W;
   let ty = ((1 - handY) / 2) * REF_H;
-  if (ty < TIP_TOP) (ty = TIP_TOP), (handV = Math.min(handV, 0));
+  // (Not up in the top corner by the child's own head.)
+  const top = TIP_TOP + Math.max(0, tx - 700) * 1.5;
+  if (ty < top) (ty = top), (handV = Math.min(handV, 0));
   const x0 = rearLeft(ty);
   const x1 = rearRight(ty);
   if (tx < x0) (tx = x0), (handVX = Math.max(handVX, 0));
   if (tx > x1) (tx = x1), (handVX = Math.min(handVX, 0));
-  const yMax = glassY(tx) - 12;
+  // (Toward the back, not right down by the sill: there the arm can't get out through the window.)
+  const yMax = glassY(tx) - 12 - Math.max(0, tx - 740) * 0.8;
   if (ty > yMax) (ty = yMax), (handV = Math.max(handV, 0));
   handX = (tx / REF_W) * 2 - 1;
   handY = 1 - (ty / REF_H) * 2;
@@ -263,6 +272,13 @@ function moveHand(dt: number, t: number) {
 // ---- Input ----
 addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
+  if (k === 'o' && !e.repeat && mode !== 'title') {
+    outside.toggle();
+    tipFor(outside.want ? 'outside the car · arrows or drag to look round · wheel to zoom · O to get back in' : '', outside.want ? 6 : 0.01);
+    return;
+  }
+  if (outside.want && k === 'escape') return void outside.toggle(false);
+  if (outside.key(k, true)) return void e.preventDefault();
   if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'w', 's', 'a', 'd'].includes(k)) {
     held.add(k);
     idle = 0;
@@ -279,6 +295,7 @@ addEventListener('keydown', (e) => {
   }
 });
 addEventListener('keyup', (e) => {
+  outside.key(e.key.toLowerCase(), false);
   held.delete(e.key.toLowerCase());
   play.key(e.key.toLowerCase(), false);
 });
@@ -352,7 +369,11 @@ function step(dt: number) {
   // Light: the day goes on, and the shadow box sits where the child is looking.
   const day = fixedTime ?? (START + t / cycle) % 1;
   const look = p.h + LOOK;
-  sky.apply(day, new THREE.Vector3(Math.cos(look) * 14, 0, Math.sin(look) * 14), t);
+  // (The shadows matter where the child looks, or round the car when seen from outside.)
+  outside.update(dt, drive.v, drive.brake);
+  const near = 14 * (1 - outside.k);
+  sky.apply(day, new THREE.Vector3(Math.cos(look) * near, 0, Math.sin(look) * near), t);
+  setFloraCamera(outside.active ? outside.camera : null);
   scene.updateMatrixWorld();
   // The lines in view, and the hand on them.
   tracks = [...roadTracks(route, drive.s, p.x, p.z), ...extra.tracks(view)];
@@ -538,8 +559,13 @@ function draw() {
   tabWake = Math.max(ui.paused ? 1 : 0, tabWake - (performance.now() - tabLast) / 1000 / 6);
   tabLast = performance.now();
   pass.u.tabK.value = Math.min(1, tabWake * 1.5) * (0.35 + 0.65 * n);
-  arm.update({ t, tip: handTip, lift: aim(handLift), speed: drive.v, vy: handV, onLine: handOn, steer: mode === 'play' || idle < 5, auto: mode === 'ride' && idle >= 5, intent, night: n, glow: pass.u.glowK.value, tab: pass.u.tabK.value, sun: sky.light.sun, ambient: sky.light.ambient, camera: car.camera });
-  pass.render(scene, car.camera);
+  arm.update({ t, tip: handTip, lift: aim(handLift), speed: drive.v, vy: handV, onLine: handOn, steer: mode === 'play' || idle < 5, auto: mode === 'ride' && idle >= 5, intent, night: n, glow: pass.u.glowK.value, tab: pass.u.tabK.value, sun: sky.light.sun, ambient: sky.light.ambient, camera: car.camera, outsideK: outside.k });
+  // From outside: the world through the outside camera, the arm in it, no cabin.
+  pass.outside = outside.active;
+  arm.viewFrom(outside.active ? outside.camera : null, outside.body.window);
+  const fx = document.getElementById('rtfx');
+  if (fx) fx.style.visibility = outside.active ? 'hidden' : '';
+  pass.render(scene, outside.active ? outside.camera : car.camera);
 }
 let tabWake = 0;
 let tabLast = performance.now();
@@ -579,6 +605,7 @@ Object.assign(window, {
     car,
     pass,
     arm,
+    outside,
     land,
     strips,
     sky,

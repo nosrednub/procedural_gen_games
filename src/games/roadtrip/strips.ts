@@ -8,6 +8,7 @@ import { batchStatic, lam, mesh, boxGeo } from '../../engine/kit';
 import { freeGeometry } from './free';
 import { Route, ROAD, EDGE, PoleRun, FenceRun } from './route';
 import type { Tick, CarView } from './land';
+import { groundTex } from './ground-shade';
 
 export const STRIP = 80;
 /** Road kept this far behind and ahead of the car (metres of s). */
@@ -37,7 +38,49 @@ interface Strip {
 }
 
 const ASPHALT = paved(new THREE.MeshLambertMaterial({ color: 0x5e5c60 }), 0.22);
-const GRAVEL = paved(new THREE.MeshLambertMaterial({ color: 0xa8957a }), 0.4);
+const GRAVEL = shoulder(new THREE.MeshLambertMaterial({ color: 0x9c8c74 }));
+
+/**
+ * The gravel shoulder: the soil-and-stones scan (ground-shade.ts, CC0) at two scales
+ * (the second turned, so it never visibly repeats), its normals tipping the light,
+ * and soft patches of darker and lighter grit.
+ */
+function shoulder(m: THREE.MeshLambertMaterial): THREE.MeshLambertMaterial {
+  m.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, { uGrassT: groundTex.uGrassT, uNorT: groundTex.uNorT });
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vW;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvW = position;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vW;
+        uniform sampler2D uGrassT, uNorT;
+        float sh1(vec2 p) { p = mod(p, 4096.0); p = fract(p * vec2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
+        float sn1(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(sh1(i), sh1(i + vec2(1, 0)), f.x), mix(sh1(i + vec2(0, 1)), sh1(i + vec2(1, 1)), f.x), f.y); }`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        vec2 sp = mod(vW.xz, 4096.0);
+        mat2 sr = mat2(0.8, -0.6, 0.6, 0.8);
+        vec2 sA = sp / 1.3, sB = sr * sp / 4.7 + 0.29;
+        float gA = texture2D(uGrassT, sA).a * 2.0, gB = texture2D(uGrassT, sB).a * 2.0;
+        float gl = mix(gA, gB, 0.4);
+        diffuseColor.rgb *= 1.0 + (gl - 1.0) * 1.1;
+        diffuseColor.rgb *= 0.86 + 0.26 * sn1(sp * 0.35) + 0.1 * (sn1(sp * 0.07 + 9.0) - 0.5);
+        vec3 sNP = vec3(0.0);
+        {
+          vec4 na = texture2D(uNorT, sA) * 2.0 - 1.0, nb = texture2D(uNorT, sB) * 2.0 - 1.0;
+          vec2 nxy = mix(na.zw, nb.zw, 0.4);
+          sNP = vec3(nxy.x, 0.0, -nxy.y) * 0.9;
+        }`,
+      )
+      .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize(normal + mat3(viewMatrix) * sNP);');
+  };
+  m.customProgramCacheKey = () => 'rt-shoulder';
+  return m;
+}
 
 /** Asphalt and gravel with grain (fixed in the world), worn lighter along the wheel tracks. */
 function paved(m: THREE.MeshLambertMaterial, grain: number): THREE.MeshLambertMaterial {

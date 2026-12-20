@@ -29,8 +29,21 @@ export const floraU = {
   uSunC: { value: new THREE.Color(1, 1, 1) },
   /** Near trees are 3D up to uLodNear metres from the camera, billboards beyond (a dithered band uLodBand wide). */
   uLodNear: { value: 100 },
-  uLodBand: { value: 16 },
+  uLodBand: { value: 8 },
+  /** Shrubs, hedges and boulders hand over nearer; and each plant's own hand-over is jittered by up to ±uLodJit/2, so there's no ring. */
+  uLodShrub: { value: 55 },
+  uLodJit: { value: 40 },
 };
+
+/**
+ * Where a plant hands over from 3D to its billboard (metres from the camera): per plant
+ * (rnd 0..1, the same number on both), kind 1 tree, 2 shrub. Needs uLodNear, uLodShrub, uLodJit.
+ */
+export const HANDOVER_GLSL = /* glsl */ `
+  float handOver(float rnd, float kind) {
+    float sh = step(1.5, kind);
+    return mix(uLodNear, uLodShrub, sh) + (rnd - 0.5) * uLodJit * mix(1.0, 0.5, sh);
+  }`;
 
 /**
  * Alpha-tested textures thin out in their small mipmaps (coverage averages away), so
@@ -105,15 +118,15 @@ const SNOW_GLSL = /* glsl */ `
 /**
  * Billboards that face the camera with an atlas cell per instance (aCell: column
  * + band * cols), the season row picked in the shader. `rows` is rows per band
- * (4 seasons). Instances: aCell, aRnd (0..1), aLod (1: a near tree that hands
- * over to its 3D self inside uLodNear; 0: always a billboard).
+ * (4 seasons). Instances: aCell, aRnd (0..1), aLod (1: a tree, 2: a shrub, that
+ * hands over to its 3D self nearer than handOver(); 0: always a billboard).
  *
  * Lit like a volume, not a sprite: every pixel carries the normal and occlusion
  * it was painted with (`nrm`), so the crown is lit by the scene's sun and sky
  * (Lambert), darker inside, glowing at its fringe when the sun is behind it.
  */
 export function floraMaterial(map: THREE.Texture, nrm: THREE.Texture, cols: number, bands: number, cellPx = 128): THREE.MeshLambertMaterial {
-  const m = new THREE.MeshLambertMaterial({ map, alphaTest: 0.5, side: THREE.DoubleSide });
+  const m = new THREE.MeshLambertMaterial({ map, alphaTest: 0.5, side: THREE.DoubleSide, alphaToCoverage: true });
   m.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, floraU);
     sh.uniforms.uCols = { value: cols };
@@ -126,10 +139,11 @@ export function floraMaterial(map: THREE.Texture, nrm: THREE.Texture, cols: numb
         attribute float aCell;
         attribute float aRnd;
         attribute float aLod;
-        uniform float uCols, uRows, uTime, uSeason, uWind, uFlip, uWindPhase, uSnowLine, uLodNear, uLodBand;
+        uniform float uCols, uRows, uTime, uSeason, uWind, uFlip, uWindPhase, uSnowLine, uLodNear, uLodBand, uLodShrub, uLodJit;
         uniform vec2 uWindDir;
         varying vec2 vUvA, vUvB;
         varying float vF, vRnd, vAlt, vShow;
+        ${HANDOVER_GLSL}
         ${ALT_GLSL}
         ${SEASON_GLSL}
         ${WIND_GLSL}`,
@@ -161,7 +175,11 @@ export function floraMaterial(map: THREE.Texture, nrm: THREE.Texture, cols: numb
         vec2 q = position.xy;
         q.x += sway * q.y * q.y;
         // Near trees are drawn in 3D: the billboard fades in (dithered) only beyond uLodNear.
-        vShow = aLod > 0.5 ? smoothstep(uLodNear, uLodNear + uLodBand, length(mvPosition.xyz)) : 1.0;
+        float ho = handOver(aRnd, aLod);
+        vShow = aLod > 0.5 ? smoothstep(ho, ho + uLodBand, length(mvPosition.xyz)) : 1.0;
+        // Far woods: crowns swell with distance so they overlap into one canopy instead of dots.
+        float dCam = length(mvPosition.xyz);
+        scl *= 1.0 + smoothstep(350.0, 2200.0, dCam) * 0.7;
         mvPosition.xy += q * scl * step(0.001, vShow);
         gl_Position = projectionMatrix * mvPosition;`,
       );
@@ -185,20 +203,35 @@ export function floraMaterial(map: THREE.Texture, nrm: THREE.Texture, cols: numb
         vec3 fN = vec3(0.0, 0.0, 1.0);
         float fAO = 1.0;
         {
-          // Which season's pixel: a stable dither per texel, so the change spreads leaf by leaf.
+          // How small the tree is on screen (its mip level): far away it should read as soft canopy,
+          // not leaf-level detail, so detail, dithers and lighting texture all fade out with it.
+          vec2 gx = dFdx(vUvA), gy = dFdy(vUvA);
+          vec2 tsz = vec2(textureSize(map, 0));
+          float lod = max(0.0, 0.5 * log2(max(dot(gx * tsz, gx * tsz), dot(gy * tsz, gy * tsz))));
+          float far = smoothstep(1.5, 4.0, lod);
+          // Which season's pixel: a stable dither per texel near (the change spreads leaf by leaf), per tree far.
           vec2 tex = floor(vUvA * vec2(uCols, uRows) * ${cellPx.toFixed(1)});
-          bool useB = fh(tex + vRnd * 91.0) < vF;
+          bool useB = far > 0.5 ? vRnd * 0.83 + 0.1 < vF : fh(tex + vRnd * 91.0) < vF;
           vec2 uvS = useB ? vUvB : vUvA;
           // Mip level from the continuous uv (the season dither jumps whole rows between pixels).
-          vec2 gx = dFdx(vUvA), gy = dFdy(vUvA);
           vec4 c = textureGrad(map, uvS, gx, gy);
-          float ma = mipAlpha(c.a, vUvA, vec2(textureSize(map, 0)));
-          c.a = c.a < 0.5 && ma >= 0.5 ? 0.95 : c.a;
+          // Colour from a blurrier mip when far: the crown's average, not single bright and dark leaves.
+          c.rgb = mix(c.rgb, textureGrad(map, uvS, gx * 3.0, gy * 3.0).rgb, far);
+          // Keep (and, far, swell) the crown's coverage in small mips, so distant woods close up into canopy.
+          float cov = c.a * (1.0 + lod * mix(0.28, 0.55, far));
+          bool snowy = c.a > 0.5 && c.a < 0.9;
           vec3 nm = textureGrad(uNrm, uvS, gx, gy).rgb;
           vec2 nxy = nm.rg * 2.0 - 1.0;
           fN = normalize(vec3(nxy, sqrt(max(0.05, 1.0 - dot(nxy, nxy)))));
-          fAO = nm.b;
+          fN = normalize(mix(fN, vec3(0.0, 0.35, 0.94), far * 0.75));
+          fAO = mix(nm.b, 0.7, far * 0.8);
+          c.a = snowy ? 0.8 : (cov >= 0.5 ? 1.0 : 0.0);
           c = withSnow(c, max(uSnow, vAlt), fh(tex * 0.37 + 3.1));
+          // Distant canopy: a little darker and less saturated, so it settles into the slope.
+          float dl = dot(c.rgb, vec3(0.3, 0.55, 0.15));
+          c.rgb = mix(c.rgb, vec3(dl) * vec3(0.85, 0.95, 0.85), far * 0.25) * (1.0 - far * 0.12);
+          // Alpha to coverage: soft edges (MSAA) instead of hard single-pixel speckle.
+          c.a = clamp(cov, 0.0, 1.0);
           diffuseColor = vec4(c.rgb * (0.92 + vRnd * 0.16), c.a);
         }`,
       )

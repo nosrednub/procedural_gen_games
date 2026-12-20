@@ -63,6 +63,8 @@ interface Card {
 interface Built {
   limbs: Limb[];
   cards: Card[];
+  /** A ready-made solid (rocks), drawn with the bark material instead of limbs. */
+  solid?: THREE.BufferGeometry;
 }
 
 // ---- Growing --------------------------------------------------------------------------------
@@ -254,18 +256,23 @@ function growPalm(rng: Rnd, H: number): Built {
 function growBamboo(rng: Rnd, H: number): Built {
   const limbs: Limb[] = [];
   const cards: Card[] = [];
-  const culms = 9;
+  // A grove of tall, clean canes, arching a little; leaves only in their upper part.
+  const culms = 12;
   for (let k = 0; k < culms; k++) {
-    const at = V3(rng.r(-0.6, 0.6), 0, rng.r(-0.6, 0.6));
-    const dir = turn(UP, rng.r(0.04, 0.2), Math.atan2(at.z, at.x) + rng.r(-0.4, 0.4));
-    const h = H * rng.r(0.7, 1.0);
-    const l = limb(rng, at, dir, h, rng.r(0.035, 0.06), 0.02, 0.01, 0, 0.045, 1);
+    const at = V3(rng.r(-0.8, 0.8), 0, rng.r(-0.8, 0.8));
+    const dir = turn(UP, rng.r(0.03, 0.14), Math.atan2(at.z, at.x) + rng.r(-0.4, 0.4));
+    const h = H * rng.r(0.75, 1.0);
+    const r0 = rng.r(0.055, 0.085);
+    const l = limb(rng, at, dir, h, r0, r0 * 0.55, 0.006, 0, 0.035, 0.9);
     limbs.push(l);
-    for (let i = 0; i < 9; i++) {
-      const t = 0.42 + 0.58 * ((i + rng.next()) / 9);
+    const n = 7;
+    for (let i = 0; i < n; i++) {
+      const t = 0.6 + 0.4 * ((i + rng.next()) / n);
       const p = along(l, t);
-      const out = turn(p.d, rng.r(0.6, 1.3), rng.r(0, 6.28));
-      cards.push({ c: p.p.clone().addScaledVector(out, 0.35), n: rng.dir(), up: out, w: 1.1, h: 1.2, cell: LEAF.lance });
+      const out = turn(p.d, rng.r(0.7, 1.3), rng.r(0, 6.28));
+      // A short side twig carrying the leaves.
+      limbs.push(limb(rng, p.p, out, 0.6, 0.012, 0.006, 0.1, 0, 0.1, 0.3));
+      cards.push({ c: p.p.clone().addScaledVector(out, 0.45), n: rng.dir(), up: out.clone().addScaledVector(UP, -0.3).normalize(), w: 0.9, h: 1.0, cell: LEAF.lance });
     }
   }
   return { limbs, cards };
@@ -326,6 +333,113 @@ function growJoshua(rng: Rnd, H: number): Built {
   return { limbs: b.limbs, cards };
 }
 
+/**
+ * A shrub: short woody stems from the root, and leaf clusters over a dome (or, with
+ * `box` > 2, a rounded box: a clipped hedge), with a core of cards so it reads solid.
+ */
+function growMound(rng: Rnd, W: number, H: number, D: number, leaf: LeafKind, card: number, density: number, box = 2): Built {
+  const limbs: Limb[] = [];
+  const cards: Card[] = [];
+  const shell = (d: V) => {
+    const k = Math.pow(Math.pow(Math.abs(d.x), box) + Math.pow(Math.abs(d.y), box) + Math.pow(Math.abs(d.z), box), 1 / box);
+    return V3((d.x / k) * W * 0.5, (d.y / k) * H, (d.z / k) * D * 0.5);
+  };
+  const stems = Math.round(6 + W * 2);
+  for (let k = 0; k < stems; k++) {
+    const d = rng.dir();
+    d.y = Math.abs(d.y) * 0.8 + 0.35;
+    const end = shell(d.normalize()).multiplyScalar(0.8);
+    const from = V3(rng.r(-0.15, 0.15) * W, 0, rng.r(-0.15, 0.15) * D);
+    const l = limb(rng, from, end.clone().sub(from), end.distanceTo(from), 0.035, 0.012, 0.15, 0.05, 0, 0.3);
+    limbs.push(l);
+    for (let j = 0; j < 2; j++) {
+      const a = along(l, rng.r(0.5, 0.9));
+      limbs.push(limb(rng, a.p, turn(a.d, 0.6, rng.r(0, 6.28)), end.distanceTo(from) * 0.35, 0.012, 0.008, 0.2, 0.05, 0, 0.25));
+    }
+  }
+  const area = W * H + H * D + W * D;
+  const n = Math.round(area * density);
+  for (let k = 0; k < n; k++) {
+    const d = rng.dir();
+    d.y = Math.abs(d.y) * 0.9 + 0.08;
+    d.normalize();
+    const p = shell(d).multiplyScalar(Math.sqrt(rng.r(0.55, 1)));
+    p.y = Math.max(p.y, card * 0.3);
+    const out = shell(d).normalize();
+    cards.push({ c: p, n: out.clone().addScaledVector(rng.dir(), 0.6).normalize(), up: UP.clone().addScaledVector(rng.dir(), 0.7).normalize(), w: card * rng.r(0.8, 1.2), h: card * rng.r(0.8, 1.2), cell: LEAF[leaf] });
+  }
+  return { limbs, cards };
+}
+
+/** Rocks: one to three lumpy stones (a displaced sphere each), sunk a little into the ground. */
+function growRocks(rng: Rnd): Built {
+  const parts: THREE.BufferGeometry[] = [];
+  const n = 1 + Math.floor(rng.r(0, 2.2));
+  const seeds = [rng.r(0, 100), rng.r(0, 100), rng.r(0, 100)];
+  const noise = (p: V) => {
+    let v = 0;
+    let a = 0.5;
+    let f = 1.3;
+    for (let o = 0; o < 4; o++) {
+      v += a * Math.sin(p.x * f + seeds[0] + o) * Math.sin(p.y * f * 1.3 + seeds[1]) * Math.sin(p.z * f * 0.9 + seeds[2] + o * 2);
+      a *= 0.5;
+      f *= 2.1;
+    }
+    return v;
+  };
+  for (let k = 0; k < n; k++) {
+    const g = new THREE.IcosahedronGeometry(1, 4);
+    const pa = g.attributes.position as THREE.BufferAttribute;
+    const r = k === 0 ? 1 : rng.r(0.45, 0.7);
+    const sx = rng.r(0.8, 1.05) * r;
+    const sy = rng.r(0.75, 1.0) * r;
+    const sz = rng.r(0.75, 1.0) * r;
+    const off = k === 0 ? V3() : V3(rng.r(-0.9, 0.9), 0, rng.r(-0.8, 0.8));
+    const v = V3();
+    for (let i = 0; i < pa.count; i++) {
+      v.fromBufferAttribute(pa, i);
+      // Lumpy, with flattened facets (a quantised bump), and a flatter base.
+      const bump = 1 + noise(v.clone().multiplyScalar(1.7)) * 0.32;
+      v.multiplyScalar(bump);
+      if (v.y < -0.3) v.y = -0.3 + (v.y + 0.3) * 0.3;
+      pa.setXYZ(i, v.x * sx + off.x, v.y * sy + sy * 0.18, v.z * sz + off.z);
+    }
+    // Uv from the stone's own sides (a box projection is fine for a scan of rock).
+    const uv = g.attributes.uv as THREE.BufferAttribute;
+    for (let i = 0; i < pa.count; i++) {
+      v.fromBufferAttribute(pa, i);
+      uv.setXY(i, (v.x + v.z) * 0.35, v.y * 0.35 + (v.x - v.z) * 0.1);
+    }
+    g.computeVertexNormals();
+    parts.push(g);
+  }
+  const solid = mergeGeometries(parts);
+  return { limbs: [], cards: [], solid };
+}
+
+/** Merge geometries with the same attributes (position, normal, uv; indexed). */
+function mergeGeometries(gs: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const pos: number[] = [];
+  const nrm: number[] = [];
+  const uv: number[] = [];
+  const idx: number[] = [];
+  let base = 0;
+  for (const g of gs) {
+    pos.push(...(g.attributes.position.array as Float32Array));
+    nrm.push(...(g.attributes.normal.array as Float32Array));
+    uv.push(...(g.attributes.uv.array as Float32Array));
+    const ix = g.index ? Array.from(g.index.array) : [...Array(g.attributes.position.count).keys()];
+    for (const i of ix) idx.push(i + base);
+    base += g.attributes.position.count;
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  out.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  out.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  out.setIndex(idx);
+  return out;
+}
+
 // ---- Species --------------------------------------------------------------------------------
 
 export interface TreeSpec {
@@ -354,7 +468,16 @@ export const TREE_SPECS: Record<string, TreeSpec> = {
   palm: { bark: 'palm', tint: '#c8baa8', barkM: 1.0, H: 11, grow: growPalm },
   joshua: { bark: 'palm', tint: '#8a7a66', barkM: 0.8, H: 7, grow: growJoshua },
   saguaro: { bark: 'saguaro', tint: '#ffffff', barkM: 2.0, H: 8, grow: growSaguaro },
-  bamboo: { bark: 'bamboo', tint: '#ffffff', barkM: 2.5, H: 11, grow: growBamboo },
+  bamboo: { bark: 'bamboo', tint: '#ffffff', barkM: 1.6, H: 11, grow: growBamboo },
+  // Shrubs, hedges and rocks (drawn with the trees; they hand over to billboards nearer).
+  bush: { bark: 'brown', tint: '#8a8078', barkM: 0.6, H: 2.6, grow: (rng) => growMound(rng, 3.2, 2.2, 2.8, 'broad', 0.75, 9) },
+  blossom: { bark: 'brown', tint: '#8a8078', barkM: 0.6, H: 3, grow: (rng) => growMound(rng, 3.2, 2.6, 2.8, 'broad', 0.75, 9) },
+  hedge: { bark: 'brown', tint: '#7a7068', barkM: 0.6, H: 2.4, grow: (rng) => growMound(rng, 4.4, 2.1, 1.8, 'broad', 0.7, 12, 4) },
+  tea: { bark: 'brown', tint: '#7a7068', barkM: 0.6, H: 1.4, grow: (rng) => growMound(rng, 2.6, 1.2, 1.6, 'lance', 0.5, 14, 3) },
+  gorse: { bark: 'brown', tint: '#7a7068', barkM: 0.6, H: 1.6, grow: (rng) => growMound(rng, 2.2, 1.5, 2.0, 'needle', 0.6, 12) },
+  sage: { bark: 'willow', tint: '#9a9080', barkM: 0.6, H: 1.4, grow: (rng) => growMound(rng, 1.8, 1.2, 1.7, 'lance', 0.45, 9) },
+  juniper: { bark: 'pine', tint: '#9a8a7a', barkM: 0.8, H: 3, grow: (rng, H) => growConifer(rng, H, 0.1, 0.05, 1.3, 'cone', 'scale', 0.9) },
+  boulder: { bark: 'rock', tint: '#f0f0f2', barkM: 1, H: 1.6, grow: (rng) => growRocks(rng) },
   apple: { bark: 'brown', tint: '#9c9488', barkM: 1.0, H: 6, grow: broad((H) => ({ trunk: H * 0.28, r0: 0.2, len: [H * 0.5, H * 0.35, H * 0.2], kids: [4, 3, 3], angle: [1.0, 0.8, 0.7], start: [0.6, 0.3, 0.3], gnarl: 0.24, up: 0.05, droop: 0.1, leafFrom: 2, clusterStep: 1.6, cards: 5, card: 0.85, clusterR: 0.45, leaf: 'broad' })) },
   cherry: { bark: 'cherry', tint: '#c4b8b0', barkM: 1.0, H: 8, grow: broad((H) => ({ trunk: H * 0.3, r0: 0.24, len: [H * 0.5, H * 0.32, H * 0.18], kids: [4, 3, 3], angle: [0.95, 0.8, 0.7], start: [0.6, 0.3, 0.3], gnarl: 0.2, up: 0.08, droop: 0.06, leafFrom: 2, clusterStep: 1.4, cards: 6, card: 1.0, clusterR: 0.5, leaf: 'broad', stems: 2 })) },
 };
@@ -514,9 +637,9 @@ export function buildTree(name: string, variant: number, top: number): TreeProto
   const sp = TREE_SPECS[name];
   const rng = new Rnd(9973 * (variant + 1) + name.length * 131 + name.charCodeAt(0) * 7);
   const b = sp.grow(rng, sp.H);
-  const bark = barkGeometry(b.limbs, sp.barkM);
+  const bark = b.solid ?? barkGeometry(b.limbs, sp.barkM);
   const leaves = leafGeometry(b.cards, rng);
-  const barkLo = barkGeometry(b.limbs, sp.barkM, true);
+  const barkLo = b.solid ? b.solid.clone() : barkGeometry(b.limbs, sp.barkM, true);
   const loCards = b.cards.filter((c) => c.segs || rng.next() < 0.36).map((c) => (c.segs || c.hang ? c : { ...c, w: c.w * 1.6, h: c.h * 1.6 }));
   const leavesLo = leafGeometry(loCards, rng);
   // Scale to put the top where the billboard's is.

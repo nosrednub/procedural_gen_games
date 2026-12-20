@@ -174,10 +174,16 @@ export class Site {
       return this.route.near(w.x, w.z).dist > 0.4;
     };
     const POLE = 0x6c7074;
+    /** The land's height at site point (x, z), relative to the junction's pad. */
+    const groundY = (x: number, z: number) => {
+      const w = this.world(x, z);
+      return this.route.ground(w.x, w.z) - this.group.position.y;
+    };
     const sigPole = (x: number, z: number, heads: { dir: [number, number]; through: boolean }[]) => {
       if (!free(x, z)) return;
-      g.post(x, z, 0.09, 0, 5.3, POLE, SK.plain, 6);
-      g.box(x - 0.25, x + 0.25, 0, 0.5, z - 0.25, z + 0.25, 0x8a8e92, SK.plain);
+      const base = Math.min(0, groundY(x, z)) - 0.3;
+      g.post(x, z, 0.09, base, 5.3, POLE, SK.plain, 6);
+      g.box(x - 0.25, x + 0.25, base, 0.5, z - 0.25, z + 0.25, 0x8a8e92, SK.plain);
       heads.forEach(({ dir, through }, k) => {
         const hx = x + dir[0] * 0.3;
         const hz = z + dir[1] * 0.3;
@@ -208,7 +214,9 @@ export class Site {
       // Stop signs: octagons on posts facing the traffic.
       const sign = (x: number, z: number, fx: number) => {
         if (!free(x, z)) return;
-        g.box(x - 0.04, x + 0.04, 0, 2.4, z - 0.04, z + 0.04, 0x6c7074, SK.plain);
+        // The post reaches down to the ground here (the verge may fall away below the junction's pad).
+        const base = Math.min(0, groundY(x, z)) - 0.3;
+        g.post(x, z, 0.055, base, 2.4, 0x8a8e92, SK.plain, 6);
         const r = 0.42;
         const face = (rr: number, c: number, off: number) => {
           for (const rot of [0, Math.PI / 4]) {
