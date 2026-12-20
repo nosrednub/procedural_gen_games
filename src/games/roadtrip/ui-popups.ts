@@ -264,6 +264,30 @@ export class Popups {
     }
     t.style.left = `${xy[0]}px`;
     t.style.top = `${xy[1]}px`;
+    // Never on top of one still showing: just below it (it rises away; one placed above would be caught up by it).
+    // (As they are on screen now, whatever the game's clock did.)
+    if (isNum) {
+      const box = t.getBoundingClientRect();
+      const base = this.root.getBoundingClientRect();
+      let top = xy[1];
+      for (let pass = 0; pass < 5; pass++) {
+        const y0 = base.top + top;
+        const hit = this.toasts.find((o) => {
+          if (o.classList.contains('note') || !o.isConnected) return false;
+          const b = o.getBoundingClientRect();
+          return b.right > box.left - 6 && b.left < box.right + 6 && b.bottom > y0 - 4 && b.top < y0 + box.height + 4;
+        });
+        if (!hit) break;
+        top = hit.getBoundingClientRect().bottom - base.top + 4;
+      }
+      // (Not pushed far from where it was earned: the oldest gives way instead.)
+      if (top > xy[1] + box.height * 3) {
+        top = xy[1];
+        const old = this.toasts.find((o) => !o.classList.contains('note'));
+        if (old) old.remove(), (this.toasts = this.toasts.filter((x) => x !== old));
+      }
+      t.style.top = `${top}px`;
+    }
     this.toasts.push(t);
     t.addEventListener('animationend', () => {
       t.remove();

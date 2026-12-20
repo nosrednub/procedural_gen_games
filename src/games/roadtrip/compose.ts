@@ -4,6 +4,7 @@
 // snowflakes stick and melt, the edges mist, the world softens behind it), the
 // light inside the car for the time of day, a warm grade, and a fine ordered
 // dither with stepped colour, the pixel-art finish.
+import { tunnelLight } from './tunnel-light';
 import * as THREE from 'three';
 import { LAYOUT, TABLET_BOX } from './interior';
 import { env } from './env';
@@ -25,6 +26,9 @@ const FRAG = /* glsl */ `
   uniform float tabK;
   uniform vec4 tabBox;
   uniform vec3 tint;
+  // A tunnel's lamp passing the window: its light, and where across the cabin it falls (reference x).
+  uniform vec3 tunC;
+  uniform float tunX;
   uniform float levels;
   uniform float dith;
   uniform float warm;
@@ -324,6 +328,8 @@ const FRAG = /* glsl */ `
       sh = texture2D(handB, vUv - so).a * 0.4 + (texture2D(handB, vUv - so * 1.6 + vec2(texel.x * 3.0, 0.0)).a + texture2D(handB, vUv - so * 1.6 - vec2(texel.x * 3.0, 0.0)).a + texture2D(handB, vUv - so * 0.6 + vec2(0.0, texel.y * 3.0)).a) * 0.2;
     }
     vec3 c = mix(w, o.rgb * (tint + L * 1.5) * (1.0 - sh * shadowK), o.a) + L * 0.3;
+    // (A tunnel lamp's light sweeping back through the cabin as it passes.)
+    c += o.a * o.rgb * tunC * (1.0 - smoothstep(60.0, 420.0, abs(r.x - tunX))) * (0.6 + 0.4 * smoothstep(756.0, 200.0, r.y));
     // The arm in the car, over everything painted.
     vec4 hb = gradeArm(texture2D(handB, vUv) * cabin);
     c = c * (1.0 - hb.a) + hb.rgb;
@@ -357,6 +363,8 @@ export class Compose {
     tabK: { value: 0 },
     tabBox: { value: new THREE.Vector4(...TABLET_BOX) },
     tint: { value: new THREE.Color(1, 1, 1) },
+    tunC: { value: new THREE.Color(0, 0, 0) },
+    tunX: { value: 672 },
     levels: { value: 44 },
     dith: { value: 0.9 },
     warm: { value: 0.3 },
@@ -394,6 +402,7 @@ export class Compose {
   private handSamples = 4;
   private size = [1, 1];
   private keepC = new THREE.Color();
+  private tunTmp = new THREE.Color();
   /** How far the glass rises when closed (reference px): enough to fill the whole opening. */
   private full: number;
   /** Rain, snow and fog on the glass, and drawing on it (glass.ts). */
@@ -519,6 +528,14 @@ export class Compose {
 
   render(scene: THREE.Scene, camera: THREE.Camera): void {
     this.glassUp();
+    // In a tunnel the cabin takes the lamps' light (tunnel-light.ts): dim and orange (or white), each lamp sweeping through.
+    const tl = tunnelLight;
+    if (tl.k > 0.001 && !this.outside) {
+      const lampC = this.tunTmp.copy(tl.color).multiplyScalar(0.3 + tl.pulse * 0.25);
+      this.u.tint.value.lerp(lampC, tl.k);
+      this.u.tunC.value.copy(tl.color).multiplyScalar(tl.k * tl.pulse * 0.9);
+      this.u.tunX.value = tl.sweep;
+    } else this.u.tunC.value.setRGB(0, 0, 0);
     this.tex.needsUpdate = true;
     const r = this.renderer;
     const [w, h] = this.whole;

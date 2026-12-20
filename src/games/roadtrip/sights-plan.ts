@@ -10,9 +10,9 @@
 // ?sight=cabin puts one wherever one could be. __sights.find(kind) (sights.ts)
 // says where the next one is, for ?s=.
 import { RNG, hash3 } from '../../engine/rng';
-import { WATER, MAIN_STREET, Route, Biome, Junction, Crossing } from './route';
+import { WATER, MAIN_STREET, BORE, Route, Biome, Junction, Crossing, Railway, Tunnel } from './route';
 
-export type SightKind = 'cabin' | 'fisher' | 'town' | 'stakes' | 'picnic' | 'rail';
+export type SightKind = 'cabin' | 'fisher' | 'town' | 'stakes' | 'picnic' | 'rail' | 'railway' | 'tunnel';
 
 export interface CabinPlan {
   kind: 'cabin';
@@ -88,7 +88,27 @@ export interface RailPlan {
   runs: [number, number][];
 }
 
+/** A railway alongside the road (route.ts lays it; train.ts runs it): s to s1 is where it can be seen from the road. */
+export interface RailwayPlan {
+  kind: 'railway';
+  s: number;
+  s1: number;
+  rail: Railway;
+  index: number;
+}
+
+/** A road tunnel (route.ts bores it; tunnel.ts lines it): s to s1 is the bore. */
+export interface TunnelPlan {
+  kind: 'tunnel';
+  s: number;
+  s1: number;
+  t: Tunnel;
+  index: number;
+}
+
 export type Plan = CabinPlan | FisherPlan | TownPlan | StakesPlan | PicnicPlan | RailPlan;
+/** The long ones, laid by the route itself (railways, tunnels): asked for apart from the rest (bigBetween, nextBig). */
+export type BigPlan = RailwayPlan | TunnelPlan;
 type ChunkPlan = CabinPlan | FisherPlan | StakesPlan | PicnicPlan | RailPlan;
 
 const params = new URLSearchParams(typeof location !== 'undefined' ? location.search : '');
@@ -225,14 +245,14 @@ export class SightPlans {
       if (fi) list.push(fi);
     }
     // Snow stakes along the edge of a mountain road (round the hairpins too).
-    if (R.amount(mid, 'mountain') > 0.6) list.push({ kind: 'stakes', s: s0, s1: s0 + CHUNK, seed: hash3(R.seed, k, 4447), ok: (s) => !R.crossingAt(s, 15) && !R.junctions.some((j) => Math.abs(j.s - s) < 60) && R.amount(s, 'mountain') > 0.5 });
+    if (R.amount(mid, 'mountain') > 0.6) list.push({ kind: 'stakes', s: s0, s1: s0 + CHUNK, seed: hash3(R.seed, k, 4447), ok: (s) => !R.crossingAt(s, 15) && !R.tunnelAt(s, 12) && !R.junctions.some((j) => Math.abs(j.s - s) < 60) && R.amount(s, 'mountain') > 0.5 });
     // A guardrail wherever the land drops away steeply beside the road on the child's side.
     const runs: [number, number][] = [];
     let a = NaN;
     let lastSteep = -1e9;
     for (let s = s0; s <= s0 + CHUNK; s += 4) {
       const ry = R.roadY(s);
-      const steep = ry - R.groundAt(s, 9) > 2.4 && ry - R.groundAt(s, 14) > 4 && !R.crossingAt(s, 30) && !R.junctions.some((j) => Math.abs(j.s - s) < 70) && !this.townAt(s, 40);
+      const steep = ry - R.groundAt(s, 9) > 2.4 && ry - R.groundAt(s, 14) > 4 && !R.crossingAt(s, 30) && !R.tunnelAt(s, 20) && !R.junctions.some((j) => Math.abs(j.s - s) < 70) && !this.townAt(s, 40);
       if (steep) {
         if (Number.isNaN(a)) a = s;
         lastSteep = s;
@@ -258,6 +278,8 @@ export class SightPlans {
     if (R.crossingAt(s, pad)) return false;
     if (R.junctions.some((j) => Math.abs(j.s - s) < pad + 40)) return false;
     if (R.switchbacks.some((z) => s > z.s0 - pad && s < z.s1 + pad)) return false;
+    if (R.tunnelAt(s, pad + 30)) return false;
+    if (R.railways.some((r) => r.crossings.some((c) => Math.abs(c.s - s) < pad + 40))) return false;
     return !this.townAt(s, pad);
   }
 
@@ -360,11 +382,68 @@ export class SightPlans {
     return out;
   }
 
+  /** Every railway and tunnel that covers some of [a, b). */
+  bigBetween(a: number, b: number, out: BigPlan[] = []): BigPlan[] {
+    const R = this.route;
+    R.railways.forEach((r, i) => {
+      if (r.s1 > a && r.s0 < b) out.push(this.railway(i));
+    });
+    R.tunnels.forEach((t, i) => {
+      if (t.s1 > a && t.s0 < b) out.push(this.tunnel(i));
+    });
+    return out;
+  }
+
+  /** The next railway (where it comes alongside) or tunnel at or after road position s (for testing). */
+  nextBig(kind: 'railway' | 'tunnel', s: number): BigPlan | null {
+    const R = this.route;
+    R.ensure(s + 60000);
+    if (kind === 'railway') {
+      const i = R.railways.findIndex((r) => r.sa >= s);
+      return i < 0 ? null : this.railway(i);
+    }
+    const i = R.tunnels.findIndex((t) => t.s0 >= s);
+    return i < 0 ? null : this.tunnel(i);
+  }
+
+  private railPlans = new Map<number, RailwayPlan>();
+  private tunnelPlans = new Map<number, TunnelPlan>();
+  /** The plan of railway i (one object per railway, so the sights module keeps one sight for it). */
+  railway(i: number): RailwayPlan {
+    let p = this.railPlans.get(i);
+    if (!p) this.railPlans.set(i, (p = { kind: 'railway', s: this.route.railways[i].s0, s1: this.route.railways[i].s1, rail: this.route.railways[i], index: i }));
+    return p;
+  }
+  tunnel(i: number): TunnelPlan {
+    let p = this.tunnelPlans.get(i);
+    if (!p) this.tunnelPlans.set(i, (p = { kind: 'tunnel', s: this.route.tunnels[i].s0, s1: this.route.tunnels[i].s1, t: this.route.tunnels[i], index: i }));
+    return p;
+  }
+
+  /**
+   * Bare ground, where no grass or flower grows: a railway's ballast, the bore of a tunnel and the
+   * ground just in front of its portals. (`s, d` road coordinates of world x, z.)
+   */
+  bare(s: number, d: number, x: number, z: number): boolean {
+    const R = this.route;
+    if (R.tunnels.length) {
+      const t = R.tunnelAt(s, 6);
+      if (t && Math.abs(d - BORE.dc) < BORE.slot + 2.5) return true;
+    }
+    return R.railways.length > 0 && R.railNear(x, z).r < 6;
+  }
+
   /**
    * Should a tree or bush be kept out of here? (Inside a cabin's yard, a town's lots, or where a
    * fisherman stands.) `s, d` are the road coordinates of (x, z), as the scenery already has them.
    */
   clear(s: number, d: number, x: number, z: number): boolean {
+    // Not on a railway's bed, nor over a tunnel's bore or round its portals.
+    if (this.route.railways.length && this.route.railNear(x, z).r < 6.5) return false;
+    if (this.route.tunnels.length) {
+      const t = this.route.tunnelAt(s, 40);
+      if (t && Math.abs(d - BORE.dc) < BORE.face + 6 + Math.max(0, Math.max(t.s0 - s, s - t.s1))) return false;
+    }
     if (Math.abs(d) < TOWN_HALF) {
       const t = this.townAt(s, 10);
       if (t) return false;

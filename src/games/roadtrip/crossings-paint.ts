@@ -152,7 +152,8 @@ export function steel(paint: number): THREE.MeshLambertMaterial {
       .replace('#include <common>', `#include <common>\nuniform vec3 uPaint;\nuniform float uRust;\n${COMMON}`)
       .replace('#include <color_fragment>', `#include <color_fragment>\n${STEEL_FRAG}`);
   };
-  m.customProgramCacheKey = () => `bridge-steel-${i}`;
+  // (One program for every paint: the colour is a uniform.)
+  m.customProgramCacheKey = () => 'bridge-steel';
   steelCache.set(i, m);
   return m;
 }

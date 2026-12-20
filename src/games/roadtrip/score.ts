@@ -73,8 +73,11 @@ const labelOf = (tg: Target) => (tg.id.startsWith('post:') ? 'fence post' : LABE
 const W = new THREE.Vector3();
 const WAVES: Record<string, HandPose> = { cow: 'wave', sheep: 'wave', lamb: 'wave', horse: 'point', goat: 'point' };
 const P = new THREE.Vector3();
-/** Ride-along points, against play's. */
-const RIDE_K = 0.5;
+/** Ride-along points, against play's (Play rewards the player's own skill: more, and a bigger multiplier). */
+const RIDE_K = 0.3;
+/** The streak multiplier's ceiling: riding along, and playing. */
+const MULT_RIDE = 2;
+const MULT_PLAY = 4;
 /** Streak names for what feedback.ts doesn't name itself (it names the lines). */
 const COMBO: Partial<Record<string, string>> = { water: 'River skimmer', animal: 'Friendly waves' };
 type Act = 'wire' | 'fence' | 'post' | 'bridge' | 'water' | 'animal' | 'other';
@@ -264,7 +267,7 @@ export class Play {
       }
     }
     if (!engaged) this.decay(dt);
-    this.mult = 1 + Math.min(4, Math.floor(this.streak / 5));
+    this.mult = this.multFor(this.streak);
     const name = COMBO[this.lastAct];
     if (this.mult > prevMult && name) this.onEvent({ kind: 'combo', name, n: this.beats });
     if (this.streak === 0) this.beats = 0;
@@ -332,7 +335,7 @@ export class Play {
     this.score += pts;
     this.beats++;
     this.lastAct = 'animal';
-    this.streak += streak;
+    this.streak += Math.min(streak, 1);
     const line = !tg.id.startsWith('a:');
     this.onAward(pts, tg.aim[0], tg.aim[1], labelOf(tg), line ? tg.id.replace(/^post:\d+:/, '') : undefined);
     // Animals waved at look up and turn their heads to the car.
@@ -340,7 +343,11 @@ export class Play {
   }
   private decay(dt: number): void {
     this.streak = Math.max(0, this.streak - dt * 1.5);
-    this.mult = 1 + Math.min(4, Math.floor(this.streak / 5));
+    this.mult = this.multFor(this.streak);
+  }
+  /** ×1 to ×4 in Play (a streak of 8 s a step), at most ×2 riding along. */
+  private multFor(streak: number): number {
+    return 1 + Math.min((this.k < 1 ? MULT_RIDE : MULT_PLAY) - 1, Math.floor(streak / 8));
   }
 
   private find(i: PlayIn): Target[] {
@@ -357,7 +364,7 @@ export class Play {
       else if (h.kind === 'fence') {
         out.push({ ...base, poses: { flat: 0.7 }, auto: 'flat' });
         // Each post, as it passes the fingertips, can be pinched.
-        out.push({ ...base, id: `post:${Math.floor(i.s / 4)}:${h.id}`, poses: { pinch: 1 }, once: 7, reach: 30, auto: 'pinch' });
+        out.push({ ...base, id: `post:${Math.floor(i.s / 4)}:${h.id}`, poses: { pinch: 1 }, once: 5, reach: 30, auto: 'pinch' });
       } else if (h.kind === 'trees') out.push({ ...base, poses: { flat: 0.5, point: 0.5 }, auto: 'flat' });
       else out.push({ ...base, poses: { flat: 0.4, open: 0.5 }, auto: 'flat' });
     }
@@ -384,7 +391,7 @@ export class Play {
       // Only animals the child can see (not behind a hill, the pillar or the door).
       if (!canSee(a.x, a.y + 0.9, a.z)) continue;
       const w = WAVES[a.sp] ?? 'wave';
-      out.push({ id: `a:${a.sp}:${Math.round(a.x)}:${Math.round(a.z)}`, name: a.sp, poses: { wave: w === 'wave' ? 1 : 0.7, point: w === 'point' ? 1 : 0.7 }, aim: [x, y], err, reach: 130, once: 25, auto: w, at: [a.x, a.z] });
+      out.push({ id: `a:${a.sp}:${Math.round(a.x)}:${Math.round(a.z)}`, name: a.sp, poses: { wave: w === 'wave' ? 1 : 0.7, point: w === 'point' ? 1 : 0.7 }, aim: [x, y], err, reach: 130, once: 12, auto: w, at: [a.x, a.z] });
     }
     return out;
   }

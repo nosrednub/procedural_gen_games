@@ -32,7 +32,7 @@ function roadWeather(): void {
   ROAD_WX.uSkyT.value.copy(skyTint);
   ROAD_WX.uAir.value.copy(airLight);
 }
-const WX_GLSL = /* glsl */ `
+export const WX_GLSL = /* glsl */ `
   uniform float uRS, uSC, uWet;
   uniform vec3 uSkyT, uAir;
   float wxh(vec2 p) { p = mod(p, 4096.0); p = fract(p * vec2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }

@@ -5,6 +5,7 @@
 // soft distant lightning, a rainbow after rain, fog that closes in. Each day picks
 // its own dawn and dusk palette and turns the sun's path a little, so the light
 // falls from different sides of the winding road.
+import { tunnelLight, outsideLight } from './tunnel-light';
 import * as THREE from 'three';
 import { DayCycle, LightKey, OFF } from '../../engine/kit';
 import { RNG, smoothstep, lerp, clamp } from '../../engine/rng';
@@ -535,6 +536,18 @@ export class Sky {
       .multiplyScalar(0.42)
       .add(this.b.copy(sun.color).multiplyScalar(0.05 * sunUp));
     this.light.ambient.intensity = 0.45;
+
+    // ---- In a tunnel (tunnel-light.ts): the day goes, the lamps' colour takes over, each lamp a pulse as it passes ----
+    outsideLight.copy(ac).multiplyScalar(0.5).add(this.b.copy(sun.color).multiplyScalar(sun.intensity * Math.max(0, sd.y) * 0.35));
+    const tk = tunnelLight.k;
+    if (tk > 0.001) {
+      const lampC = tunnelLight.color;
+      const pulse = tunnelLight.pulse;
+      sun.color.lerp(this.a.copy(lampC).multiplyScalar((0.4 + pulse * 1.2) / Math.max(0.2, sun.intensity)), tk);
+      ac.lerp(this.a.copy(lampC).multiplyScalar(0.38 + pulse * 0.18), tk);
+      this.hemi.color.lerp(this.a.copy(lampC).multiplyScalar(0.12 + pulse * 0.08), tk);
+      this.hemi.groundColor.lerp(this.a.copy(lampC).multiplyScalar(0.08), tk);
+    }
 
     // ---- The sky cube for reflective materials, about once a second ----
     if (this.renderer && ++this.envAge > 60) {

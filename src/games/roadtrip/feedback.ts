@@ -52,6 +52,8 @@ export interface FeelIn {
   pose?: string;
   /** 0 day .. 1 night. */
   night: number;
+  /** Seen from outside the car (O): no points over the picture (they'd sit on the car's glass). */
+  outside?: boolean;
 }
 
 type Kind = Hit['kind'];
@@ -99,7 +101,10 @@ export class Feedback {
   /** Glints on the things touched (world points). */
   private glints: { x: number; y: number; z: number; age: number; life: number; big: number; at?: [number, number] }[] = [];
   /** Small bonuses gathered on one thing, shown together: what, how many points, where last (world). */
-  private gather: { label: string; pts: number; at: THREE.Vector3; t: number } | null = null;
+  private gather: { label: string; pts: number; n: number; at: THREE.Vector3; t: number } | null = null;
+  /** Points just earned, held a moment so several of the same kind at once ("+12 horse" three times) show as one. */
+  private held: { label: string; pts: number; n: number; at: [number, number]; t: number }[] = [];
+  private outside = false;
   /** Next look for fluff or butterflies in the verge (seconds). */
   private vergeT = 4;
   private drawn = false;
@@ -127,6 +132,8 @@ export class Feedback {
     this.now = i.t;
     this.cam = i.camera;
     this.lastIn = i;
+    this.outside = !!i.outside;
+    if (this.outside) this.held.length = 0;
     if ((this.measureT -= i.dt) <= 0) (this.measureT = 0.5), this.measure();
     this.streak = [];
     this.dashes = [];
@@ -139,6 +146,7 @@ export class Feedback {
     this.takeMoments(i);
     if (i.mode !== 'title' && !i.shut) this.verge(i);
     this.flushGather(i, false);
+    this.flushHeld(false);
     this.moveMotes(i.dt);
     this.draw(i);
   }
@@ -163,7 +171,7 @@ export class Feedback {
     }
     // Along a fence everything (riding it, the posts plucked, the posts ticking by) is one tally.
     if (p && (label === 'fence' || label === 'fence post')) {
-      this.add(env.snowCover > 0.3 ? 'snowy posts' : 'fence posts', pts, p, this.now);
+      this.add(env.snowCover > 0.3 ? 'snowy posts' : 'fence posts', pts, p, this.now, label === 'fence post' ? 1 : 0);
       return;
     }
     if (p) {
@@ -178,8 +186,29 @@ export class Feedback {
 
   /** Toasts shown lately (reference px), so a new one close by stacks above instead of on top. */
   private recent: { x: number; y: number; t: number }[] = [];
-  /** "+N" with its word, rising from `at` (reference px). */
-  private toast(pts: number, label: string, at: [number, number]): void {
+  /**
+   * "+N" with its word, rising from `at` (reference px). Held a quarter second first: more of the
+   * same word in that time (three horses waved at, a flock lifting) join it as one "+N horse ×3".
+   */
+  private toast(pts: number, label: string, at: [number, number], n = 1): void {
+    if (this.outside || !inWindow(at[0], at[1])) return;
+    const same = this.held.find((h) => h.label === label);
+    if (same) {
+      same.pts += pts;
+      same.n += n;
+      return;
+    }
+    this.held.push({ label, pts, n, at: [at[0], at[1]], t: this.now });
+  }
+  private flushHeld(all: boolean): void {
+    for (let k = this.held.length - 1; k >= 0; k--) {
+      const h = this.held[k];
+      if (!all && this.now - h.t < 0.25) continue;
+      this.held.splice(k, 1);
+      this.show(h.pts, h.n > 1 ? `${h.label} ×${h.n}` : h.label, h.at);
+    }
+  }
+  private show(pts: number, label: string, at: [number, number]): void {
     const x = at[0];
     let y = at[1];
     if (!inWindow(x, y)) return;
@@ -214,11 +243,12 @@ export class Feedback {
   }
 
   /** Small bonuses on one thing (posts going by, a rail's joints): gathered and shown every second or so. */
-  private add(label: string, pts: number, at: THREE.Vector3, t: number): void {
+  private add(label: string, pts: number, at: THREE.Vector3, t: number, count = 0): void {
     if (pts <= 0) return;
     if (this.gather && this.gather.label !== label) this.flushGather(null, true);
-    if (!this.gather) this.gather = { label, pts: 0, at: new THREE.Vector3(), t };
+    if (!this.gather) this.gather = { label, pts: 0, n: 0, at: new THREE.Vector3(), t };
     this.gather.pts += pts;
+    this.gather.n += count;
     this.gather.at.copy(at);
   }
   private flushGather(i: FeelIn | null, now: boolean): void {
@@ -233,7 +263,9 @@ export class Feedback {
     if ((!sp || !inWindow(sp[0], sp[1])) && this.contact.t > this.now - 0.3) sp = this.screenOfWorld((at = this.contact.p));
     if (!sp || !inWindow(sp[0], sp[1])) return;
     this.glint(at, 0.8);
-    this.toast(g.pts, g.label, sp);
+    // (How many posts went by, rather than a big sum: "+4" and "9 fence posts".)
+    const word = g.n < 2 ? g.label : g.label === 'bridge rail' ? `bridge rail · ${g.n} joints` : `${g.n} ${g.label}`;
+    this.show(g.pts, word, sp);
   }
 
   // ---- Moments out there (moments.ts) ----
@@ -423,7 +455,7 @@ export class Feedback {
           this.burst(A, 'spark', 2, 0.25);
           this.o.sound(snowy ? 'snow' : f.kind === 'stone' ? 'stone' : 'wood', pan);
           this.combo.acc += 1;
-          this.add(snowy ? 'snowy posts' : 'fence posts', this.o.play.bonus(1), A, t);
+          this.add(snowy ? 'snowy posts' : 'fence posts', this.o.play.bonus(0.5), A, t, 1);
         }
         break;
       }
@@ -442,7 +474,7 @@ export class Feedback {
             this.o.sound('wood', pan);
             this.burst(P, 'spark', 3, 0.3 * big);
             this.combo.acc += 1;
-            this.add('bridge rail', this.o.play.bonus(2), P, t);
+            this.add('bridge rail', this.o.play.bonus(1), P, t, 1);
           }
         }
         this.count('bridge', i.dt * 0.5);
@@ -493,7 +525,8 @@ export class Feedback {
       c.acc -= 1;
       c.n++;
       if (c.n % 10 === 0) {
-        const p = this.o.play.bonus(c.n / 4);
+        // (A small bonus each ten, growing a little with the streak: never a big sum.)
+        const p = this.o.play.bonus(Math.min(4, 1 + c.n / 20));
         this.o.sound('chime', clamp(i.handX, -1, 1) * 0.6);
         // (On the line still being ridden: the streak's points show there.)
         const word = c.kind === 'fence' ? (env.snowCover > 0.3 ? 'snowy posts' : 'fence posts') : WORD[c.kind as Kind] ?? 'streak';

@@ -94,7 +94,7 @@ export function stone(i: number): THREE.MeshLambertMaterial {
   const k = ((i % 3) + 3) % 3;
   let m = stones.get(k);
   if (!m) {
-    m = make(STONE_FRAG, { uStone: new THREE.Color(...STONES[k]) }, `bridge-stone-${k}`);
+    m = make(STONE_FRAG, { uStone: new THREE.Color(...STONES[k]) }, 'bridge-stone');
     stones.set(k, m);
   }
   return m;
@@ -106,7 +106,7 @@ export function wood(i: number): THREE.MeshLambertMaterial {
   const k = i & 1;
   let m = woods.get(k);
   if (!m) {
-    m = make(WOOD_FRAG, { uWood: new THREE.Color(k ? 0.46 : 0.36, k ? 0.38 : 0.26, k ? 0.28 : 0.17) }, `bridge-wood-${k}`);
+    m = make(WOOD_FRAG, { uWood: new THREE.Color(k ? 0.46 : 0.36, k ? 0.38 : 0.26, k ? 0.28 : 0.17) }, 'bridge-wood');
     woods.set(k, m);
   }
   return m;

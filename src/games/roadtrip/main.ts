@@ -42,6 +42,8 @@ import { env } from './env';
 import { progress } from './progress';
 import { animalsNear } from './animals';
 import type { StyleId } from '../../engine/audio';
+import type { Sfx, Cue } from '../../engine/world';
+import { warmShaders, warmSights } from './warm';
 
 wireBack();
 
@@ -115,7 +117,8 @@ const outside = new OutsideView({ group: car.group, inside: car.camera, paint: c
 const drive = new Drive(route, num('s') ?? 30);
 const view: CarView = { x: 0, z: 0, s: drive.s, h: 0, speed: 0, night: 0 };
 // Everything else by the road and in the fields plugs in here (decor.ts).
-const extra = decorations({ route, land, strips, scene, world, car, rng: rng.fork(), sound: (k, pan) => audio.sfx(k, pan), cue: (c) => audio.cue(c, 0.5) });
+const decorCtx = { route, land, strips, scene, world, car, rng: rng.fork(), sound: (k: Sfx, pan: number) => audio.sfx(k, pan), cue: (c: Cue) => audio.cue(c, 0.5) };
+const extra = decorations(decorCtx);
 
 function resize() {
   measure();
@@ -436,7 +439,7 @@ function step(dt: number) {
       feel.point(pen.pts, 'drew on the window', pen.at[0], pen.at[1]);
     }
   }
-  feel.update({ dt, t, mode, shut: env.window > 0.3, hits, tracks, tip: handTip, handX, camera: car.camera, pose: play.pose, night: sky.night });
+  feel.update({ dt, t, mode, shut: env.window > 0.3, hits, tracks, tip: handTip, handX, camera: car.camera, pose: play.pose, night: sky.night, outside: outside.active });
   prompt = out.prompt;
   const hint = mode === 'play' ? play.hint : null;
   const hid = hint ? hint.id : '';
@@ -607,6 +610,8 @@ function draw() {
   arm.viewFrom(outside.active ? outside.camera : null, outside.body.window);
   const fx = document.getElementById('rtfx');
   if (fx) fx.style.visibility = outside.active ? 'hidden' : '';
+  // (And the points and notes over the picture: seen from outside they'd sit on the car's glass.)
+  document.body.classList.toggle('outside', outside.active);
   pass.render(scene, outside.active ? outside.camera : car.camera);
 }
 let tabWake = 0;
@@ -619,6 +624,12 @@ progress.on((e) => {
 route.ensure(drive.s + 7000);
 for (let k = 0; k < 400 && !land.settled; k++) land.update(0, 0, { ...view, ...{ x: route.at(drive.s).x, z: route.at(drive.s).z, h: route.at(drive.s).h } }, 50);
 requestAnimationFrame(frame);
+// Every shader the drive will need, compiled under the title card (warm.ts): no hitch the first time a bridge, a bus or a town comes by.
+let warmed: { ms: number; programs: number } | null = null;
+setTimeout(() => {
+  scene.updateMatrixWorld();
+  warmShaders({ renderer, scene, camera: car.camera, target: pass.target, sets: [...extra.warm(), warmSights(decorCtx, drive.s + 4000)] }).then((ms) => (warmed = { ms: Math.round(ms), programs: renderer.info.programs?.length ?? 0 }));
+}, 0);
 if (params.has('autoplay')) begin('play'); // (only ?autoplay skips the title card; a stale ?play in the address must not)
 
 /** N: on to the next landscape. The road is planned before the land is built, and the land and strips around the new spot are built at once. */
@@ -653,6 +664,9 @@ Object.assign(window, {
     sky,
     play,
     radio,
+    get warmed() {
+      return warmed;
+    },
     get music() {
       return { style: curStyle, changes: styleN };
     },

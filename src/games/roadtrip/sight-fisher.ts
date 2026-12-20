@@ -30,8 +30,55 @@ const ROD_PTS = 8;
 
 type Phase = 'drift' | 'lift' | 'back' | 'pauseB' | 'fwd' | 'shoot' | 'fight' | 'land' | 'show' | 'release';
 
-const lineMat = new THREE.LineBasicMaterial({ color: 0xf2dc84 });
-const rodMat = new THREE.LineBasicMaterial({ color: 0x2c241c });
+const lineMat = new THREE.MeshBasicMaterial({ color: 0xf2dc84, side: THREE.DoubleSide });
+const rodMat = new THREE.MeshBasicMaterial({ color: 0x2c241c, side: THREE.DoubleSide });
+
+const RV = new THREE.Vector3();
+const RT = new THREE.Vector3();
+const RS = new THREE.Vector3();
+const RE = new THREE.Vector3();
+/**
+ * A line drawn as a thin ribbon turned to the eye, at least `px` screen pixels wide (GL lines are
+ * one pixel, and a rod and fly line at 20 m vanish): smoothed by the world's multisampling.
+ */
+class Ribbon {
+  readonly mesh: THREE.Mesh;
+  private pos: Float32Array;
+  constructor(private n: number, mat: THREE.Material, private half: (f: number) => number, private px = 1.2) {
+    this.pos = new Float32Array(n * 2 * 3);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(this.pos, 3));
+    const idx: number[] = [];
+    for (let i = 0; i + 1 < n; i++) idx.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2);
+    g.setIndex(idx);
+    this.mesh = new THREE.Mesh(g, mat);
+    this.mesh.frustumCulled = false;
+  }
+  /** From points `src` (world-group coordinates), seen by `cam`; `shift` is the world group's position. */
+  set(src: Float32Array, cam: THREE.PerspectiveCamera, shift: THREE.Vector3): void {
+    cam.getWorldPosition(RE).sub(shift);
+    const focal = innerHeight / 2 / Math.tan(((cam.fov ?? 50) * Math.PI) / 360);
+    const n = this.n;
+    for (let i = 0; i < n; i++) {
+      const a = Math.max(0, i - 1), b = Math.min(n - 1, i + 1);
+      RT.set(src[b * 3] - src[a * 3], src[b * 3 + 1] - src[a * 3 + 1], src[b * 3 + 2] - src[a * 3 + 2]);
+      RV.set(src[i * 3], src[i * 3 + 1], src[i * 3 + 2]).sub(RE);
+      const dist = RV.length();
+      RS.crossVectors(RT, RV).normalize();
+      const h = Math.max(this.half(i / (n - 1)), (this.px * 0.5 * dist) / focal);
+      for (const [k, sg] of [[0, -1], [1, 1]] as const) {
+        const o = (i * 2 + k) * 3;
+        this.pos[o] = src[i * 3] + RS.x * h * sg;
+        this.pos[o + 1] = src[i * 3 + 1] + RS.y * h * sg;
+        this.pos[o + 2] = src[i * 3 + 2] + RS.z * h * sg;
+      }
+    }
+    this.mesh.geometry.attributes.position.needsUpdate = true;
+  }
+  dispose(): void {
+    this.mesh.geometry.dispose();
+  }
+}
 const ringGeo = new THREE.RingGeometry(0.75, 1, 24).rotateX(-Math.PI / 2);
 
 export function buildFisher(c: DecorCtx, p: FisherPlan): Sight {
@@ -39,7 +86,7 @@ export function buildFisher(c: DecorCtx, p: FisherPlan): Sight {
   const rng = new RNG(p.seed);
   const group = new THREE.Group();
   c.world.add(group);
-  const fig = new Figure({ shirt: rng.pick([0x8a3a30, 0x3a5a7a, 0x6a6a4a, 0xa8784a]), pants: 0x4a4a40, waders: p.wading || rng.chance(0.6) ? rng.pick([0x5a6248, 0x4a5440, 0x5c5a4c]) : undefined, hat: rng.pick([0xb8a878, 0x6a7058, 0x8a6a48]), hair: 0x5a4a3a, k: 1.06 }, Math.floor(p.seed));
+  const fig = new Figure({ shirt: rng.pick([0x8a3a30, 0x3a5a7a, 0x6a6a4a, 0xa8784a]), pants: 0x4a4a40, waders: p.wading || rng.chance(0.6) ? rng.pick([0x5a6248, 0x4a5440, 0x5c5a4c]) : undefined, hat: rng.pick([0xb8a878, 0x6a7058, 0x8a6a48]), hair: 0x5a4a3a, k: 1.22 }, Math.floor(p.seed));
   fig.root.position.set(p.x, p.y, p.z);
   fig.root.rotation.y = -p.face;
   group.add(fig.root);
@@ -52,15 +99,14 @@ export function buildFisher(c: DecorCtx, p: FisherPlan): Sight {
   const rodPos = new Float32Array(ROD_PTS * 3);
   const rodGeo = new THREE.BufferGeometry();
   rodGeo.setAttribute('position', new THREE.BufferAttribute(rodPos, 3));
-  const rod = new THREE.Line(rodGeo, rodMat);
-  rod.frustumCulled = false;
-  group.add(rod);
+  // (Drawn as ribbons at least two pixels wide: see Ribbon.)
+  const rod = new Ribbon(ROD_PTS, rodMat, (f) => 0.016 * (1 - f) + 0.004, 2.2);
+  group.add(rod.mesh);
   const linePos = new Float32Array(N * 3);
   const lineGeo = new THREE.BufferGeometry();
   lineGeo.setAttribute('position', new THREE.BufferAttribute(linePos, 3));
-  const line = new THREE.Line(lineGeo, lineMat);
-  line.frustumCulled = false;
-  group.add(line);
+  const line = new Ribbon(N, lineMat, () => 0.004, 2);
+  group.add(line.mesh);
   const P = Array.from({ length: N }, () => new THREE.Vector3());
   const Q = Array.from({ length: N }, () => new THREE.Vector3());
 
@@ -348,6 +394,8 @@ export function buildFisher(c: DecorCtx, p: FisherPlan): Sight {
       linePos[i * 3 + 2] = P[i].z;
     }
     lineGeo.attributes.position.needsUpdate = true;
+    rod.set(rodPos, c.car.camera, c.world.position);
+    line.set(linePos, c.car.camera, c.world.position);
     for (const r of rings) {
       if (r.age > 2) {
         r.m.visible = false;
@@ -391,9 +439,12 @@ export function buildFisher(c: DecorCtx, p: FisherPlan): Sight {
         if (phase !== 'fight' && phase !== 'land' && phase !== 'show') waveT = 0;
         moment({ label: 'fisherman waves', pts: 4, x: top.x, y: top.y + 0.2, z: top.z, ease: 4 });
       }
-      if (phase === 'show' && !shownFish && close && x.see(top.x, top.y, top.z)) {
+      // A fish on: seen while it's fought, landed or held up (at driving speed the moment of holding
+      // it up is gone in a blink), with the hand anywhere toward him; the car eases to watch.
+      const landing = phase === 'fight' || phase === 'land' || phase === 'show';
+      if (landing && !shownFish && dx < 420 && dy < 300 && x.see(top.x, top.y, top.z)) {
         shownFish = true;
-        moment({ label: 'a trout!', pts: 6, x: top.x, y: top.y, z: top.z, fx: 'splash' });
+        moment({ label: 'a trout!', pts: 6, x: top.x, y: top.y, z: top.z, fx: 'splash', ease: 4 });
       }
     },
     touchables(x, out) {
@@ -406,6 +457,8 @@ export function buildFisher(c: DecorCtx, p: FisherPlan): Sight {
       car?.dispose();
       rodGeo.dispose();
       lineGeo.dispose();
+      rod.dispose();
+      line.dispose();
       fish.geometry.dispose();
       for (const r of rings) (r.m.material as THREE.Material).dispose();
     },

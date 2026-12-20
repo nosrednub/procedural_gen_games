@@ -106,6 +106,13 @@ export interface Junction {
 
 /** Testing: ?town makes every crossroads in open country a town with a stop light. */
 const TOWN_ALL = typeof location !== 'undefined' && new URLSearchParams(location.search).has('town');
+/** Testing: ?train gives every landscape that can have one a railway; ?tunnel puts a tunnel on every pass and ridge that can have one. */
+const RAIL_ALL = typeof location !== 'undefined' && new URLSearchParams(location.search).has('train');
+const TUNNEL_ALL = typeof location !== 'undefined' && new URLSearchParams(location.search).has('tunnel');
+/** Landscapes a railway runs through, and how often. */
+const RAILISH: Partial<Record<Biome, number>> = { farm: 0.55, prairie: 0.7, pasture: 0.35, meadow: 0.3, desert: 0.6, coast: 0.45, canyon: 0.5 };
+/** Landscapes a tunnel can bore through a ridge in, and how often one is looked for. */
+const TUNNELISH: Partial<Record<Biome, number>> = { mountain: 0.9, canyon: 0.35, pine: 0.35, forest: 0.25, birch: 0.2, bamboo: 0.3, vineyard: 0.2, meadow: 0.12 };
 /** Landscapes a small town grows in. */
 const TOWNISH: ReadonlySet<Biome> = new Set<Biome>(['farm', 'prairie', 'pasture', 'meadow']);
 /** Main street: from this far before the stop line to this far after (no field fences along it). */
@@ -237,7 +244,57 @@ export interface TerrainSample {
   w: Float32Array;
   /** 0..1 standing water in terraces and marsh (not lakes or the sea, which the water sheet shows). */
   wet: number;
+  /** Over a tunnel: the ridge's height with the bore filled in (NaN elsewhere), and whether this is well inside the span. */
+  fill: number;
+  fillCore: boolean;
 }
+
+/**
+ * A railway beside the road (train.ts draws it and runs its trains): it comes in from far off
+ * (or across the road at a level crossing), runs alongside on the child's side at D metres for a
+ * while, and leaves the same ways. The line is laid in the world every RAIL_STEP metres.
+ */
+export interface Railway {
+  /** Road positions it runs alongside (the parallel part). */
+  sa: number;
+  sb: number;
+  /** Where it can be seen from the road: from the first to the last road position it is near. */
+  s0: number;
+  s1: number;
+  /** Its distance beside the road, alongside. */
+  D: number;
+  /** The line: world x, z, the formation's height y (the rail heads are RAIL_TOP above), heading. */
+  X: Float32Array;
+  Y: Float32Array;
+  Z: Float32Array;
+  H: Float32Array;
+  /** Level crossings: the road position, the rail sample index there and the angle between them. */
+  crossings: { s: number; i: number; ang: number }[];
+  /** The samples where it comes alongside and leaves. */
+  ia: number;
+  ib: number;
+  seed: number;
+}
+/** Metres between railway samples, and the rail heads' height above the formation. */
+export const RAIL_STEP = 2;
+export const RAIL_TOP = 0.5;
+
+/**
+ * A road tunnel through a ridge (tunnel.ts builds its portals, lining and lamps). The ground keeps
+ * a slot open over the bore (so nothing of the hill pokes into it) and tunnel.ts lays a lid on it.
+ */
+export interface Tunnel {
+  s0: number;
+  s1: number;
+  /** The ridge's height over the road, metres. */
+  cover: number;
+  style: 'stone' | 'concrete';
+  lamp: 'sodium' | 'white';
+  year: number;
+  seed: number;
+}
+/** The bore across the road: its centre (d), half-width and crown height; the slot kept open; the portal's half-width. */
+export const BORE = { dc: -1.4, half: 6, crown: 6, wall: 2.9, slot: 7.6, face: 10.8 };
 
 export class Route {
   readonly noise: Noise2D;
@@ -247,6 +304,11 @@ export class Route {
   readonly fences: FenceRun[] = [];
   readonly crossings: Crossing[] = [];
   readonly switchbacks: Switchbacks[] = [];
+  readonly railways: Railway[] = [];
+  readonly tunnels: Tunnel[] = [];
+  /** Railway samples by 32 m cell (railway index * 1e6 + sample), and the 256 m cells any rail passes. */
+  private railCells = new Map<number, number[]>();
+  private railBig = new Set<number>();
   /** The overall direction the road keeps to. */
   readonly mean: number;
   private pieces: Piece[] = [];
@@ -271,6 +333,8 @@ export class Route {
   /** Every fourth control point in big cells: the landscapes far from any road blend over these, so they never jump where the nearest road changes. */
   private wideCells = new Map<number, number[]>();
   private planned = 0;
+  private busy = false;
+  private pendingRail: Railway | null = null;
   private rng: RNG;
   private journey: Journey;
   private relief: Relief;
@@ -300,7 +364,8 @@ export class Route {
    * built, and land is built once, so the road must be planned before the land near it.
    */
   ensure(s: number): void {
-    if (this.planned >= s) return;
+    // (Not while a railway or tunnel is being fitted to the stretch just laid: its far ends reach past the road's end.)
+    if (this.planned >= s || this.busy) return;
     while (this.planned < s + PLAN_PAD) this.addStretch();
   }
 
@@ -651,6 +716,10 @@ export class Route {
       }
     }
     st.s1 = this.planned;
+    // A railway alongside, now and then (its own dice: no road changes for it). Its level crossings keep the road level.
+    this.busy = true;
+    const rail = this.planRailway(st, zones, quiet);
+    this.busy = false;
     const isQuiet = (s: number, pad = 0) => quiet.some(([a, b]) => s > a - pad && s < b + pad);
 
     this.profile(st, keys, ramps, zones);
@@ -658,6 +727,14 @@ export class Route {
       const arm = this.arms[j];
       arm.y = this.yAt(this.junctions[this.junctions.length - 1].s);
     }
+    // The railway's heights (from the land as it is without it), then the land takes its bed in.
+    this.busy = true;
+    // (A railway is laid once the next stretch's road is: the land round its far ends depends on that road too.)
+    if (this.pendingRail) this.layRailway(this.pendingRail);
+    this.pendingRail = rail;
+    // Tunnels where the road meets a ridge (no poles or fences through them).
+    this.planTunnels(st, quiet, rail);
+    this.busy = false;
 
     // Power lines: most landscapes have them, in runs with gaps; forests rarely.
     const poleChance: Record<Biome, number> = { farm: 0.95, pasture: 0.8, meadow: 0.6, prairie: 0.95, forest: 0.3, pine: 0.35, birch: 0.4, lake: 0.55, wetland: 0.7, coast: 0.6, desert: 0.95, canyon: 0.6, mountain: 0.45, vineyard: 0.7, paddy: 0.85, bamboo: 0.5 };
@@ -667,7 +744,8 @@ export class Route {
       if (r.chance(poleChance[biome])) {
         const run: PoleRun = { s0: s, s1: Math.min(s + runLen, st.s1 + 300), d: r.range(24, 28), spacing: r.range(88, 104), height: r.range(7.6, 8.2), sag: r.range(2.8, 3.4), poles: [] };
         for (let p = run.s0; p <= run.s1; p += run.spacing * r.range(0.95, 1.05)) {
-          if (!isQuiet(p, 20)) run.poles.push(p);
+          // (Not along a railway: its telegraph line is the line to follow there.)
+          if (!isQuiet(p, 20) && !(rail && p > rail.s0 - 120 && p < rail.s1 + 120)) run.poles.push(p);
           else if (run.poles.length >= 3) break;
           else run.poles.length = 0;
         }
@@ -790,6 +868,337 @@ export class Route {
         else this.wideCells.set(kw, [j]);
       }
     }
+  }
+
+  // ---- Railways ----------------------------------------------------------------------
+
+  /** Is the road from a to b clear for a railway beside it: no crossroads, no river, no hairpins, gentle bends only? */
+  private railFree(a: number, b: number, kmax = 1 / 420): boolean {
+    if (this.junctions.some((j) => j.s > a - 120 && j.s < b + 120)) return false;
+    if (this.crossings.some((c) => c.s1 > a - 600 && c.s0 < b + 600)) return false;
+    if (this.switchbacks.some((z) => z.s1 > a - 300 && z.s0 < b + 300)) return false;
+    for (let s = Math.max(0, a); s <= Math.min(b, this.planned - 2); s += 10) if (Math.abs(this.curve(s)) > kmax) return false;
+    return true;
+  }
+
+  /**
+   * One end of a railway: from the parallel line at road position s, going on along the road (dir 1)
+   * or back the way it came (dir -1), it bends away into the country, or toward the road and across
+   * it at a level crossing and away on the far side. World x, z pairs every 2 m from the end of the
+   * parallel line, and the crossing if it makes one.
+   */
+  private railTail(s: number, D: number, dir: 1 | -1, cross: boolean): { pts: number[]; at: { x: number; z: number; s: number; ang: number } | null } | null {
+    const p = this.worldOf(s, D);
+    let h = this.at(s).h + (dir < 0 ? Math.PI : 0);
+    // (Going on, the road is on the rail's left, so turning away is turning right; going back, the other way.)
+    const away = dir > 0 ? 1 : -1;
+    const turn = cross ? -away : away;
+    const theta = cross ? 0.7 : 0.5;
+    const R = cross ? Math.max(130, (D - 6) / (1 - Math.cos(theta))) : 340;
+    const pts = [p.x, p.z];
+    let x = p.x;
+    let z = p.z;
+    for (let a = 0; a < theta * R; a += 2) {
+      h += (turn * 2) / R;
+      x += Math.cos(h) * 2;
+      z += Math.sin(h) * 2;
+      pts.push(x, z);
+    }
+    let at: { x: number; z: number; s: number; ang: number } | null = null;
+    let prev = Infinity;
+    for (let u = 0; u < 1300; u += 2) {
+      x += Math.cos(h) * 2;
+      z += Math.sin(h) * 2;
+      pts.push(x, z);
+      if (cross && !at && u < 160) {
+        const n = this.near(x, z);
+        if (n.d < ROAD.centre && prev >= ROAD.centre) at = { x, z, s: n.s, ang: theta };
+        prev = n.d;
+      }
+      // Going back, the road there is laid: the line must keep well clear of it (but for its crossing).
+      if (dir < 0 && u > 240 && u % 20 === 0 && this.near(x, z).dist < 60) return null;
+    }
+    if (cross && !at) return null;
+    return { pts, at };
+  }
+
+  /** Lay out a railway along stretch st, perhaps (its own dice). Its crossings level the road (zones) and clear it (quiet). */
+  private planRailway(st: Stretch, zones: [number, number][], quiet: [number, number][]): Railway | null {
+    const chance = RAILISH[st.biome];
+    if (chance === undefined) return null;
+    const rng = new RNG(hash3(this.seed, st.i, 6007));
+    if (!(RAIL_ALL || (st.i > 0 && rng.chance(chance)))) return null;
+    const coast = st.biome === 'coast';
+    // (By the sea it keeps between the road and the shore, and comes and goes across the road.)
+    const D = coast ? rng.range(17, 21) : rng.range(30, 46);
+    const cross0 = coast || rng.chance(0.3);
+    const cross1 = coast || rng.chance(RAIL_ALL ? 0.75 : 0.35);
+    const lead = (c: boolean) => 80 + (c ? 240 : 0);
+    for (let k = 0; k < 24; k++) {
+      const P = rng.range(450, 1000);
+      const slack = st.s1 - st.s0 - P - lead(cross0) - lead(cross1);
+      if (slack < 0) continue;
+      const sa = Math.max(st.s0 + lead(cross0), 260) + rng.range(0, slack);
+      const sb = sa + P;
+      if (sb > st.s1 - lead(cross1)) continue;
+      if (!this.railFree(sa - 300, sb + 300)) continue;
+      const a = this.railTail(sa, D, -1, cross0);
+      const b = this.railTail(sb, D, 1, cross1);
+      if (!a || !b) continue;
+      const cr = [a.at, b.at].filter((c): c is NonNullable<typeof c> => !!c);
+      if (cr.some((c) => c.s < st.s0 + 60 || c.s > st.s1 - 60 || !this.railFree(c.s - 150, c.s + 150, 1 / 700))) continue;
+      // The line: the far end of the first tail in to the parallel, along it, out along the second.
+      const raw: number[] = [];
+      for (let q = a.pts.length - 2; q >= 2; q -= 2) raw.push(a.pts[q], a.pts[q + 1]);
+      for (let s = sa; s < sb; s += 2) {
+        const w = this.worldOf(s, D);
+        raw.push(w.x, w.z);
+      }
+      raw.push(...b.pts);
+      // Even samples, RAIL_STEP apart.
+      const X: number[] = [];
+      const Z: number[] = [];
+      let carry = 0;
+      X.push(raw[0]);
+      Z.push(raw[1]);
+      for (let q = 2; q < raw.length; q += 2) {
+        const x0 = raw[q - 2], z0 = raw[q - 1], x1 = raw[q], z1 = raw[q + 1];
+        const L = Math.hypot(x1 - x0, z1 - z0);
+        let u = RAIL_STEP - carry;
+        while (u <= L) {
+          X.push(x0 + ((x1 - x0) * u) / L);
+          Z.push(z0 + ((z1 - z0) * u) / L);
+          u += RAIL_STEP;
+        }
+        carry = L - (u - RAIL_STEP);
+      }
+      const n = X.length;
+      const H = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        const j = Math.min(n - 1, i + 1), q = Math.max(0, i - 1);
+        H[i] = Math.atan2(Z[j] - Z[q], X[j] - X[q]);
+      }
+      const nearest = (x: number, z: number) => {
+        let bi = 0, bd = Infinity;
+        for (let i = 0; i < n; i++) {
+          const d2 = (X[i] - x) ** 2 + (Z[i] - z) ** 2;
+          if (d2 < bd) (bd = d2), (bi = i);
+        }
+        return bi;
+      };
+      const crossings = cr.map((c) => ({ s: c.s, i: nearest(c.x, c.z), ang: c.ang }));
+      const wa = this.worldOf(sa, D);
+      const wb = this.worldOf(sb, D);
+      for (const c of crossings) {
+        zones.push([c.s - 220, c.s + 220]);
+        quiet.push([c.s - 70, c.s + 70]);
+      }
+      const ends = [sa - 700, sb + 700, ...crossings.map((c) => c.s - 250), ...crossings.map((c) => c.s + 250)];
+      return {
+        sa,
+        sb,
+        s0: Math.max(0, Math.min(...ends)),
+        s1: Math.max(...ends),
+        D,
+        X: Float32Array.from(X),
+        Z: Float32Array.from(Z),
+        Y: new Float32Array(n),
+        H,
+        crossings,
+        ia: nearest(wa.x, wa.z),
+        ib: nearest(wb.x, wb.z),
+        seed: hash3(this.seed, st.i, 6008),
+      };
+    }
+    return null;
+  }
+
+  /** The railway's heights: the land smoothed into long easy grades, level with the road at a crossing; then the land takes its bed. */
+  private layRailway(r: Railway): void {
+    let n = r.X.length;
+    let raw = new Float64Array(n);
+    const land = new Float64Array(n);
+    // (The land every 8 m, as it is before the railway; straight between. It keeps near the road's level:
+    // a railway doesn't climb onto a mesa, and where the land goes far from its level the line ends.)
+    let prevI = 0;
+    for (let i = 0; i < n; i += 4) {
+      const T = this.terrain(r.X[i], r.Z[i]);
+      land[i] = T.h;
+      const q = this.near(r.X[i], r.Z[i]);
+      const ref = q.y;
+      // (Beside the road it runs on a low bank, a little above the road, so a train shows over the grass.)
+      const bank = 1 - smoothstep(90, 240, q.dist);
+      raw[i] = clamp(Math.max(T.h, WATER + 1.4), lerp(ref - 12, ref + 0.9, bank), lerp(ref + 10, ref + 2.6, bank));
+      for (let q = prevI + 1; q < i; q++) raw[q] = lerp(raw[prevI], raw[i], (q - prevI) / (i - prevI));
+      prevI = i;
+    }
+    for (let q = prevI + 1; q < n; q++) raw[q] = raw[prevI];
+    for (let i = 0; i < n; i++) if (i % 4) land[i] = land[i - (i % 4)];
+    const box = (src: Float64Array, w: number) => {
+      const out = new Float64Array(n);
+      let acc = 0;
+      const at = (k: number) => src[clamp(k, 0, n - 1)];
+      for (let k = -w; k <= w; k++) acc += at(k);
+      for (let k = 0; k < n; k++) {
+        out[k] = acc / (2 * w + 1);
+        acc += at(k + w + 1) - at(k - w);
+      }
+      return out;
+    };
+    const y = box(box(raw, 20), 20);
+    // Easy grades (about as steep as the road's own climbs, at most).
+    const g = 0.048 * RAIL_STEP;
+    for (let i = 1; i < n; i++) y[i] = clamp(y[i], y[i - 1] - g, y[i - 1] + g);
+    for (let i = n - 2; i >= 0; i--) y[i] = clamp(y[i], y[i + 1] - g, y[i + 1] + g);
+    // Level with the road at a crossing (the rail heads in the road's surface), easing into it.
+    for (const c of r.crossings) {
+      const pin = this.yAt(c.s) - RAIL_TOP;
+      for (let i = 0; i < n; i++) {
+        const k = 1 - smoothstep(8, 70, Math.abs(i - c.i));
+        if (k > 0) y[i] = lerp(y[i], pin, k);
+      }
+    }
+    // Where the land is far above or below the line (a deep cutting, a tall bank), far out, the line ends.
+    let a = 0;
+    let b = n - 1;
+    // (Never within 500 m of where it comes alongside: a line ending there would be seen.)
+    for (let i = r.ia - 250; i >= 0; i--) if (Math.abs(land[i] - y[i]) > 9 && !r.crossings.some((c) => Math.abs(c.i - i) < 60)) {
+      a = i + 6;
+      break;
+    }
+    for (let i = r.ib + 250; i < n; i++) if (Math.abs(land[i] - y[i]) > 9 && !r.crossings.some((c) => Math.abs(c.i - i) < 60)) {
+      b = i - 6;
+      break;
+    }
+    if (a > 0 || b < n - 1) {
+      r.X = r.X.slice(a, b + 1);
+      r.Z = r.Z.slice(a, b + 1);
+      r.H = r.H.slice(a, b + 1);
+      r.Y = new Float32Array(b - a + 1);
+      r.ia -= a;
+      r.ib -= a;
+      for (const c of r.crossings) c.i -= a;
+      raw = Float64Array.from(y.subarray(a, b + 1));
+      n = b - a + 1;
+    } else raw = y;
+    for (let i = 0; i < n; i++) r.Y[i] = raw[i];
+    const idx = this.railways.length;
+    this.railways.push(r);
+    for (let i = 0; i < n; i++) {
+      const k = key(Math.floor(r.X[i] / 32), Math.floor(r.Z[i] / 32));
+      const list = this.railCells.get(k);
+      if (list) list.push(idx * 1e6 + i);
+      else this.railCells.set(k, [idx * 1e6 + i]);
+      const bx = Math.floor(r.X[i] / 256), bz = Math.floor(r.Z[i] / 256);
+      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) this.railBig.add(key(bx + a, bz + b));
+    }
+    this.memo.clear();
+  }
+
+  /** The nearest railway sample to world (x, z) within about 30 m: its distance, its formation height, the railway and the sample (r = Infinity if none). Shared. */
+  railNear(x: number, z: number): { r: number; y: number; rail: number; i: number } {
+    const o = RNEAR;
+    o.r = Infinity;
+    if (!this.railBig.has(key(Math.floor(x / 256), Math.floor(z / 256)))) return o;
+    const cx = Math.floor(x / 32), cz = Math.floor(z / 32);
+    let best = Infinity;
+    let bv = -1;
+    for (let a = -1; a <= 1; a++)
+      for (let b = -1; b <= 1; b++) {
+        const list = this.railCells.get(key(cx + a, cz + b));
+        if (!list) continue;
+        for (const v of list) {
+          const R = this.railways[Math.floor(v / 1e6)];
+          const i = v % 1e6;
+          const d2 = (R.X[i] - x) ** 2 + (R.Z[i] - z) ** 2;
+          if (d2 < best) (best = d2), (bv = v);
+        }
+      }
+    if (bv < 0) return o;
+    o.rail = Math.floor(bv / 1e6);
+    o.i = bv % 1e6;
+    o.r = Math.sqrt(best);
+    o.y = this.railways[o.rail].Y[o.i];
+    return o;
+  }
+
+  // ---- Tunnels -----------------------------------------------------------------------
+
+  /** Where the road meets a ridge on this stretch, bore a tunnel through it (or, over a pass, through a spur). */
+  private planTunnels(st: Stretch, quiet: [number, number][], rail: Railway | null): void {
+    const chance = TUNNELISH[st.biome];
+    if (chance === undefined) return;
+    const rng = new RNG(hash3(this.seed, st.i, 6011));
+    if (!(TUNNEL_ALL || rng.chance(chance))) return;
+    const mountain = st.biome === 'mountain';
+    const ok = (s: number) =>
+      !quiet.some(([a, b]) => s > a - 140 && s < b + 140) &&
+      Math.abs(this.curve(s)) < 1 / 170 &&
+      this.amount(s, st.biome) > 0.9 &&
+      !(rail && s > rail.s0 - 200 && s < rail.s1 + 200) &&
+      !this.crossingAt(s, 300) &&
+      this.bendsAt(s) < 0.01;
+    const step = 16;
+    const S: number[] = [];
+    const lo: number[] = [];
+    const hi: number[] = [];
+    for (let s = st.s0 + 320; s < st.s1 - 320; s += step) {
+      if (!ok(s)) {
+        S.push(s), lo.push(-1e9), hi.push(-1e9);
+        continue;
+      }
+      const y = this.yAt(s);
+      const L = this.worldOf(s, -46);
+      const R = this.worldOf(s, 44);
+      const gl = this.terrain(L.x, L.z).h - y;
+      const gr = this.terrain(R.x, R.z).h - y;
+      S.push(s), lo.push(Math.min(gl, gr)), hi.push(Math.max(gl, gr));
+    }
+    const made: Tunnel[] = [];
+    const add = (s0: number, s1: number, cover: number) => {
+      if (made.some((t) => s1 > t.s0 - 900 && s0 < t.s1 + 900)) return;
+      const t: Tunnel = { s0, s1, cover: clamp(cover, 10, 28), style: rng.chance(mountain ? 0.6 : 0.4) ? 'stone' : 'concrete', lamp: rng.chance(0.6) ? 'sodium' : 'white', year: rng.int(1912, 1979), seed: hash3(this.seed, Math.floor(s0), 6012) };
+      made.push(t);
+      this.tunnels.push(t);
+      quiet.push([s0 - 60, s1 + 60]);
+    };
+    // Natural: both sides of the road well above it for a way (the road in a notch through a ridge).
+    const runs: { a: number; b: number; ex: number }[] = [];
+    let a = -1;
+    let sum = 0;
+    for (let k = 0; k <= S.length; k++) {
+      const good = k < S.length && lo[k] > 13;
+      if (good) {
+        if (a < 0) (a = k), (sum = 0);
+        sum += lo[k];
+      } else if (a >= 0) {
+        const len = (k - a) * step;
+        if (len >= 80) runs.push({ a: S[a], b: S[a] + Math.min(600, len), ex: sum / (k - a) });
+        a = -1;
+      }
+    }
+    runs.sort((p, q) => (q.b - q.a) * q.ex - (p.b - p.a) * p.ex);
+    for (const r of runs.slice(0, mountain ? 2 : 1)) add(r.a, r.b, r.ex * 0.8);
+    // Over a pass (or when testing), a spur coming down the hillside the road would otherwise wind round.
+    if (!made.length && (mountain || TUNNEL_ALL)) {
+      const len = rng.range(TUNNEL_ALL ? 130 : 90, TUNNEL_ALL ? 320 : 260);
+      const n = Math.ceil(len / step);
+      let best = -1;
+      let bv = 10;
+      for (let k = 0; k + n < S.length; k++) {
+        let m = Infinity;
+        for (let q = k; q <= k + n; q++) m = Math.min(m, hi[q]);
+        if (m > bv) (bv = m), (best = k);
+      }
+      if (best >= 0) add(S[best], S[best] + len, 12);
+    }
+    if (made.length) this.memo.clear();
+  }
+
+  /** The tunnel at road position s (with `pad` metres either side), if any. */
+  tunnelAt(s: number, pad = 0): Tunnel | null {
+    for (const t of this.tunnels) if (s > t.s0 - pad && s < t.s1 + pad) return t;
+    return null;
   }
 
   /** How far heading h has wandered from the road's overall direction (radians, signed). */
@@ -968,6 +1377,35 @@ export class Route {
         const floor = along < c.water ? WATER - 2.5 : WATER + 1.2;
         h = lerp(h, floor, v);
       }
+    }
+    // Tunnels: a ridge over the road (from the portal's face, wider round it), with the bore kept open.
+    T.fill = NaN;
+    T.fillCore = false;
+    if (known && this.tunnels.length) {
+      for (const tn of this.tunnels) {
+        if (s < tn.s0 - 150 || s > tn.s1 + 150) continue;
+        const a = Math.abs(d - BORE.dc);
+        const lat = 1 - smoothstep(48, 110, a);
+        if (lat <= 0) break;
+        // Beside the portal the hillside comes forward round it; over the bore it rises just behind the face.
+        const out = Math.max(0, a - BORE.face);
+        const len = 1.5 + out * 0.9;
+        const e0 = tn.s0 + 3.5 - out * 1.1;
+        const e1 = tn.s1 - 3.5 + out * 1.1;
+        const w = smoothstep(e0 - len, e0, s) * (1 - smoothstep(e1, e1 + len, s)) * lat;
+        if (w <= 0) break;
+        const top = bed + tn.cover + (n(x * 0.03, z * 0.03 + 5) - 0.5) * 4 + Math.min(a, 48) * 0.12;
+        const ridge = lerp(h, Math.max(h, top), w);
+        T.fill = ridge;
+        T.fillCore = s > tn.s0 + 10 && s < tn.s1 - 10;
+        h = lerp(h, ridge, smoothstep(BORE.slot, BORE.slot + 2, a));
+        break;
+      }
+    }
+    // A railway's bed: the land levelled under the ballast, in long low banks and cuttings.
+    if (this.railways.length) {
+      const rb = this.railNear(x, z);
+      if (rb.r < 12) h = lerp(h, rb.y - 0.06, (1 - smoothstep(3.4, 12, rb.r)) * smoothstep(3, 7, dist));
     }
     // Standing water in the paddies' terraces and the marsh.
     const pad = T.w[BIOME_INDEX.paddy];
@@ -1155,8 +1593,9 @@ export interface Near {
   low: number;
 }
 const NEAR: Near = { s: 0, d: 0, dist: Infinity, arm: Infinity, y: 0, idw: NaN, low: Infinity };
-const SAMPLE: TerrainSample = { h: 0, bed: 0, low: 0, base: 0, dist: 0, d: 0, s: 0, w: new Float32Array(BIOMES.length), wet: 0 };
+const SAMPLE: TerrainSample = { h: 0, bed: 0, low: 0, base: 0, dist: 0, d: 0, s: 0, w: new Float32Array(BIOMES.length), wet: 0, fill: NaN, fillCore: false };
 const REG = { cov: 0 };
+const RNEAR = { r: Infinity, y: 0, rail: -1, i: -1 };
 const RCTX: ReliefCtx = { x: 0, z: 0, dist: 0, d: 0, s: 0, st: null as unknown as Stretch, base: 0, bends: 0 };
 const key = (cx: number, cz: number) => (cx + 32768) * 65536 + (cz + 32768);
 const cell = (x: number, z: number) => key(Math.floor(x / CELL), Math.floor(z / CELL));

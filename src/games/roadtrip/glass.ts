@@ -857,7 +857,7 @@ export class Glass {
       const n = Math.min(40, Math.ceil(len / 2));
       for (let k = 0; k <= n; k++) {
         const u = n ? k / n : 1;
-        this.stamp(from[0] + (tip[0] - from[0]) * u, from[1] + (tip[1] - from[1]) * u, 6.5, 1, 0.35);
+        this.stamp(from[0] + (tip[0] - from[0]) * u, from[1] + (tip[1] - from[1]) * u, 8.5, 1, 0.6);
       }
       // A little for drawing where there's fog to draw in.
       const fog = this.fogAt(tip[0], tip[1]);

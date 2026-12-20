@@ -31,6 +31,8 @@ import { GRASS_FAMILY } from './grass-colors';
 import { TreePool, Tree3, getFloraCamera } from './tree-pool';
 import { sights, HedgeSpot } from './sights';
 import { plansFor } from './sights-plan';
+import { warmTrainKit } from './train';
+import { warmTunnelKit } from './tunnel';
 
 // ---- What grows where ----------------------------------------------------------------------
 
@@ -610,6 +612,8 @@ export default function scenery(c: DecorCtx): Decor {
       const pg = dist < 1.9 ? 0 : dist < 8 ? 0.75 : dist < 14 ? 0.25 * f.lush : dist < 60 ? 0.08 * f.lush : 0.025 * f.lush;
       if (u < pg) {
         if (dist > 4 && mown(s, nd)) continue;
+        // (Not on a railway's ballast, nor in a tunnel's bore.)
+        if (plans.bare(s, nd, x, z)) continue;
         // Ploughed and cropped fields stay clear of tufts beyond the verge; stubble is dry.
         let dry = false;
         if (biome === 'farm' && dist > 8) {
@@ -731,6 +735,7 @@ export default function scenery(c: DecorCtx): Decor {
         if (dist < 1.9 || dist > reach) continue;
         // A town's lawns are mown short (and kept off its sidewalks and drives).
         const lawn = dist > 4 && mown(Math.max(0, n.s), n.d);
+        if (plans.bare(Math.max(0, n.s), n.d, x, z)) continue;
         if (lawn && (rng.next() < 0.45 || (Math.abs(n.d) > 8.3 && Math.abs(n.d) < 10.5))) continue;
         const sk = Math.floor(Math.max(0, n.s) / 8);
         const bi = fl.get(sk);
@@ -912,6 +917,11 @@ export default function scenery(c: DecorCtx): Decor {
 
   return {
     tracks: (car) => sightsMod.tracks(car),
+    // The trains' and tunnels' own materials, compiled under the title card (warm.ts).
+    warm: () => {
+      const roots = [...warmTrainKit(), ...warmTunnelKit()];
+      return { roots, done: () => roots.forEach((r) => r.removeFromParent()) };
+    },
     update(dt, t, car) {
       frame++;
       const U = floraU;

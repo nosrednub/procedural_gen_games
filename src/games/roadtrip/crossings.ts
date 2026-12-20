@@ -11,7 +11,7 @@
 // piece belongs to the strip that holds its start, so strips never build one twice.
 import * as THREE from 'three';
 import { RNG, hash3, clamp } from '../../engine/rng';
-import type { DecorCtx, Decor } from './decor';
+import type { DecorCtx, Decor, Warm } from './decor';
 import type { StripCtx } from './strips';
 import type { CarView } from './land';
 import { ROAD, WATER, RANK, Crossing, Route } from './route';
@@ -170,6 +170,42 @@ function reeds(g: THREE.Group, r: Route, c: Crossing, rng: RNG, half: number): v
   g.add(im);
 }
 
+/**
+ * A scrap of every bridge material (each steel paint, concrete, the stones, the timbers, the dark
+ * mouth, the warning sign), the river sheet and a clump of reeds: drawn once under the title card so
+ * the first bridge doesn't stall on its shaders. The materials are shared, so nothing is disposed but geometry.
+ */
+function warmBridges(): Warm {
+  const g = new THREE.Group();
+  const mats: THREE.Material[] = [0, 1, 2, 3, 4, 5].map((i) => steel(i));
+  mats.push(CONCRETE, stone(0), stone(1), stone(2), wood(0), wood(1), DARK, SIGN, GLYPH);
+  for (const m of mats)
+    for (const shadows of [true, false]) {
+      const geo = new Geo();
+      geo.box(0, 1, 0, 1, 0, 1, 0);
+      const mesh = geo.mesh(m, shadows);
+      if (mesh) g.add(mesh);
+    }
+  const wg = new THREE.PlaneGeometry(4, 4).rotateX(-Math.PI / 2);
+  wg.setAttribute('aFade', new THREE.BufferAttribute(new Float32Array(wg.attributes.position.count).fill(1), 1));
+  const water = new THREE.Mesh(wg, WATER_MAT);
+  water.renderOrder = 1;
+  g.add(water);
+  reedMat ??= reedMaterial(reedAtlas());
+  const rg = reedGeo.clone();
+  rg.setAttribute('aCell', new THREE.InstancedBufferAttribute(new Float32Array(2), 1));
+  const im = new THREE.InstancedMesh(rg, reedMat, 2);
+  im.receiveShadow = true;
+  g.add(im);
+  return {
+    roots: [g],
+    done() {
+      g.removeFromParent();
+      g.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
+    },
+  };
+}
+
 export default function crossings(c: DecorCtx): Decor {
   const r = c.route;
   c.strips.decorate((ctx) => {
@@ -200,6 +236,7 @@ export default function crossings(c: DecorCtx): Decor {
   };
   const w = { x: 0, z: 0 };
   return {
+    warm: () => warmBridges(),
     update(_dt, t, car) {
       river.time.value = t;
       // A knock as each axle crosses a joint (not when the car jumps along the road).

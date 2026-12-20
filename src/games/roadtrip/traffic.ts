@@ -12,12 +12,12 @@
 // only ever stops for something the child can see.
 import * as THREE from 'three';
 import { RNG, hash3, clamp } from '../../engine/rng';
-import type { DecorCtx, Decor } from './decor';
+import type { DecorCtx, Decor, Warm } from './decor';
 import type { CarView } from './land';
 import type { Junction } from './route';
 import { hooks, stopSpeed, zoneSpeed, stopLog, Limit } from './traffic-lib';
 import { lightState, crossLight } from './drive';
-import { Site, SITE, Arm } from './traffic-site';
+import { Site, SITE, SITE_U, Arm } from './traffic-site';
 import { makeVehicle, Built, VehicleKind, Zone, zoneOf } from './traffic-veh';
 import { lamp } from './traffic-geo';
 import { VEH_SHARED, syncSky, vehU, releaseVehicleMaterial } from './vehicle-mat';
@@ -48,6 +48,8 @@ interface Veh {
   len: number;
   obj: THREE.Group;
   glow: THREE.Sprite[];
+  /** Spray thrown up behind the wheels on a wet road. */
+  spray: THREE.Sprite[];
   beam: THREE.Mesh | null;
   beacon: THREE.Object3D | null;
   /** Its own materials (wheels, brake and indicator lamps are uniforms on them). */
@@ -82,6 +84,8 @@ interface Veh {
 let glowMat: THREE.SpriteMaterial | null = null;
 let redMat: THREE.SpriteMaterial | null = null;
 let beamMat: THREE.MeshBasicMaterial | null = null;
+/** Spray off wet tyres: one soft grey puff behind each side, shared (its opacity follows how wet the road is). */
+let sprayMat: THREE.SpriteMaterial | null = null;
 function lights(): void {
   if (glowMat) return;
   const cv = document.createElement('canvas');
@@ -96,6 +100,7 @@ function lights(): void {
   const tex = new THREE.CanvasTexture(cv);
   glowMat = new THREE.SpriteMaterial({ map: tex, color: 0xfff0c8, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false });
   redMat = new THREE.SpriteMaterial({ map: tex, color: 0xff2810, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false });
+  sprayMat = new THREE.SpriteMaterial({ map: tex, color: 0xdfe4e8, transparent: true, depthWrite: false, opacity: 0 });
   // The pool of light on the road ahead: bright near the lamps, fading out.
   const b = document.createElement('canvas');
   b.width = 128;
@@ -308,6 +313,16 @@ export default function traffic(c: DecorCtx): Decor {
       obj.add(sp);
       glow.push(sp);
     }
+    // Spray behind the rear wheels (or the wagon's), hidden until the road is wet.
+    const spray: THREE.Sprite[] = [];
+    if (kind !== 'moto' && kind !== 'scooter')
+      for (const side of [-1, 1]) {
+        const sp = new THREE.Sprite(sprayMat!);
+        sp.position.set(-len / 2 - 0.7, 0.45, side * 0.75);
+        sp.visible = false;
+        obj.add(sp);
+        spray.push(sp);
+      }
     let beam: THREE.Mesh | null = null;
     if (built.front.length) {
       beam = new THREE.Mesh(beamGeo, beamMat!.clone());
@@ -326,7 +341,7 @@ export default function traffic(c: DecorCtx): Decor {
       beacon = b;
     }
     world.add(obj);
-    return { role, kind, built, len, obj, glow, beam, beacon, mats, brake: 0, turn: 0, dist: 0, s: 0, d: 0, v: 0, vt: 0, dir: 1, served: -1, wait: 0, why: '', runLeft: 0, pull: 0, hazard: false, u: 0, through: false };
+    return { role, kind, built, len, obj, glow, spray, beam, beacon, mats, brake: 0, turn: 0, dist: 0, s: 0, d: 0, v: 0, vt: 0, dir: 1, served: -1, wait: 0, why: '', runLeft: 0, pull: 0, hazard: false, u: 0, through: false };
   }
 
   function drop(v: Veh): void {
@@ -377,6 +392,13 @@ export default function traffic(c: DecorCtx): Decor {
       g.visible = on && (front ? head || v.role !== 'lead' : true);
       g.scale.setScalar(front ? 0.9 + night * 1.6 : 0.5 + night * 0.4);
     });
+    // Spray off the tyres: more the faster and the wetter (none on snow: it's packed, not splashing).
+    const wet = env.wet * (1 - Math.min(1, env.roadSnow * 2));
+    const k = clamp(Math.abs(v.v) / 22, 0, 1) * wet;
+    for (const sp of v.spray) {
+      sp.visible = k > 0.08;
+      if (sp.visible) sp.scale.set(1.2 + 2.6 * k, 0.6 + 1.1 * k, 1);
+    }
     if (v.beam) {
       v.beam.visible = on;
       (v.beam.material as THREE.MeshBasicMaterial).opacity = Math.min(0.5, night * 0.55);
@@ -792,9 +814,48 @@ export default function traffic(c: DecorCtx): Decor {
 
   // ---- The frame ------------------------------------------------------------------------------
 
+  /**
+   * One of everything traffic builds only later (warm.ts): a car with its lamps and beam, a tractor
+   * towing a wagon, a bus, a junction with its side roads, road works and a herd. Taken down
+   * without disposing materials, so their programs stay compiled.
+   */
+  function warm(): Warm {
+    const r = new RNG(hash3(seed, 99, 4242));
+    const vs = [mk('sedan', 'oncoming', r), mk('tractor', 'lead', r, 'wagon'), mk('bus', 'oncoming', r), mk('truck', 'oncoming', r)];
+    // (Far down the road, out of sight, and never a junction the drive will build for real soon.)
+    const j = R.junctions[R.junctions.length - 1];
+    const site = j ? new Site(R, j, R.junctions.length - 1, seed) : null;
+    const s = (j?.s ?? 6000) + 300;
+    const works = new Works(R, s, 60, r, 4);
+    const herd = new Herd(R, s + 100, R.stretchAt(s + 100).biome, r);
+    const roots: THREE.Object3D[] = [...vs.map((v) => v.obj), works.group, herd.group];
+    if (site) roots.push(site.group);
+    for (const o of roots) world.add(o);
+    // (The vehicles stand at the world's origin: under the ground there.)
+    vs.forEach((v, k) => v.obj.position.set(k * 20, -1000, 0));
+    return {
+      roots,
+      done() {
+        for (const v of vs) drop(v);
+        works.dispose();
+        herd.dispose();
+        if (site) {
+          site.group.removeFromParent();
+          site.group.traverse((o) => (o as THREE.Mesh).isMesh && (o as THREE.Mesh).geometry.dispose());
+        }
+      },
+    };
+  }
+
   const api = {
+    warm,
     update(dt: number, t: number, car: CarView) {
       lamp.night.value = car.night;
+      if (sprayMat) {
+        sprayMat.opacity = 0.4 * Math.min(1, env.wet * 1.3);
+        sprayMat.color.setRGB(0.87, 0.89, 0.91).multiplyScalar(1 - car.night * 0.75);
+      }
+      SITE_U.uShift.value.set(car.x, car.z);
       VEH_SHARED.uNight.value = car.night;
       VEH_SHARED.uWet.value = env.wet;
       VEH_SHARED.uTime.value = t;

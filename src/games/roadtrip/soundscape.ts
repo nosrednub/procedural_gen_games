@@ -25,10 +25,14 @@
 //   oncoming whoosh ..... an oncoming vehicle passing the car (from the traffic module's list)
 //   indicator tick ...... approaching or waiting at a junction where the route turns
 //   gravel .............. the car crawling (slowing down, pulling by the verge)
+//   tunnel .............. tunnelLight.k: the world outside muffled, the road's roar echoing off the walls
+//   train ............... trainSound: the wheels' clickety-clack and rumble, the horn, a crossing's bell
 import type { DecorCtx, Decor } from './decor';
 import type { Biome } from './route';
 import { env } from './env';
 import { Synth, stats, type Rig } from './soundscape-synth';
+import { tunnelLight } from './tunnel-light';
+import { trainSound } from './train';
 
 type Table = Partial<Record<Biome, number>>;
 const clamp = (v: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
@@ -87,6 +91,7 @@ export default function soundscape(c: DecorCtx): Decor {
   let mixAt = 0;
   const seen = new WeakMap<object, number>();
   let lastS = 0;
+  let lastHorn = trainSound.horn;
 
   // ---- the layers (built once, on the first frame after the user's click)
 
@@ -126,6 +131,18 @@ export default function soundscape(c: DecorCtx): Decor {
     layer('riverR', 'bandpass', 1250, 0.5, outside, 2.5, 0.45);
     layer('riverHiss', 'highpass', 3200, 0.7, outside, 3.3);
     layer('rumble', 'lowpass', 130, 0.8, inside, 0.6);
+    // A tunnel: the roar goes round the walls (a short echo feeding back on itself).
+    const echoIn = S.gain(1);
+    const delay = rig.ctx.createDelay(0.5);
+    delay.delayTime.value = 0.11;
+    const fb = S.gain(0.45);
+    const echoOut = S.gain(0.7);
+    echoIn.connect(delay).connect(fb).connect(delay);
+    delay.connect(echoOut).connect(inside);
+    layer('tunnelRoar', 'lowpass', 210, 0.7, echoIn, 2.9);
+    layer('tunnelHiss', 'bandpass', 760, 0.6, echoIn, 1.7);
+    // A train going by: its low rumble (the clicks are one-shots).
+    layer('trainRumble', 'lowpass', 150, 0.9, outside, 0.3, 0.6);
     layer('hollow', 'bandpass', 240, 3, inside, 1.4);
     // Cicadas: a ~52 Hz buzz amplitude-modulates a narrow noise band.
     const buzz = S.gain(0.5);
@@ -254,6 +271,18 @@ export default function soundscape(c: DecorCtx): Decor {
     events.tick = (events.tick ?? 0) + 1;
   };
 
+  /** A diesel's horn: a chord of three reedy notes. */
+  const horn = (kind: 'wave' | 'crossing'): void => {
+    const S = syn!;
+    const notes = kind === 'crossing' ? [[0, 1.1], [1.35, 1.1], [2.7, 0.45], [3.35, 1.6]] : [[0, 0.32], [0.45, 0.42]];
+    for (const [d, len] of notes)
+      for (const f of [311, 370, 466]) {
+        S.tone({ wave: 'square', freq: f, dur: len, attack: 0.06, peak: 0.006, pan: 0.6, delay: d, to: outside });
+        S.tone({ wave: 'sine', freq: f / 2, dur: len, attack: 0.06, peak: 0.012, pan: 0.6, delay: d, to: outside });
+      }
+    events.horn = (events.horn ?? 0) + 1;
+  };
+
   const crunch = (): void => {
     const S = syn!;
     S.puff({ type: 'bandpass', freq: rand(2400, 3600), q: 0.8, dur: rand(0.03, 0.06), attack: 0.003, peak: rand(0.09, 0.14), pan: rand(0.3, 0.8), to: outside });
@@ -277,8 +306,12 @@ export default function soundscape(c: DecorCtx): Decor {
     winMoving += (Math.abs(vel) > 0.01 ? 1 - winMoving : -winMoving) * Math.min(1, dt * 12);
     if (now >= mixAt) {
       mixAt = now + 0.1;
-      outLp.frequency.setTargetAtTime(12000 * Math.pow(0.07, closed), now, 0.2);
-      outGain.gain.setTargetAtTime((1 - 0.5 * closed) * (1 - 0.45 * env.snow), now, 0.3);
+      const tun = tunnelLight.k;
+      outLp.frequency.setTargetAtTime(12000 * Math.pow(0.07, closed) * (1 - 0.85 * tun), now, 0.2);
+      outGain.gain.setTargetAtTime((1 - 0.5 * closed) * (1 - 0.45 * env.snow) * (1 - 0.55 * tun), now, 0.3);
+      set('tunnelRoar', 0.09 * tun * (0.3 + 0.7 * sp) * (1 - 0.4 * closed));
+      set('tunnelHiss', 0.025 * tun * sp * (1 - 0.5 * closed));
+      set('trainRumble', 0.06 * trainSound.clatter);
       rt?.audio?.setBedMuffle(closed, env.snow * 0.8);
       motor.g.gain.setTargetAtTime(winMoving > 0.5 ? 0.02 : 0, now, 0.06);
       motor.hz.setTargetAtTime(vel > 0 ? 165 : 128, now, 0.1);
@@ -346,6 +379,27 @@ export default function soundscape(c: DecorCtx): Decor {
       if (due('drop', Math.min(8, env.rain * 9) * (0.4 + 0.6 * closed))) S.puff({ type: 'bandpass', freq: rand(2200, 5000), q: 2, dur: rand(0.015, 0.03), attack: 0.002, peak: rand(0.04, 0.08), pan: rand(0.5, 0.9), to: inside });
     }
 
+    // A train's wheels: clickety-clack over the rail joints, a pair of clicks for each bogie.
+    if (trainSound.clatter > 0.03 && now >= (next.clack ?? 0)) {
+      next.clack = now + 1 / Math.max(0.5, trainSound.rate);
+      events.clack = (events.clack ?? 0) + 1;
+      const k = trainSound.clatter * (1 - 0.6 * closed);
+      for (const d of [0, 0.09]) S.puff({ type: 'bandpass', freq: rand(1500, 2300), q: 1.4, dur: 0.05, attack: 0.002, peak: 0.07 * k, pan: trainSound.pan, delay: d, to: outside });
+      S.puff({ type: 'lowpass', freq: 260, dur: 0.14, attack: 0.004, peak: 0.08 * k, pan: trainSound.pan, to: outside });
+    }
+    // The horn: for a crossing (long, long, short, long), or two toots back to a wave.
+    if (trainSound.horn !== lastHorn) {
+      lastHorn = trainSound.horn;
+      horn(trainSound.hornKind);
+    }
+    // A crossing's bell.
+    if (trainSound.bell > 0.02 && now >= (next.bell ?? 0)) {
+      next.bell = now + 0.52;
+      events.bell = (events.bell ?? 0) + 1;
+      S.tone({ freq: 1480, dur: 0.45, attack: 0.002, peak: 0.02 * trainSound.bell, pan: 0.3, to: outside });
+      S.tone({ freq: 2960, freqTo: 2950, dur: 0.25, attack: 0.002, peak: 0.008 * trainSound.bell, pan: 0.3, to: outside });
+    }
+
     // Thunder: a few seconds after each fresh flash, by distance; soft and far.
     if (env.lightning > 0.25 && prevFlash <= 0.25 && now - lastThunder > 4) {
       lastThunder = now;
@@ -385,7 +439,7 @@ export default function soundscape(c: DecorCtx): Decor {
 
   const w = window as unknown as Record<string, unknown>;
   // (A testing aid: the levels, the live parameters, event counts and node counts; `fire` plays one event.)
-  w.__rtScape = { levels, params, events, stats, get built() { return !!syn; }, fire: { thunder: () => thunder(0.6, 0.2, 0.5), whoosh: () => whoosh(1, -0.4), tick: () => indicator(), crunch: () => crunch(), bird: () => birdsong(1), frog: () => frog(1) } };
+  w.__rtScape = { levels, params, events, stats, get built() { return !!syn; }, fire: { horn: () => horn('crossing'), toot: () => horn('wave'), thunder: () => thunder(0.6, 0.2, 0.5), whoosh: () => whoosh(1, -0.4), tick: () => indicator(), crunch: () => crunch(), bird: () => birdsong(1), frog: () => frog(1) } };
 
   return {
     update(dt, _t, car) {

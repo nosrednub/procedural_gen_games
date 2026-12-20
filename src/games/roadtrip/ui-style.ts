@@ -72,6 +72,7 @@ export const CSS = `
 #rtui .rtui-toast { position: absolute; transform: translate(-50%, 0); font-weight: 800; font-size: calc(24px * var(--u)); color: #fff2cf; white-space: nowrap;
   text-shadow: 0 0 calc(2px * var(--u)) #6a4426, 0 calc(1px * var(--u)) 0 #6a4426, 0 calc(2px * var(--u)) calc(6px * var(--u)) rgba(40,20,8,.45);
   animation: rtui-float 2.3s cubic-bezier(.2,.7,.3,1) forwards; }
+body.outside #rtui .rtui-toast:not(.note) { display: none; }
 #rtui .rtui-toast small { display: block; text-align: center; font-size: .55em; font-weight: 600; }
 #rtui .rtui-toast.note { font-size: calc(16px * var(--u)); font-weight: 600; color: #4b3a2a; text-shadow: none; display: flex; align-items: center; gap: calc(8px * var(--u));
   padding: calc(6px * var(--u)) calc(13px * var(--u)) calc(7px * var(--u)) calc(9px * var(--u)); border-radius: 13px 17px 14px 16px; background: rgba(252,246,230,.84);

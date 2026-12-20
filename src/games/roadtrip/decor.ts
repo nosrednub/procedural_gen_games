@@ -39,6 +39,18 @@ export interface Decor {
   tracks?(car: CarView): Track[];
   /** A jolt at road position s, 0..1 (bridge joints, a pothole). */
   bump?(s: number): number;
+  /**
+   * A throwaway one of each thing this module builds only later (a bridge, a bus), so its
+   * shaders compile under the title card (warm.ts); `done` takes them down again, keeping their
+   * materials (a disposed material lets its program go, and the next one would compile again).
+   */
+  warm?(): Warm;
+}
+
+/** Throwaway things to draw once, and how to take them down. */
+export interface Warm {
+  roots: THREE.Object3D[];
+  done(): void;
 }
 
 /** The modules, in order. Each is `(ctx) => Decor`. */
@@ -55,6 +67,9 @@ export function decorations(c: DecorCtx) {
     },
     bump(s: number): number {
       return mods.reduce((a, m) => Math.max(a, m.bump?.(s) ?? 0), 0);
+    },
+    warm(): Warm[] {
+      return mods.flatMap((m) => (m.warm ? [m.warm()] : []));
     },
   };
 }

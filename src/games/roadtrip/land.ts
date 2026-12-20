@@ -122,7 +122,8 @@ function terrainLayer(m: THREE.MeshLambertMaterial, far: boolean): THREE.MeshLam
   return m;
 }
 
-const GROUND_MAT = terrainLayer(paintedGround(new THREE.MeshLambertMaterial({ vertexColors: true })), false);
+/** The near ground's material (tunnel.ts lays a lid of the same ground over a bore). */
+export const GROUND_MAT = terrainLayer(paintedGround(new THREE.MeshLambertMaterial({ vertexColors: true })), false);
 const FAR_MAT = terrainLayer(paintedGround(new THREE.MeshLambertMaterial({ vertexColors: true, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 6 })), true);
 
 /** The snow line through the year (metres): high in summer, low in winter. */
@@ -289,7 +290,9 @@ export class Land {
           // so the road (drawn on top) never vanishes into a hillside in the distance.
           // Every vertex within a cell's diagonal of a road sits below it, so no coarse triangle can
           // span the road above it (even through a cutting or between the legs of a hairpin).
-          h = Math.min(h, T.low - 2 + Math.max(0, T.dist - 46) * 0.6);
+          // (But over a tunnel the ridge stands whole: the road is under it, not in a notch.)
+          if (T.fillCore) h = T.fill;
+          else h = Math.min(h, T.low - 2 + Math.max(0, T.dist - 46) * 0.6);
         }
         const slope = Math.hypot(gx, gz);
         const k = 1 / Math.hypot(gx, 1, gz);

@@ -16,7 +16,7 @@ import type { CarView } from './land';
 import { REF_W, REF_H } from './paint';
 import { canSee, inWindow } from './sight';
 import { moment } from './moments';
-import { plansFor, Plan, SightKind } from './sights-plan';
+import { plansFor, Plan, BigPlan, SightKind } from './sights-plan';
 import type { Track } from './track';
 import { buildCabin } from './sight-cabin';
 import { buildFisher } from './sight-fisher';
@@ -24,6 +24,8 @@ import { buildTown } from './traffic-town';
 import { buildStakes } from './sight-stakes';
 import { buildPicnic } from './sight-picnic';
 import { buildRail } from './sight-rail';
+import { buildRailway } from './train';
+import { buildTunnel } from './tunnel';
 import { env } from './env';
 
 /** What a sight needs each frame. */
@@ -79,7 +81,7 @@ const BRUSHED: Record<string, { label: string; fx: 'leaves' | 'snow' | 'smoke' |
 };
 
 /** Built this far ahead (metres of road) so nothing appears in view. */
-const AHEAD: Record<SightKind, number> = { town: 1600, cabin: 1100, fisher: 900, stakes: 300, picnic: 700, rail: 300 };
+const AHEAD: Record<SightKind, number> = { town: 1600, cabin: 1100, fisher: 900, stakes: 300, picnic: 700, rail: 300, railway: 400, tunnel: 1300 };
 const BEHIND = 160;
 
 /** The autopilot's reach: the hand's comfortable band (reference px). */
@@ -100,7 +102,7 @@ export function sightAim(): number | null {
 export function sights(c: DecorCtx, hedges: (x: number, z: number, r: number) => HedgeSpot[]) {
   const R = c.route;
   const plans = plansFor(R);
-  const live = new Map<Plan, Sight>();
+  const live = new Map<Plan | BigPlan, Sight>();
   const V = new THREE.Vector3();
   const P2: [number, number] = [0, 0];
   let lookT = 0;
@@ -173,12 +175,14 @@ export function sights(c: DecorCtx, hedges: (x: number, z: number, r: number) =>
     }
   };
 
-  const make = (p: Plan): Sight | null => {
+  const make = (p: Plan | BigPlan): Sight | null => {
     if (p.kind === 'cabin') return buildCabin(c, p);
     if (p.kind === 'fisher') return buildFisher(c, p);
     if (p.kind === 'stakes') return buildStakes(c, p);
     if (p.kind === 'picnic') return buildPicnic(c, p);
     if (p.kind === 'rail') return buildRail(c, p);
+    if (p.kind === 'railway') return buildRailway(c, p);
+    if (p.kind === 'tunnel') return buildTunnel(c, p);
     return buildTown(c, p);
   };
 
@@ -208,7 +212,8 @@ export function sights(c: DecorCtx, hedges: (x: number, z: number, r: number) =>
       // What to build and take down, looked over a few times a second.
       if ((lookT -= dt) <= 0) {
         lookT = 0.4;
-        const want = new Set(OFF ? [] : plans.between(car.s - 400, car.s + 1700).filter((p) => car.s > startOf(p) - AHEAD[p.kind] && car.s < endOf(p) + BEHIND));
+        const near: (Plan | BigPlan)[] = OFF ? [] : [...plans.between(car.s - 400, car.s + 1700), ...plans.bigBetween(car.s - 400, car.s + 1700)];
+        const want = new Set(near.filter((p) => car.s > startOf(p) - AHEAD[p.kind] && car.s < endOf(p) + BEHIND));
         for (const [p, sg] of live)
           if (!want.has(p)) {
             sg.dispose();
@@ -257,14 +262,42 @@ export function sights(c: DecorCtx, hedges: (x: number, z: number, r: number) =>
       live,
       /** Road position of the next sight of a kind (for ?s=): a little before it comes into view. */
       find(kind: SightKind, from = 0) {
-        const p = plans.next(kind, from);
+        const p = kind === 'railway' || kind === 'tunnel' ? plans.nextBig(kind, from) : plans.next(kind, from);
         if (!p) return null;
         return { at: Math.round(p.kind === 'town' ? p.j.s : p.s), start: Math.round(startOf(p) - (p.kind === 'town' ? 60 : 160)), plan: p };
+      },
+      /**
+       * Testing: jump the car to just before the next sight of a kind (a railway: `ahead` metres before
+       * its line comes alongside; 'crossing': before its next level crossing), building the land there at once.
+       */
+      go(kind: SightKind | 'crossing', ahead = 160) {
+        const rt = (window as unknown as { __rt?: Record<string, any> }).__rt;
+        if (!rt) return null;
+        const from = rt.drive.s + 30;
+        let at: number | null = null;
+        if (kind === 'crossing') {
+          R.ensure(from + 60000);
+          for (const r of R.railways) for (const q of r.crossings) if (q.s > from + ahead && (at === null || q.s < at)) at = q.s;
+          if (at !== null) at -= ahead;
+        } else {
+          const p = kind === 'railway' || kind === 'tunnel' ? plans.nextBig(kind, from) : plans.next(kind, from);
+          if (p) at = p.kind === 'railway' ? p.rail.sa - ahead : startOf(p) - ahead;
+        }
+        if (at === null) return null;
+        rt.drive.s = Math.max(30, at);
+        rt.drive.v = 17;
+        R.ensure(rt.drive.s + 7000);
+        const q = R.at(rt.drive.s);
+        const view = { x: q.x, z: q.z, s: rt.drive.s, h: q.h, speed: 17, night: 0 };
+        rt.land.update(0, 0, view, 50);
+        for (let k = 0; k < 400 && !rt.land.settled; k++) rt.land.update(0, 0, view, 50);
+        rt.strips.update(0, 0, view, 1e9);
+        return Math.round(rt.drive.s);
       },
     }),
   });
   return api;
 }
 
-const startOf = (p: Plan) => (p.kind === 'town' ? p.s0 : p.s);
-const endOf = (p: Plan) => (p.kind === 'town' || p.kind === 'stakes' || p.kind === 'rail' ? p.s1 : p.s);
+const startOf = (p: Plan | BigPlan) => (p.kind === 'town' ? p.s0 : p.s);
+const endOf = (p: Plan | BigPlan) => (p.kind === 'town' || p.kind === 'stakes' || p.kind === 'rail' || p.kind === 'railway' || p.kind === 'tunnel' ? p.s1 : p.s);

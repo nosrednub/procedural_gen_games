@@ -12,17 +12,71 @@ import { RNG, hash3 } from '../../engine/rng';
 import { ROAD, WATER, Junction, Route } from './route';
 import { PGeo, SK } from './traffic-geo';
 import { Light } from './drive';
+import { ROAD_WX, WX_GLSL } from './strips';
 
+/**
+ * The side roads' surfaces take the same weather as the main road (strips.ts ROAD_WX): wet and
+ * dark in rain, slush then snow as it settles (a side road, less driven, whitens a little sooner),
+ * the gravel with the fields, the paint going under first. Positions are fixed in the world: the
+ * world group moves under the car, so `SITE_U.uShift` (the car's x, z) is added back.
+ */
+export const SITE_U = { uShift: { value: new THREE.Vector2() } };
+const WORLD_V = (sh: THREE.WebGLProgramParametersWithUniforms) => {
+  Object.assign(sh.uniforms, ROAD_WX, SITE_U);
+  sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vW;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvW = (modelMatrix * vec4(position, 1.0)).xyz;');
+};
+const COMMON_F = `varying vec3 vW;\nuniform vec2 uShift;\n${WX_GLSL}\nfloat ph(vec2 p) { return fract(sin(dot(p, vec2(12.99, 78.23))) * 43758.55); }`;
 const ASPHALT = new THREE.MeshLambertMaterial({ color: 0x5e5c60, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6 });
 ASPHALT.onBeforeCompile = (sh) => {
-  sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vW;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvW = (modelMatrix * vec4(position, 1.0)).xyz;');
+  WORLD_V(sh);
   sh.fragmentShader = sh.fragmentShader
-    .replace('#include <common>', '#include <common>\nvarying vec3 vW;\nfloat ph(vec2 p) { return fract(sin(dot(p, vec2(12.99, 78.23))) * 43758.55); }')
-    .replace('#include <color_fragment>', '#include <color_fragment>\nfloat g1 = ph(floor(vW.xz * 9.0));\nfloat g2 = ph(floor(vW.xz * 2.3) + 5.0);\ndiffuseColor.rgb *= 1.0 + (g1 - 0.5) * 0.22 + (g2 - 0.5) * 0.11;');
+    .replace('#include <common>', `#include <common>\n${COMMON_F}`)
+    .replace(
+      '#include <color_fragment>',
+      `#include <color_fragment>
+      vec2 wp = mod(vW.xz + uShift, 4096.0);
+      diffuseColor.rgb *= 1.0 + (ph(floor(wp * 9.0)) - 0.5) * 0.22 + (ph(floor(wp * 2.3) + 5.0) - 0.5) * 0.11;
+      float nA = wxn(wp * 0.3), nB = wxn(wp * 1.9 + 7.0);
+      float thr = 0.4 + (nA - 0.5) * 0.4 + (nB - 0.5) * 0.12;
+      float sk = smoothstep(thr - 0.05, thr + 0.05, uRS * 1.1);
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.5, 0.5, 0.52) * (0.9 + 0.2 * nB), smoothstep(0.1, 0.6, uRS) * 0.6);
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.9, 0.91, 0.94) * (0.95 + 0.1 * nB), sk);
+      float wetK = uWet * (1.0 - sk);
+      diffuseColor.rgb *= 1.0 - (0.4 + 0.15 * smoothstep(0.5, 0.78, nA)) * wetK;`,
+    )
+    .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += uSkyT * wetK * 0.12;');
 };
+ASPHALT.customProgramCacheKey = () => 'site-asphalt';
 const GRAVEL = new THREE.MeshLambertMaterial({ color: 0xa8957a, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
-const PAINT_W = new THREE.MeshBasicMaterial({ color: 0xd8d8d0, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -5, polygonOffsetUnits: -10 });
-const PAINT_Y = new THREE.MeshBasicMaterial({ color: 0xd8b040, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -5, polygonOffsetUnits: -10 });
+GRAVEL.onBeforeCompile = (sh) => {
+  WORLD_V(sh);
+  sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>\n${COMMON_F}`).replace(
+    '#include <color_fragment>',
+    `#include <color_fragment>
+    vec2 wp = mod(vW.xz + uShift, 4096.0);
+    float gThr = 0.32 + (wxn(wp * 0.5) - 0.5) * 0.45;
+    float gSk = smoothstep(gThr - 0.07, gThr + 0.07, max(uRS * 1.4, uSC * 0.95));
+    diffuseColor.rgb = mix(diffuseColor.rgb * (1.0 - 0.3 * uWet), vec3(0.9, 0.91, 0.94), gSk);`,
+  );
+};
+GRAVEL.customProgramCacheKey = () => 'site-gravel';
+const snowyPaint = (m: THREE.MeshBasicMaterial) => {
+  m.onBeforeCompile = (sh) => {
+    WORLD_V(sh);
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>\n${COMMON_F}`).replace(
+      '#include <color_fragment>',
+      `#include <color_fragment>
+      vec2 wp = mod(vW.xz + uShift, 4096.0);
+      float pThr = 0.14 + (wxn(wp * 0.3) - 0.5) * 0.3 + (wxn(wp * 1.9 + 7.0) - 0.5) * 0.1;
+      float pSk = smoothstep(pThr - 0.05, pThr + 0.05, uRS);
+      diffuseColor.rgb = mix(diffuseColor.rgb * (1.0 - 0.25 * uWet), vec3(0.9, 0.91, 0.94) * uAir * 0.92, pSk);`,
+    );
+  };
+  m.customProgramCacheKey = () => 'site-paint';
+  return m;
+};
+const PAINT_W = snowyPaint(new THREE.MeshBasicMaterial({ color: 0xd8d8d0, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -5, polygonOffsetUnits: -10 }));
+const PAINT_Y = snowyPaint(new THREE.MeshBasicMaterial({ color: 0xd8b040, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -5, polygonOffsetUnits: -10 }));
 
 /** Where things stand at a crossing, in the junction's frame (x forward, z right). */
 export const SITE = {
