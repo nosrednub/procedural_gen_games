@@ -101,7 +101,10 @@ function install(): typeof ui {
   corner.addEventListener('click', () => (touchUI() ? quickToggle() : toggle()));
   root.appendChild(corner);
   let cornerT = 0;
-  addEventListener('mousemove', () => {
+  // (A real mouse only: iOS Safari sends a fake mouse move with every tap, and anything that
+  // appears on it makes Safari treat the tap as a hover and drop the click.)
+  addEventListener('pointermove', (e) => {
+    if (e.pointerType !== 'mouse') return;
     cornerT = 2;
     corner.classList.add('on');
   });
@@ -111,6 +114,9 @@ function install(): typeof ui {
     'pointerdown',
     (e) => {
       if (e.pointerType === 'mouse' || tablet.open) return;
+      // Only a touch on the picture itself: a button appearing under a tap on another button
+      // makes iOS Safari take the tap as a hover and drop the click (the title card's buttons).
+      if ((e.target as Element | null)?.tagName !== 'CANVAS') return;
       cornerT = Math.max(cornerT, 4);
       corner.classList.add('on');
     },
