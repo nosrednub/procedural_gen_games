@@ -23,6 +23,7 @@
 import * as THREE from 'three';
 import { floraU, WIND_GLSL } from './flora-mat';
 import { WATER } from './route';
+import { smallTextures, texUrl } from './tex-path';
 
 // ---- The scanned textures, packed for the shader --------------------------------
 
@@ -45,12 +46,11 @@ export const groundTex = {
   uRockT: { value: blank(128, 128, 128, 128) as THREE.Texture },
 };
 
-const TEX_DIR = `${import.meta.env.BASE_URL ?? '/'}roadtrip/tex/`;
-const SIZE = 1024;
+const SIZE = smallTextures ? 512 : 1024;
 
 async function pixels(name: string): Promise<Uint8ClampedArray> {
   const img = new Image();
-  img.src = TEX_DIR + name;
+  img.src = texUrl(name, true);
   await img.decode();
   const cv = document.createElement('canvas');
   cv.width = cv.height = SIZE;
@@ -103,7 +103,7 @@ const byte = (r: number) => Math.min(255, Math.round(r * 127.5));
 
 async function loadGround(): Promise<void> {
   const [gD, gN, sD, sN, rD, rN] = await Promise.all(
-    ['leafy_grass_diff_1k.jpg', 'leafy_grass_nor_gl_1k.jpg', 'forest_ground_04_diff_1k.jpg', 'forest_ground_04_nor_gl_1k.jpg', 'cliff_side_diff_1k.jpg', 'cliff_side_nor_gl_1k.jpg'].map(pixels),
+    ['leafy_grass_diff', 'leafy_grass_nor_gl', 'forest_ground_04_diff', 'forest_ground_04_nor_gl', 'cliff_side_diff', 'cliff_side_nor_gl'].map(pixels),
   );
   const n = SIZE * SIZE;
   const [gr, gg, gb] = ratios(gD, [0, 1, 2], false);

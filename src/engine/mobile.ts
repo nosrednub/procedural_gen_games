@@ -80,6 +80,32 @@ function install(): void {
   };
   addEventListener('orientationchange', again);
   screen.orientation?.addEventListener?.('change', again);
+  registerOfflineCache();
+}
+
+/**
+ * The offline cache (public/sw.js): production builds only, over http(s), after the
+ * page has loaded so it never competes with startup. Registered relative to the page's
+ * base so the packaged copy (relative paths) works from any folder.
+ */
+function registerOfflineCache(): void {
+  if (!import.meta.env.PROD || !('serviceWorker' in navigator) || !/^https?:$/.test(location.protocol)) return;
+  const start = () => {
+    const url = new URL(`${import.meta.env.BASE_URL}sw.js`, document.baseURI);
+    navigator.serviceWorker
+      .register(url, { updateViaCache: 'none' })
+      .then(() => navigator.serviceWorker.ready)
+      .then((reg) => {
+        // A few seconds on, hand over what this page has fetched so far (textures load late).
+        setTimeout(() => {
+          const urls = [location.href, ...performance.getEntriesByType('resource').map((r) => r.name)];
+          reg.active?.postMessage({ type: 'cache-urls', urls });
+        }, 6000);
+      })
+      .catch(() => {});
+  };
+  if (document.readyState === 'complete') start();
+  else addEventListener('load', start, { once: true });
 }
 
 if (typeof window !== 'undefined') install();
