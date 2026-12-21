@@ -643,8 +643,10 @@ function hud(dt: number) {
 
 /** Seconds the title card has been up (the world runs this long behind it, then holds). */
 let titleT = 0;
+/** `?manual` (for the tests): after the first frame the page draws only when __rt.step() is called, so a slow software renderer isn't kept busy between test commands. */
+const manual = params.has('manual');
 function frame(now: number) {
-  requestAnimationFrame(frame);
+  if (!manual) requestAnimationFrame(frame);
   // (Never below 0: a frame stamped before the last build step finished would run time backwards.)
   const dt = clamp((now - last) / 1000, 0, 0.05);
   last = now;
@@ -757,6 +759,8 @@ Object.assign(window, {
     sky,
     play,
     radio,
+    /** The weather and window state (read it; the tests also set env.windowUser). */
+    env,
     get warmed() {
       return warmed;
     },

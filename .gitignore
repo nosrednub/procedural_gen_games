@@ -9,3 +9,6 @@ artifact
 .saver-build.again
 .saver-build.log
 ref/
+.test-site/
+test-results/
+playwright-report/
