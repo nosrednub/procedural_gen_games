@@ -428,6 +428,9 @@ if (typeof window !== 'undefined') {
     async sweep(from: Pt, to: Pt, o: { speed?: number; window?: number; hold?: number } = {}) {
       return current && (await import('./hand3d-check')).sweep(current, from, to, o);
     },
+    async figure(view: 'side' | 'top', o: { window?: number; tip?: Pt; pose?: string } = {}) {
+      return current && (await import('./hand3d-check')).figure(current, view, o);
+    },
     async shot(o: { pose?: string; view?: string; w?: number; h?: number; tip?: Pt; window?: number; roll?: number } = {}) {
       return current && (await import('./hand3d-check')).shot(current, o);
     },

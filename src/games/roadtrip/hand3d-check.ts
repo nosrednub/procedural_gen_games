@@ -435,7 +435,17 @@ export function picture(h: Hand3D, cam: THREE.Camera, W: number, H: number, o: {
   ren.clear();
   R.root.updateMatrixWorld(true);
   const pos = R.root.position.clone();
+  // (The camera was placed in car space: carried with the car's body into the world, as the arm is.)
+  const camKeep = cam.matrix.clone();
+  if (R.root.parent) {
+    cam.updateMatrix();
+    cam.matrix.premultiply(R.root.parent.matrixWorld);
+    cam.matrix.decompose(cam.position, cam.quaternion, cam.scale);
+    cam.updateMatrixWorld(true);
+  }
   ren.render(R.root, cam);
+  camKeep.decompose(cam.position, cam.quaternion, cam.scale);
+  cam.updateMatrixWorld(true);
   const buf = new Float32Array(W * H * 4);
   ren.readRenderTargetPixels(rt, 0, 0, W, H, buf);
   ren.setRenderTarget(prevRT);
@@ -499,6 +509,71 @@ export function shot(h: Hand3D, o: { pose?: string; view?: string; w?: number; h
   cam.lookAt(c);
   cam.updateMatrixWorld();
   const url = picture(h, cam, W, H, { body: wide });
+  dbg().release();
+  dbg().env(null);
+  return url;
+}
+
+/**
+ * The whole child as one figure, from outside the car: `side` (from the right, through the door) or
+ * `top` (from above), orthographic, 1 px = 1 mm at the default size. The skin as drawn (arm, torso,
+ * legs) and over it the skeleton as lines (hips, knees, ankles, the spine to the shoulders, the
+ * shoulder, elbow, wrist and fingertip), the eye, the camera's frustum out to 0.6 m, the window's
+ * plane, and a 10 cm bar. Returns a PNG data URL.
+ */
+export function figure(h: Hand3D, view: 'side' | 'top', o: { w?: number; h?: number; window?: number; tip?: Pt; pose?: string } = {}) {
+  const R = rigOf(h) as Rig & { lean: THREE.Vector3; body: THREE.Vector3; body3d: { root: THREE.Object3D; update(o: unknown): void; mats: THREE.Matrix4[] } };
+  if (o.tip || o.window !== undefined || o.pose) settle(h, { window: o.window, tip: o.tip, pose: o.pose });
+  const cam0 = R.camC!;
+  const rest = R.S.clone().sub(R.lean);
+  R.body3d.update({ t: R.lastIn!.t, lean: R.lean, shoulder: rest, body: R.body, view: null });
+  const W = o.w ?? 1100, H = o.h ?? 900;
+  const g = new THREE.Group();
+  const line = (pts: THREE.Vector3[], color: number) => g.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color, depthTest: false })));
+  const dot = (p: THREE.Vector3, color: number, r = 0.008) => {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 8), new THREE.MeshBasicMaterial({ color, depthTest: false }));
+    m.position.copy(p);
+    g.add(m);
+  };
+  const P = (m: THREE.Matrix4) => new THREE.Vector3().setFromMatrixPosition(m);
+  const M = R.body3d.mats;
+  for (const leg of [0, 3]) {
+    const hip = P(M[leg]), knee = P(M[leg + 1]), ankle = P(M[leg + 2]);
+    line([hip, knee, ankle], 0x2050ff);
+    [hip, knee, ankle].forEach((p) => dot(p, 0x2050ff));
+  }
+  const pel = P(M[6]);
+  const top = rest.clone().add(R.lean).add(new THREE.Vector3(-0.085, -0.05, -0.165));
+  const leftSh = top.clone().multiplyScalar(2).sub(R.S);
+  line([pel, top], 0x2050ff);
+  line([leftSh, R.S], 0x2050ff);
+  line([R.S, R.E, R.W, anchorAt(h)], 0xff2020);
+  [R.S, R.E, R.W].forEach((p) => dot(p, 0xff2020));
+  dot(anchorAt(h), 0xffffff, 0.006);
+  // The eye and its frustum (the rest camera, as the rig aims through it).
+  cam0.updateMatrix();
+  const eye = cam0.position.clone();
+  dot(eye, 0x00c000, 0.012);
+  const corner = (x: number, y: number) => new THREE.Vector3(x, y, 0.5).applyMatrix4(cam0.projectionMatrixInverse).applyMatrix4(cam0.matrix).sub(eye).normalize().multiplyScalar(0.6).add(eye);
+  const cs = [corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1)];
+  for (const c of cs) line([eye, c], 0x00c000);
+  line([...cs, cs[0]], 0x00c000);
+  // The window's plane, and a 10 cm bar.
+  if (view === 'top') line([new THREE.Vector3(-1.2, 1.3, WIN_Z), new THREE.Vector3(0.2, 1.3, WIN_Z)], 0xffff00);
+  else line([new THREE.Vector3(-1.2, 0.86, WIN_Z), new THREE.Vector3(0.2, 0.86, WIN_Z)], 0xffff00);
+  const bar = view === 'top' ? [new THREE.Vector3(-1.05, 1.3, 0.25), new THREE.Vector3(-0.95, 1.3, 0.25)] : [new THREE.Vector3(-1.05, 0.45, 1), new THREE.Vector3(-0.95, 0.45, 1)];
+  line(bar, 0xffffff);
+  const cx = -0.5, cy = 0.9;
+  const hw = W / 2000, hh = H / 2000;
+  const cam = new THREE.OrthographicCamera(-hw, hw, hh, -hh, 0.01, 10);
+  if (view === 'side') cam.position.set(cx, cy, 3), cam.up.set(0, 1, 0), cam.lookAt(cx, cy, 0);
+  else cam.position.set(cx, 4, 0.55), cam.up.set(0, 0, -1), cam.lookAt(cx, 0, 0.55);
+  cam.updateMatrixWorld();
+  const url = picture(h, cam, W, H, { body: true, extra: g });
+  g.traverse((x) => {
+    const m = x as THREE.Mesh;
+    if (m.geometry) m.geometry.dispose();
+  });
   dbg().release();
   dbg().env(null);
   return url;

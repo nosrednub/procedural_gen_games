@@ -201,7 +201,6 @@ interface Field {
   sleeveIn: Cone;
   mc: Cone[];
   knuckle: { c: V3; r: number }[];
-  dimple: V3[];
   fingers: Cone[][];
   thumb: Cone[];
   thenar: { c: V3; r: V3 };
@@ -241,8 +240,9 @@ function buildField(): Field {
     sleeve: cone([SHOULDER_X + 0.0, 0.002, 0.0], [ELBOW_X - 0.11, 0.002, 0.0], 0.042, 0.0405),
     sleeveIn: cone([SHOULDER_X - 0.03, 0.002, 0.0], [ELBOW_X - 0.1, 0.002, 0.0], 0.0395, 0.0385),
     mc,
-    knuckle: FINGERS.map((f) => ({ c: [f.mcp[0] - 0.0015, f.mcp[1] + 0.0004, f.mcp[2]] as V3, r: f.r[0] * 1.04 })),
-    dimple: FINGERS.slice(0, 4).map((f) => [f.mcp[0] - 0.002, f.mcp[1] + f.r[0] + 0.0022, f.mcp[2]] as V3),
+    // The heads of the hand's bones: low bumps on the flat hand, standing out as the fingers curl
+    // away from under them (they move with the hand, the fingers' skin rolls off them).
+    knuckle: FINGERS.map((f) => ({ c: [f.mcp[0] - 0.0012, f.mcp[1] + 0.0012, f.mcp[2]] as V3, r: f.r[0] * 1.06 })),
     fingers,
     thumb,
     thenar: { c: [0.027, -0.0115, -0.0145], r: [0.021, 0.0105, 0.0125] },
@@ -304,11 +304,8 @@ function field(F: Field, x: number, y: number, z: number, cut = 1e9): number {
     }
     palm = smin(palm, dEll(x, y, z, F.thenar.c, F.thenar.r), 0.011);
     palm = smin(palm, dEll(x, y, z, F.hypo.c, F.hypo.r), 0.01);
-    // Soft dimples over the knuckles, as a child's hand has.
-    for (const d of F.dimple) {
-      const dd = Math.hypot((x - d[0]) * 0.8, y - d[1], (z - d[2]) * 1.3) - 0.0034;
-      if (dd < 0.004) palm = smax(palm, -dd, 0.0022);
-    }
+    // (No dimples carved over the knuckles: on the flat hand they read as holes, and as the fingers
+    // curled they stayed where the knuckles should stand out.)
     if (palm < best) (best = palm), (region = R_PALM);
   }
   let hand = region === R_SLEEVE ? Math.min(arm, palm) : smin(arm, palm, 0.014);
@@ -543,9 +540,13 @@ export function buildArmGeometry(): ArmGeometry {
         tot += q;
       }
       let used = 0;
+      // (On the back, over the knuckle, the skin stays with the hand's bone, the knuckle's crest, and
+      // hands over to the finger past it: so the knuckle stands proud as the finger bends, instead of
+      // the crest being pulled down round the joint and the back of the hand caving.)
+      const back = ss(0.2, 0.6, ny_) * ss(0.0, 0.004, y);
       for (let k = 0; k < 4; k++) {
         const s = local(B_FINGER + k * 3).x;
-        const a = ss(-0.008, 0.006, s) * (wz[k] / tot) * hw;
+        const a = (ss(-0.008, 0.006, s) * (1 - back) + ss(0.002, 0.011, s) * back) * (wz[k] / tot) * hw;
         add(B_FINGER + k * 3, a);
         used += a;
       }
@@ -589,7 +590,9 @@ export function buildArmGeometry(): ArmGeometry {
       const f = FINGERS[k];
       const s = local(B_FINGER + k * 3).x;
       const j1 = f.len[0], j2 = j1 + f.len[1];
-      const base = ss(-0.007, 0.006, s);
+      // (The back of the finger's root, over the knuckle, stays with the hand a little longer: see the palm's.)
+      const kb = ss(0.2, 0.6, ny_) * ss(f.mcp[1], f.mcp[1] + 0.004, y);
+      const base = ss(-0.007, 0.006, s) * (1 - kb) + ss(0.0, 0.009, s) * kb;
       const a1 = ss(j1 - 0.0032, j1 + 0.0032, s);
       const a2 = ss(j2 - 0.0028, j2 + 0.0028, s);
       add(B_HAND, 1 - base);
