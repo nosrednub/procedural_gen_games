@@ -3,6 +3,7 @@
 // season), scanned bark (CC0, Poly Haven: see public/roadtrip/CREDITS.md) and a
 // few painted barks the scans don't cover (birch, saguaro, bamboo).
 import * as THREE from 'three';
+import { texUrl } from './tex-path';
 
 /** Kinds of foliage: each is a cell of the leaf atlas. */
 export const LEAF = { broad: 0, maple: 1, birch: 2, willow: 3, needle: 4, scale: 5, frond: 6, lance: 7 } as const;
@@ -246,13 +247,12 @@ const SCANS: Partial<Record<BarkKind, string>> = { brown: 'bark_brown_02', pine:
 
 const loader = new THREE.TextureLoader();
 const cache = new Map<string, THREE.Texture>();
-const base = (import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? '/';
 
 function load(file: string, srgb: boolean): THREE.Texture {
   const k = file;
   let t = cache.get(k);
   if (t) return t;
-  t = loader.load(`${base}roadtrip/tex/${file}`);
+  t = loader.load(texUrl(file, file.startsWith('cliff')));
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
   t.anisotropy = 4;
@@ -328,8 +328,8 @@ function painted(kind: BarkKind): THREE.Texture {
 /** The colour (and, for scans, normal) maps of a bark. */
 export function barkMaps(kind: BarkKind): { map: THREE.Texture; normal: THREE.Texture | null } {
   // Rock: the ground agent's CC0 cliff scan (shared, already loaded for the cliffs).
-  if (kind === 'rock') return { map: load('cliff_side_diff_1k.jpg', true), normal: load('cliff_side_nor_gl_1k.jpg', false) };
+  if (kind === 'rock') return { map: load('cliff_side_diff', true), normal: load('cliff_side_nor_gl', false) };
   const scan = SCANS[kind];
-  if (scan) return { map: load(`${scan}_diff_512.jpg`, true), normal: load(`${scan}_nor_gl_512.jpg`, false) };
+  if (scan) return { map: load(`${scan}_diff`, true), normal: load(`${scan}_nor_gl`, false) };
   return { map: painted(kind), normal: kind === 'birch' ? null : null };
 }

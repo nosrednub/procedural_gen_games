@@ -11,6 +11,20 @@
 <meta name="theme-color" content="#1a1c2c" />
 <link rel="manifest" href="/manifest-roadtrip.webmanifest" />
 <link rel="apple-touch-icon" href="/icons/roadtrip-180.png" />
+<!-- Start the ground textures now (the script that wants them runs later). Same files, same media query
+     as src/games/roadtrip/tex-path.ts picks: 512 px on phones / small screens, 1k otherwise. -->
+<link rel="preload" as="image" type="image/webp" href="/roadtrip/tex/leafy_grass_diff_512.webp" media="(pointer: coarse), (max-width: 820px)" />
+<link rel="preload" as="image" type="image/webp" href="/roadtrip/tex/leafy_grass_nor_gl_512.webp" media="(pointer: coarse), (max-width: 820px)" />
+<link rel="preload" as="image" type="image/webp" href="/roadtrip/tex/forest_ground_04_diff_512.webp" media="(pointer: coarse), (max-width: 820px)" />
+<link rel="preload" as="image" type="image/webp" href="/roadtrip/tex/forest_ground_04_nor_gl_512.webp" media="(pointer: coarse), (max-width: 820px)" />
+<link rel="preload" as="image" type="image/webp" href="/roadtrip/tex/cliff_side_diff_512.webp" media="(pointer: coarse), (max-width: 820px)" />
+<link rel="preload" as="image" type="image/webp" href="/roadtrip/tex/cliff_side_nor_gl_512.webp" media="(pointer: coarse), (max-width: 820px)" />
+<link rel="preload" as="image" type="image/webp" href="/roadtrip/tex/leafy_grass_diff_1k.webp" media="(not (pointer: coarse)) and (not (max-width: 820px))" />
+<link rel="preload" as="image" type="image/webp" href="/roadtrip/tex/leafy_grass_nor_gl_1k.webp" media="(not (pointer: coarse)) and (not (max-width: 820px))" />
+<link rel="preload" as="image" type="image/webp" href="/roadtrip/tex/forest_ground_04_diff_1k.webp" media="(not (pointer: coarse)) and (not (max-width: 820px))" />
+<link rel="preload" as="image" type="image/webp" href="/roadtrip/tex/forest_ground_04_nor_gl_1k.webp" media="(not (pointer: coarse)) and (not (max-width: 820px))" />
+<link rel="preload" as="image" type="image/webp" href="/roadtrip/tex/cliff_side_diff_1k.webp" media="(not (pointer: coarse)) and (not (max-width: 820px))" />
+<link rel="preload" as="image" type="image/webp" href="/roadtrip/tex/cliff_side_nor_gl_1k.webp" media="(not (pointer: coarse)) and (not (max-width: 820px))" />
 <title>Road Trip</title>
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #1a1c2c; touch-action: none; user-select: none; -webkit-user-select: none; }
