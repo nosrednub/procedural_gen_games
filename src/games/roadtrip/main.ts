@@ -112,6 +112,8 @@ measure();
 const car = new Car(rng.fork(), lowW / lowH);
 scene.add(car.group);
 // The child's arm: a lit 3D arm in the car (hand3d.ts), drawn in its own pass and laid in by compose.ts.
+// (The arm's mesh is baked at build time: fetched here, or sculpted in the constructor if that fails.)
+await Hand3D.preload();
 const arm = new Hand3D(seed);
 // The child's head: the view rides the body (head.ts); the painting is kept on the car (view-warp.ts).
 const head = new Head(seed);
