@@ -8,7 +8,8 @@
     "typecheck": "tsc --noEmit",
     "play": "node scripts/package.mjs && vite preview --outDir artifact/site --port 5200 --strictPort --bypass-lock",
     "package": "node scripts/package.mjs",
-    "saver": "node scripts/saver.mjs"
+    "saver": "node scripts/saver.mjs",
+    "test": "playwright test"
   },
   "keywords": [],
   "author": "",
@@ -18,6 +19,7 @@
     "three": "^0.187.0"
   },
   "devDependencies": {
+    "@playwright/test": "1.63.0",
     "@types/three": "^0.187.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.0"
