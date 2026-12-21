@@ -9,6 +9,7 @@ import { B_UPPER, B_FA, B_HAND, B_FINGER, B_THUMB } from './hand3d-mesh';
 import { POSES } from './hand-motion';
 import type { HandPose } from './hand-intent';
 import { LAYOUT } from './interior';
+import { CHILD } from './child-body';
 
 type Pt = [number, number];
 const DEG = 180 / Math.PI;
@@ -314,29 +315,42 @@ export function coverage(h: Hand3D, o: { step?: number; tol?: number; raw?: bool
     }
     D.tip(pts[0]);
     for (let i = 0; i < 120; i++) step(h, (t += 1 / 60), { speed: 0, outsideK: 0 });
-    let ok = 0, okQ = 0, nQ = 0;
+    let ok = 0, okQ = 0, nQ = 0, seen = 0;
     const miss: [number, number, number][] = [];
     for (const p of pts) {
       D.tip(p);
+      // (Until the hand and the body have both come to rest: ten still frames running, at most 4 s.)
       const last = new THREE.Vector3(1e9, 0, 0);
-      for (let i = 0; i < 150; i++) {
+      const lastB = new THREE.Vector3();
+      let still = 0;
+      for (let i = 0; i < 240 && still < 10; i++) {
         step(h, (t += 1 / 60), { speed: 0, outsideK: 0 });
         ms += R.ms;
         frames++;
         const a = anchorAt(h);
-        if (i > 20 && a.distanceTo(last) < 0.0002) break;
+        const b = (h as unknown as { body: THREE.Vector3 }).body;
+        still = a.distanceTo(last) < 0.0002 && b.distanceTo(lastB) < 0.0002 ? still + 1 : 0;
         last.copy(a);
+        lastB.copy(b);
       }
-      const a = anchorAt(h);
+      // (Less the wind's and the gestures' small push: where the arm itself put the fingertip.)
+      const a = anchorAt(h).sub((h as unknown as { pushAt: THREE.Vector3 }).pushAt);
       const r = rayThrough(cam, p);
       let err: number;
       if (win === 0) {
         const v = a.clone().sub(r.o);
         err = v.clone().addScaledVector(r.u, -v.dot(r.u)).length();
-        if (a.z < WIN_Z) err = Math.max(err, WIN_Z - a.z);
+        // (Seen there at all, the hand on the eye's ray, in the car or out: for the record.)
+        if (err <= tol && R.clearance() <= 0.006) seen++;
+        // (At the opening: out past the glass's plane, or at most 3 cm short of it where the spot is
+        // so low over the lip that out there the eye's ray is already below the door's top.)
+        if (a.z < WIN_Z - 0.03) err = Math.max(err, WIN_Z - 0.03 - a.z);
       } else {
-        const g = r.o.clone().addScaledVector(r.u, (WIN_Z - 0.013 - r.o.z) / r.u.z);
-        err = a.distanceTo(g);
+        // (On the glass: the fingertip on the eye's ray through the spot, and the pad touching the glass.)
+        const v = a.clone().sub(r.o);
+        err = v.clone().addScaledVector(r.u, -v.dot(r.u)).length();
+        const pad = (h as unknown as { padContact(o: THREE.Vector3): THREE.Vector3 }).padContact(new THREE.Vector3());
+        err = Math.max(err, WIN_Z - 0.006 - pad.z);
       }
       const clear = R.clearance() <= 0.006 && (win === 0 || R.glassPen() <= 0.003);
       const q = inPoly(LAYOUT.quarter, p[0], p[1]) && !inPoly(LAYOUT.rear, p[0], p[1]);
@@ -344,7 +358,7 @@ export function coverage(h: Hand3D, o: { step?: number; tol?: number; raw?: bool
       if (err <= tol && clear) q ? okQ++ : ok++;
       else miss.push([p[0], p[1], clear ? +(err * 100).toFixed(1) : -1]);
     }
-    out[win ? 'up' : 'down'] = { points: pts.length, frac: +((ok + okQ) / pts.length).toFixed(3), pane: +(ok / (pts.length - nQ)).toFixed(3), quarter: nQ ? +(okQ / nQ).toFixed(3) : null, miss };
+    out[win ? 'up' : 'down'] = { points: pts.length, seenOnRay: win ? undefined : +(seen / pts.length).toFixed(3), frac: +((ok + okQ) / pts.length).toFixed(3), pane: +(ok / (pts.length - nQ)).toFixed(3), quarter: nQ ? +(okQ / nQ).toFixed(3) : null, miss };
   }
   out.ms = +(ms / Math.max(1, frames)).toFixed(3);
   D.release();
@@ -543,7 +557,7 @@ export function figure(h: Hand3D, view: 'side' | 'top', o: { w?: number; h?: num
     [hip, knee, ankle].forEach((p) => dot(p, 0x2050ff));
   }
   const pel = P(M[6]);
-  const top = rest.clone().add(R.lean).add(new THREE.Vector3(-0.085, -0.05, -0.165));
+  const top = rest.clone().add(R.lean).add(new THREE.Vector3(...CHILD.chestFromShoulder));
   const leftSh = top.clone().multiplyScalar(2).sub(R.S);
   line([pel, top], 0x2050ff);
   line([leftSh, R.S], 0x2050ff);
@@ -577,4 +591,54 @@ export function figure(h: Hand3D, view: 'side' | 'top', o: { w?: number; h?: num
   dbg().release();
   dbg().env(null);
   return url;
+}
+
+/**
+ * Where a line drawn on the fogged glass lands against the finger drawing it, at `spots` (reference
+ * px): the window up, the finger pointing, settled, the head leaning with the body as head.ts has it
+ * (follow 0.92, 0.9, 0.9 of hand3d's `body`). Both as seen in the moved view, in reference px: the
+ * index finger's pad where it is nearest the glass, and the mark (the fog's picture is the rest eye's;
+ * the warp shows its spot m where the rest eye's ray through m meets the glass). `old`: the mark as
+ * placed before (the moved eye's ray through the pose's anchor onto the glass).
+ */
+export function penCheck(h: Hand3D, spots: Pt[]) {
+  const R = rigOf(h) as Rig & { penAt: Pt; body: THREE.Vector3; padContact(o: THREE.Vector3): THREE.Vector3 };
+  const D = dbg();
+  const cam = R.camC!;
+  const view = cam.clone();
+  D.env({ window: 1 });
+  D.force({ pose: 'point', strength: 1 });
+  D.raw(false);
+  let t = (R.lastIn?.t ?? 0) + 6000;
+  const toRef = (p: THREE.Vector3, c: THREE.PerspectiveCamera): Pt => {
+    c.updateMatrixWorld();
+    const v = p.clone().applyMatrix4(c.matrixWorldInverse).applyMatrix4(c.projectionMatrix);
+    return [((v.x + 1) / 2) * REF_W, ((1 - v.y) / 2) * REF_H];
+  };
+  const onGlass = (m: Pt) => {
+    const r = rayThrough(cam, m);
+    return r.o.clone().addScaledVector(r.u, (WIN_Z - r.o.z) / r.u.z);
+  };
+  const out: Record<string, unknown>[] = [];
+  for (const p of spots) {
+    D.tip(p);
+    for (let i = 0; i < 240; i++) {
+      view.position.copy(cam.position).add(R.body.clone().multiply(new THREE.Vector3(0.92, 0.9, 0.9)));
+      view.updateMatrix();
+      step(h, (t += 1 / 60), { speed: 0, view });
+    }
+    const pad = R.padContact(new THREE.Vector3());
+    const seen = toRef(pad, view);
+    const mark = toRef(onGlass(R.penAt), view);
+    // The old way: from the moved eye through the anchor onto the glass, then the rest eye's picture of that.
+    const a = anchorAt(h);
+    const e = view.position;
+    const g = a.clone().sub(e).multiplyScalar((WIN_Z - e.z) / (a.z - e.z)).add(e);
+    const oldMark = toRef(g, view);
+    const px = (u: Pt, v: Pt) => +Math.hypot(u[0] - v[0], u[1] - v[1]).toFixed(1);
+    out.push({ spot: p, err: px(seen, mark), oldErr: px(seen, oldMark), gapMm: +((WIN_Z - pad.z) * 1000).toFixed(1), eye: R.body.toArray().map((v) => +v.toFixed(3)) });
+  }
+  D.release();
+  D.env(null);
+  return out;
 }
