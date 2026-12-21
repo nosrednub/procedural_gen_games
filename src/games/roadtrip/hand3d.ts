@@ -937,8 +937,23 @@ export class Hand3D {
       to.multiplyScalar(1 - g);
     }
     if (g > 0) {
-      // The window up: toward the spot on the glass.
-      to.addScaledVector(want(this.btC.copy(r.o).addScaledVector(r.u, (WIN_Z - this.touchD() - r.o.z) / uz), IN, this.btW), g);
+      // The window up: toward the spot on the glass. (Only as far as keeps the shoulder out of the
+      // picture as the eye sees it, the head going with the body only in part: leaning far forward
+      // for the front top corner, the end of the sleeve came into view with nothing of the child
+      // around it.)
+      const up = want(this.btC.copy(r.o).addScaledVector(r.u, (WIN_Z - this.touchD() - r.o.z) / uz), IN, this.btW);
+      if (this.camC && this.shoulderSeen(up, this.camC, true)) {
+        let lo = 0;
+        let hi = 1;
+        const full = this.btV.copy(up);
+        for (let i = 0; i < 8; i++) {
+          const mid = (lo + hi) / 2;
+          if (this.shoulderSeen(up.copy(full).multiplyScalar(mid), this.camC, true)) hi = mid;
+          else lo = mid;
+        }
+        up.copy(full).multiplyScalar(lo);
+      }
+      to.addScaledVector(up, g);
       // (Only as far as keeps the shoulder out of the picture, the view not following yet.)
       if (IN.hideShoulder && this.camC && this.shoulderSeen(to, this.camC)) {
         let lo = 0;
@@ -967,8 +982,14 @@ export class Hand3D {
     if (this.body.length() > EYE_LEAN) this.body.setLength(EYE_LEAN);
   }
   /** Whether the shoulder, moved by `off` (car space), would be in the picture: its ball (the sleeve's end) anywhere on screen in front of the eye. */
-  private shoulderSeen(off: THREE.Vector3, cam: THREE.PerspectiveCamera): boolean {
+  private shoulderSeen(off: THREE.Vector3, cam: THREE.PerspectiveCamera, eyeMoves = false): boolean {
     const c = this.ssC.copy(SHOULDER).add(off);
+    // (The eye going with the body as far as head.ts takes it, the window up: seen from there.)
+    if (eyeMoves) {
+      const e = this.ssE.copy(off).multiplyScalar(EYE_K);
+      if (e.length() > EYE_LEAN) e.setLength(EYE_LEAN);
+      c.sub(e);
+    }
     const inv = this.m4.copy(cam.matrix).invert();
     for (const [dx, dy] of [[0, 0], [0, 1], [1, 0], [-1, 0], [0.7, 0.7], [-0.7, 0.7]]) {
       const p = this.ssP.set(dx * 0.05, dy * 0.05, 0).applyQuaternion(cam.quaternion).add(c).applyMatrix4(inv);
@@ -979,6 +1000,7 @@ export class Hand3D {
     return false;
   }
   private ssC = V();
+  private ssE = V();
   private ssP = V();
   private camC: THREE.PerspectiveCamera | null = null;
   private qKeep = new THREE.Quaternion();
