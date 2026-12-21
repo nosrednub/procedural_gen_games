@@ -129,6 +129,8 @@ const breathe = () =>
   });
 // The plant paintings are painted off the main thread meanwhile (flora-load.ts), ready for the decorations.
 const flora = paintFloraAside(seed);
+// The arm's ready-made shape (baked at build time) downloads meanwhile too.
+const armReady = Hand3D.preload();
 await breathe();
 // (The worker needs the main thread free for a moment to get going; not long.)
 await Promise.race([flora.started, new Promise((r) => setTimeout(r, 400))]);
@@ -177,7 +179,7 @@ scene.add(car.group);
 await breathe();
 // The child's arm: a lit 3D arm in the car (hand3d.ts), drawn in its own pass and laid in by compose.ts.
 // (The arm's mesh is baked at build time: fetched here, or sculpted in the constructor if that fails.)
-await Hand3D.preload();
+await armReady;
 const arm = new Hand3D(seed);
 // The child's head: the view rides the body (head.ts); the painting is kept on the car (view-warp.ts).
 const head = new Head(seed);
