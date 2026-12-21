@@ -664,6 +664,15 @@ function frame(now: number) {
 const sunDir = new THREE.Vector3();
 const carQ = new THREE.Quaternion();
 /** The painted car and hand over the world, the light inside for the time of day. */
+/** The child's arm and head posed for this moment (each drawn frame; and each step of __rt.step, so a
+ * test running many steps at once sees the arm follow as it would frame by frame). */
+function pose() {
+  const n = sky.night;
+  arm.update({ t, tip: handTip, lift: aim(handLift), speed: drive.v, vy: handV, onLine: handOn, steer: mode === 'play' || idle < 5, auto: mode === 'ride' && idle >= 5 && !play.holding, intent, night: n, glow: pass.u.glowK.value, tab: pass.u.tabK.value, sun: sky.light.sun, ambient: sky.light.ambient, camera: car.camera, view: car.view, outsideK: outside.reachK });
+  head.update({ t, body: arm.body, lean: arm.lean, glass: arm.glassG, tip: arm.tipAt, event: awarded, busy: idle < 5, streak: play.mult > 1, night: n, outside: outside.active });
+  awarded = false;
+}
+
 function draw() {
   const o = pass.octx;
   // 'copy' replaces every pixel (the open windows too), so no separate clear is needed.
@@ -691,9 +700,7 @@ function draw() {
   tabWake = Math.max(ui.paused ? 1 : 0, tabWake - (performance.now() - tabLast) / 1000 / 6);
   tabLast = performance.now();
   pass.u.tabK.value = Math.min(1, tabWake * 1.5) * (0.35 + 0.65 * n);
-  arm.update({ t, tip: handTip, lift: aim(handLift), speed: drive.v, vy: handV, onLine: handOn, steer: mode === 'play' || idle < 5, auto: mode === 'ride' && idle >= 5, intent, night: n, glow: pass.u.glowK.value, tab: pass.u.tabK.value, sun: sky.light.sun, ambient: sky.light.ambient, camera: car.camera, view: car.view, outsideK: outside.reachK });
-  head.update({ t, body: arm.body, lean: arm.lean, glass: arm.glassG, tip: arm.tipAt, event: awarded, busy: idle < 5, streak: play.mult > 1, night: n, outside: outside.active });
-  awarded = false;
+  pose();
   head.apply(car.camera, car.view, ...pass.visX);
   // From outside: the world through the outside camera, the arm in it (drawn back in as the window winds up), no cabin.
   pass.outside = outside.active;
@@ -774,7 +781,7 @@ Object.assign(window, {
       return { handX, handY, tip: [...handTip], drawn: arm.tipAt, ms: arm.ms, outside: arm.outside, gesture: (k: 'spread' | 'wave') => arm.poke(k), following, score: play.score, mode, intent, pose: play.pose, targets: play.targets.map((x) => `${x.name}:${Math.round(x.err)}`) };
     },
     step(n: number, dt = 1 / 60) {
-      for (let k = 0; k < n; k++) step(dt);
+      for (let k = 0; k < n; k++) (step(dt), k < n - 1 && pose());
       draw();
     },
     jump(s: number) {

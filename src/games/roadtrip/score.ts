@@ -152,6 +152,10 @@ export class Play {
     else this.keys.delete(k);
     return true;
   }
+  /** A gesture key is held (riding along, the player's own gesture, not the autopilot's). */
+  get holding(): boolean {
+    return this.keys.size > 0;
+  }
   clearKeys(): void {
     this.keys.clear();
   }

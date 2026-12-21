@@ -1384,7 +1384,8 @@ export class Hand3D {
   private gTip = V();
   /**
    * Whatever the solve asked, the arm drawn this frame never jumps: the elbow moves at most
-   * ELBOW_STEP a frame (at 60 fps; in proportion, up to 18 mm, when frames are longer) and the wrist
+   * ELBOW_STEP a frame (at 60 fps; in proportion when frames are longer, down to 30 fps, so a phone
+   * drawing 30 frames a second gets the same quick arm, not one at half speed) and the wrist
    * at most a little over twice that. Where the solve moved further (the window coming up, a
    * gesture's new grip, a swivel the door forced), the arm goes from the last pose toward it only
    * that far (shoulder, wrist, swivel and hand together, the elbow kept below the line), and the
@@ -1392,7 +1393,7 @@ export class Hand3D {
    * has to.) Sets `pen` as drawn. Returns how much of the way it went.
    */
   private guard(dt: number): number {
-    const cap = clamp(ELBOW_STEP * dt * 60, 0.004, 0.018);
+    const cap = clamp(ELBOW_STEP * dt * 60, 0.004, ELBOW_STEP * 2);
     const wcap = 2.2 * cap;
     const fine = () => this.E.distanceTo(this.gE) <= cap && this.W.distanceTo(this.gW) <= wcap;
     let got = 1;

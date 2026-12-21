@@ -32,6 +32,23 @@ for (const [key, pose] of GESTURES) {
   });
 }
 
+// Riding along, the same keys work: the hand does what's held (score.ts, i.ride && held).
+for (const [key, pose] of GESTURES) {
+  test(`Ride along: ${key.toUpperCase()} makes the hand ${pose}`, async ({ trip: page }, info) => {
+    test.skip(isTouchProject(info), 'keyboard gestures');
+    await ready(page, 'ride');
+    const weight = () => page.evaluate((p) => (window as any).__hand.state().w[p] as number, pose);
+    await page.keyboard.down(key);
+    try {
+      await frames(page, 2);
+      expect(await page.evaluate(() => (window as any).__rt.hand.pose)).toBe(pose);
+      await expect.poll(async () => (await frames(page, 3), await weight()), { timeout: 60_000 }).toBeGreaterThan(0.6);
+    } finally {
+      await page.keyboard.up(key); // (a key left held would steer the hand in the next test)
+    }
+  });
+}
+
 test('Play: X turns the forearm over (roll changes)', async ({ trip: page }, info) => {
   test.skip(isTouchProject(info), 'keyboard gestures');
   await ready(page, 'play');
@@ -59,24 +76,27 @@ for (const mode of ['play', 'ride'] as const) {
     await ready(page, mode);
     const hold = async (key: string, ms: number) => {
       await page.keyboard.down(key);
+      // (__rt.step poses the arm every step and draws once at the end: quick, and the arm follows as it would.)
       await page.evaluate((n) => (window as any).__rt.step(n, 1 / 30), Math.round(ms / 33));
       await page.keyboard.up(key);
-      await frames(page, 4);
+      await page.evaluate(() => (window as any).__rt.step(4, 1 / 30));
     };
-    // (Each direction is checked from where the last move left the hand, so the reach's edge never gets in the way.)
+    // (A second for the arm to reach out of the window as the ride begins: the arrows take it from there.)
+    await page.evaluate(() => (window as any).__rt.step(30, 1 / 30));
+    // (Up and down first, from the middle of the window; then left and right.)
     let a = await tip(page);
-    await hold('ArrowLeft', 700);
+    await hold('ArrowUp', 500);
     let b = await tip(page);
-    expect(b[0], 'left').toBeLessThan(a[0] - 15);
-    await hold('ArrowRight', 1400);
-    a = await tip(page);
-    expect(a[0], 'right').toBeGreaterThan(b[0] + 15);
-    await hold('ArrowUp', 600);
-    b = await tip(page);
     expect(b[1], 'up (screen y falls)').toBeLessThan(a[1] - 15);
-    await hold('ArrowDown', 1200);
+    await hold('ArrowDown', 500);
     a = await tip(page);
     expect(a[1], 'down').toBeGreaterThan(b[1] + 15);
+    await hold('ArrowLeft', 600);
+    b = await tip(page);
+    expect(b[0], 'left').toBeLessThan(a[0] - 15);
+    await hold('ArrowRight', 600);
+    a = await tip(page);
+    expect(a[0], 'right').toBeGreaterThan(b[0] + 15);
   });
 }
 
@@ -113,8 +133,18 @@ test('arm limits: no joint bends past its limit (when the arm has a stress test)
   await ready(page, 'ride');
   const has = await page.evaluate(() => typeof (window as any).__hand.stress === 'function');
   test.skip(!has, '__hand.stress() does not exist yet: this lights up when the arm rework adds its randomized stress test');
-  const res = await page.evaluate(() => (window as any).__hand.stress());
-  // Accept a few shapes: an array of violations, or { violations: [...] } / { ok }.
-  const bad = Array.isArray(res) ? res : res?.violations ?? (res?.ok === false ? [res] : []);
-  expect(bad, 'joints bent past their limits').toEqual([]);
+  // 2000 random targets, speeds, poses and window states, read off the final bones (hand3d-check.ts).
+  const r = await page.evaluate(() => (window as any).__hand.stress(2000, 7));
+  // The elbow: never past straight (15° least bend), never folded past 145°, on its hinge, not wrung.
+  expect(r.elbowMin, 'elbow bent past its least bend (toward or past straight)').toBeGreaterThanOrEqual(14.5);
+  expect(r.elbowMax, 'elbow folded past its most').toBeLessThanOrEqual(145.5);
+  expect(r.hingeOff, 'forearm off the elbow hinge (deg)').toBeLessThan(1);
+  expect(r.elbowRoll, 'upper arm rolled against the forearm (deg)').toBeLessThan(1);
+  // The wrist: within its range, the hand's roll matching the forearm.
+  expect(r.extMin, 'wrist bent back past its limit').toBeGreaterThanOrEqual(-60.5);
+  expect(r.extMax, 'wrist bent forward past its limit').toBeLessThanOrEqual(55.5);
+  expect(r.devMax, 'wrist bent sideways past its limit').toBeLessThanOrEqual(25.5);
+  expect(r.wristRoll, 'hand rolled against the forearm (deg)').toBeLessThan(1);
+  // The fingers: on their hinges, within their ranges.
+  expect(r.fingerOff + r.fingerBelow + r.fingerAbove, 'finger joints off hinge or out of range').toBe(0);
 });

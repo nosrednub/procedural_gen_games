@@ -108,7 +108,9 @@ export async function resetTrip(page: Page) {
     // (A desktop only fakes the touch layout for the quick menu; on a phone the class is the page's own.)
     if (!matchMedia('(pointer: coarse)').matches && navigator.maxTouchPoints === 0) document.body.classList.remove('touch');
   });
-  await page.keyboard.up('ArrowLeft').catch(() => {});
+  // (Every key a test may hold, let go: a held gesture key steers the hand toward its target.)
+  for (const k of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'z', 'x', 'c', 'v', ' ']) await page.keyboard.up(k).catch(() => {});
+  await page.evaluate(() => (window as any).__rt.play?.clearKeys?.());
   for (let i = 0; i < 3; i++) {
     const m = await page.evaluate(() => (window as any).__rt.hand.mode);
     if (m === 'title') break;
