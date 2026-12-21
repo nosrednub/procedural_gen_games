@@ -139,6 +139,7 @@ function install(): typeof ui {
     { label: () => (env.window > 0.5 ? 'Wind the window down' : 'Wind the window up'), act: () => (env.windowUser = env.window > 0.5 ? 0 : 1) },
     { label: () => (outsideNow() ? 'Back inside the car' : 'Step outside the car'), act: () => press('o') },
     { label: () => 'Next landscape', act: () => press('n') },
+    { label: () => 'Look down at your feet', act: () => press('l') },
     { label: () => (localStorage.getItem('rt.pixel') === '1' ? 'Full resolution look' : 'Pixel art look'), act: () => press('k') },
     {
       label: () => `Words and scores: ${WORDS_LABEL.find(([k]) => k === prefs.words)?.[1] ?? ''}`,

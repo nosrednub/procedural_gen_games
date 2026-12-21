@@ -63,8 +63,8 @@ export const HEAD = {
   lookDown: 42,
   lookDeep: 72,
   lookLeft: 5,
-  /** ...and how often (seconds between, calm / bored / excited / sleepy; 0 never). */
-  lookEvery: [40, 11, 15, 30] as [number, number, number, number],
+  /** ...and how often (seconds between, calm / bored / excited / sleepy; 0 never): rarely, a surprise, not a habit (L asks for one). */
+  lookEvery: [420, 150, 180, 240] as [number, number, number, number],
 };
 
 /**
@@ -133,7 +133,7 @@ export class Head {
   private bounceP = 0;
   private swingP = 0;
   /** The glance down at the lap: when the next one comes, until when this one is held, 0..1 eased. */
-  private lookNext = 8;
+  private lookNext = 120; // (none in the first couple of minutes)
   private lookUntil = -1;
   private lookK = 0;
   private lookV = 0;
@@ -177,10 +177,7 @@ export class Head {
           forced = m;
         },
         /** Look down at the lap now, for `secs` seconds (a glance, as the moods bring them). */
-        look: (secs = 2.5, deg?: number) => {
-          this.lookUntil = this.lookForced = this.lastT + secs;
-          if (deg !== undefined) this.lookDepth = deg;
-        },
+        look: (secs = 2.5, deg?: number) => this.glance(secs, deg),
         /** Hold the head at an offset (car space, m) and turn (degrees), for testing; null to let go. */
         hold(p: { offset?: [number, number, number]; yaw?: number; pitch?: number; roll?: number } | null) {
           holdPose = p;
@@ -200,6 +197,11 @@ export class Head {
       };
   }
 
+  /** A glance down at the lap now, for `secs` seconds (the L key; testing): at the legs, or now and then right down to the chest. */
+  glance(secs = 2.5, deg?: number): void {
+    this.lookUntil = this.lookForced = this.lastT + secs;
+    this.lookDepth = deg ?? (Math.random() < 0.3 ? HEAD.lookDeep : HEAD.lookDown);
+  }
   update(o: HeadInput): void {
     const dt = this.lastT < 0 ? 1 / 60 : clamp(o.t - this.lastT, 0, 0.1);
     this.lastT = o.t;
