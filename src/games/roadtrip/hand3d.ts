@@ -159,6 +159,7 @@ const IN = { flex: 140 * DEG, rise: 65 * DEG, lean: 0, hideShoulder: false, touc
  */
 const OUT = { near: 0.33, far: 0.42, stoop: 0.7, bodyMin: new THREE.Vector3(-0.05, -0.14, -0.12), bodyMax: new THREE.Vector3(0.24, 0.04, 0.08) };
 /** How much of the torso's lean the head takes (head.ts moves the eye by it), and the most it takes (m). */
+const SWING_FREE = false;
 const EYE_K = 0.55;
 const EYE_LEAN = 0.12;
 /** Where a hand asked too close to the shoulder is held instead: ahead and toward the window. */
@@ -1209,7 +1210,7 @@ export class Hand3D {
     // (Only once the palm is well past level: a small roll, a wave's, the forearm gives on its own.)
     const sw = SWIVEL * smooth(0.15, 0.95, this.wRoll / Math.PI);
     const E = this.E;
-    const elbow = () => {
+    const elbow = (keep = false) => {
       W.copy(S).addScaledVector(n, dist);
       this.frame(S, n, ca, sa);
       // The swivel the palm asks, unless that puts the elbow where it can't be: in the car it stays
@@ -1234,6 +1235,13 @@ export class Hand3D {
         const d1 = Math.abs(Math.atan2(Math.sin(p1 - sw), Math.cos(p1 - sw)));
         const d2 = Math.abs(Math.atan2(Math.sin(p2 - sw), Math.cos(p2 - sw)));
         if (Math.abs(d1 - d2) > 0.4) return d1 < d2 ? p1 : p2;
+        // (Nearly as near: the one with the elbow further back, as an arm out of a window holds it,
+        // the point of the elbow down and back, not swung forward and in across the child, which
+        // seen from the eye is the elbow bending the wrong way. Which was chosen before only breaks a
+        // near tie, so the choice doesn't depend on where the hand came from.)
+        const x1 = this.elbowAt(p1, this.eaC).x;
+        const x2 = this.elbowAt(p2, this.eaC).x;
+        if (Math.abs(x1 - x2) > 0.01) return x1 < x2 ? p1 : p2;
         return Math.abs(p1 - this.phiS) <= Math.abs(p2 - this.phiS) ? p1 : p2;
       };
       const zIn = WIN_Z - DOOR_IN - R_UP;
@@ -1245,25 +1253,66 @@ export class Hand3D {
       if (gl > 0) zOut += (zIn - zOut) * gl;
       this.elbowAt(limit(zOut), E);
       const over = smooth(-0.02, 0.01, E.y - R_ELBOW - (this.sillY(E.x) - LIP_GIVE));
-      let phi = limit(zIn + (zOut - zIn) * over);
-      // (Turning at most so fast, every round: the elbow glides round, never jumps.)
-      // (Only for the pose drawn: the trial placements, which decide how far out the hand can go,
-      // see the swivel the arm would take there, not where it is on its way.)
-      const turn = this.turning ? PHI_RATE * this.dtC : Math.PI;
-      phi = this.phiS + clamp(Math.atan2(Math.sin(phi - this.phiS), Math.cos(phi - this.phiS)), -turn, turn);
-      // ...and always below the shoulder-to-wrist line: a hard limit, last.
+      const zL = zIn + (zOut - zIn) * over;
+      let phi = limit(zL);
+      let swingTo: number | null = null;
       const [lo, hi] = this.belowRange();
       const mid = (lo + hi) / 2;
-      phi = mid + clamp(Math.atan2(Math.sin(phi - mid), Math.cos(phi - mid)), lo - mid, hi - mid);
       // Where the upper arm or the forearm would still lie in the door's top or cross the frame
       // there (the elbow in the car, the hand out over a low lip), the swivel that clears them
       // best within this moment's turn (and the line): the forearm lifted over the door.
       // (The window up, also the elbow out past the door's inner face or the wrist past the glass.)
       const glass = () => (gl > 0 ? Math.max(0, E.z + R_ELBOW - (WIN_Z - DOOR_IN), W.z + R_FORE - WIN_Z) : 0);
       const into = () => Math.max(this.inDoor(S, E, R_UP, R_UP_V), this.inDoor(E, W, R_FORE, R_FORE_V), this.through(S, E, R_UP, R_UP_V), this.through(E, W, R_FORE, R_FORE_V), glass());
+      // For the pose drawn, the swivel it heads for is chosen over the whole range the elbow may
+      // take (below the line), not near where it is: clear of the door and the frame first, then
+      // near the swivel asked (the pole's, as the palm turns), then with the elbow back rather than
+      // forward. So it is the same however the hand got there: before, coming from one side the
+      // elbow settled out by the door, from the other swung forward and in across the child, which
+      // from the eye looks like the elbow bending the wrong way.
+      if (keep && gl < 0.5) {
+        let best = Infinity;
+        let bp = phi;
+        const cost = (p: number) => {
+          this.elbowAt(p, E);
+          const d = Math.atan2(Math.sin(p - sw), Math.cos(p - sw));
+          // (The point of the elbow, out from the shoulder-to-wrist line: forward of it, or in toward
+          // the child's middle, is the arm turned the wrong way round.)
+          const rr = Math.max(1e-4, this.rrC);
+          const fwd = (E.x - this.cC.x) / rr, inb = (this.cC.z - E.z) / rr;
+          // (And the forearm's twist the hand needs with the elbow there, within what a forearm turns:
+          // an elbow swung round so the palm-down hand would need the forearm turned past its range
+          // gives a wrist bent and twisted out of true.)
+          const fa = this.scA.subVectors(W, E).normalize();
+          const ye = this.elbowBack(fa, this.scB);
+          const yn = this.palmDown(fa, this.scC);
+          const need = Math.atan2(this.scD.crossVectors(ye, yn).dot(fa), ye.dot(yn)) + this.wRoll;
+          const past = Math.max(0, need - TW_MAX, TW_MIN - need);
+          return 40 * (into() + Math.max(0, E.z - zL)) + 0.02 * d * d + 0.5 * Math.max(0, fwd) + 0.5 * Math.max(0, inb) + 2 * past;
+        };
+        for (let i = 0; i <= 24; i++) {
+          const p = lo + ((hi - lo) * i) / 24;
+          const c = cost(p);
+          if (c < best) (best = c), (bp = p);
+        }
+        const pc = mid + clamp(Math.atan2(Math.sin(phi - mid), Math.cos(phi - mid)), lo - mid, hi - mid);
+        if (cost(pc) <= best + 1e-6) bp = pc;
+        phi = bp;
+        swingTo = bp;
+      }
+      // (Turning at most so fast, every round: the elbow glides round, never jumps.)
+      // (Only for the pose drawn: the trial placements, which decide how far out the hand can go,
+      // see the swivel the arm would take there, not where it is on its way.)
+      const turn = this.turning ? PHI_RATE * this.dtC : Math.PI;
+      phi = this.phiS + clamp(Math.atan2(Math.sin(phi - this.phiS), Math.cos(phi - this.phiS)), -turn, turn);
+      // ...and always below the shoulder-to-wrist line: a hard limit, last.
+      phi = mid + clamp(Math.atan2(Math.sin(phi - mid), Math.cos(phi - mid)), lo - mid, hi - mid);
       this.elbowAt(phi, E);
       let worst = into();
-      if (worst > 0) {
+      // (Swinging round to the right side from the wrong one, the elbow may brush the door on the way
+      // for a moment: held to clearing it at every step, it was trapped where it was.)
+      const swinging = SWING_FREE && swingTo !== null && Math.abs(Math.atan2(Math.sin(swingTo - this.phiS), Math.cos(swingTo - this.phiS))) > 0.35;
+      if (worst > 0 && !swinging) {
         const at = Math.atan2(Math.sin(this.phiS - mid), Math.cos(this.phiS - mid));
         const a0 = Math.max(lo - mid, at - turn);
         const a1 = Math.min(hi - mid, at + turn);
@@ -1287,7 +1336,7 @@ export class Hand3D {
     };
     let fresh = false;
     for (let it = 0; it < 8; it++) {
-      const rise = elbow();
+      const rise = elbow(keep);
       fresh = true;
       if (rise <= this.riseMax + 1e-4) break;
       // Too high: the wrist comes down about the shoulder (its distance kept) by as much.
@@ -1295,7 +1344,7 @@ export class Hand3D {
       limited = true;
       fresh = false;
     }
-    if (!fresh) elbow();
+    if (!fresh) elbow(keep);
     if (keep) {
       this.phiS = this.phiC;
       this.stretched = limited;
@@ -1379,6 +1428,11 @@ export class Hand3D {
     this.rrC = UPPER * sa;
   }
   private rrC = 0;
+  private eaC = V();
+  private scA = V();
+  private scB = V();
+  private scC = V();
+  private scD = V();
   /** The swivel is turning at its own pace (the pose drawn), not taken at once (a trial placement). */
   private turning = false;
   /** The elbow on its circle at swivel φ (radians from the pole). */

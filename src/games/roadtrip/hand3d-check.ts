@@ -76,8 +76,10 @@ export interface JointRead {
   elbowRoll: number;
   /** The elbow's bend from the bone directions alone (degrees, unsigned). */
   bend: number;
-  /** The elbow's bend as seen on screen (degrees, signed). */
+  /** The elbow's bend as seen on screen (degrees, signed: unreliable, the shoulder is beside the eye). */
   screen: number;
+  /** Which side of the shoulder-to-wrist line the elbow is seen on from the eye (signed volume, normalised: its sign is the side). */
+  eyeSide: number;
   /** Which way the point of the elbow faces (unit, car space): out from the shoulder-to-wrist line. */
   point: THREE.Vector3;
   /** The wrist, from the hand bone in the forearm's twisted frame (degrees): extension (+), side bend, and the roll left over. */
@@ -106,6 +108,15 @@ export function readJoints(h: Hand3D): JointRead {
     const s = p(R.S), e = p(R.E), w = p(R.W);
     const u = [e.x - s.x, e.y - s.y], f = [w.x - e.x, w.y - e.y];
     screen = Math.atan2(u[0] * f[1] - u[1] * f[0], u[0] * f[0] + u[1] * f[1]) * DEG;
+  }
+  // Which side of the shoulder-to-wrist line the elbow is seen on from the eye (+1 / -1): the bend's
+  // direction as the child sees it. (A flip with the arm well bent reads as the elbow bending backwards.)
+  let eyeSide = 0;
+  if (cam) {
+    const e = cam.position;
+    const s3 = R.S.clone().sub(e), w3 = R.W.clone().sub(e), e3 = R.E.clone().sub(e);
+    const v = e3.dot(s3.clone().cross(w3)) / (s3.length() * w3.length() * e3.length());
+    eyeSide = v;
   }
   const n = new THREE.Vector3().subVectors(R.W, R.S).normalize();
   const point = new THREE.Vector3().subVectors(R.E, R.S);
@@ -143,7 +154,17 @@ export function readJoints(h: Hand3D): JointRead {
   for (let k = 0; k < 4; k++) fingers.push(chain(B_FINGER + k * 3));
   const th = chain(B_THUMB);
   fingers.push([NaN, th[1], th[2]]);
-  return { elbow, hingeOff, elbowRoll, bend, screen, point, ext, dev, wristRoll, fingers, fingerOff };
+  return { elbow, hingeOff, elbowRoll, bend, screen, eyeSide, point, ext, dev, wristRoll, fingers, fingerOff };
+}
+
+/** The index finger's pad where it is nearest the glass (car space), from its last bone (as hand3d.ts padContact). */
+function padOf(h: Hand3D): THREE.Vector3 {
+  const R = rigOf(h);
+  const b = R.bones[B_FINGER + 2].matrix;
+  const p0 = new THREE.Vector3().setFromMatrixPosition(b);
+  const x = new THREE.Vector3().setFromMatrixColumn(b, 0).normalize();
+  const p1 = p0.clone().addScaledVector(x, 0.0145 - 0.0057 * 0.85);
+  return p0.z + 0.0066 > p1.z + 0.0057 ? p0.setZ(p0.z + 0.0066) : p1.setZ(p1.z + 0.0057);
 }
 
 /** Step the rig one frame with the game's last input, changed by `o`. */
@@ -179,7 +200,7 @@ export function stress(h: Hand3D, n: number, seed: number) {
   const w = {
     elbowMin: 1e9, elbowMax: -1e9, hingeOff: 0, elbowRoll: 0, bendMin: 1e9, bendMax: -1e9,
     extMin: 1e9, extMax: -1e9, devMax: 0, wristRoll: 0, fingerOff: 0, fingerBelow: 0, fingerAbove: 0,
-    pointUp: -1e9, pointFlip: 0, elbowJump: 0, ms: 0, msMax: 0, frames: n,
+    pointUp: -1e9, pointFlip: 0, elbowJump: 0, ms: 0, msMax: 0, frames: n, eyeFlips: 0, eyeNeg: 0,
   };
   let seg = 0;
   let to: Pt = [700, 380];
@@ -189,6 +210,7 @@ export function stress(h: Hand3D, n: number, seed: number) {
   let outK = 0;
   let dtK = 1 / 60;
   let prevPoint: THREE.Vector3 | null = null;
+  let lastSide = 0;
   const prevE = new THREE.Vector3();
   let worst = { elbow: 1e9, frame: -1, win: 0, at: [0, 0] as Pt };
   let wrist = { dev: 0, ext: 0, frame: -1, win: 0, pose: '', roll: null as number | null, glass: 0 };
@@ -241,6 +263,12 @@ export function stress(h: Hand3D, n: number, seed: number) {
       }
     });
     w.pointUp = Math.max(w.pointUp, j.point.y);
+    // (Seen from the eye: the elbow crossing to the other side of the line while bent 30° or more.)
+    if (j.bend > 30 && Math.abs(j.eyeSide) > 0.02) {
+      if (lastSide !== 0 && Math.sign(j.eyeSide) !== lastSide) w.eyeFlips++;
+      lastSide = Math.sign(j.eyeSide);
+      if (j.eyeSide < 0) w.eyeNeg++;
+    }
     if (prevPoint) w.pointFlip = Math.max(w.pointFlip, prevPoint.angleTo(j.point) * DEG);
     if (i > 0) w.elbowJump = Math.max(w.elbowJump, R.E.distanceTo(prevE) * 1000);
     prevE.copy(R.E);
@@ -328,13 +356,13 @@ export function coverage(h: Hand3D, o: { step?: number; tol?: number; raw?: bool
         ms += R.ms;
         frames++;
         const a = anchorAt(h);
-        const b = (h as unknown as { body: THREE.Vector3 }).body;
+        const b = (h as unknown as { body: THREE.Vector3 }).body ?? new THREE.Vector3();
         still = a.distanceTo(last) < 0.0002 && b.distanceTo(lastB) < 0.0002 ? still + 1 : 0;
         last.copy(a);
         lastB.copy(b);
       }
       // (Less the wind's and the gestures' small push: where the arm itself put the fingertip.)
-      const a = anchorAt(h).sub((h as unknown as { pushAt: THREE.Vector3 }).pushAt);
+      const a = anchorAt(h).sub((h as unknown as { pushAt?: THREE.Vector3 }).pushAt ?? new THREE.Vector3());
       const r = rayThrough(cam, p);
       let err: number;
       if (win === 0) {
@@ -349,7 +377,7 @@ export function coverage(h: Hand3D, o: { step?: number; tol?: number; raw?: bool
         // (On the glass: the fingertip on the eye's ray through the spot, and the pad touching the glass.)
         const v = a.clone().sub(r.o);
         err = v.clone().addScaledVector(r.u, -v.dot(r.u)).length();
-        const pad = (h as unknown as { padContact(o: THREE.Vector3): THREE.Vector3 }).padContact(new THREE.Vector3());
+        const pad = padOf(h);
         err = Math.max(err, WIN_Z - 0.006 - pad.z);
       }
       const clear = R.clearance() <= 0.006 && (win === 0 || R.glassPen() <= 0.003);
@@ -383,7 +411,7 @@ export function sweep(h: Hand3D, from: Pt, to: Pt, o: { speed?: number; window?:
     for (let i = 0; i < n; i++) {
       step(h, (t += 1 / 60));
       const j = readJoints(h);
-      log.push([tag, +j.elbow.toFixed(1), +j.bend.toFixed(1), +j.screen.toFixed(1), +j.elbowRoll.toFixed(0), j.point.toArray().map((v) => +v.toFixed(2)).join(','), +j.ext.toFixed(0), +j.wristRoll.toFixed(0)]);
+      log.push([tag, +j.elbow.toFixed(1), +j.bend.toFixed(1), +(j.eyeSide * 100).toFixed(1), +j.elbowRoll.toFixed(0), j.point.toArray().map((v) => +v.toFixed(2)).join(','), +j.ext.toFixed(0), +j.wristRoll.toFixed(0), +(h as unknown as { guardK: number }).guardK.toFixed(2), +((h as unknown as { phiS: number }).phiS * DEG).toFixed(0)]);
     }
   };
   go(from, o.hold ?? 90, 'hold');
@@ -393,7 +421,7 @@ export function sweep(h: Hand3D, from: Pt, to: Pt, o: { speed?: number; window?:
   go(to, 60, 'end');
   D.release();
   D.env(null);
-  return { cols: ['phase', 'elbow', 'bend', 'screen', 'elbowRoll', 'point', 'ext', 'wristRoll'], log };
+  return { cols: ['phase', 'elbow', 'bend', 'eyeSide%', 'elbowRoll', 'point', 'ext', 'wristRoll'], log };
 }
 
 /** Pose the arm (window, pose, palm, target) and let it settle. */
@@ -627,7 +655,7 @@ export function penCheck(h: Hand3D, spots: Pt[]) {
       view.updateMatrix();
       step(h, (t += 1 / 60), { speed: 0, view });
     }
-    const pad = R.padContact(new THREE.Vector3());
+    const pad = padOf(h);
     const seen = toRef(pad, view);
     const mark = toRef(onGlass(R.penAt), view);
     // The old way: from the moved eye through the anchor onto the glass, then the rest eye's picture of that.
