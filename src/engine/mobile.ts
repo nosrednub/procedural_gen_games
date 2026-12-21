@@ -8,7 +8,10 @@
 // - after the phone turns, the page hears `resize` again once the new size has
 //   settled (iOS reports the old size for a moment);
 // - `canFullscreen` says whether the Fullscreen API exists (it doesn't on iPhone,
-//   where saving the page to the home screen is the way to lose the browser bars).
+//   where saving the page to the home screen is the way to lose the browser bars);
+// - a still tap always clicks: iOS Safari drops the click of a tap that makes
+//   something appear (our panels and corner buttons come back on any touch), taking
+//   it as a hover. When a still tap ends and no click follows, the click is sent here.
 
 const CSS = `
 html, body { overscroll-behavior: none; -webkit-text-size-adjust: 100%; }
@@ -51,6 +54,26 @@ function install(): void {
     if (document.body) document.body.classList.add('touch');
     else addEventListener('DOMContentLoaded', () => document.body.classList.add('touch'), { once: true });
   }
+  // A still tap always clicks (see the top). Safari's own click, when it comes, comes
+  // within a few ms of the finger lifting; if none has come in 350 ms it was dropped.
+  let down: { id: number; x: number; y: number; target: Element } | null = null;
+  let clicked = 0;
+  addEventListener('click', () => (clicked = performance.now()), { capture: true, passive: true });
+  addEventListener('pointerdown', (e) => {
+    down = e.pointerType === 'touch' && e.isPrimary && e.target instanceof Element ? { id: e.pointerId, x: e.clientX, y: e.clientY, target: e.target } : null;
+  }, { capture: true, passive: true });
+  addEventListener('pointercancel', () => (down = null), { capture: true, passive: true });
+  addEventListener('pointerup', (e) => {
+    const d = down;
+    down = null;
+    if (!d || e.pointerId !== d.id || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 12) return;
+    const at = performance.now();
+    setTimeout(() => {
+      if (clicked >= at || !d.target.isConnected) return;
+      const opts = { bubbles: true, cancelable: true, clientX: e.clientX, clientY: e.clientY, view: window };
+      d.target.dispatchEvent(new MouseEvent('click', opts));
+    }, 350);
+  }, { capture: true, passive: true });
   // Turning the phone: the size settles a moment after the event.
   const again = () => {
     for (const ms of [60, 300, 700]) setTimeout(() => dispatchEvent(new Event('resize')), ms);
