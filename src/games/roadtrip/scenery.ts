@@ -288,34 +288,40 @@ interface Plant {
   sink?: number;
 }
 
+/**
+ * Where each tree's crown tops out in its cell (fraction of the card's height, the tallest season),
+ * read from the painting itself, so trees can be sized to put their tops exactly on a line.
+ * (From the painted pixels, not read back from the canvas: that is slow.)
+ */
+function crownTops(px: Uint8ClampedArray): number[] {
+  const W = FCOLS * CELL;
+  const out: number[] = [];
+  for (let cell = 0; cell < FCOLS * FLORA_BANDS; cell++) {
+    const col = cell % FCOLS;
+    const band = Math.floor(cell / FCOLS);
+    let top = CELL;
+    for (let sn = 0; sn < 4; sn++) {
+      const at = (band * 4 + sn) * CELL * W + col * CELL;
+      for (let y = 0; y < top; y++) {
+        let hit = false;
+        for (let x = 0; x < CELL; x++) if (px[(at + y * W + x) * 4 + 3] >= 128) (hit = true), (x = CELL);
+        if (hit) {
+          top = y;
+          break;
+        }
+      }
+    }
+    out.push(Math.max(0.3, 1 - top / CELL));
+  }
+  return out;
+}
+
 export default function scenery(c: DecorCtx): Decor {
   const seed = c.route.seed;
   const r = c.route;
-  const { colour: floraCanvas, normal: floraNormals } = floraAtlases(seed);
-  // Where each tree's crown tops out in its cell (fraction of the card's height, the tallest season),
-  // read from the painting itself, so trees can be sized to put their tops exactly on a line.
-  const crownTop: number[] = (() => {
-    const g = floraCanvas.getContext('2d')!;
-    const out: number[] = [];
-    for (let cell = 0; cell < FCOLS * FLORA_BANDS; cell++) {
-      const col = cell % FCOLS;
-      const band = Math.floor(cell / FCOLS);
-      let top = CELL;
-      for (let sn = 0; sn < 4; sn++) {
-        const a = g.getImageData(col * CELL, (band * 4 + sn) * CELL, CELL, CELL).data;
-        for (let y = 0; y < top; y++) {
-          let hit = false;
-          for (let x = 0; x < CELL; x++) if (a[(y * CELL + x) * 4 + 3] >= 128) (hit = true), (x = CELL);
-          if (hit) {
-            top = y;
-            break;
-          }
-        }
-      }
-      out.push(Math.max(0.3, 1 - top / CELL));
-    }
-    return out;
-  })();
+  const { colour: floraCanvas, normal: floraNormals, pixels: floraPixels } = floraAtlases(seed);
+  // (Read from the painted pixels, which aren't kept: crownTops.)
+  const crownTop = crownTops(floraPixels);
   /** Billboards are sunk by 3% of their height (see billboards): a tree of height h tops out this far above its foot. */
   const topOf = (cell: number) => (crownTop[cell] ?? 0.95) - 0.03;
   const floraMat = floraMaterial(smoothTexture(floraCanvas), smoothTexture(floraNormals, false), FCOLS, FLORA_BANDS, CELL);

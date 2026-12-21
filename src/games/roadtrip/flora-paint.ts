@@ -1179,20 +1179,22 @@ export const EVERGREEN: boolean[] = ALL_SPECIES.map((s) => !!s.evergreen);
  * painted normal (r, g: x right, y up; z is the rest), its occlusion (b) and whether
  * light passes through it (a: 255 leaves, NRM_BARK bark and rock).
  */
-export function floraAtlases(seed: number): { colour: HTMLCanvasElement; normal: HTMLCanvasElement } {
-  const mk = () => {
-    const cv = document.createElement('canvas');
-    cv.width = CELL * FCOLS;
-    cv.height = CELL * 4 * FLORA_BANDS;
-    return cv;
-  };
-  const cv = mk();
-  const nv = mk();
-  const c = cv.getContext('2d')!;
-  const img = c.createImageData(cv.width, cv.height);
-  const nimg = nv.getContext('2d')!.createImageData(nv.width, nv.height);
+/** The flora atlas's pixels (colour, and normals for the light), before they go into canvases. */
+export interface FloraData {
+  w: number;
+  h: number;
+  colour: Uint8ClampedArray<ArrayBuffer>;
+  normal: Uint8ClampedArray<ArrayBuffer>;
+}
+
+/** Paint the flora atlas's pixels. Pure work on arrays, so it can run in a worker (flora-load.ts). */
+export function floraAtlasData(seed: number): FloraData {
+  const w = CELL * FCOLS;
+  const h = CELL * 4 * FLORA_BANDS;
+  const colour = new Uint8ClampedArray(w * h * 4);
+  const normal = new Uint8ClampedArray(w * h * 4);
   // Empty pixels face the viewer, unoccluded (so mipmaps at the edges stay sensible).
-  for (let i = 0; i < nimg.data.length; i += 4) (nimg.data[i] = 128), (nimg.data[i + 1] = 128), (nimg.data[i + 2] = 255), (nimg.data[i + 3] = 255);
+  for (let i = 0; i < normal.length; i += 4) (normal[i] = 128), (normal[i + 1] = 128), (normal[i + 2] = 255), (normal[i + 3] = 255);
   ALL_SPECIES.forEach((sp, idx) => {
     const col = idx % FCOLS;
     const band = Math.floor(idx / FCOLS);
@@ -1203,12 +1205,30 @@ export function floraAtlases(seed: number): { colour: HTMLCanvasElement; normal:
       const keep = sp.look.keep?.[s] ?? 1;
       sp.shape.build(b, rng, s, sp.look, keep);
       clipMargin(b);
-      b.shade(rampsFor(sp.look, s), img.data, cv.width, col * CELL, (band * 4 + s) * CELL, { noise: 0.55, nrm: nimg.data });
+      b.shade(rampsFor(sp.look, s), colour, w, col * CELL, (band * 4 + s) * CELL, { noise: 0.55, nrm: normal });
     }
   });
-  c.putImageData(img, 0, 0);
-  nv.getContext('2d')!.putImageData(nimg, 0, 0);
-  return { colour: cv, normal: nv };
+  return { w, h, colour, normal };
+}
+
+/** Pixels painted ahead of time (in a worker), by seed: floraAtlases takes them instead of painting. */
+const painted = new Map<number, FloraData>();
+export function primeFlora(seed: number, d: FloraData): void {
+  painted.set(seed, d);
+}
+
+/** The flora atlas as canvases, and its colour pixels (alpha says where the plant is). */
+export function floraAtlases(seed: number): { colour: HTMLCanvasElement; normal: HTMLCanvasElement; pixels: Uint8ClampedArray } {
+  const d = painted.get(seed) ?? floraAtlasData(seed);
+  painted.delete(seed);
+  const mk = (data: Uint8ClampedArray<ArrayBuffer>) => {
+    const cv = document.createElement('canvas');
+    cv.width = d.w;
+    cv.height = d.h;
+    cv.getContext('2d')!.putImageData(new ImageData(data, d.w, d.h), 0, 0);
+    return cv;
+  };
+  return { colour: mk(d.colour), normal: mk(d.normal), pixels: d.colour };
 }
 
 /** Keep a clear pixel border so mipmaps don't bleed between cells. */

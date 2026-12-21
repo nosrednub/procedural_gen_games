@@ -47,6 +47,7 @@ import { animalsNear } from './animals';
 import type { StyleId } from '../../engine/audio';
 import type { Sfx, Cue } from '../../engine/world';
 import { warmShaders, warmSights } from './warm';
+import { paintFloraAside } from './flora-load';
 
 wireBack();
 
@@ -69,6 +70,68 @@ const num = (k: string) => {
 const fixedTime = num('time');
 const cycle = num('cycle') ?? 1800;
 const $ = (id: string) => document.getElementById(id)!;
+
+// ---- Sound ----
+const audio = new Ambience(seed, MOOD);
+let vols: Volumes = { master: 0.2, music: 0.8, ambience: 0.8 };
+try {
+  vols = { ...vols, ...JSON.parse(localStorage.getItem(VOL_KEY) ?? '{}') };
+} catch {}
+audio.setVolumes(vols);
+radio.attach(audio, (text, secs) => tipFor(text, secs));
+radio.mount($('snd'));
+for (const k of ['master', 'music', 'ambience'] as const) {
+  const input = $(`v-${k}`) as HTMLInputElement;
+  input.value = String(vols[k]);
+  input.addEventListener('input', () => {
+    vols[k] = +input.value;
+    audio.setVolumes(vols);
+    try {
+      localStorage.setItem(VOL_KEY, JSON.stringify(vols));
+    } catch {}
+  });
+}
+
+let tipT = 0;
+function tipFor(text: string, secs: number) {
+  $('tip').textContent = text;
+  $('tip').style.opacity = '0.85';
+  tipT = secs;
+}
+
+// ---- The title card comes first; the world is built behind it ----
+// Building the world takes a while (most on a phone), so the card is up and answers at once, and
+// the building goes in steps with a breath between them, so the page can paint and take taps.
+// Ride along or Play pressed before the world is ready waits, calmly, and starts the moment it is.
+type Mode = 'title' | 'ride' | 'play';
+/** The world is built and has drawn its first frame. */
+let ready = false;
+/** A choice made on the card before the world was ready. */
+let pending: Mode | null = null;
+const waitNote = document.createElement('p');
+waitNote.style.cssText = 'font-size:12px;letter-spacing:0.06em;margin:12px 0 0;opacity:0;transition:opacity 0.4s';
+$('modes').after(waitNote);
+function choose(m: Mode) {
+  if (ready) return begin(m);
+  // (Sound can only start inside the tap itself, so it starts now.)
+  audio.start().catch((e: unknown) => console.warn('audio start failed', e));
+  pending = m;
+  waitNote.textContent = 'getting the car ready…';
+  waitNote.style.opacity = '0.8';
+}
+$('ride').addEventListener('click', () => choose('ride'));
+$('play').addEventListener('click', () => choose('play'));
+/** A breath between building steps: the browser paints (the card, the waiting note) and takes taps. */
+const breathe = () =>
+  new Promise<void>((r) => {
+    requestAnimationFrame(() => setTimeout(r, 0));
+    setTimeout(r, 50); // (a hidden tab gets no animation frames: it builds on anyway)
+  });
+// The plant paintings are painted off the main thread meanwhile (flora-load.ts), ready for the decorations.
+const flora = paintFloraAside(seed);
+await breathe();
+// (The worker needs the main thread free for a moment to get going; not long.)
+await Promise.race([flora.started, new Promise((r) => setTimeout(r, 400))]);
 
 // ---- Renderer ----
 const canvas = $('view') as HTMLCanvasElement;
@@ -111,6 +174,7 @@ const sky = new Sky(scene);
 measure();
 const car = new Car(rng.fork(), lowW / lowH);
 scene.add(car.group);
+await breathe();
 // The child's arm: a lit 3D arm in the car (hand3d.ts), drawn in its own pass and laid in by compose.ts.
 const arm = new Hand3D(seed);
 // The child's head: the view rides the body (head.ts); the painting is kept on the car (view-warp.ts).
@@ -123,10 +187,20 @@ pass.hand = arm;
 const outside = new OutsideView({ group: car.group, inside: car.camera, paint: car.paint });
 const drive = new Drive(route, num('s') ?? 30);
 const view: CarView = { x: 0, z: 0, s: drive.s, h: 0, speed: 0, night: 0 };
+await breathe();
+await flora.done;
 // Everything else by the road and in the fields plugs in here (decor.ts).
 const decorCtx = { route, land, strips, scene, world, car, rng: rng.fork(), sound: (k: Sfx, pan: number) => audio.sfx(k, pan), cue: (c: Cue) => audio.cue(c, 0.5) };
 const extra = decorations(decorCtx);
+await breathe();
 
+/** The bare cabin needs painting (paintBare). */
+let bareStale = true;
+function paintBare() {
+  if (!bareStale) return;
+  bareStale = false;
+  paintInterior(interiorBare, seed, { glass: false, paint: car.paint });
+}
 function resize() {
   measure();
   const cssW = lowW * scale;
@@ -143,37 +217,18 @@ function resize() {
     cv.height = lowH;
   }
   paintInterior(interior, seed, { paint: car.paint });
-  paintInterior(interiorBare, seed, { glass: false, paint: car.paint });
+  // (The bare cabin only shows once the window moves: at the start it is painted a moment after the first frame.)
+  bareStale = true;
+  if (ready) paintBare();
   paintGlow(pass.gctx, interior);
   pass.glowChanged();
   pass.setWide(seed, car.paint);
 }
 resize();
 addEventListener('resize', resize);
-
-// ---- Sound ----
-const audio = new Ambience(seed, MOOD);
-let vols: Volumes = { master: 0.2, music: 0.8, ambience: 0.8 };
-try {
-  vols = { ...vols, ...JSON.parse(localStorage.getItem(VOL_KEY) ?? '{}') };
-} catch {}
-audio.setVolumes(vols);
-radio.attach(audio, (text, secs) => tipFor(text, secs));
-radio.mount($('snd'));
-for (const k of ['master', 'music', 'ambience'] as const) {
-  const input = $(`v-${k}`) as HTMLInputElement;
-  input.value = String(vols[k]);
-  input.addEventListener('input', () => {
-    vols[k] = +input.value;
-    audio.setVolumes(vols);
-    try {
-      localStorage.setItem(VOL_KEY, JSON.stringify(vols));
-    } catch {}
-  });
-}
+await breathe();
 
 // ---- The hand ----
-type Mode = 'title' | 'ride' | 'play';
 let mode: Mode = 'title';
 /** Hand height on screen (normalised, -1 bottom .. 1 top) and its speed. */
 let handY = 0.05;
@@ -332,10 +387,10 @@ addEventListener('keyup', (e) => {
 });
 addEventListener('blur', () => (held.clear(), play.clearKeys()));
 touch.enabled = () => mode !== 'title' && !outside.want && !ui.paused;
-$('ride').addEventListener('click', () => begin('ride'));
-$('play').addEventListener('click', () => begin('play'));
 
 function begin(m: Mode) {
+  pending = null;
+  waitNote.style.opacity = '0';
   audio.start().catch((e: unknown) => console.warn('audio start failed', e));
   mode = m;
   $('card').classList.add('gone');
@@ -361,12 +416,6 @@ function saveBest() {
   try {
     localStorage.setItem(BEST_KEY, String(Math.floor(best)));
   } catch {}
-}
-let tipT = 0;
-function tipFor(text: string, secs: number) {
-  $('tip').textContent = text;
-  $('tip').style.opacity = '0.85';
-  tipT = secs;
 }
 
 // Awards go to the interface (ui.ts) as toasts, with a quiet chime.
@@ -591,13 +640,18 @@ function hud(dt: number) {
 let titleT = 0;
 function frame(now: number) {
   requestAnimationFrame(frame);
-  const dt = Math.min(0.05, (now - last) / 1000);
+  // (Never below 0: a frame stamped before the last build step finished would run time backwards.)
+  const dt = clamp((now - last) / 1000, 0, 0.05);
   last = now;
-  if (ui.paused) return void draw(); // the tablet is up: the trip waits
-  // The title card waits too: the world settles for a moment behind it, then holds still until a choice is made.
-  if (mode === 'title' && (titleT += dt) > 1.2) return void draw();
-  step(dt);
+  // (The tablet up: the trip waits. The title card waits too: the world settles for a moment behind it, then holds still until a choice is made.)
+  if (!ui.paused && !(mode === 'title' && (titleT += dt) > 1.2)) step(dt);
   draw();
+  if (!ready) {
+    // The first frame is drawn (behind the card): a choice made while waiting starts now.
+    ready = true;
+    setTimeout(paintBare, 300);
+    if (pending) begin(pending);
+  }
 }
 
 const sunDir = new THREE.Vector3();
@@ -607,6 +661,7 @@ function draw() {
   const o = pass.octx;
   // 'copy' replaces every pixel (the open windows too), so no separate clear is needed.
   o.globalCompositeOperation = 'copy';
+  if (env.window > 0.01) paintBare();
   o.drawImage(env.window > 0.01 ? interiorBare : interior, 0, 0);
   o.globalCompositeOperation = 'source-over';
   // Light inside the car: sun patches through the windows (moving as the road turns), dust in the beams.
@@ -652,14 +707,18 @@ progress.on((e) => {
 // Build what's around the start before the first frame, so it doesn't appear piece by piece.
 route.ensure(drive.s + 7000);
 for (let k = 0; k < 400 && !land.settled; k++) land.update(0, 0, { ...view, ...{ x: route.at(drive.s).x, z: route.at(drive.s).z, h: route.at(drive.s).h } }, 50);
-requestAnimationFrame(frame);
+await breathe();
 // Every shader the drive will need, compiled under the title card (warm.ts): no hitch the first time a bridge, a bus or a town comes by.
+// (Before the first frame, so that frame doesn't stop to compile them one by one.)
 let warmed: { ms: number; programs: number } | null = null;
-setTimeout(() => {
-  scene.updateMatrixWorld();
-  warmShaders({ renderer, scene, camera: car.camera, target: pass.target, sets: [...extra.warm(), warmSights(decorCtx, drive.s + 4000)] }).then((ms) => (warmed = { ms: Math.round(ms), programs: renderer.info.programs?.length ?? 0 }));
-}, 0);
-if (params.has('autoplay')) begin('play'); // (only ?autoplay skips the title card; a stale ?play in the address must not)
+scene.updateMatrixWorld();
+// (The throwaways are built first, with a breath before they are drawn.)
+const warmSets = [...extra.warm(), warmSights(decorCtx, drive.s + 4000)];
+await breathe();
+const warmMs = await warmShaders({ renderer, scene, camera: car.camera, target: pass.target, sets: warmSets });
+warmed = { ms: Math.round(warmMs), programs: renderer.info.programs?.length ?? 0 };
+requestAnimationFrame(frame);
+if (params.has('autoplay')) choose('play'); // (only ?autoplay skips the title card; a stale ?play in the address must not)
 
 /** N: on to the next landscape. The road is planned before the land is built, and the land and strips around the new spot are built at once. */
 function skipLandscape() {
