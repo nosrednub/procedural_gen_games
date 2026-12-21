@@ -21,7 +21,7 @@ import { Site, SITE, SITE_U, Arm } from './traffic-site';
 import { makeVehicle, Built, VehicleKind, Zone, zoneOf } from './traffic-veh';
 import { lamp } from './traffic-geo';
 import { VEH_SHARED, syncSky, vehU, releaseVehicleMaterial } from './vehicle-mat';
-import { Herd, setHerdLight } from './traffic-herd';
+import { Herd } from './traffic-herd';
 import { Works } from './traffic-works';
 import { styleOf } from './crossings-pick';
 import { env } from './env';
@@ -909,7 +909,6 @@ export default function traffic(c: DecorCtx): Decor {
       VEH_SHARED.uWet.value = env.wet;
       VEH_SHARED.uTime.value = t;
       syncSky(world);
-      setHerdLight(car.night);
       lastCarS = car.s;
       updateSites(car, t, dt);
       updateEvents(car, t, dt);

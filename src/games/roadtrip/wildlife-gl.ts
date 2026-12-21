@@ -1,16 +1,16 @@
-// Drawing the wild creatures: every sprite in one pooled instanced mesh of
-// camera-facing cards (each instance picks its atlas frame, flips to face the way
-// it's going, and may roll, as a hawk banks), lit like the trees by the sky's
-// light; and the fireflies as soft glowing points. Both live in the world group,
-// in world coordinates, and are refilled every frame from whatever is alive.
+// Drawing the wild creatures: the animals (beast-mesh.ts) and the birds (bird-mesh.ts) in 3D;
+// the butterflies' sprites in one pooled instanced mesh of camera-facing cards (each instance
+// picks its atlas frame and flips to face the way it's going), lit like the trees by the sky's
+// light; and the fireflies as soft glowing points. All live in the world group, in world
+// coordinates, and are refilled every frame from whatever is alive.
 import * as THREE from 'three';
 import { paintWildlife, Cell } from './wildlife-paint';
 import { floraU } from './flora-mat';
 import { BeastMesh } from './beast-mesh';
+import { Birds } from './bird-mesh';
 
-const MAX = 900;
-/** Screen pixels a metre at a metre's distance (the picture is about 1344 pixels across a 100 degree view). */
-const FOCAL = 564;
+/** Sprites at most (only butterflies now). */
+const MAX = 240;
 const GLOWS = 400;
 /** The ground animals drawn in 3D (beast-mesh.ts), and how many of each at most. */
 const BEASTS: [string, number][] = [
@@ -33,12 +33,13 @@ export class WildGL {
   private gp: Float32Array;
   private ga: Float32Array;
   private gn = 0;
-  /** The camera's right and up, in world directions (for flipping and anchoring). */
-  readonly right = new THREE.Vector3(1, 0, 0);
+  /** The camera's up, in world directions (for anchoring). */
   readonly camUp = new THREE.Vector3(0, 1, 0);
   private gu = { uScale: { value: 1 } };
   /** The 3D animals, by species. */
   readonly beasts = new Map<string, BeastMesh>();
+  /** The 3D birds (bird-mesh.ts). */
+  readonly birds = new Birds();
 
   constructor(parent: THREE.Object3D) {
     const { canvas, cells } = paintWildlife();
@@ -115,7 +116,7 @@ export class WildGL {
     this.glow = new THREE.Points(g, gm);
     this.glow.frustumCulled = false;
     this.glow.renderOrder = 6;
-    parent.add(this.mesh, this.glow);
+    parent.add(this.mesh, this.glow, this.birds.group);
     for (const [sp, n] of BEASTS) {
       const b = new BeastMesh(sp, n);
       this.beasts.set(sp, b);
@@ -131,9 +132,10 @@ export class WildGL {
     this.n = 0;
     this.gn = 0;
     for (const b of this.beasts.values()) b.begin();
+    this.birds.begin();
     const e = cam.matrixWorld.elements;
     this.eye.set(e[12], e[13], e[14]).sub(origin);
-    this.right.set(e[0], e[1], e[2]).normalize();
+    this.birds.eye.copy(this.eye);
     this.camUp.set(e[4], e[5], e[6]).normalize();
   }
 
@@ -171,15 +173,6 @@ export class WildGL {
     this.n++;
   }
 
-  /**
-   * How much bigger to draw a far bird so its texels stay at least `k` screen
-   * pixels (pixel art stays legible; a speck is still a small speck).
-   */
-  keep(cell: Cell, x: number, y: number, z: number, k = 0.6): number {
-    const d = Math.hypot(x - this.eye.x, y - this.eye.y, z - this.eye.z);
-    return Math.max(1, (k * d * cell.px) / FOCAL);
-  }
-
   /** A firefly's light, 0..1. */
   light(x: number, y: number, z: number, a: number): void {
     if (this.gn >= GLOWS) return;
@@ -193,6 +186,7 @@ export class WildGL {
 
   end(): void {
     for (const b of this.beasts.values()) b.end();
+    this.birds.end();
     this.mesh.count = this.n;
     this.mesh.instanceMatrix.needsUpdate = true;
     this.uv.needsUpdate = true;
@@ -201,10 +195,5 @@ export class WildGL {
     (g.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     (g.attributes.aGlow as THREE.BufferAttribute).needsUpdate = true;
     this.glow.visible = this.gn > 0;
-  }
-
-  /** Does a world direction (vx, vz) go right on screen? */
-  goesRight(vx: number, vz: number, vy = 0): boolean {
-    return vx * this.right.x + vy * this.right.y + vz * this.right.z > 0;
   }
 }

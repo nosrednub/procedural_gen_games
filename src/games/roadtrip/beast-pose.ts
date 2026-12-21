@@ -104,8 +104,6 @@ export class Beast {
   swish = 0;
   /** Sitting up on the hind legs (a rabbit, a marmot), 0..1. */
   sit = 0;
-  /** Self-light (pale things at night). */
-  glow = 0;
   // ---- Its own state ----
   /** Its last pose (beast-mesh.ts), the frame it was posed, and its turn among the far ones. */
   cache: Float32Array | null = null;

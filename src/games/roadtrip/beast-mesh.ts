@@ -7,33 +7,55 @@
 // Lambert, so the sun, the sky, the shadows and the haze light them like the trees; snow
 // dusts their backs; and each has a soft shadow on the ground under it, tilted with the slope.
 import * as THREE from 'three';
-import { buildBeast, SPECS, BeastSpec, NBONES, NREG, R } from './beast-geo';
+import { buildBeast, restOf, SPECS, BeastSpec, NBONES, NREG, R } from './beast-geo';
+import { env } from './env';
 import { Beast, beastEvery, beastFrameNo } from './beast-pose';
 import { floraU } from './flora-mat';
 
 // ---- Breeds: a palette row each ------------------------------------------------------------
 
-type Pal = Partial<Record<keyof typeof R, string>> & { patch?: [string, number, number] };
-/** Every breed's colours (sRGB); anything unset falls back to the coat (eyes dark, hooves dark). */
+/** The farm animals (animals.ts, traffic-herd.ts). */
+export type Species = 'cow' | 'sheep' | 'lamb' | 'horse' | 'goat';
+/** Every breed of farm animal there is, by species. */
+export const FARM_BREEDS = ['holstein', 'jersey', 'hereford', 'belted', 'angus', 'sheep', 'lamb', 'bay', 'chestnut', 'grey', 'black', 'palomino', 'goat', 'pied'] as const;
+export type FarmBreed = (typeof FARM_BREEDS)[number];
+
+type Pal = Partial<Record<Exclude<keyof typeof R, 'FLAGS'>, string>> & {
+  /** Patches (holstein, pied goat) or dapples (a grey): colour, how much of the coat, how big (noise per metre). */
+  patch?: [string, number, number];
+  /** A white belt round the middle (a belted galloway): its middle and half width (model x, metres). */
+  belt?: [number, number];
+  /** How often white socks and a blaze (0..1). */
+  marks?: number;
+  /** A thick winter coat: how far it stands out (metres). */
+  fluff?: number;
+};
+/** Every breed's colours (sRGB); anything unset falls back to the coat (eyes dark, hooves dark). WINTER: the winter coat. */
 const BREEDS: Record<string, Pal> = {
-  doe: { COAT: '#9c6b42', BELLY: '#eee6d8', POINTS: '#6e4a30', FACE: '#8e6844', MUZZLE: '#d8ccb8', NOSE: '#1c1614', HOOF: '#2a2220', EARIN: '#8e6440', TIP: '#f4efe6', LEG: '#946540' },
-  stag: { COAT: '#8a5a36', BELLY: '#e6dccb', POINTS: '#5c3c26', FACE: '#7e5636', MUZZLE: '#d2c6b0', NOSE: '#1c1614', HOOF: '#2a2220', EARIN: '#7a5232', HORN: '#d6c6a4', TIP: '#f4efe6', LEG: '#84583a' },
-  holstein: { COAT: '#ece8de', BELLY: '#f4f0e8', POINTS: '#eae4d8', FACE: '#ece8de', MUZZLE: '#d9a89a', NOSE: '#b88a80', HOOF: '#3a3230', EARIN: '#1e1c1c', MANE: '#ece8de', HORN: '#d8ccb4', patch: ['#1c1a1a', 0.48, 2.6] },
-  jersey: { COAT: '#a8703e', BELLY: '#c09060', POINTS: '#5e3a22', FACE: '#9a6438', MUZZLE: '#2e2420', NOSE: '#1e1816', HOOF: '#2a2220', EARIN: '#8a5a32', MANE: '#2e2420', HORN: '#d8ccb4', LEG: '#9a6638' },
-  hereford: { COAT: '#8c3c20', BELLY: '#f0e8dc', POINTS: '#f0e8dc', FACE: '#f2ebe0', MUZZLE: '#e6cfc0', NOSE: '#d4a898', HOOF: '#3a3028', EARIN: '#8c3c20', MANE: '#f0e8dc', HORN: '#d8ccb4', LEG: '#8c3c20' },
+  doe: { COAT: '#a0663a', WINTER: '#7a6a5a', BELLY: '#eee6d8', POINTS: '#6e4a30', FACE: '#8e6440', MUZZLE: '#d8ccb8', NOSE: '#1c1614', HOOF: '#2a2220', EARIN: '#8e6440', TIP: '#f4efe6', LEG: '#946036', fluff: 0.012 },
+  stag: { COAT: '#90562e', WINTER: '#6e5f50', BELLY: '#e6dccb', POINTS: '#5c3c26', FACE: '#7e5636', MUZZLE: '#d2c6b0', NOSE: '#1c1614', HOOF: '#2a2220', EARIN: '#7a5232', HORN: '#d6c6a4', TIP: '#f4efe6', LEG: '#84583a', fluff: 0.016 },
+  holstein: { COAT: '#ece8de', BELLY: '#f4f0e8', POINTS: '#eae4d8', FACE: '#ece8de', MUZZLE: '#d9a89a', NOSE: '#b88a80', HOOF: '#3a3230', EARIN: '#1e1c1c', MANE: '#ece8de', HORN: '#d8ccb4', UDDER: '#e2b0a6', patch: ['#1c1a1a', 0.48, 2.6], fluff: 0.01 },
+  jersey: { COAT: '#a8703e', WINTER: '#9a6a44', BELLY: '#c09060', POINTS: '#5e3a22', FACE: '#9a6438', MUZZLE: '#2e2420', NOSE: '#1e1816', HOOF: '#2a2220', EARIN: '#8a5a32', MANE: '#2e2420', HORN: '#d8ccb4', LEG: '#9a6638', UDDER: '#c89a84', fluff: 0.012 },
+  hereford: { COAT: '#8c3c20', WINTER: '#844028', BELLY: '#f0e8dc', POINTS: '#f0e8dc', FACE: '#f2ebe0', MUZZLE: '#e6cfc0', NOSE: '#d4a898', HOOF: '#3a3028', EARIN: '#8c3c20', MANE: '#f0e8dc', HORN: '#d8ccb4', LEG: '#8c3c20', UDDER: '#e6c8bc', fluff: 0.02 },
+  belted: { COAT: '#1e1b1a', WINTER: '#2a2522', BELLY: '#1e1b1a', POINTS: '#1e1b1a', FACE: '#1e1b1a', MUZZLE: '#2a2422', NOSE: '#141010', HOOF: '#2a2420', EARIN: '#1e1b1a', MANE: '#1e1b1a', LEG: '#1e1b1a', UDDER: '#5a4a46', belt: [-0.18, 0.27], fluff: 0.03 },
+  angus: { COAT: '#1c1a19', WINTER: '#262220', BELLY: '#1c1a19', POINTS: '#1c1a19', FACE: '#1c1a19', MUZZLE: '#262220', NOSE: '#121010', HOOF: '#262220', EARIN: '#1c1a19', MANE: '#1c1a19', LEG: '#1c1a19', UDDER: '#4a3e3a', fluff: 0.02 },
   sheep: { COAT: '#e2d8c0', BELLY: '#d8ccb2', POINTS: '#2e2826', FACE: '#2e2826', MUZZLE: '#2a2422', NOSE: '#161212', HOOF: '#1e1a18', EARIN: '#2e2826', LEG: '#2e2826' },
   lamb: { COAT: '#efe8d6', BELLY: '#e6dcc6', POINTS: '#3a3230', FACE: '#3e3432', MUZZLE: '#3a3230', NOSE: '#1e1a18', HOOF: '#2a2422', EARIN: '#3e3432', LEG: '#3a3230' },
-  bay: { COAT: '#7a4226', BELLY: '#7e4628', POINTS: '#1e1614', FACE: '#74402a', MUZZLE: '#3a2a24', NOSE: '#2a1e1a', HOOF: '#2a2420', EARIN: '#6a3a22', MANE: '#1e1614', LEG: '#7a4226' },
-  chestnut: { COAT: '#a2562a', BELLY: '#a85c30', POINTS: '#94502a', FACE: '#9a5228', MUZZLE: '#5a3424', NOSE: '#3a2218', HOOF: '#4a3a30', EARIN: '#8a4822', MANE: '#8a4220', LEG: '#a2562a' },
-  grey: { COAT: '#b8b6ae', BELLY: '#c8c6be', POINTS: '#6e6c68', FACE: '#a8a69e', MUZZLE: '#4a4644', NOSE: '#2e2a28', HOOF: '#3a3634', EARIN: '#9a9890', MANE: '#e8e6de', LEG: '#b0aea6', patch: ['#dcdad2', 0.36, 9] },
-  goat: { COAT: '#e8e2d4', BELLY: '#e2dccc', POINTS: '#ddd6c6', FACE: '#ece6d8', MUZZLE: '#c8a898', NOSE: '#8a6a60', HOOF: '#4a4038', EARIN: '#e2dccc', HORN: '#8a7a66', MANE: '#d6cebe' },
-  pied: { COAT: '#e6dccb', BELLY: '#e6dccb', POINTS: '#e0d6c4', FACE: '#e6dccb', MUZZLE: '#5a4a40', NOSE: '#2a2220', HOOF: '#3a3028', EARIN: '#5a3e2a', HORN: '#8a7a66', MANE: '#5a3e2a', patch: ['#5a3e2a', 0.46, 3.2] },
-  fox: { COAT: '#c4622a', BELLY: '#f0e6d8', POINTS: '#2a201c', FACE: '#c86830', MUZZLE: '#f0e6d8', NOSE: '#1a1414', HOOF: '#2a201c', EARIN: '#b85a26', TIP: '#f4efe6', LEG: '#b45a28' },
-  rabbit: { COAT: '#8a7458', BELLY: '#e8e0d0', POINTS: '#86704e', FACE: '#86704e', MUZZLE: '#a8927a', NOSE: '#5a4038', HOOF: '#8a7458', EARIN: '#7a6448', TIP: '#f4f0ea', LEG: '#8a7458' },
+  bay: { COAT: '#7a4226', WINTER: '#704430', BELLY: '#7e4628', POINTS: '#1e1614', FACE: '#74402a', MUZZLE: '#3a2a24', NOSE: '#2a1e1a', HOOF: '#2a2420', EARIN: '#6a3a22', MANE: '#1e1614', LEG: '#7a4226', marks: 0.45, fluff: 0.014 },
+  chestnut: { COAT: '#a2562a', WINTER: '#94573a', BELLY: '#a85c30', POINTS: '#94502a', FACE: '#9a5228', MUZZLE: '#5a3424', NOSE: '#3a2218', HOOF: '#4a3a30', EARIN: '#8a4822', MANE: '#8a4220', LEG: '#a2562a', marks: 0.7, fluff: 0.014 },
+  grey: { COAT: '#b8b6ae', BELLY: '#c8c6be', POINTS: '#6e6c68', FACE: '#a8a69e', MUZZLE: '#4a4644', NOSE: '#2e2a28', HOOF: '#3a3634', EARIN: '#9a9890', MANE: '#e8e6de', LEG: '#b0aea6', patch: ['#d4d2ca', 0.42, 15], fluff: 0.014 },
+  black: { COAT: '#24201e', WINTER: '#2e2824', BELLY: '#2a2522', POINTS: '#1a1716', FACE: '#24201e', MUZZLE: '#2e2826', NOSE: '#161312', HOOF: '#2a2420', EARIN: '#24201e', MANE: '#161312', LEG: '#24201e', marks: 0.55, fluff: 0.014 },
+  palomino: { COAT: '#d0a868', WINTER: '#c4a070', BELLY: '#dcb87a', POINTS: '#c09858', FACE: '#c8a060', MUZZLE: '#5a4434', NOSE: '#3a2a22', HOOF: '#5a4a3a', EARIN: '#b89050', MANE: '#f2e8d2', LEG: '#d0a868', marks: 0.6, fluff: 0.014 },
+  goat: { COAT: '#e8e2d4', BELLY: '#e2dccc', POINTS: '#ddd6c6', FACE: '#ece6d8', MUZZLE: '#c8a898', NOSE: '#8a6a60', HOOF: '#4a4038', EARIN: '#e2dccc', HORN: '#8a7a66', MANE: '#d6cebe', fluff: 0.015 },
+  pied: { COAT: '#e6dccb', BELLY: '#e6dccb', POINTS: '#e0d6c4', FACE: '#e6dccb', MUZZLE: '#5a4a40', NOSE: '#2a2220', HOOF: '#3a3028', EARIN: '#5a3e2a', HORN: '#8a7a66', MANE: '#5a3e2a', patch: ['#5a3e2a', 0.46, 3.2], fluff: 0.015 },
+  fox: { COAT: '#c4622a', WINTER: '#c8683a', BELLY: '#f0e6d8', POINTS: '#2a201c', FACE: '#c86830', MUZZLE: '#f0e6d8', NOSE: '#1a1414', HOOF: '#2a201c', EARIN: '#b85a26', TIP: '#f4efe6', LEG: '#b45a28', fluff: 0.012 },
+  rabbit: { COAT: '#8a7458', WINTER: '#8a7c68', BELLY: '#e8e0d0', POINTS: '#86704e', FACE: '#86704e', MUZZLE: '#a8927a', NOSE: '#5a4038', HOOF: '#8a7458', EARIN: '#7a6448', TIP: '#f4f0ea', LEG: '#8a7458', fluff: 0.006 },
   marmot: { COAT: '#8a6a48', BELLY: '#b89870', POINTS: '#4a3a2c', FACE: '#5e4c3a', MUZZLE: '#c8b8a0', NOSE: '#2a201a', HOOF: '#3a2e24', EARIN: '#5e4c3a', LEG: '#7a5c3e' },
 };
 export const BREED_ROW: Record<string, number> = Object.fromEntries(Object.keys(BREEDS).map((b, i) => [b, i]));
 const NBREED = Object.keys(BREEDS).length;
+
+const FALLBACK: Partial<Record<keyof typeof R, string>> = { EYE: '#0e0b0a', HOOF: '#2a2420', NOSE: '#2a2220', HORN: '#cfc2a6', UDDER: '#d8a8a0' };
 
 let palTex: THREE.DataTexture | null = null;
 function palette(): THREE.DataTexture {
@@ -41,24 +63,17 @@ function palette(): THREE.DataTexture {
   const data = new Float32Array(NREG * NBREED * 4);
   const c = new THREE.Color();
   Object.values(BREEDS).forEach((p, row) => {
-    for (const [name, col] of Object.entries(R)) {
+    for (const [name, col] of Object.entries(R) as [keyof typeof R, number][]) {
       const k = (row * NREG + col) * 4;
-      let hex = (p as Record<string, string>)[name];
-      if (!hex)
-        hex =
-          name === 'EYE'
-            ? '#0e0b0a'
-            : name === 'HOOF'
-              ? '#2a2420'
-              : name === 'NOSE'
-                ? '#2a2220'
-                : name === 'HORN'
-                  ? '#cfc2a6'
-                  : name === 'TIP' || name === 'MANE' || name === 'LEG' || name === 'EARIN' || name === 'FACE'
-                    ? (p.COAT as string)
-                    : name === 'BELLY'
-                      ? (p.COAT as string)
-                      : (p.COAT as string);
+      if (name === 'FLAGS') {
+        // The pattern switches: belt middle and half width, marks, winter fluff.
+        data[k] = p.belt?.[0] ?? 0;
+        data[k + 1] = p.belt?.[1] ?? 0;
+        data[k + 2] = p.marks ?? 0;
+        data[k + 3] = p.fluff ?? 0;
+        continue;
+      }
+      const hex = (p as Record<string, string>)[name] ?? FALLBACK[name] ?? (p.COAT as string);
       c.set(hex);
       data[k] = c.r;
       data[k + 1] = c.g;
@@ -81,6 +96,19 @@ function palette(): THREE.DataTexture {
   return palTex;
 }
 
+// ---- The season and the night ------------------------------------------------------------------
+
+/** Shared by every animal: how much winter coat (0..1) and how much night (0..1). */
+export const beastU = { uWinter: { value: 0 }, uNight: { value: 0 } };
+/** Each frame (animals.ts, wildlife.ts): the winter coat follows the season, the night the sky. */
+export function beastLight(night: number): void {
+  // (0 spring, 1 summer, 2 autumn, 3 winter: the coat thickens through late autumn, thins in spring.)
+  const s = ((env.season % 4) + 4) % 4;
+  const d = Math.abs(((s - 3 + 6) % 4) - 2);
+  beastU.uWinter.value = 1 - Math.min(1, Math.max(0, (d - 0.3) / 0.7));
+  beastU.uNight.value = night;
+}
+
 // ---- The material ----------------------------------------------------------------------------
 
 const VS_PARS = /* glsl */ `
@@ -89,10 +117,13 @@ const VS_PARS = /* glsl */ `
   attribute vec2 aReg;
   attribute vec2 aKind;
   uniform highp sampler2D uBones;
+  uniform highp sampler2D uPal;
+  uniform float uWinter;
   flat varying float vReg;
   flat varying vec2 vKind;
   varying float vBelly;
   varying vec3 vRest;
+  varying vec3 vRestN;
   varying float vUpW;
   mat4 boneMat(float b) {
     int x = int(b + 0.5) * 3;
@@ -106,10 +137,15 @@ const VS_PARS = /* glsl */ `
 const FS_PARS = /* glsl */ `
   uniform highp sampler2D uPal;
   uniform float uSnow;
+  uniform float uWinter;
+  uniform float uNight;
+  uniform vec4 uHeadUp;
+  uniform vec3 uKnee;
   flat varying float vReg;
   flat varying vec2 vKind;
   varying float vBelly;
   varying vec3 vRest;
+  varying vec3 vRestN;
   varying float vUpW;
   float bH(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
   float bN(vec3 x) {
@@ -123,36 +159,74 @@ const FS_PARS = /* glsl */ `
 const FS_COLOR = /* glsl */ `
   {
     int reg = int(vReg + 0.5);
-    vec4 coat = pal(reg);
-    vec3 col = coat.rgb;
+    vec4 flags = pal(${R.FLAGS});
+    float seed = vKind.y;
+    vec3 col = pal(reg).rgb;
+    bool hide = reg == ${R.COAT} || reg == ${R.FACE} || reg == ${R.LEG};
+    // The winter coat (a deer's red summer coat goes grey-brown).
+    if (hide) col = mix(col, pal(${R.WINTER}).rgb, uWinter);
     // The pale underside (belly, throat, a deer's tail).
-    if (reg == ${R.COAT} || reg == ${R.FACE} || reg == ${R.LEG}) col = mix(col, pal(${R.BELLY}).rgb, clamp(vBelly, 0.0, 1.0));
-    else if (reg == ${R.TIP}) col = mix(col, pal(${R.BELLY}).rgb, 0.0);
+    if (hide) col = mix(col, pal(${R.BELLY}).rgb, clamp(vBelly, 0.0, 1.0));
     // Patches (holstein, pied goat) and dapples (a grey), on the rest shape so they move with it.
     vec4 pt = pal(${R.PATCH});
-    if (pt.a > 0.0 && (reg == ${R.COAT} || reg == ${R.FACE} || reg == ${R.LEG} || reg == ${R.POINTS})) {
+    if (pt.a > 0.0 && (hide || reg == ${R.POINTS})) {
       float f = pal(${R.COAT}).a;
-      vec3 q = vRest * f + vec3(vKind.y * 31.7, vKind.y * 17.3, vKind.y * 5.1);
+      vec3 q = vRest * f + vec3(seed * 31.7, seed * 17.3, seed * 5.1);
       float n = bN(q) * 0.65 + bN(q * 2.3 + 7.0) * 0.35;
       float k = smoothstep(1.0 - pt.a - 0.03, 1.0 - pt.a + 0.03, n);
       col = mix(col, pt.rgb, k);
     }
+    vec3 white = vec3(0.9, 0.88, 0.84);
+    // A belt round the middle (a belted galloway), its edges a little ragged.
+    if (flags.y > 0.0 && (reg == ${R.COAT} || reg == ${R.BELLY})) {
+      float e = abs(vRest.x - flags.x + (bN(vRest * 9.0 + seed * 3.0) - 0.5) * 0.08);
+      col = mix(col, white, 1.0 - smoothstep(flags.y - 0.015, flags.y + 0.015, e));
+    }
+    // White socks and a blaze (a horse's markings: its own, from its seed).
+    if (flags.z > 0.0) {
+      float fore = step(0.0, vRest.x);
+      float leg = fore * 2.0 + step(0.0, vRest.z);
+      float r = fract(sin((seed + leg * 0.173) * 91.7) * 4375.85);
+      float any = step(fract(seed * 7.31), flags.z);
+      float level = any * (r < 0.35 ? 0.0 : r < 0.55 ? 0.3 : r < 0.85 ? 0.62 : 1.05);
+      float knee = mix(uKnee.y, uKnee.x, fore);
+      if ((reg == ${R.LEG} || reg == ${R.POINTS}) && vRest.y < knee * level + (bN(vRest * 30.0) - 0.5) * 0.03) col = white;
+      if (reg == ${R.HOOF} && level > 0.0) col = vec3(0.55, 0.49, 0.4);
+      // The blaze: a star, a stripe or a wide blaze down the front of the face.
+      float bz = step(fract(seed * 3.97), flags.z * 1.1);
+      float wdt = uHeadUp.w * mix(0.35, 1.0, fract(seed * 13.1));
+      if (bz > 0.0 && (reg == ${R.FACE} || reg == ${R.MUZZLE}) && dot(vRestN, uHeadUp.xyz) > 0.25 && abs(vRest.z) < wdt) col = white;
+    }
     // A fine grain of hair, and a little variety between animals.
-    if (reg != ${R.EYE} && reg != ${R.HOOF} && reg != ${R.HORN}) col *= 0.93 + 0.1 * bN(vRest * 38.0) + (fract(vKind.y * 7.31) - 0.5) * 0.08;
-    // A wet glint in the eye; horn darker at the base.
-    if (reg == ${R.EYE}) col += 0.05;
+    if (reg != ${R.EYE} && reg != ${R.HOOF} && reg != ${R.HORN}) col *= 0.93 + 0.1 * bN(vRest * 38.0) + (fract(seed * 7.31) - 0.5) * 0.08;
+    // A wet glint in the eye; at night a faint shine of eyes catching the light.
+    if (reg == ${R.EYE}) {
+      col += 0.05;
+      totalEmissiveRadiance += vec3(0.5, 0.6, 0.35) * 0.12 * uNight * uKnee.z;
+    }
     // Snow settling on backs.
     col = mix(col, vec3(0.92, 0.93, 0.96), uSnow * 0.4 * smoothstep(0.55, 0.95, vUpW));
+    // At night colours go: what's left is light and dark.
+    col = mix(col, vec3(dot(col, vec3(0.3, 0.55, 0.15))), uNight * 0.55);
     diffuseColor.rgb = col;
   }`;
 
 /** One material per mesh (its own bones texture); one program for every species. */
-function beastMaterial(bones: THREE.DataTexture): THREE.MeshLambertMaterial {
+function beastMaterial(bones: THREE.DataTexture, sp: BeastSpec): THREE.MeshLambertMaterial {
   const m = new THREE.MeshLambertMaterial({ color: 0xffffff });
+  const rest = restOf(sp);
+  // (The blaze runs down the face's front; socks reach the knees; eyes shine a little at night, most in the wild ones.)
+  const hu = rest.headUp;
+  const headUp = new THREE.Vector4(hu.x, hu.y, hu.z, sp.head.w * 0.38);
+  const knee = new THREE.Vector3(rest.legs[0][2].y, rest.legs[2][2].y, ['deer', 'stag', 'fox', 'rabbit'].includes(sp.name) ? 1 : 0.4);
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uBones = { value: bones };
     sh.uniforms.uPal = { value: palette() };
     sh.uniforms.uSnow = floraU.uSnow;
+    sh.uniforms.uWinter = beastU.uWinter;
+    sh.uniforms.uNight = beastU.uNight;
+    sh.uniforms.uHeadUp = { value: headUp };
+    sh.uniforms.uKnee = { value: knee };
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', `#include <common>\n${VS_PARS}`)
       .replace(
@@ -161,14 +235,23 @@ function beastMaterial(bones: THREE.DataTexture): THREE.MeshLambertMaterial {
         vReg = aReg.x;
         vBelly = aReg.y;
         vKind = aKind;
-        vRest = position;`,
+        vRest = position;
+        vRestN = normal;`,
       )
       .replace('#include <skinnormal_vertex>', 'objectNormal = normalize(mat3(bSkin) * objectNormal);')
-      .replace('#include <skinning_vertex>', 'transformed = (bSkin * vec4(transformed, 1.0)).xyz;')
+      .replace(
+        '#include <skinning_vertex>',
+        `{
+          // A thick winter coat stands out from the body.
+          int rg = int(aReg.x + 0.5);
+          if (rg == ${R.COAT} || rg == ${R.FACE} || rg == ${R.LEG} || rg == ${R.BELLY}) transformed += normal * texelFetch(uPal, ivec2(${R.FLAGS}, int(aKind.x + 0.5)), 0).w * uWinter;
+        }
+        transformed = (bSkin * vec4(transformed, 1.0)).xyz;`,
+      )
       .replace('#include <defaultnormal_vertex>', '#include <defaultnormal_vertex>\nvUpW = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * objectNormal).y;');
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>\n${FS_PARS}`).replace('#include <color_fragment>', `#include <color_fragment>\n${FS_COLOR}`);
   };
-  m.customProgramCacheKey = () => 'beast-v1';
+  m.customProgramCacheKey = () => 'beast-v2';
   return m;
 }
 
@@ -239,7 +322,7 @@ export class BeastMesh {
     this.kind = new THREE.InstancedBufferAttribute(new Float32Array(cap * 2), 2);
     this.kind.setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute('aKind', this.kind);
-    this.mesh = new THREE.InstancedMesh(geo, beastMaterial(this.bones), cap);
+    this.mesh = new THREE.InstancedMesh(geo, beastMaterial(this.bones, this.spec), cap);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.name = 'beast:' + species;
     this.mesh.count = 0;

@@ -19,10 +19,9 @@ import { RNG, clamp } from '../../engine/rng';
 import type { DecorCtx, Decor, Warm } from './decor';
 import type { TileCtx, CarView } from './land';
 import { WATER, Route, FenceRun } from './route';
-import { BREEDS, Species } from './animals-paint';
 import { Beast } from './beast-pose';
 import { SPECS } from './beast-geo';
-import { BeastMesh, BREED_ROW, beastEye, beastFrame } from './beast-mesh';
+import { BeastMesh, BREED_ROW, beastEye, beastFrame, beastLight, Species, FarmBreed } from './beast-mesh';
 
 /** Tiles further than this from the car are left alone (metres). */
 const AWAKE = 330;
@@ -45,7 +44,7 @@ interface Herd {
 }
 
 interface Animal {
-  row: number;
+  breed: FarmBreed;
   sp: Species;
   herd: Herd;
   mother: Animal | null;
@@ -75,7 +74,6 @@ interface Animal {
 
 const SPEED: Record<Species, number> = { cow: 0.8, horse: 1.1, sheep: 0.7, lamb: 0.9, goat: 0.8 };
 const LIE: Record<Species, number> = { cow: 0.16, horse: 0.04, sheep: 0.13, lamb: 0.13, goat: 0.07 };
-const ROW = Object.fromEntries(BREEDS.map((b, i) => [b, i])) as Record<(typeof BREEDS)[number], number>;
 
 // ---- A water trough (shared) ----------------------------------------------------------------
 
@@ -227,14 +225,14 @@ function spawn(t: TileCtx): TileHerds | null {
     if (!ok) continue;
     const hq = r.near(hx, hz);
     const herd: Herd = { sp, cx: hx, cz: hz, R: 5 + Math.sqrt(count) * 2.6, s: hq.s, d: hq.d, trough: null, next: rng.range(40, 160), cantered: -999, members: [] };
-    const breedRow = (): number => {
+    const breedRow = (): FarmBreed => {
       if (sp === 'cow') {
-        const main = rng.pick(['holstein', 'holstein', 'jersey', 'hereford'] as const);
-        return ROW[rng.chance(0.8) ? main : rng.pick(['holstein', 'jersey', 'hereford'] as const)];
+        const main = rng.pick(['holstein', 'holstein', 'jersey', 'hereford', 'belted', 'angus'] as const);
+        return rng.chance(0.8) ? main : rng.pick(['holstein', 'jersey', 'hereford', 'angus'] as const);
       }
-      if (sp === 'horse') return ROW[rng.pick(['bay', 'bay', 'chestnut', 'grey'] as const)];
-      if (sp === 'goat') return ROW[rng.pick(['goat', 'pied'] as const)];
-      return ROW.sheep;
+      if (sp === 'horse') return rng.pick(['bay', 'bay', 'chestnut', 'grey', 'black', 'palomino'] as const);
+      if (sp === 'goat') return rng.pick(['goat', 'pied'] as const);
+      return 'sheep';
     };
     const herdBreed = breedRow();
     for (let i = 0; i < count; i++) {
@@ -255,7 +253,7 @@ function spawn(t: TileCtx): TileHerds | null {
       th.animals.push(an);
       // Lambs at their mothers' sides.
       if (sp === 'sheep' && rng.chance(0.4)) {
-        const lamb = animal(ROW.lamb, 'lamb', herd, x + rng.range(-1.2, 1.2), z + rng.range(-1.2, 1.2), rng);
+        const lamb = animal('lamb', 'lamb', herd, x + rng.range(-1.2, 1.2), z + rng.range(-1.2, 1.2), rng);
         lamb.mother = an;
         lamb.scale = rng.range(0.58, 0.68);
         th.animals.push(lamb);
@@ -269,7 +267,7 @@ function spawn(t: TileCtx): TileHerds | null {
         const z = hz + rng.range(-10, 10);
         if (th.valid(x, z)) {
           herd.trough = { x, z };
-          const tr = animal(ROW.trough, 'cow', herd, x, z, rng);
+          const tr = animal('holstein', 'cow', herd, x, z, rng);
           tr.fixed = true;
           tr.scale = 1;
           th.animals.push(tr);
@@ -282,11 +280,11 @@ function spawn(t: TileCtx): TileHerds | null {
   return th.animals.length ? th : null;
 }
 
-function animal(row: number, sp: Species, herd: Herd, x: number, z: number, rng: RNG): Animal {
+function animal(breed: FarmBreed, sp: Species, herd: Herd, x: number, z: number, rng: RNG): Animal {
   const r = rng.fork();
   const lying = r.chance(LIE[sp] * 1.5);
   const a: Animal = {
-    row,
+    breed,
     sp,
     herd,
     mother: null,
@@ -518,7 +516,7 @@ function draw(th: TileHerds, dt: number): void {
     b.look = a.state === 'stand' && near ? eye : null;
     b.alert = a.state === 'canter' ? -0.4 : 0;
     b.update(dt, gr, 0.15);
-    th.meshes.get(a.sp)?.add(b, BREED_ROW[BREEDS[a.row]] ?? 0, a.seed);
+    th.meshes.get(a.sp)?.add(b, BREED_ROW[a.breed] ?? 0, a.seed);
   }
   for (const m of th.meshes.values()) m.end();
 }
@@ -620,6 +618,7 @@ export default function animals(c: DecorCtx): Decor {
   return {
     update(_dt, t, car) {
       awakeNow = t;
+      beastLight(car.night);
       carAt.x = car.x;
       carAt.z = car.z;
       carAt.h = car.h;

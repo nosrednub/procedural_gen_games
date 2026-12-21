@@ -5,7 +5,6 @@
 import * as THREE from 'three';
 import { RNG } from '../../engine/rng';
 import type { Route } from './route';
-import { Species, BREEDS } from './animals-paint';
 import { PGeo, SK } from './traffic-geo';
 import { person } from './traffic-veh';
 import { Beast } from './beast-pose';
@@ -13,18 +12,13 @@ import { SPECS } from './beast-geo';
 
 /** How often a farmer walks behind the herd: never, as people this close to the car break the scene (the draw is kept so herds roll the same). */
 const FARMER_CHANCE = 0;
-import { BeastMesh, BREED_ROW } from './beast-mesh';
+import { BeastMesh, BREED_ROW, Species, FarmBreed } from './beast-mesh';
 
 const herdEye = new THREE.Vector3();
 const SPEED: Record<Species, number> = { cow: 1.15, horse: 1.5, sheep: 1.05, lamb: 1.2, goat: 1.2 };
 
-/** The animals' light follows the day: they are lit by the scene now, so there's nothing to set (kept for the traffic module). */
-export function setHerdLight(night: number): void {
-  void night;
-}
-
 interface Walker {
-  breed: (typeof BREEDS)[number];
+  breed: FarmBreed;
   sp: Species;
   scale: number;
   /** Position in road coordinates. */
@@ -53,14 +47,14 @@ export class Herd {
   private t = 0;
 
   constructor(private route: Route, readonly s: number, biome: string, rng: RNG) {
-    const kinds: [Species, (typeof BREEDS)[number][]][] =
+    const kinds: [Species, FarmBreed[]][] =
       biome === 'meadow'
         ? [['sheep', ['sheep']], ['goat', ['goat', 'pied']]]
         : biome === 'mountain'
           ? [['goat', ['goat', 'pied']], ['sheep', ['sheep']]]
           : biome === 'prairie'
-            ? [['horse', ['bay', 'chestnut', 'grey']], ['cow', ['hereford', 'holstein']]]
-            : [['cow', ['holstein', 'jersey', 'hereford']], ['cow', ['hereford', 'jersey']], ['horse', ['bay', 'chestnut', 'grey']]];
+            ? [['horse', ['bay', 'chestnut', 'grey', 'palomino']], ['cow', ['hereford', 'holstein', 'angus']]]
+            : [['cow', ['holstein', 'jersey', 'hereford']], ['cow', ['hereford', 'jersey', 'belted']], ['horse', ['bay', 'chestnut', 'grey', 'black']]];
     const [sp, breeds] = rng.pick(kinds);
     const n = sp === 'horse' ? rng.int(2, 4) : rng.int(4, 8);
     let delay = 0;

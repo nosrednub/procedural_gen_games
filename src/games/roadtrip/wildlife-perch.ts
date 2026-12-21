@@ -10,7 +10,8 @@
 import { RNG, clamp } from '../../engine/rng';
 import type { FenceRun } from './route';
 import type { WildGL } from './wildlife-gl';
-import { QF, GF, Cell } from './wildlife-paint';
+import { QF, GF } from './wildlife-paint';
+import { rest, flying } from './bird-mesh';
 import { Group, Wild, Creature, flat, onScreen, sideDir } from './wildlife-lib';
 import { moment } from './moments';
 import { limitSpeed } from './drive';
@@ -45,8 +46,6 @@ export class Sitter implements Group {
   private eased = 0;
   private c: Creature;
   private s: number;
-  private sit: Cell[];
-  private fly: Cell[];
   /** The fox is a 3D animal (beast-pose.ts), sitting on its haunches. */
   private b: Beast | null = null;
 
@@ -70,8 +69,6 @@ export class Sitter implements Group {
     this.h = R.at(s).h;
     this.face = rng.chance(0.6) ? -1 : 1;
     this.timer = rng.range(1, 4);
-    this.sit = kind === 'hawk' ? gl.cells['hawk-perch'] : gl.cells[kind];
-    this.fly = kind === 'hawk' ? gl.cells.hawk : gl.cells[kind];
     this.c = { kind, x: this.x, y: this.y, z: this.z, state: 'perched', size: SIZE[kind] };
     if (kind === 'fox') {
       this.b = new Beast(SPECS.fox, rng.next());
@@ -183,27 +180,28 @@ export class Sitter implements Group {
     this.timer = this.kind === 'fox' ? this.rng.range(5, 7) : 99;
   }
 
-  draw(gl: WildGL): void {
+  draw(gl: WildGL, w: Wild): void {
     if (this.st === 'gone') return;
-    if (this.st === 'leave' && this.kind !== 'fox') {
-      const ph = this.clk * (this.kind === 'hawk' ? 6 : 8);
-      const glide = this.kind === 'hawk' && this.clk > 2.5 && Math.sin(this.clk * 1.3) > 0.2;
-      const base = this.kind === 'hawk' ? 2 : GF.fly; // (the hawk's row: two seen from below, then side on)
-      const f = glide ? base + 4 : base + (Math.floor(ph) % 4);
-      gl.push(this.fly[f] ?? this.fly[0], this.x, this.y, this.z, 1, !gl.goesRight(this.vx, this.vz, this.vy), clamp(this.vy * 0.06, -0.3, 0.3) * (gl.goesRight(this.vx, this.vz) ? 1 : -1));
-      return;
-    }
     if (this.b) {
       gl.beasts.get('fox')?.add(this.b, BREED_ROW.fox, this.b.seed);
       return;
     }
+    const hawk = this.kind === 'hawk';
     if (this.st === 'leave') {
-      gl.push(this.sit[this.frame], this.x, this.y, this.z, 1, !gl.goesRight(this.vx, this.vz));
+      // Off the post: a drop, then strong beats (a hawk's broken by glides), out over the field.
+      const glide = hawk && this.clk > 2.5 && Math.sin(this.clk * 1.3) > 0.2;
+      const p = flying(this.clk * (hawk ? 2.2 : 3.6), hawk ? 0.75 : 0.9, glide ? 1 : 0);
+      const sp = Math.hypot(this.vx, this.vz);
+      gl.birds.add(this.kind, this.x, this.y, this.z, Math.atan2(this.vz, this.vx), clamp(Math.atan2(this.vy, sp) * 0.7, -0.5, 0.6), 0, 1, p, 0, 12);
       return;
     }
-    const fx = Math.cos(this.h) * this.face;
-    const fz = Math.sin(this.h) * this.face;
-    gl.push(this.sit[this.frame] ?? this.sit[0], this.x, this.y, this.z, this.kind === 'hawk' ? 1.2 : 1, !gl.goesRight(fx, fz));
+    // Sat up on the post, looking about; a crow pecks at the rail.
+    const p = rest();
+    p.tail = -0.15;
+    if (hawk && this.frame === 1) p.yaw = Math.sin(this.clk * 0.7) > 0 ? 1.1 : -0.8;
+    if (!hawk && this.frame === GF.peck) p.pitch = 1.1;
+    if (this.st === 'alert') p.yaw = 0.6 * Math.sin(w.t * 9);
+    gl.birds.add(this.kind, this.x, this.y, this.z, this.h + (this.face < 0 ? Math.PI : 0), hawk ? 0.75 : this.frame === GF.peck ? -0.15 : 0.25, 0, hawk ? 1.05 : 1, p, 0, 12);
   }
 
   each(f: (c: Creature) => void): void {

@@ -8,7 +8,8 @@
 import { RNG, clamp, lerp } from '../../engine/rng';
 import type { PoleRun } from './route';
 import type { WildGL } from './wildlife-gl';
-import { PF, Cell } from './wildlife-paint';
+import { PF } from './wildlife-paint';
+import { rest, flying } from './bird-mesh';
 import { Group, Wild, Creature, flat, onScreen, sideDir } from './wildlife-lib';
 import { env } from './env';
 import { floraU } from './flora-mat';
@@ -46,7 +47,6 @@ const BIRDS: Record<string, string> = { sparrow: 'sparrows', swallow: 'swallows'
 
 export class WireFlock implements Group {
   private birds: Bird[] = [];
-  private cells: Cell[];
   private startled = false;
   /** Startled at this distance ahead along the road (0: they don't mind cars). */
   private shy: number;
@@ -73,7 +73,6 @@ export class WireFlock implements Group {
     private rng: RNG,
     incoming: boolean,
   ) {
-    this.cells = gl.cells[kind];
     this.shy = rng.chance(0.8) ? rng.range(9, 30) : 0;
     this.decide = rng.range(2, 3.5);
     this.reland = rng.chance(0.45);
@@ -316,21 +315,50 @@ export class WireFlock implements Group {
     return live > 0;
   }
 
-  draw(gl: WildGL): void {
+  draw(gl: WildGL, w: Wild): void {
     if (this.waiting) return;
+    const B = gl.birds;
+    const big = this.kind === 'crow' || this.kind === 'dove';
     for (const b of this.birds) {
       if (b.c.state === 'gone') continue;
+      // Each its own small difference (from its size, which is its own).
+      const own = (b.size * 9301) % 1;
       if (b.mode === 'perch') {
-        const fx = Math.cos(b.h) * b.face;
-        const fz = Math.sin(b.h) * b.face;
-        gl.push(this.cells[b.frame], b.x, b.y + 0.01, b.z, b.size, !gl.goesRight(fx, fz));
+        // On the wire across it, facing into the wind (or away), each turned a little its own way;
+        // sat up, the tail down past the wire.
+        const yaw = b.h + (b.face > 0 ? Math.PI / 2 : -Math.PI / 2) + (own - 0.5) * 0.7;
+        const p = rest();
+        let size = b.size;
+        p.tail = -0.25 + Math.sin(w.t * 1.3 + own * 40) * 0.05;
+        if (b.frame === PF.fluff) {
+          size *= 1.12;
+          p.pitch = 0.2;
+        } else if (b.frame === PF.look) p.yaw = own > 0.5 ? 0.9 : -0.9;
+        else if (b.frame === PF.preen) {
+          p.yaw = own > 0.5 ? 2.3 : -2.3;
+          p.pitch = 0.55;
+        } else if (b.frame === PF.fly + 1) {
+          // A stretch of the wings, or a flick.
+          p.fold = 0.45;
+          p.flap = 0.7;
+        }
+        B.add(this.kind, b.x, b.y + 0.005, b.z, yaw, big ? 0.3 : 0.5, 0, size, p, 0, 11);
         continue;
       }
-      // Flying: quick beats in bursts and short glides (bounding flight); open wings landing.
-      const ph = b.flap * 9;
-      const burst = b.mode === 'land' && Math.hypot(b.vx, b.vz) < 3 ? true : Math.sin(b.flap * 2.3 + b.size * 20) > -0.55;
-      const f = burst ? PF.fly + (Math.floor(ph) % 4) : PF.glide;
-      gl.push(this.cells[f], b.x, b.y, b.z, b.size, !gl.goesRight(b.vx, b.vz, b.vy), clamp(b.vy * 0.06, -0.3, 0.3) * (gl.goesRight(b.vx, b.vz) ? 1 : -1));
+      // Flying: quick beats in bursts and short glides (bounding flight, the wings shut for the
+      // bound); hovering on open, beating wings to land, the feet coming down.
+      const sp = Math.hypot(b.vx, b.vz);
+      const landing = b.mode === 'land' && sp < 3;
+      const burst = landing || Math.sin(b.flap * 2.3 + b.size * 20) > -0.55;
+      const p = flying(b.flap * (big ? 4 : 7) + own, big ? 0.85 : 1.0, burst ? 0 : 1);
+      if (!burst && !big && this.kind !== 'starling' && this.kind !== 'swallow') p.fold = 0.85;
+      if (landing) {
+        p.legs = 1;
+        p.tail = -0.3;
+      }
+      const pitch = clamp(Math.atan2(b.vy, Math.max(0.5, sp)) * 0.7 + (landing ? 0.5 : 0), -0.6, 0.9);
+      const yaw = sp > 0.2 ? Math.atan2(b.vz, b.vx) : b.h;
+      B.add(this.kind, b.x, b.y, b.z, yaw, pitch, b.mode === 'fly' ? this.turn * 0.8 : 0, b.size, p, 0, 11);
     }
   }
 

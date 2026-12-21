@@ -9,11 +9,9 @@
 // - gulls hanging in the wind along the coast.
 import { RNG, clamp } from '../../engine/rng';
 import type { WildGL } from './wildlife-gl';
-import type { Cell } from './wildlife-paint';
+import { flying } from './bird-mesh';
 import { Group, Wild, Creature, flat, TAU } from './wildlife-lib';
 import { env } from './env';
-
-const FLY = 4;
 
 interface Flyer {
   x: number;
@@ -24,11 +22,15 @@ interface Flyer {
   vz: number;
   ph: number;
   size: number;
+  /** Banking (radians, + right wing down), from how fast it turns. */
+  roll: number;
+  /** Its heading last frame (for the bank). */
+  yaw: number;
   c: Creature;
 }
 
 function flyer(kind: string, size: number, rng: RNG): Flyer {
-  return { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, ph: rng.next() * 4, size, c: { kind, x: 0, y: 0, z: 0, state: 'flying', size: 1 } };
+  return { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, ph: rng.next() * 4, size, roll: 0, yaw: NaN, c: { kind, x: 0, y: 0, z: 0, state: 'flying', size: 1 } };
 }
 const sync = (f: Flyer) => {
   f.c.x = f.x;
@@ -36,10 +38,19 @@ const sync = (f: Flyer) => {
   f.c.z = f.z;
 };
 
-/** A flap frame: `rate` beats a second, gliding part of the time. */
-function flapFrame(f: Flyer, t: number, rate: number, glide: number, base: number, glideCol: number): number {
-  if (glide > 0 && Math.sin(t * 0.9 + f.ph * 3) < glide * 2 - 1) return glideCol;
-  return base + (Math.floor((t * rate + f.ph) * 4) % 4);
+/** How much it's gliding now (0..1): part of the time, eased in and out. */
+function gliding(f: Flyer, t: number, glide: number): number {
+  if (glide <= 0) return 0;
+  return clamp((glide * 2 - 1 - Math.sin(t * 0.9 + f.ph * 3)) * 4, 0, 1);
+}
+/** Heading, nose-up and bank from its velocity (the bank eased from how fast the heading turns). */
+function attitude(f: Flyer, dt: number, bank = 0.35): void {
+  const h = Math.atan2(f.vz, f.vx);
+  if (f.yaw === f.yaw && dt > 0) {
+    const d = Math.atan2(Math.sin(h - f.yaw), Math.cos(h - f.yaw)) / dt;
+    f.roll += (clamp(d * bank, -0.9, 0.9) - f.roll) * Math.min(1, dt * 4);
+  }
+  f.yaw = h;
 }
 
 // ---- A flock crossing the sky: geese, crows, an owl ----------------------------------------
@@ -49,7 +60,6 @@ export class Crossing implements Group {
   private offs: [number, number, number][] = [];
   private t = 0;
   private dur: number;
-  private cells: Cell[];
   private px: number;
   private pz: number;
   private py: number;
@@ -73,7 +83,6 @@ export class Crossing implements Group {
     qz: number,
     len: number,
   ) {
-    this.cells = gl.cells[kind];
     this.dx = Math.cos(heading);
     this.dz = Math.sin(heading);
     this.px = qx - this.dx * len * 0.5;
@@ -123,15 +132,15 @@ export class Crossing implements Group {
   }
 
   draw(gl: WildGL, w: Wild): void {
-    const right = gl.goesRight(this.dx, this.dz);
     // Far off, each bird is drawn bigger to stay legible: spread the flock to match,
     // so a V still reads as a V (about the leader).
     const L = this.f[0];
-    const k = gl.keep(this.cells[0], L.x, L.y, L.z);
+    const k = gl.birds.keep(this.kind, L.x, L.y, L.z, 9);
+    const yaw = Math.atan2(this.dz, this.dx);
     for (const f of this.f) {
-      const fr = flapFrame(f, w.t, this.rate, this.glide, FLY_OF[this.kind] ?? 0, (FLY_OF[this.kind] ?? 0) + 4);
-      const cl = this.cells[fr];
-      gl.push(cl, L.x + (f.x - L.x) * k, L.y + (f.y - L.y) * k, L.z + (f.z - L.z) * k, f.size * k, !right, 0, this.kind === 'owl' ? 0.42 : 0);
+      const p = flying(w.t * this.rate * 3 + f.ph, this.kind === 'goose' ? 0.7 : 0.85, gliding(f, w.t, this.glide));
+      if (this.kind === 'goose') p.pitch = 0.95;
+      gl.birds.add(this.kind, L.x + (f.x - L.x) * k, L.y + (f.y - L.y) * k, L.z + (f.z - L.z) * k, yaw, 0, Math.sin(w.t * 0.7 + f.ph) * 0.05, f.size * k, p, this.kind === 'owl' ? 0.42 : 0);
     }
   }
   each(fn: (c: Creature) => void): void {
@@ -139,8 +148,6 @@ export class Crossing implements Group {
   }
 }
 
-/** Where each kind's wingbeat starts in its row. */
-const FLY_OF: Record<string, number> = { goose: 0, gull: 0, owl: 0, crow: FLY, hawk: 2, starling: FLY, swallow: FLY, mallard: 3, hen: 3, heron: FLY, egret: FLY, bat: 0 };
 
 // ---- A murmuration --------------------------------------------------------------------------
 
@@ -149,7 +156,6 @@ export class Murmuration implements Group {
   private u: Float32Array;
   private t = 0;
   private dur: number;
-  private cells: Cell[];
   private cx: number;
   private cz: number;
   private cy: number;
@@ -158,7 +164,6 @@ export class Murmuration implements Group {
   private fromZ: number;
 
   constructor(w: Wild, gl: WildGL, rng: RNG, n: number, qx: number, qz: number) {
-    this.cells = gl.cells.speck;
     this.cx = qx;
     this.cz = qz;
     this.gy = w.c.route.ground(qx, qz);
@@ -220,8 +225,9 @@ export class Murmuration implements Group {
 
   draw(gl: WildGL, w: Wild): void {
     for (const f of this.f) {
-      const cl = this.cells[Math.floor((w.t * 9 + f.ph) * 4) % 4];
-      gl.push(cl, f.x, f.y, f.z, f.size * gl.keep(cl, f.x, f.y, f.z, 0.5));
+      const sp = Math.hypot(f.vx, f.vz);
+      const p = flying(w.t * 7 + f.ph, 0.9);
+      gl.birds.add('starling', f.x, f.y, f.z, Math.atan2(f.vz, f.vx), clamp(Math.atan2(f.vy, sp), -0.7, 0.7), 0, f.size * gl.birds.keep('starling', f.x, f.y, f.z, 7), p);
     }
   }
   each(fn: (c: Creature) => void): void {
@@ -235,7 +241,6 @@ export class Darters implements Group {
   private f: Flyer[] = [];
   private p: Float32Array;
   private t = 0;
-  private cells: Cell[];
   private gy: number;
   private leave: number;
 
@@ -249,7 +254,6 @@ export class Darters implements Group {
     private az: number,
     private s: number,
   ) {
-    this.cells = gl.cells[kind];
     this.gy = w.c.route.ground(ax, az);
     this.leave = rng.range(40, 80);
     this.p = new Float32Array(n * 8);
@@ -290,6 +294,7 @@ export class Darters implements Group {
       f.x = nx;
       f.y = ny;
       f.z = nz;
+      attitude(f, dt, bat ? 0.1 : 0.3);
       sync(f);
     }
     return this.s > w.car.s - 40 && go < 14;
@@ -298,8 +303,9 @@ export class Darters implements Group {
   draw(gl: WildGL, w: Wild): void {
     const bat = this.kind === 'bat';
     for (const f of this.f) {
-      const fr = bat ? Math.floor((w.t * 11 + f.ph) * 4) % 4 : flapFrame(f, w.t, 4.5, 0.45, FLY, FLY + 4);
-      gl.push(this.cells[fr], f.x, f.y, f.z, f.size, !gl.goesRight(f.vx, f.vz, f.vy), bat ? 0 : clamp(f.vy * 3, -0.35, 0.35) * (gl.goesRight(f.vx, f.vz) ? 1 : -1));
+      const p = bat ? flying(w.t * 9 + f.ph, 1.0) : flying(w.t * 5 + f.ph, 0.95, gliding(f, w.t, 0.45));
+      const sp = Math.hypot(f.vx, f.vz);
+      gl.birds.add(this.kind, f.x, f.y, f.z, f.yaw === f.yaw ? f.yaw : 0, clamp(Math.atan2(f.vy, sp) * 0.8, -0.6, 0.6), f.roll, f.size, p, 0, 9);
     }
   }
   each(fn: (c: Creature) => void): void {
@@ -316,7 +322,6 @@ export class Hawk implements Group {
   private turns: number;
   private gliding = false;
   private gh = 0;
-  private cells: Cell[];
   private cy: number;
   private r: number;
 
@@ -327,7 +332,6 @@ export class Hawk implements Group {
     private ax: number,
     private az: number,
   ) {
-    this.cells = gl.cells.hawk;
     this.f = flyer('hawk', rng.range(0.95, 1.1), rng);
     this.f.c.size = 1.3;
     this.cy = w.c.route.ground(ax, az) + rng.range(30, 55);
@@ -372,18 +376,19 @@ export class Hawk implements Group {
 
   draw(gl: WildGL, w: Wild): void {
     const f = this.f;
+    const k = gl.birds.keep('hawk', f.x, f.y, f.z, 9);
+    const yaw = Math.atan2(f.vz, f.vx);
     if (!this.gliding) {
-      // From below as it circles; banking toward the middle of the circle.
-      const bank = Math.cos(this.th) * 0.35 * Math.sign(this.turns);
-      const flex = Math.sin(w.t * 0.6 + f.ph) > 0.85 ? 1 : 0;
-      const cl = this.cells[flex];
-      gl.push(cl, f.x, f.y, f.z, f.size * gl.keep(cl, f.x, f.y, f.z), false, bank);
+      // Soaring round the thermal on still wings, banked into the circle; a flex of the wings now and then.
+      const p = flying(0, 0, 1);
+      if (Math.sin(w.t * 0.6 + f.ph) > 0.85) p.flap = 0.25;
+      p.tail = 0.05;
+      gl.birds.add('hawk', f.x, f.y, f.z, yaw, 0.04, 0.4 * Math.sign(this.turns), f.size * k, p);
     } else {
       // A few beats now and then, mostly gliding.
       const beat = Math.sin(this.t * 0.8) > 0.8;
-      const fr = beat ? 2 + (Math.floor(w.t * 3.5 * 4) % 4) : 6;
-      const cl = this.cells[fr];
-      gl.push(cl, f.x, f.y, f.z, f.size * gl.keep(cl, f.x, f.y, f.z), !gl.goesRight(f.vx, f.vz));
+      const p = flying(w.t * 3.2, 0.7, beat ? 0 : 1);
+      gl.birds.add('hawk', f.x, f.y, f.z, yaw, -0.05, 0, f.size * k, p);
     }
   }
   each(fn: (c: Creature) => void): void {
@@ -397,7 +402,6 @@ export class Gulls implements Group {
   private f: Flyer[] = [];
   private p: Float32Array;
   private t = 0;
-  private cells: Cell[];
   private gy: number;
 
   constructor(
@@ -409,7 +413,6 @@ export class Gulls implements Group {
     private az: number,
     private s: number,
   ) {
-    this.cells = gl.cells.gull;
     // Over the sea or the cliffs: up at about the road's height or above, against the sky.
     this.gy = Math.max(-5, w.c.route.ground(ax, az), w.c.route.roadY(s));
     this.p = new Float32Array(n * 6);
@@ -443,6 +446,7 @@ export class Gulls implements Group {
       f.x = nx;
       f.y = ny;
       f.z = nz;
+      attitude(f, dt, 0.5);
       sync(f);
     }
     return this.s > w.car.s - 60 && t < 180;
@@ -450,9 +454,9 @@ export class Gulls implements Group {
 
   draw(gl: WildGL, w: Wild): void {
     for (const f of this.f) {
-      const fr = flapFrame(f, w.t, 2.6, 0.6, 0, 4);
-      const cl = this.cells[fr];
-      gl.push(cl, f.x, f.y, f.z, f.size * gl.keep(cl, f.x, f.y, f.z), !gl.goesRight(f.vx, f.vz), clamp(f.vy * 2, -0.3, 0.3));
+      const p = flying(w.t * 2.4 + f.ph, 0.75, gliding(f, w.t, 0.6));
+      const sp = Math.hypot(f.vx, f.vz);
+      gl.birds.add('gull', f.x, f.y, f.z, f.yaw === f.yaw ? f.yaw : 0, clamp(Math.atan2(f.vy, sp) * 0.6, -0.4, 0.4), f.roll, f.size * gl.birds.keep('gull', f.x, f.y, f.z, 8), p);
     }
   }
   each(fn: (c: Creature) => void): void {

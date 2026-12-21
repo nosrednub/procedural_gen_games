@@ -14,10 +14,13 @@
 //
 // Deer, foxes, rabbits and marmots are lit 3D animals (beast-*.ts) that face and
 // step the way they go, graze, look round at the car and flag their tails; the
-// birds here (crows, ducks, herons, egrets, the roadrunner) are still sprites.
+// birds (crows, ducks, herons, egrets, the roadrunner) are small 3D birds
+// (bird-mesh.ts) that walk on their own legs, float and dabble, and beat away.
+// Butterflies are still painted sprites, at their size they read as they are.
 import { RNG, clamp } from '../../engine/rng';
 import type { WildGL } from './wildlife-gl';
 import { QF, RF, GF, DF, Cell } from './wildlife-paint';
+import { rest, flying } from './bird-mesh';
 import { Group, Wild, Creature, flat, sideDir, TAU } from './wildlife-lib';
 import { WATER } from './route';
 import { Beast } from './beast-pose';
@@ -29,7 +32,6 @@ type St = 'hidden' | 'enter' | 'idle' | 'alert' | 'flee' | 'walk' | 'fly' | 'gon
 
 interface Mob {
   kind: string;
-  cells: Cell[];
   x: number;
   y: number;
   z: number;
@@ -54,8 +56,6 @@ interface Mob {
   floor: number;
   rng: RNG;
   c: Creature;
-  /** Bright self-light (pale things at night). */
-  glow: number;
   /** Drawn in 3D: its pose (beast-pose.ts), species and breed. */
   b: Beast | null;
   sp: string;
@@ -79,7 +79,7 @@ export class Critters implements Group {
   add(gl: WildGL, kind: string, x: number, z: number, rng: RNG, size = 1, floor = -Infinity): Mob {
     const y = Math.max(this.w.c.route.ground(x, z), floor);
     const q = this.w.c.route.near(x, z);
-    const m: Mob = { kind, cells: gl.cells[kind], x, y, z, h: rng.next() * TAU, v: 0, st: 'idle', timer: rng.range(1, 5), clk: rng.next() * 10, frame: 0, size, s: q.s, tx: x, tz: z, vy: 0, gt: 0, gy: y, floor, rng: rng.fork(), c: { kind: KIND_NAME[kind] ?? kind, x, y, z, state: 'idle', size: SIZE[kind] ?? 0.5 }, glow: 0, b: null, sp: '', breed: 0 };
+    const m: Mob = { kind, x, y, z, h: rng.next() * TAU, v: 0, st: 'idle', timer: rng.range(1, 5), clk: rng.next() * 10, frame: 0, size, s: q.s, tx: x, tz: z, vy: 0, gt: 0, gy: y, floor, rng: rng.fork(), c: { kind: KIND_NAME[kind] ?? kind, x, y, z, state: 'idle', size: SIZE[kind] ?? 0.5 }, b: null, sp: '', breed: 0 };
     const bo = BEAST_OF[kind];
     if (bo) {
       m.sp = bo[0];
@@ -166,14 +166,14 @@ export class Critters implements Group {
     b.update(dt, (x, z) => Math.max(R.ground(x, z), m.floor), 0.25);
   }
 
-  draw(gl: WildGL): void {
+  draw(gl: WildGL, w: Wild): void {
     for (const m of this.mobs) {
       if (m.st === 'gone' || m.st === 'hidden') continue;
       if (m.b) {
         gl.beasts.get(m.sp)?.add(m.b, m.breed, m.b.seed);
         continue;
       }
-      gl.push(m.cells[m.frame], m.x, m.y, m.z, m.size, !gl.goesRight(Math.cos(m.h), Math.sin(m.h)), 0, m.glow);
+      birdPose(gl, m, w);
     }
   }
 
@@ -184,6 +184,96 @@ export class Critters implements Group {
 
 const KIND_NAME: Record<string, string> = { doe: 'deer', stag: 'deer', mallard: 'duck', hen: 'duck' };
 const SIZE: Record<string, number> = { doe: 1.6, stag: 1.8, fox: 0.9, rabbit: 0.4, marmot: 0.5, roadrunner: 0.5, mallard: 0.5, hen: 0.5, heron: 1.2, egret: 1, crow: 0.45 };
+
+// ---- The birds on the ground and the water (3D: bird-mesh.ts) ----------------------------------
+
+/** A ground bird drawn from what it's doing: the brains set its state and frame. */
+function birdPose(gl: WildGL, m: Mob, w: Wild): void {
+  const B = gl.birds;
+  const own = m.size * 7.13 + m.s * 0.37;
+  const k = m.kind;
+  // (By its state: a crow keeps its last wingbeat frame a moment after it lands.)
+  const flyingNow = m.st === 'fly';
+  if (k === 'mallard' || k === 'hen') {
+    if (flyingNow) {
+      // Coming in: quick beats, the neck out; gliding the last of it, feet forward for the water.
+      const glide = m.frame === DF.glide;
+      const p = flying(w.t * 4.5 + own, 0.85, glide ? 1 : 0);
+      p.pitch = 0.95;
+      if (glide) p.legs = 0.6;
+      B.add(k, m.x, m.y, m.z, m.h, glide ? 0.25 : 0, 0, m.size, p, 0, 10);
+      return;
+    }
+    // Afloat, low in the water: paddling along (a little bob, the tail wagging), or up-ending to dabble.
+    const p = rest();
+    p.legs = 0;
+    p.tail = -0.2 + Math.sin(w.t * 3 + own) * 0.08;
+    let y = WATER + 0.06 + Math.sin(w.t * 2.2 + own) * 0.008;
+    let pitch = Math.sin(w.t * 1.7 + own) * 0.04;
+    if (m.frame === DF.dabble) {
+      pitch = -1.25;
+      y = WATER + 0.05;
+      p.pitch = 0.5;
+    } else if (m.frame === DF.bob) p.pitch = 0.25;
+    B.add(k, m.x, y, m.z, m.h, pitch, 0, m.size, p, 0, 10);
+    return;
+  }
+  if (k === 'heron' || k === 'egret') {
+    if (m.st === 'fly') {
+      // Slow, deep beats; the neck drawn back in, the legs trailing.
+      const p = flying(m.clk * 0.16 + own, 0.75);
+      p.pitch = 1.0;
+      B.add(k, m.x, m.y, m.z, m.h, 0.08, 0, m.size, p, 0, 10);
+      return;
+    }
+    const p = rest();
+    p.tail = -0.1;
+    if (m.frame === GF.peck) {
+      // The neck out and down: watching the water, or the strike.
+      p.neck = 1;
+      p.pitch = 1.0;
+    } else if (m.st === 'alert') p.neck = 0.6;
+    if (m.st === 'walk') p.swing = Math.sin((m.clk / 0.7) * Math.PI * 2) * 0.45;
+    B.add(k, m.x, m.y, m.z, m.h, m.frame === GF.peck ? 0.05 : 0.35, 0, m.size, p, 0, 10);
+    return;
+  }
+  if (k === 'roadrunner') {
+    const p = rest();
+    if (m.st === 'walk' || m.st === 'flee') {
+      // Running: long strides measured on the ground, leaning into it, the tail out level.
+      p.swing = Math.sin((m.clk / 0.55) * Math.PI * 2) * 0.95;
+      p.tail = 0.05;
+      p.pitch = -0.3;
+      B.add(k, m.x, m.y, m.z, m.h, -0.3, 0, m.size, p, 0, 10);
+    } else {
+      // Stopped dead: the tail cocked up, the head up and round.
+      p.tail = 0.7;
+      p.yaw = Math.sin(w.t * 1.1 + own) * 0.6;
+      B.add(k, m.x, m.y, m.z, m.h, 0.15, 0, m.size, p, 0, 10);
+    }
+    return;
+  }
+  // A crow: walks (legs measured on the ground), pecks, flaps up and a little further off.
+  if (flyingNow) {
+    const p = flying(w.t * 3.6 + own, 0.95);
+    const left = Math.hypot(m.tx - m.x, m.tz - m.z);
+    if (left < 2.5) {
+      p.legs = 1;
+      p.tail = -0.3;
+    }
+    B.add(k, m.x, m.y, m.z, m.h, left < 2.5 ? 0.35 : 0, 0, m.size, p, 0, 10);
+    return;
+  }
+  const p = rest();
+  p.tail = -0.1;
+  let pitch = 0.15;
+  if (m.frame === GF.peck) {
+    p.pitch = 1.0;
+    pitch = -0.2;
+  }
+  if (m.st === 'walk') p.swing = Math.sin((m.clk / 0.24) * Math.PI * 2) * 0.5;
+  B.add(k, m.x, m.y, m.z, m.h, pitch, 0, m.size, p, 0, 10);
+}
 
 // ---- Moving about ----------------------------------------------------------------------------
 

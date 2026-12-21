@@ -1,6 +1,6 @@
 // Wildlife: birds on the wires and in the sky, animals along the road. Calm and
-// small, painted like everything else (wildlife-paint.ts), drawn in one go
-// (wildlife-gl.ts).
+// small: the animals and birds in 3D (beast-*.ts, bird-mesh.ts), the butterflies
+// painted (wildlife-paint.ts), all drawn in one go (wildlife-gl.ts).
 //
 // Everything has a flow. As the road ahead comes within reach, each stretch of
 // it is rolled for what lives there (seeded by the stretch, so the same road
@@ -13,7 +13,7 @@
 //
 // The first time each creature is seen on screen it goes in the journal. The
 // game can ask what is near a point with `wildlifeNear` (read-only).
-import type { DecorCtx, Decor } from './decor';
+import type { DecorCtx, Decor, Warm } from './decor';
 import type { Biome } from './route';
 import { WATER } from './route';
 import { RNG, clamp } from '../../engine/rng';
@@ -27,6 +27,8 @@ import { Critters, Flutter, deerBrain, rabbitBrain, foxBrain, roadrunnerBrain, m
 import { progress } from './progress';
 import { env } from './env';
 import { LOOK } from './car';
+import { beastLight } from './beast-mesh';
+import { Birds, BIRD_LOOKS, rest } from './bird-mesh';
 
 /** Road ahead rolled for life: ground cells, and the sky's. */
 const CELL = 50;
@@ -498,14 +500,16 @@ export default function wildlife(c: DecorCtx): Decor {
       },
       near: wildlifeNear,
       /**
-       * Testing the 3D animals: one `kind` (doe, stag, fox, rabbit, marmot) at road position car.s + ahead,
+       * Testing the 3D animals: one `kind` (doe, stag, fox, rabbit, marmot; crow, mallard, hen, heron, egret, roadrunner) at road position car.s + ahead,
        * d metres to the right, in a state (idle, walk, flee, alert...), walking to (ahead2, d2) if given.
        */
       place(kind: string, ahead: number, d: number, st = 'idle', to?: [number, number], v = 1.3) {
-        const brain = { doe: deerBrain, stag: deerBrain, fox: foxBrain, rabbit: rabbitBrain, marmot: marmotBrain } as Record<string, typeof deerBrain>;
+        const brain = { doe: deerBrain, stag: deerBrain, fox: foxBrain, rabbit: rabbitBrain, marmot: marmotBrain, crow: crowBrain, mallard: duckBrain, hen: duckBrain, heron: heronBrain, egret: heronBrain, roadrunner: roadrunnerBrain } as Record<string, typeof deerBrain>;
         const g = new Critters(w, kind, brain[kind] ?? deerBrain);
         const p = at(w.car.s + ahead, d);
-        const m = g.add(gl, kind, p.x, p.z, new RNG(Math.floor(Math.random() * 1e6)));
+        const wet = ['mallard', 'hen', 'heron', 'egret'].includes(kind);
+        const m = g.add(gl, kind, p.x, p.z, new RNG(Math.floor(Math.random() * 1e6)), 1, wet ? WATER - 0.3 : -Infinity);
+        if (kind === 'mallard' || kind === 'hen') m.y = WATER;
         (m as { st: string }).st = st;
         if (to) {
           const q = at(w.car.s + to[0], to[1]);
@@ -538,13 +542,23 @@ export default function wildlife(c: DecorCtx): Decor {
   });
 
   return {
+    /** One bird of each shape, so their shader compiles under the title card (warm.ts). */
+    warm(): Warm {
+      const b = new Birds();
+      b.begin();
+      for (const l of BIRD_LOOKS) b.add(l, 0, 0, 0, 0, 0, 0, 1, rest());
+      b.end();
+      return { roots: [b.group], done: () => b.group.removeFromParent() };
+    },
     update(dt, _t, car) {
       // Our own clock (the drive's starts below zero while the land settles).
       w.t += Math.max(0, dt);
       Object.assign(w.car, car);
+      beastLight(car.night);
       frame++;
       gl.mesh.visible = gl.glow.visible = !dbg.off;
       for (const b of gl.beasts.values()) b.group.visible = !dbg.off;
+      gl.birds.group.visible = !dbg.off;
       if (dbg.off) return;
       // A jump along the road (testing, or a new trip): start afresh here.
       if (!(Math.abs(car.s - lastS) < 150)) {
