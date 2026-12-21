@@ -314,10 +314,13 @@ export class HandMotion {
     // Withdraw: fingers loosen and curl as the arm comes in.
     const wd = Math.min(1, Math.max(0, this.withdraw));
     if (wd > 0) {
+      // (Not a pointing index finger: drawing on the glass it stays out straight, its tip on the glass
+      // where the arm puts it, hand3d.ts; curled, it hung a few centimetres short of the line it drew.)
       for (let k = 0; k < 4; k++) {
-        out[FLEX + k * 3] += wd * 0.35;
-        out[FLEX + k * 3 + 1] += wd * 0.5;
-        out[FLEX + k * 3 + 2] += wd * 0.35;
+        const c = wd * (k === 0 ? 1 - Math.min(1, Math.max(0, wp)) : 1);
+        out[FLEX + k * 3] += c * 0.35;
+        out[FLEX + k * 3 + 1] += c * 0.5;
+        out[FLEX + k * 3 + 2] += c * 0.35;
       }
       out[PITCH] -= wd * 0.08;
     }

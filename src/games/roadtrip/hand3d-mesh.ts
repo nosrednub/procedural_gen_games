@@ -14,15 +14,20 @@
 // forearm and upper arm straight back along -x. The fingers are spread in the bind
 // pose (more than any pose spreads them) so no finger is meshed fused to the next.
 import * as THREE from 'three';
+import { CHILD } from './child-body';
 
 type V3 = [number, number, number];
 
-// ---- The skeleton (metres; a 9- or 10-year-old: long enough to reach out of the window from the seat) ----
-export const UPPER = 0.245;
-/** The forearm, elbow to wrist: the hand (wrist to fingertip, 0.131) about 0.7 of it, as a child's is. */
-export const FORE = 0.185;
+// ---- The skeleton (metres; an 8-year-old's, child-body.ts) ----
+export const UPPER = CHILD.upperArm;
+/** The forearm, elbow to wrist: the hand (wrist to fingertip, 0.131) about 0.75 of it, as a child's is (child-body.ts). */
+export const FORE = CHILD.forearm;
+/** The arm's girth (child-body.ts): the forearm's and upper arm's cross-sections are scaled by it. */
+const GIRTH = CHILD.armGirth;
 export const ELBOW_X = -FORE;
 export const SHOULDER_X = -FORE - UPPER;
+/** Where the T-shirt's sleeve ends: a little over half way down the upper arm. */
+const SLEEVE_HEM = SHOULDER_X + UPPER * 0.57;
 export interface FingerDef {
   /** The knuckle (MCP joint). */
   mcp: V3;
@@ -182,7 +187,10 @@ function prof(t: number): [number, number] {
 }
 function dForearm(px: number, py: number, pz: number): number {
   const t = (px - FA0) / (FA1 - FA0);
-  const [A, Bt] = prof(t);
+  const [A0, B0] = prof(t);
+  // (Slimmer by the arm's girth toward the elbow; the wrist, where the hand joins, as sculpted.)
+  const gk = GIRTH + (1 - GIRTH) * Math.min(1, Math.max(0, (t - 0.6) / 0.4));
+  const A = A0 * gk, Bt = B0 * gk;
   // A slight flattening of the back (the radius and ulna side by side), offset a touch toward the palm.
   const yc = -0.0015 * Math.min(1, Math.max(0, t));
   const y = py - yc, z = pz;
@@ -201,7 +209,6 @@ interface Field {
   sleeveIn: Cone;
   mc: Cone[];
   knuckle: { c: V3; r: number }[];
-  dimple: V3[];
   fingers: Cone[][];
   thumb: Cone[];
   thenar: { c: V3; r: V3 };
@@ -237,12 +244,13 @@ function buildField(): Field {
   const thumb = [0, 1, 2].map((j) => cone(tp[j], tp[j + 1], THUMB.r[j], THUMB.r[j + 1]));
   const mc = FINGERS.map((f) => cone([0.01, 0.0015, f.mcp[2] * 0.55], [f.mcp[0] - 0.004, f.mcp[1] + 0.001, f.mcp[2]], 0.0074, f.r[0] * 0.92));
   return {
-    upper: cone([SHOULDER_X + 0.02, 0.0, 0.0], [ELBOW_X, 0.0, 0.0], 0.033, 0.0265),
-    sleeve: cone([SHOULDER_X + 0.0, 0.002, 0.0], [ELBOW_X - 0.11, 0.002, 0.0], 0.042, 0.0405),
-    sleeveIn: cone([SHOULDER_X - 0.03, 0.002, 0.0], [ELBOW_X - 0.1, 0.002, 0.0], 0.0395, 0.0385),
+    upper: cone([SHOULDER_X + 0.02, 0.0, 0.0], [ELBOW_X, 0.0, 0.0], 0.033 * GIRTH, 0.0265 * GIRTH),
+    sleeve: cone([SHOULDER_X + 0.0, 0.002, 0.0], [SLEEVE_HEM - 0.003, 0.002, 0.0], 0.042 * GIRTH, 0.0405 * GIRTH),
+    sleeveIn: cone([SHOULDER_X - 0.03, 0.002, 0.0], [SLEEVE_HEM + 0.007, 0.002, 0.0], 0.0395 * GIRTH, 0.0385 * GIRTH),
     mc,
-    knuckle: FINGERS.map((f) => ({ c: [f.mcp[0] - 0.0015, f.mcp[1] + 0.0004, f.mcp[2]] as V3, r: f.r[0] * 1.04 })),
-    dimple: FINGERS.slice(0, 4).map((f) => [f.mcp[0] - 0.002, f.mcp[1] + f.r[0] + 0.0022, f.mcp[2]] as V3),
+    // The heads of the hand's bones: low bumps on the flat hand, standing out as the fingers curl
+    // away from under them (they move with the hand, the fingers' skin rolls off them).
+    knuckle: FINGERS.map((f) => ({ c: [f.mcp[0] - 0.0012, f.mcp[1] + 0.0012, f.mcp[2]] as V3, r: f.r[0] * 1.06 })),
     fingers,
     thumb,
     thenar: { c: [0.027, -0.0115, -0.0145], r: [0.021, 0.0105, 0.0125] },
@@ -282,7 +290,7 @@ function field(F: Field, x: number, y: number, z: number, cut = 1e9): number {
     const up = dCone(F.upper, x, y, z);
     arm = smin(fa, up, 0.012);
     // The sleeve: a loose solid tube with a rounded hem over the upper arm.
-    const sl = smax(dCone(F.sleeve, x, y, z), x - (ELBOW_X - 0.107), 0.004);
+    const sl = smax(dCone(F.sleeve, x, y, z), x - SLEEVE_HEM, 0.004);
     if (sl < arm) (arm = sl), (region = R_SLEEVE);
   }
   if (boxLB(F.handLo, F.handHi, x, y, z) > Math.min(arm, cut) + 0.012) {
@@ -304,11 +312,8 @@ function field(F: Field, x: number, y: number, z: number, cut = 1e9): number {
     }
     palm = smin(palm, dEll(x, y, z, F.thenar.c, F.thenar.r), 0.011);
     palm = smin(palm, dEll(x, y, z, F.hypo.c, F.hypo.r), 0.01);
-    // Soft dimples over the knuckles, as a child's hand has.
-    for (const d of F.dimple) {
-      const dd = Math.hypot((x - d[0]) * 0.8, y - d[1], (z - d[2]) * 1.3) - 0.0034;
-      if (dd < 0.004) palm = smax(palm, -dd, 0.0022);
-    }
+    // (No dimples carved over the knuckles: on the flat hand they read as holes, and as the fingers
+    // curled they stayed where the knuckles should stand out.)
     if (palm < best) (best = palm), (region = R_PALM);
   }
   let hand = region === R_SLEEVE ? Math.min(arm, palm) : smin(arm, palm, 0.014);
@@ -543,9 +548,13 @@ export function buildArmGeometry(): ArmGeometry {
         tot += q;
       }
       let used = 0;
+      // (On the back, over the knuckle, the skin stays with the hand's bone, the knuckle's crest, and
+      // hands over to the finger past it: so the knuckle stands proud as the finger bends, instead of
+      // the crest being pulled down round the joint and the back of the hand caving.)
+      const back = ss(0.2, 0.6, ny_) * ss(0.0, 0.004, y);
       for (let k = 0; k < 4; k++) {
         const s = local(B_FINGER + k * 3).x;
-        const a = ss(-0.008, 0.006, s) * (wz[k] / tot) * hw;
+        const a = (ss(-0.008, 0.006, s) * (1 - back) + ss(0.002, 0.011, s) * back) * (wz[k] / tot) * hw;
         add(B_FINGER + k * 3, a);
         used += a;
       }
@@ -589,7 +598,9 @@ export function buildArmGeometry(): ArmGeometry {
       const f = FINGERS[k];
       const s = local(B_FINGER + k * 3).x;
       const j1 = f.len[0], j2 = j1 + f.len[1];
-      const base = ss(-0.007, 0.006, s);
+      // (The back of the finger's root, over the knuckle, stays with the hand a little longer: see the palm's.)
+      const kb = ss(0.2, 0.6, ny_) * ss(f.mcp[1], f.mcp[1] + 0.004, y);
+      const base = ss(-0.007, 0.006, s) * (1 - kb) + ss(0.0, 0.009, s) * kb;
       const a1 = ss(j1 - 0.0032, j1 + 0.0032, s);
       const a2 = ss(j2 - 0.0028, j2 + 0.0028, s);
       add(B_HAND, 1 - base);

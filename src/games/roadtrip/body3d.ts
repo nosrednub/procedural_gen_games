@@ -16,6 +16,7 @@
 import * as THREE from 'three';
 import { WINDOW_SUN_GLSL } from './hand3d-mat';
 import { BODY_NOW } from './head';
+import { CHILD } from './child-body';
 
 type V3 = [number, number, number];
 const DEG = Math.PI / 180;
@@ -25,15 +26,12 @@ const smooth = (a: number, b: number, x: number) => {
   return t * t * (3 - 2 * t);
 };
 
-// ---- The body (car space, m: x forward, y up, z right). A 9- or 10-year-old, as the arm is. ----
+// ---- The body (car space, m: x forward, y up, z right). Its proportions are child-body.ts's, the arm's too. ----
 /** The hip joints on the rear seat (right, left), and the seat's top under them. */
-export const HIPS: V3[] = [
-  [-0.71, 0.7, 0.605],
-  [-0.71, 0.7, 0.435],
-];
-/** Thigh (hip to knee) and shin (knee to ankle). */
-const L1 = 0.36;
-const L2 = 0.33;
+export const HIPS: V3[] = CHILD.hips;
+/** Thigh (hip to knee) and shin (knee to ankle) (child-body.ts). */
+const L1 = CHILD.thigh;
+const L2 = CHILD.shin;
 
 // Materials (aMat.x): what each vertex is.
 const M_SKIN = 0;
@@ -820,7 +818,7 @@ export class Body3D {
     // (The shoulders' middle: in from the right shoulder, a little lower, as the arm leans it.)
     // (The head sits well forward of the chest, as a child's does leaning to look out: the eye a hand's
     // breadth in front of the collarbones, so looking down shows the chest and the belt across it.)
-    const top = o.shoulder.clone().add(o.lean).add(this.v.set(-0.085, -0.05, -0.165));
+    const top = o.shoulder.clone().add(o.lean).add(this.v.set(...CHILD.chestFromShoulder));
     // (The head's own moves beyond the torso's lean, slumping back or sitting up, are the upper body's too:
     // the shoulders go with the head, so the eye stays above the chest.)
     top.add(this.v.copy(BODY_NOW.offset).sub(BODY_NOW.lookBack).sub(o.body).multiplyScalar(0.85));
