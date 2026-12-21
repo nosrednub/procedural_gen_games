@@ -176,7 +176,8 @@ export class Play {
     this.targets = i.shut ? [] : this.find(i);
     const near = this.targets.filter((x) => x.err < x.reach).sort((a, b) => a.err / a.reach - b.err / b.reach)[0];
     const auto = this.autoGesture && near ? this.best(near) : 'flat';
-    const pressed = i.play ? this.held(near) ?? (auto !== 'flat' ? auto : null) : null;
+    const held = this.held(near);
+    const pressed = i.play ? held ?? (auto !== 'flat' ? auto : null) : null;
     let pose: HandPose = 'flat';
     let aim: [number, number] | undefined;
     let strength = 0.6;
@@ -196,6 +197,11 @@ export class Play {
         if (want !== 'flat') prompt = `${near.name}: ${this.keyFor(want)} to ${this.verb(want)}`;
         else prompt = near.name;
       }
+    } else if (i.ride && held) {
+      // Riding along, the gesture keys work too: the hand does what's held, wherever it is.
+      pose = held;
+      strength = 1;
+      if (near) aim = near.aim;
     } else if (i.auto && near) {
       pose = near.auto;
       // A fence is ridden, and plucked now and then.

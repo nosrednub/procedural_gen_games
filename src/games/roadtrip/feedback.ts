@@ -529,6 +529,13 @@ export class Feedback {
       case 'trees': {
         if (t >= on.tNext) {
           on.tNext = t + 0.09;
+          // (The leaves come off where the fingers are: on the eye's ray through the fingertips, as deep
+          // as the treetop. Riding along the line is traced lower than the real tops, and leaves thrown
+          // from up there swirled far above a hand down at the bottom of the window.)
+          i.camera.getWorldPosition(E);
+          const dist = A.copy(P).add(this.o.world.position).distanceTo(E);
+          V.set(i.handX, 1 - (2 * i.tip[1]) / REF_H, 0.5).unproject(i.camera).sub(E).normalize();
+          P.copy(E).addScaledVector(V, dist).sub(this.o.world.position);
           this.burst(P, 'leaf', 2 + (Math.random() < 0.5 ? 1 : 0), 1.4 * big);
           if (Math.random() < 0.12) this.o.sound('leaf', pan);
         }

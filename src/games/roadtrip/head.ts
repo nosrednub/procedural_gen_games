@@ -257,10 +257,11 @@ export class Head {
     w.y += this.dy.update(t, dt, HEAD.settle * 0.4 * fid, every, 1.2);
     w.z += this.dz.update(t, dt, HEAD.settle * 0.6 * fid, every, 1.2);
     // Bored: slumped back and down a little in the seat. Sleepy: lower still, head against the side.
-    // (Bored, the child slides down the seat, the hips forward under the belt: the head goes back and
-    // down, as far as the wide painting lets the view go, head.ts apply; the legs then come into view.)
+    // (Bored, the child sinks back into the seat: the head goes back and only a little down, so the legs
+    // stay out of the picture; they are a surprise, seen only on a rare look down, L, not a constant sight.
+    // Lower than about 12 mm and the lower cabin starts to show, cabin-lower.ts.)
     w.x -= 0.07 * bk + 0.02 * sk;
-    w.y -= 0.045 * bk + 0.025 * sk;
+    w.y -= 0.006 * bk + 0.006 * sk;
     w.z += 0.012 * sk - 0.01 * bk;
     // Excited: up off the seat and in toward the glass, bouncing.
     this.bounceP += dt * (2 * Math.PI) * 2.6;

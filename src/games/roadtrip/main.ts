@@ -372,7 +372,7 @@ addEventListener('keydown', (e) => {
     idle = 0;
     e.preventDefault();
   }
-  if (mode === 'play' && play.key(k, true)) e.preventDefault();
+  if (mode !== 'title' && play.key(k, true)) e.preventDefault(); // (the gesture keys work riding along too)
   if (k === 'escape' && mode !== 'title') showCard();
   if (k === 'n' && mode !== 'title' && !e.repeat) skipLandscape();
   if (k === 'l' && mode !== 'title' && !e.repeat) head.glance(); // a look down at the legs, when asked (they come by themselves only rarely)
@@ -404,7 +404,7 @@ function begin(m: Mode) {
   if (m === 'play') play.reset();
   styleDue = true;
   if (document.body.classList.contains('touch')) return void tipFor(m === 'play' ? 'drag to move your hand · it reaches for what it touches · two fingers wave' : 'the hand follows on its own; drag to take it', 9);
-  tipFor(m === 'play' ? 'arrows move your hand · space pinch or grip · Z point · X turn over · C fist · V wave · L look down' : 'the hand follows on its own; arrow keys to take it · L look down', 9);
+  tipFor(m === 'play' ? 'arrows move your hand · space pinch or grip · Z point · X turn over · C fist · V wave · L look down' : 'the hand follows on its own; arrow keys to take it · Z point · X turn over · C fist · V wave · L look down', 9);
 }
 function showCard() {
   if (mode === 'play') saveBest();
