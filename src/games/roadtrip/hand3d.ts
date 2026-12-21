@@ -42,6 +42,7 @@ import { env } from './env';
 import { CRUISE } from './drive';
 import { Body3D } from './body3d';
 import { CabinLower } from './cabin-lower';
+import { loadBakedArm, sameGeometry } from './arm-bake';
 
 type Pt = [number, number];
 const REF_W = 1344;
@@ -318,6 +319,12 @@ const dbg: { intent?: HandIntent | null; tip?: Pt | null; roll?: number; raw?: b
 let current: Hand3D | null = null;
 if (typeof window !== 'undefined') {
   (window as unknown as { __hand: unknown }).__hand = {
+    /** Compare the baked arm with one sculpted now, bit for bit: [] when they match (arm-bake.ts). */
+    async checkBake() {
+      const baked = await loadBakedArm();
+      if (!baked) return ['no bake'];
+      return sameGeometry(baked, buildArmGeometry().geometry);
+    },
     /** Force an intent (null forces none); `release()` hands control back to the game. */
     force(i: HandIntent | null) {
       dbg.intent = i;
@@ -391,6 +398,8 @@ if (typeof window !== 'undefined') {
       return {
         ms: +h.ms.toFixed(2),
         buildMs: Math.round(h.buildMs),
+        baked: h.baked,
+        bakeMs: Math.round(Hand3D.bakeMs),
         tipAt: h.tipAt.map(Math.round),
         outside: +h.outside.toFixed(2),
         idle: m.idleKind,
@@ -430,9 +439,25 @@ export class Hand3D {
   stretched = false;
   /** Kept for callers: the hand always has a place now. */
   held = false;
-  /** Milliseconds the last update took, and the one-off build. */
+  /** Milliseconds the last update took, and the one-off build (sculpting the arm, or taking the baked one). */
   ms = 0;
   buildMs = 0;
+  /** The arm came from the bake (Hand3D.preload), not sculpted here. */
+  baked = false;
+  /** Milliseconds the bake took to fetch and unpack (in Hand3D.preload; it runs alongside other work). */
+  static bakeMs = 0;
+  private static bakedGeo: THREE.BufferGeometry | null = null;
+
+  /**
+   * Fetch the arm's mesh baked at build time (arm-bake.ts). Await it before `new Hand3D` to skip
+   * sculpting the arm there; without it, or if the bake is missing, the constructor sculpts it.
+   */
+  static async preload(): Promise<void> {
+    const t0 = performance.now();
+    const geo = await loadBakedArm();
+    Hand3D.bakeMs = performance.now() - t0;
+    if (geo) Hand3D.bakedGeo = geo;
+  }
   /** The wind's push: back, up (m), pitch (rad). */
   wind = [0, 0, 0];
 
@@ -508,7 +533,10 @@ export class Hand3D {
   constructor(seed: number) {
     current = this;
     const t0 = performance.now();
-    const { geometry } = buildArmGeometry();
+    // (The baked mesh is used once: another Hand3D sculpts its own.)
+    const geometry = Hand3D.bakedGeo ?? buildArmGeometry().geometry;
+    this.baked = Hand3D.bakedGeo !== null;
+    Hand3D.bakedGeo = null;
     this.buildMs = performance.now() - t0;
     this.mat = skinMaterial();
     (this.mat.uniforms.uCloth.value as THREE.Color).setHex(SLEEVE[Math.abs(seed) % SLEEVE.length]);
