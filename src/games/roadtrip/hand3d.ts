@@ -414,6 +414,19 @@ if (typeof window !== 'undefined') {
     get hand() {
       return current;
     },
+    /** Testing aids (hand3d-check.ts): a randomized stress of the joints, the reach's coverage of the window, close-up pictures. */
+    async stress(n = 4000, seed = 1) {
+      return current && (await import('./hand3d-check')).stress(current, n, seed);
+    },
+    async coverage(o: { step?: number; tol?: number } = {}) {
+      return current && (await import('./hand3d-check')).coverage(current, o);
+    },
+    async sweep(from: Pt, to: Pt, o: { speed?: number; window?: number; hold?: number } = {}) {
+      return current && (await import('./hand3d-check')).sweep(current, from, to, o);
+    },
+    async shot(o: { pose?: string; view?: string; w?: number; h?: number; tip?: Pt; window?: number; roll?: number } = {}) {
+      return current && (await import('./hand3d-check')).shot(current, o);
+    },
   };
 }
 
@@ -611,8 +624,14 @@ export class Hand3D {
     return this.win.sc + this.win.sd * x;
   }
 
+  /** The last input (the testing aids, hand3d-check.ts, step the rig with it). */
+  lastIn: Hand3DInput | null = null;
+  /** The renderer the arm was last drawn with (for the testing aids' close-ups). */
+  rend: THREE.WebGLRenderer | null = null;
+
   update(o: Hand3DInput): void {
     const t0 = performance.now();
+    this.lastIn = o;
     const cam = o.camera;
     this.camC = cam;
     if (!this.winReady) this.measure(cam);
@@ -1576,12 +1595,14 @@ export class Hand3D {
     // the elbow's, within a quarter turn, plus the roll, held in the forearm's range.)
     const Ye = this.elbowBack(a, V());
     this.mat.uniforms.uTwist.value = this.twC;
-    // The upper arm: along itself, its back matching the forearm's at the elbow.
+    // The upper arm: along itself, sharing the forearm's hinge (the elbow bends about one axis, the
+    // same in both bones, whatever the bend). (Its back was the forearm's back with the upper arm's
+    // part taken out: past a right angle that turned over, and the upper arm rolled half a turn
+    // against the forearm, wringing the skin at the elbow.)
     const ua = V().subVectors(E, S).normalize();
-    const uy = Ye.clone().addScaledVector(ua, -Ye.dot(ua));
-    if (uy.lengthSq() < 1e-6) uy.set(0, 1, 0);
-    uy.normalize();
-    set(B_UPPER, S, this.q.setFromRotationMatrix(this.m4.makeBasis(ua, uy, V().crossVectors(ua, uy))));
+    const hinge = V().crossVectors(a, Ye).normalize();
+    const uy = V().crossVectors(hinge, ua).normalize();
+    set(B_UPPER, S, this.q.setFromRotationMatrix(this.m4.makeBasis(ua, uy, hinge)));
     // The forearm's four bones, all in the hinge's frame (the twist is the shader's).
     this.q.setFromRotationMatrix(this.m4.makeBasis(a, Ye, V().crossVectors(a, Ye)));
     for (let i = 0; i < 4; i++) set(B_FA + i, E.clone().addScaledVector(a, (FORE * i) / 3), this.q);
@@ -1710,6 +1731,7 @@ export class Hand3D {
 
   /** Draw the arm into the bound target (the hand pass), with the world's camera. */
   render(renderer: THREE.WebGLRenderer, camera: THREE.Camera, warp?: THREE.Texture, tunnel?: THREE.Color): void {
+    this.rend = renderer;
     const rt = renderer.getRenderTarget();
     this.lower.prepare(warp, rt ? rt.width : 1, rt ? rt.height : 1, 1);
     if (tunnel) (this.body3d.mat.uniforms.uTun.value as THREE.Color).copy(tunnel);
