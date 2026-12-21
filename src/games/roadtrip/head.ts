@@ -61,6 +61,7 @@ export const HEAD = {
   on: true,
   /** The glance down at the lap (head.ts look): how far (degrees down, and left, + toward the legs). */
   lookDown: 42,
+  lookDeep: 72,
   lookLeft: 5,
   /** ...and how often (seconds between, calm / bored / excited / sleepy; 0 never). */
   lookEvery: [40, 11, 15, 30] as [number, number, number, number],
@@ -71,7 +72,7 @@ export const HEAD = {
  * excited bounce's and the bored swing's phases (radians: the legs kick on them, the head jolts with
  * each kick), and 0..1 how far the head is bent to look down at them.
  */
-export const BODY_NOW = { excite: 0, bored: 0, sleepy: 0, bounceP: 0, swingP: 0, look: 0, t: 0, offset: new THREE.Vector3() };
+export const BODY_NOW = { excite: 0, bored: 0, sleepy: 0, bounceP: 0, swingP: 0, look: 0, t: 0, offset: new THREE.Vector3(), lookBack: new THREE.Vector3() };
 
 export interface HeadInput {
   t: number;
@@ -137,6 +138,8 @@ export class Head {
   private lookK = 0;
   private lookV = 0;
   private lookSeed = 1;
+  /** This glance's depth (degrees): most are a look at the legs; now and then the chin goes right down to the chest (the belt across it). */
+  private lookDepth = HEAD.lookDown;
   /** A glance asked for by hand (testing): not cut short by the player steering. */
   private lookForced = -1;
   private dx: Drift;
@@ -174,8 +177,9 @@ export class Head {
           forced = m;
         },
         /** Look down at the lap now, for `secs` seconds (a glance, as the moods bring them). */
-        look: (secs = 2.5) => {
+        look: (secs = 2.5, deg?: number) => {
           this.lookUntil = this.lookForced = this.lastT + secs;
+          if (deg !== undefined) this.lookDepth = deg;
         },
         /** Hold the head at an offset (car space, m) and turn (degrees), for testing; null to let go. */
         hold(p: { offset?: [number, number, number]; yaw?: number; pitch?: number; roll?: number } | null) {
@@ -256,9 +260,6 @@ export class Head {
     w.x -= 0.07 * bk + 0.02 * sk;
     w.y -= 0.045 * bk + 0.025 * sk;
     w.z += 0.012 * sk - 0.01 * bk;
-    // Looking down at the lap (below): the head comes back a little over the hips, the chin down.
-    w.x -= 0.05 * this.lookK;
-    w.y -= 0.02 * this.lookK;
     // Excited: up off the seat and in toward the glass, bouncing.
     this.bounceP += dt * (2 * Math.PI) * 2.6;
     const bounce = Math.max(0, Math.sin(this.bounceP)) ** 2;
@@ -268,6 +269,21 @@ export class Head {
     // The most the eye moves: far with the window up, a little with it down.
     const max = HEAD.maxDown + (HEAD.maxUp - HEAD.maxDown) * g;
     if (w.length() > max) w.setLength(max);
+    // Looking down at the lap (below): the child sits back and the head comes back over the hips, the
+    // chin down; for a look right down at the chest, further back into the seat. (Past the limit above:
+    // looking down, the hand out of the window is out of the picture, so its lines can't slide.)
+    {
+      const deep = clamp((this.lookDepth - HEAD.lookDown) / Math.max(1, HEAD.lookDeep - HEAD.lookDown), 0, 1);
+      // (Squared: the head stays put until the look is well down, the hand already out of the picture.)
+      const lk2 = this.lookK * this.lookK;
+      // (Right down at the chest the head comes forward again over it, the neck bent: the eye drops.)
+      const bx = (0.05 - 0.04 * deep) * lk2;
+      const by = (0.02 + 0.03 * deep) * lk2;
+      w.x -= bx;
+      w.y -= by;
+      // (The head's own move: the neck bending, the chest staying where it is, body3d.ts.)
+      BODY_NOW.lookBack.set(-bx, -by, 0);
+    }
     // Followed by a critically damped spring (quicker than the torso, which it rides).
     {
       const k = HEAD.w;
@@ -316,6 +332,7 @@ export class Head {
         this.lookSeed = (this.lookSeed * 16807 + 11) % 2147483647;
         const r = this.lookSeed / 2147483647;
         this.lookUntil = Math.max(this.lookUntil, t + 1.4 + 1.6 * r + 2.5 * sk);
+        if (t >= this.lookForced) this.lookDepth = (r * 7.3) % 1 < 0.3 + 0.3 * sk ? HEAD.lookDeep : HEAD.lookDown;
         this.lookNext = t + (0.6 + 0.8 * r) / Math.max(1e-3, rate);
       }
       if (o.busy && this.lookUntil > t + 0.3 && t >= this.lookForced) this.lookUntil = t + 0.3;
@@ -325,7 +342,7 @@ export class Head {
       this.lookV += ((want - this.lookK) * kL * kL - 2 * kL * this.lookV) * dt;
       this.lookK = clamp(this.lookK + this.lookV * dt, 0, 1.05);
       const lk = this.lookK;
-      pt -= HEAD.lookDown * DEG * lk * (1 - 0.35 * sk);
+      pt -= this.lookDepth * DEG * lk * (1 - 0.2 * sk);
       yw += HEAD.lookLeft * DEG * lk;
     }
     BODY_NOW.excite = ek;

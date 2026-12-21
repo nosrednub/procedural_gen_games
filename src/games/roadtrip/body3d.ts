@@ -44,20 +44,31 @@ const M_SHOE = 4;
 const M_SOLE = 5;
 const M_BELT = 6;
 const M_METAL = 7;
+const M_TRIM = 8;
+// Parts (aBind.w): what the bind-space coordinates are for (the shader's folds and creases).
+const P_LEG = 0;
+const P_TORSO = 1;
+const P_SHOE = 2;
+const P_OTHER = 3;
 
 /** Shorts that go with each T-shirt colour (hand3d.ts SLEEVE): denim, khaki, navy, grey. */
 const SHORTS = [0x6b7f96, 0x9a8a68, 0x3e4a62, 0x77746e, 0x4a5a78];
 const SHOES = [0x3a4a6a, 0xc0463a, 0x2a2a2e, 0x5a8a6a, 0xd8d4cc];
+/** The shoes' straps and heel tab: a colour that goes with each. */
+const TRIMS = [0xe8e2d4, 0xf0e6d0, 0xd84a3a, 0xf2ecd8, 0x3a5a8a];
 
 const VERT = /* glsl */ `
   in vec2 aMat;
+  in vec4 aBind;
   out vec3 vPos;
   out vec3 vN;
   out vec2 vMat;
+  out vec4 vBind;
   void main() {
     vPos = position;
     vN = normal;
     vMat = aMat;
+    vBind = aBind;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
   }`;
 
@@ -66,6 +77,7 @@ const FRAG = /* glsl */ `
   in vec3 vPos;
   in vec3 vN;
   in vec2 vMat;
+  in vec4 vBind;
   layout(location = 0) out vec4 outA;
   layout(location = 1) out vec4 outB;
   layout(location = 2) out vec4 outC;
@@ -77,6 +89,7 @@ const FRAG = /* glsl */ `
   uniform vec3 uCloth;
   uniform vec3 uShorts;
   uniform vec3 uShoe;
+  uniform vec3 uTrim;
   uniform vec4 uWinX;
   uniform vec4 uWinY;
   uniform float uWinZ;
@@ -84,7 +97,14 @@ const FRAG = /* glsl */ `
   uniform float uTab;
   uniform vec3 uTabPos;
   uniform float uDim;
+  uniform float uNight;
+  // How far the child is bent forward (0 upright .. 1): the T-shirt bunches over the belly.
+  uniform float uBend;
+  // A tunnel's lamps passing (compose.ts tunC): their light through the windows.
+  uniform vec3 uTun;
   const float PI = 3.14159265;
+  const float KNEE = ${L1.toFixed(3)};
+  const float ANKLE = ${(L1 + L2).toFixed(3)};
   float hash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
   float vnoise(vec3 p) {
     vec3 i = floor(p), f = fract(p);
@@ -96,34 +116,80 @@ const FRAG = /* glsl */ `
   void main() {
     vec3 N = normalize(vN);
     vec3 V = normalize(uEye - vPos);
-    if (dot(N, V) < 0.0 && vMat.x > 5.5) N = -N;
-    float nv0 = dot(N, V);
-    if (nv0 < 0.02) N = normalize(N + V * (0.02 - nv0));
+    if (dot(N, V) < 0.0 && vMat.x > 5.5 && vMat.x < 6.5) N = -N;
     vec3 L = normalize(uSunDir);
     int id = int(vMat.x + 0.5);
+    int part = int(vBind.w + 0.5);
+    vec3 b = vBind.xyz;
     float ao = vMat.y;
+    // How big a pixel is here (m): fine detail fades where it can't be held.
+    float px = length(fwidth(vPos));
+    float fine = 1.0 - smoothstep(0.0008, 0.002, px);
+    // ---- Relief, in bind space so it rides the pose: folds and creases, bumped through the screen's derivatives ----
+    float h = 0.0;
+    if (id == ${M_SHIRT}) {
+      // Bent forward, the T-shirt bunches over the belly in soft rolls across it; the arm's pull and
+      // the belt drag a few long diagonal folds down from the right shoulder; the knit's fine grain.
+      float front = smoothstep(-0.01, 0.04, b.y);
+      float roll = pow(0.5 + 0.5 * sin(b.x * 58.0 + sin(b.z * 22.0) * 1.4), 2.0) * (1.0 - smoothstep(0.14, 0.27, b.x)) * smoothstep(-0.02, 0.03, b.x);
+      float drag = pow(0.5 + 0.5 * sin((b.x * 0.9 - b.z * 1.1) * 52.0), 2.0) * smoothstep(0.2, 0.38, b.x) * smoothstep(0.02, -0.1, b.z);
+      h = roll * front * (0.35 + 0.9 * uBend) + drag * 0.5 + (vnoise(b * 700.0) - 0.5) * 0.03 * fine;
+    } else if (id == ${M_SHORTS}) {
+      // Folds hanging from the hem and gathered at the hip.
+      float a = atan(b.z, b.y);
+      float hang = pow(0.5 + 0.5 * sin(a * 6.0 + b.x * 30.0 + 1.3), 2.0) * smoothstep(0.08, 0.22, b.x);
+      float hip = pow(0.5 + 0.5 * sin(a * 9.0 - b.x * 60.0), 3.0) * (1.0 - smoothstep(-0.04, 0.06, b.x));
+      // (Denim's twill.)
+      float tw = fract((b.x * 0.7 + a * 0.012) * 1300.0);
+      h = hang * 0.9 + hip * 0.5 + (smoothstep(0.35, 0.65, tw) - 0.5) * 0.08 * fine;
+    } else if (id == ${M_SKIN} && part == ${P_LEG}) {
+      // A child's skin: barely any pores; a soft crease behind the knee.
+      float back = smoothstep(0.2, -0.6, b.y / max(0.02, length(b.yz)));
+      h = (vnoise(b * 1600.0) - 0.5) * 0.15 * fine - exp(-pow((b.x - KNEE) / 0.012, 2.0)) * back * 0.8;
+    } else if (id == ${M_SOCK}) {
+      // The rib knit running down the sock.
+      float a = atan(b.z, b.y);
+      h = (0.5 + 0.5 * sin(a * 40.0)) * 0.3 * fine;
+    } else if (id == ${M_SOLE}) {
+      // The tread's grooves round the side of the sole.
+      h = step(0.6, fract(b.y * 120.0)) * 0.3 * step(0.07, b.x) - step(0.074, b.x) * 0.0;
+    }
+    {
+      vec3 dpx = dFdx(vPos), dpy = dFdy(vPos);
+      float hb = h * (id == ${M_SHIRT} ? 0.0035 : 0.0022);
+      float dhx = dFdx(hb), dhy = dFdy(hb);
+      vec3 r1 = cross(dpy, N), r2 = cross(N, dpx);
+      float det = dot(dpx, r1);
+      if (abs(det) > 1e-12) N = normalize(abs(det) * N - sign(det) * (dhx * r1 + dhy * r2));
+    }
+    float nv0 = dot(N, V);
+    if (nv0 < 0.02) N = normalize(N + V * (0.02 - nv0));
     // ---- What it is ----
     float cloth = id == ${M_SKIN} ? 0.0 : 1.0;
     float mott = vnoise(vPos * 240.0) * 0.6 + vnoise(vPos * 800.0) * 0.4;
-    vec3 alb = uSkin * (0.95 + 0.08 * mott);
+    vec3 alb = uSkin * (0.95 + 0.08 * mott) * mix(vec3(1.0, 0.97, 0.98), vec3(1.03, 0.96, 0.93), vnoise(vPos * 70.0 + 3.1));
     float rough = 0.5;
-    if (id == ${M_SHIRT}) {
-      // (Soft folds across the T-shirt where it bunches over the belly, and its knit.)
-      float fold = vnoise(vec3(vPos.x * 14.0, vPos.y * 38.0, vPos.z * 14.0)) * 0.6 + vnoise(vPos * 60.0) * 0.4;
-      alb = uCloth * (0.78 + 0.3 * fold) * (0.9 + 0.15 * vnoise(vPos * 1400.0));
+    float sheenK = 0.15;
+    if (id == ${M_SKIN}) {
+      sheenK = 1.0;
+      // Knees and shins flushed and a little rougher (a child's knees), the ankle bones too.
+      if (part == ${P_LEG}) {
+        float fr = smoothstep(0.0, 0.8, b.y / max(0.02, length(b.yz)));
+        float flush = exp(-pow((b.x - KNEE - 0.005) / 0.03, 2.0)) * fr + exp(-pow((b.x - ANKLE + 0.01) / 0.015, 2.0)) * 0.5;
+        alb = mix(alb, alb * vec3(1.02, 0.8, 0.78), clamp(flush, 0.0, 1.0) * 0.5);
+      }
     }
-    else if (id == ${M_SHORTS}) {
-      // (Denim's twill: a fine diagonal grain.)
-      float tw = fract((vPos.x + vPos.y * 0.6 + vPos.z * 0.8) * 900.0);
-      alb = uShorts * (0.88 + 0.1 * vnoise(vPos * 600.0) + 0.06 * smoothstep(0.3, 0.7, tw));
-    } else if (id == ${M_SOCK}) alb = vec3(0.86, 0.85, 0.82) * (0.92 + 0.1 * vnoise(vPos * 1200.0));
-    else if (id == ${M_SHOE}) { alb = uShoe * (0.92 + 0.08 * vnoise(vPos * 500.0)); rough = 0.55; }
-    else if (id == ${M_SOLE}) { alb = vec3(0.85, 0.84, 0.8); rough = 0.7; }
+    if (id == ${M_SHIRT}) alb = uCloth * (0.9 + 0.15 * vnoise(vPos * 1400.0)) * (1.0 - 0.18 * clamp(h, 0.0, 1.5) * 0.4);
+    else if (id == ${M_SHORTS}) alb = uShorts * (0.88 + 0.1 * vnoise(vPos * 600.0)) * (1.0 - 0.12 * h);
+    else if (id == ${M_SOCK}) alb = vec3(0.86, 0.85, 0.82) * (0.92 + 0.1 * vnoise(vPos * 1200.0));
+    else if (id == ${M_SHOE}) { alb = uShoe * (0.92 + 0.08 * vnoise(vPos * 500.0)); rough = 0.5; sheenK = 0.6; }
+    else if (id == ${M_SOLE}) { alb = vec3(0.86, 0.85, 0.81) * (1.0 - 0.25 * h); rough = 0.7; sheenK = 0.3; }
+    else if (id == ${M_TRIM}) { alb = uTrim * (0.9 + 0.12 * vnoise(vPos * 2500.0)); rough = 0.8; }
     else if (id == ${M_BELT}) {
-      // (The webbing's weave: fine ribs along it.)
+      // (The webbing's weave: fine ribs along it, a stitched edge.)
       alb = vec3(0.075, 0.07, 0.068) * (0.85 + 0.3 * vnoise(vPos * 2600.0));
       rough = 0.65;
-    } else if (id == ${M_METAL}) { alb = vec3(0.32, 0.31, 0.3); rough = 0.3; }
+    } else if (id == ${M_METAL}) { alb = vec3(0.32, 0.31, 0.3); rough = 0.3; sheenK = 1.0; }
     // ---- Light, as the arm's (hand3d-mat.ts): the sun only through the windows, the sky dimmer in the car ----
     float sunIn = L.z > 0.0 ? through(vPos, L, uWinZ) : throughFar(vPos, L, -uWinZ) * 0.85;
     sunIn = max(sunIn, smoothstep(0.35, 0.6, L.x) * (1.0 - smoothstep(0.3, 0.55, L.y)) * 0.8);
@@ -140,9 +206,11 @@ const FRAG = /* glsl */ `
     vec3 toTab = uTabPos - vPos;
     float dTab = length(toTab);
     light += vec3(0.5, 0.78, 1.0) * uTab * 0.3 * max(0.0, dot(N, toTab / dTab) * 0.7 + 0.3) / (1.0 + dTab * dTab * 6.0) * ao;
-    light += vec3(1.0, 0.62, 0.32) * uGlow * 0.05 * max(0.0, dot(N, normalize(vec3(1.0, -0.2, -0.55))) * 0.6 + 0.4) * ao;
+    light += vec3(1.0, 0.62, 0.32) * uGlow * 0.07 * max(0.0, dot(N, normalize(vec3(1.0, -0.2, -0.55))) * 0.6 + 0.4) * ao;
+    // A tunnel's lamps, sweeping in through the side window.
+    light += uTun * 0.5 * max(0.0, N.z * 0.6 + N.y * 0.3 + 0.3) * smoothstep(0.35, 0.85, vPos.y);
     vec3 col = alb * light / PI;
-    // A soft sheen (skin, the shoes' leather), and the sky in the rims.
+    // Sheen (skin's oil, the shoes' leather, the buckle), and the sky in the rims, coloured by what it lies on.
     vec3 H = normalize(L + V);
     float NH = max(dot(N, H), 0.0);
     float NV = max(dot(N, V), 1e-3);
@@ -151,224 +219,365 @@ const FRAG = /* glsl */ `
     float dd = NH * NH * (a2 - 1.0) + 1.0;
     float D = a2 / (PI * dd * dd);
     float F = 0.028 + 0.972 * pow(1.0 - max(dot(V, H), 0.0), 5.0);
-    float sheen = (id == ${M_SKIN} || id == ${M_SHOE} || id == ${M_METAL}) ? 1.0 : 0.15;
-    col += uSunCol * sunIn * max(NL, 0.0) * D * F * 0.25 * sheen;
-    col += uAmb * alb * pow(1.0 - NV, 3.0) * 0.12 * ao;
-    // (Skin: the warm band along the shadow line.)
+    col += uSunCol * sunIn * max(NL, 0.0) * D * F * 0.25 * sheenK;
+    col += uAmb * mix(alb * 1.6, vec3(0.6), 0.25) * pow(1.0 - NV, 3.0) * 0.1 * ao;
+    // (Skin: the warm band along the shadow line, light through the thin edges.)
     float term = smoothstep(-0.38, 0.02, NL) * (1.0 - smoothstep(0.02, 0.5, NL));
-    col += uSunCol * sunIn * vec3(0.5, 0.12, 0.05) * term * 0.5 * (1.0 - cloth) * alb / PI;
+    col += uSunCol * sunIn * vec3(0.5, 0.12, 0.05) * term * 0.55 * (1.0 - cloth) * alb / PI;
     col *= uDim;
     outA = vec4(0.0);
     outB = vec4(col, 1.0);
     outC = vec4(0.0);
   }`;
 
-// ---- Building: rings along a bone axis, in bind space ----
+// ---- Building: surfaces swept along an axis, in bind space ----
 interface Bind {
   pos: number[];
-  nrm: number[];
+  /** Bind-space coordinates and part, for the shader (folds, creases): x, y, z, part. */
+  bnd: number[];
   /** Two bones and the second's weight. */
   b0: number[];
   b1: number[];
   w1: number[];
   mat: number[];
   idx: number[];
+  nrm: number[];
 }
-const newBind = (): Bind => ({ pos: [], nrm: [], b0: [], b1: [], w1: [], mat: [], idx: [] });
+const newBind = (): Bind => ({ pos: [], bnd: [], nrm: [], b0: [], b1: [], w1: [], mat: [], idx: [] });
 
 /**
- * A tube of rings along +x (bind space). Each ring: x, half-heights front/back (y) and sides (z),
- * the centre's shift in y, the material, its occlusion, the bones and the weight.
+ * A surface swept along an axis u (rings round it, `seg` a ring): `ring(u, a)` gives the ring's
+ * point at angle a (a = 0 toward +v, π/2 toward +w), `what(u, a, p)` its material, occlusion and
+ * bones; `place(u, v, w)` puts it in the part's bind space. Normals come later, from the whole mesh.
  */
-interface Ring {
-  x: number;
-  ry: number;
-  rz: number;
-  cy: number;
-  m: number;
-  ao: number;
-  b0: number;
-  b1: number;
-  w: number;
-}
-function tube(B: Bind, rings: Ring[], seg: number, cap0: boolean, cap1: boolean): void {
+function sweep(
+  B: Bind,
+  us: number[],
+  seg: number,
+  ring: (u: number, a: number) => [number, number],
+  what: (u: number, a: number) => { m: number; ao: number; b0: number; b1: number; w: number },
+  place: (u: number, v: number, w: number) => V3,
+  part: number,
+  caps: [boolean, boolean],
+): void {
   const base = B.pos.length / 3;
-  for (let r = 0; r < rings.length; r++) {
-    const R = rings[r];
-    // (Normals from the ring's own slope along the tube: d(radius)/dx.)
-    const P = rings[Math.max(0, r - 1)];
-    const Q = rings[Math.min(rings.length - 1, r + 1)];
-    const dx = Math.max(1e-4, Q.x - P.x);
+  const idx0 = B.idx.length;
+  for (const u of us)
     for (let i = 0; i < seg; i++) {
       const a = (i / seg) * Math.PI * 2;
-      const c = Math.cos(a);
-      const s = Math.sin(a);
-      const y = R.cy + c * R.ry;
-      const z = s * R.rz;
-      B.pos.push(R.x, y, z);
-      // Ellipse normal, tilted by the change of radius along the tube.
-      const ny = c / R.ry;
-      const nz = s / R.rz;
-      const l = Math.hypot(ny, nz);
-      const dr = ((Q.ry * c * c + Q.rz * s * s) - (P.ry * c * c + P.rz * s * s) + (Q.cy - P.cy) * c) / dx;
-      const n = new THREE.Vector3(-dr, ny / l, nz / l).normalize();
-      B.nrm.push(n.x, n.y, n.z);
-      B.b0.push(R.b0);
-      B.b1.push(R.b1);
-      B.w1.push(R.w);
-      B.mat.push(R.m, R.ao);
+      const [v, w] = ring(u, a);
+      const p = place(u, v, w);
+      B.pos.push(p[0], p[1], p[2]);
+      B.bnd.push(p[0], p[1], p[2], part);
+      B.nrm.push(0, 0, 0);
+      const q = what(u, a);
+      B.b0.push(q.b0);
+      B.b1.push(q.b1);
+      B.w1.push(q.w);
+      B.mat.push(q.m, q.ao);
     }
-  }
-  for (let r = 0; r < rings.length - 1; r++)
+  for (let r = 0; r < us.length - 1; r++)
     for (let i = 0; i < seg; i++) {
       const a = base + r * seg + i;
       const b = base + r * seg + ((i + 1) % seg);
-      const c = a + seg;
-      const d = b + seg;
-      B.idx.push(a, c, b, b, c, d);
+      B.idx.push(a, a + seg, b, b, a + seg, b + seg);
     }
   const cap = (r: number, dir: number) => {
-    const R = rings[r];
+    // (A small dome: the ring's centre, pushed out a little.)
+    let cv = 0;
+    let cw = 0;
+    for (let i = 0; i < seg; i++) {
+      const [v, w] = ring(us[r], (i / seg) * Math.PI * 2);
+      cv += v / seg;
+      cw += w / seg;
+    }
+    const step = Math.abs(us[Math.min(us.length - 1, r + 1)] - us[Math.max(0, r - 1)]) * 0.5 || 0.01;
+    const p = place(us[r] + dir * step * 0.8, cv, cw);
     const ci = B.pos.length / 3;
-    B.pos.push(R.x + dir * Math.min(R.ry, R.rz) * 0.4, R.cy, 0);
-    B.nrm.push(dir, 0, 0);
-    B.b0.push(R.b0);
-    B.b1.push(R.b1);
-    B.w1.push(R.w);
-    B.mat.push(R.m, R.ao);
+    B.pos.push(p[0], p[1], p[2]);
+    B.bnd.push(p[0], p[1], p[2], part);
+    B.nrm.push(0, 0, 0);
+    const q = what(us[r], 0);
+    B.b0.push(q.b0);
+    B.b1.push(q.b1);
+    B.w1.push(q.w);
+    B.mat.push(q.m, q.ao);
     for (let i = 0; i < seg; i++) {
       const a = base + r * seg + i;
       const b = base + r * seg + ((i + 1) % seg);
-      if (dir < 0) B.idx.push(ci, a, b);
-      else B.idx.push(ci, b, a);
+      if (dir < 0) B.idx.push(ci, b, a);
+      else B.idx.push(ci, a, b);
     }
   };
-  if (cap0) cap(0, -1);
-  if (cap1) cap(rings.length - 1, 1);
+  if (caps[0]) cap(0, -1);
+  if (caps[1]) cap(us.length - 1, 1);
+  // (Facing out: check one face against the ring's centre, and turn them all if it faces in.)
+  const P = (k: number) => new THREE.Vector3(B.pos[k * 3], B.pos[k * 3 + 1], B.pos[k * 3 + 2]);
+  const r0 = Math.floor(us.length / 2);
+  const ka = base + r0 * seg;
+  const n = new THREE.Vector3().crossVectors(P(ka + seg).sub(P(ka)), P(ka + 1).sub(P(ka)));
+  const c = new THREE.Vector3();
+  for (let i = 0; i < seg; i++) c.add(P(ka + i));
+  c.multiplyScalar(1 / seg);
+  if (n.dot(P(ka).sub(c)) < 0)
+    for (let k = idx0; k < B.idx.length; k += 3) {
+      const t = B.idx[k + 1];
+      B.idx[k + 1] = B.idx[k + 2];
+      B.idx[k + 2] = t;
+    }
 }
+
+/** Piecewise-linear lookup in [x, ...values] rows. */
+function lerpRows(rows: number[][], x: number): number[] {
+  if (x <= rows[0][0]) return rows[0].slice(1);
+  for (let i = 1; i < rows.length; i++)
+    if (x <= rows[i][0]) {
+      const t = (x - rows[i - 1][0]) / (rows[i][0] - rows[i - 1][0]);
+      const s = t * t * (3 - 2 * t);
+      return rows[i].slice(1).map((v, k) => rows[i - 1][k + 1] + (v - rows[i - 1][k + 1]) * s);
+    }
+  return rows[rows.length - 1].slice(1);
+}
+const range = (a: number, b: number, step: number) => Array.from({ length: Math.round((b - a) / step) + 1 }, (_, i) => a + i * step);
+/** A gaussian bump. */
+const bump = (d: number, w: number) => Math.exp(-(d * d) / (w * w));
+/** Angle difference, wrapped. */
+const adiff = (a: number, b: number) => {
+  let d = a - b;
+  while (d > Math.PI) d -= 2 * Math.PI;
+  while (d < -Math.PI) d += 2 * Math.PI;
+  return d;
+};
 
 /**
  * One leg, in bind space: straight along +x from the hip joint (0) through the knee (L1) to the
- * ankle (L1 + L2); the front of the leg (the kneecap, the shin) +y; bones 0 thigh, 1 shin, 2 foot.
- * The shoe, in the foot's frame (the ankle at the origin, the leg's axis +x, the toes +y).
+ * ankle (L1 + L2); the front of the leg (the kneecap, the shin) +y, +z its right side; bones 0 thigh,
+ * 1 shin, 2 foot. A child's leg: a soft round thigh, a small kneecap standing proud, the shin's
+ * ridge down the front, the calf full behind and a little inside, the ankle bones each side. Shorts
+ * to above the knee, their hem rolled and hanging lower behind, folds falling from it; a sock with a
+ * folded cuff; a trainer with a rubber sole and toe cap, two straps and a heel tab.
  */
-function legBind(B: Bind, bone0: number): void {
+function legBind(B: Bind, bone0: number, inner: number): void {
   const K = L1;
   const A = L1 + L2;
-  const wK = (x: number) => smooth(K - 0.05, K + 0.04, x);
-  // [x, ry (front/back), rz (side), centre shift y, material, ao]
-  const prof: [number, number, number, number, number, number][] = [
-    [-0.075, 0.06, 0.07, -0.01, M_SHORTS, 0.55],
-    [-0.03, 0.074, 0.082, -0.004, M_SHORTS, 0.75],
-    [0.04, 0.074, 0.08, 0.0, M_SHORTS, 0.9],
-    [0.12, 0.068, 0.073, 0.0, M_SHORTS, 0.92],
-    [0.2, 0.062, 0.066, 0.0, M_SHORTS, 0.92],
-    // The shorts' hem: a little proud of the leg, then the skin under it.
-    [0.245, 0.062, 0.065, 0.0, M_SHORTS, 0.9],
-    [0.252, 0.064, 0.067, 0.0, M_SHORTS, 0.85],
-    [0.258, 0.056, 0.058, 0.0, M_SKIN, 0.6],
-    [0.268, 0.054, 0.056, 0.0, M_SKIN, 0.85],
-    [0.31, 0.05, 0.051, 0.002, M_SKIN, 0.95],
-    // The knee: the kneecap forward, the hollow behind.
-    [K - 0.02, 0.048, 0.049, 0.006, M_SKIN, 1],
-    [K + 0.005, 0.049, 0.048, 0.009, M_SKIN, 1],
-    [K + 0.03, 0.045, 0.046, 0.004, M_SKIN, 0.95],
-    // The calf: full behind the shin, then down to the ankle.
-    [K + 0.08, 0.046, 0.043, -0.009, M_SKIN, 0.95],
-    [K + 0.13, 0.044, 0.04, -0.01, M_SKIN, 0.95],
-    [K + 0.2, 0.036, 0.034, -0.005, M_SKIN, 0.95],
-    [K + 0.255, 0.03, 0.029, -0.002, M_SKIN, 0.92],
-    // The sock's top, folded over, then the sock to the shoe.
-    [K + 0.26, 0.032, 0.031, -0.002, M_SOCK, 0.85],
-    [K + 0.275, 0.031, 0.03, -0.002, M_SOCK, 0.92],
-    [A - 0.01, 0.028, 0.028, 0.0, M_SOCK, 0.9],
-    [A + 0.012, 0.028, 0.028, 0.0, M_SOCK, 0.7],
+  // [x, half depth (front/back), half width]
+  const base: number[][] = [
+    [-0.08, 0.055, 0.066],
+    [-0.04, 0.068, 0.078],
+    [0.02, 0.07, 0.078],
+    [0.12, 0.064, 0.07],
+    [0.22, 0.056, 0.06],
+    [0.3, 0.049, 0.051],
+    [K - 0.02, 0.044, 0.047],
+    [K + 0.02, 0.042, 0.045],
+    [K + 0.06, 0.04, 0.041],
+    [K + 0.13, 0.039, 0.038],
+    [K + 0.2, 0.031, 0.031],
+    [K + 0.27, 0.025, 0.026],
+    [A, 0.026, 0.028],
+    [A + 0.02, 0.027, 0.028],
   ];
-  const rings: Ring[] = prof.map(([x, ry, rz, cy, m, ao]) => {
-    const w = x < K + 0.1 ? wK(x) : 1;
-    const foot = smooth(A - 0.015, A + 0.01, x);
-    // (Two bones at most: thigh/shin about the knee, shin/foot at the ankle.)
-    if (foot > 0) return { x, ry, rz, cy, m, ao, b0: bone0 + 1, b1: bone0 + 2, w: foot };
-    return { x, ry, rz, cy, m, ao, b0: bone0, b1: bone0 + 1, w };
-  });
-  tube(B, rings, 18, true, false);
+  const hem = (a: number) => 0.232 + 0.02 * (1 - Math.cos(a)) * 0.5;
+  const cuff = K + 0.258;
+  const ring = (x: number, a: number): [number, number] => {
+    const [ry, rz] = lerpRows(base, x);
+    const c = Math.cos(a);
+    const s = Math.sin(a);
+    let r = 1;
+    const r0 = Math.hypot(ry * c, rz * s);
+    let add = 0;
+    // The kneecap, the shin's ridge, the calf (fuller on the inner side), the ankle bones.
+    add += 0.009 * bump(x - (K + 0.004), 0.022) * bump(adiff(a, 0), 0.55);
+    add += 0.004 * bump(x - (K + 0.03), 0.012) * bump(Math.abs(adiff(a, 0)) - 0.9, 0.35);
+    add += 0.0035 * smooth(K + 0.05, K + 0.09, x) * (1 - smooth(A - 0.09, A - 0.04, x)) * bump(adiff(a, 0), 0.3);
+    add += 0.011 * bump(x - (K + 0.1), 0.055) * bump(adiff(a, Math.PI + 0.35 * inner), 0.95);
+    add += 0.006 * bump(x - (A - 0.008), 0.014) * (bump(adiff(a, Math.PI / 2), 0.4) + bump(adiff(a, -Math.PI / 2), 0.4));
+    // (The thigh a little flattened underneath, where it rests on the seat.)
+    add -= 0.008 * (1 - smooth(0.2, 0.3, x)) * bump(adiff(a, Math.PI), 0.7);
+    // The shorts: a cloth's thickness over the leg, a rolled hem, folds.
+    const hx = hem(a);
+    if (x < hx + 0.0005) {
+      add += 0.007 + 0.003 * bump(x - (hx - 0.004), 0.004);
+      add += 0.0035 * Math.sin(a * 6 + x * 30 + 1.3) * smooth(0.08, 0.22, x);
+      // (Wider toward the hem: shorts stand off a child's thigh.)
+      add += 0.012 * smooth(0.1, hx, x);
+    }
+    // The sock: a little thicker, its cuff folded over.
+    if (x > cuff) add += 0.0025 + 0.003 * bump(x - (cuff + 0.008), 0.008);
+    r = (r0 + add) / r0;
+    return [ry * c * r, rz * s * r];
+  };
+  const what = (x: number, a: number) => {
+    const m = x < hem(a) ? M_SHORTS : x > cuff ? M_SOCK : M_SKIN;
+    // Occlusion: under the hem, behind the knee, at the sock's cuff, up at the hip.
+    let ao = 0.95 - 0.35 * (1 - smooth(-0.08, 0.02, x));
+    if (m === M_SKIN) ao -= 0.3 * bump(x - hem(a), 0.012);
+    ao -= 0.25 * bump(x - K, 0.02) * bump(adiff(a, Math.PI), 0.8);
+    if (m === M_SOCK) ao -= 0.25 * bump(x - (A + 0.01), 0.012);
+    const foot = smooth(A - 0.012, A + 0.012, x);
+    if (foot > 0) return { m, ao, b0: bone0 + 1, b1: bone0 + 2, w: foot };
+    return { m, ao, b0: bone0, b1: bone0 + 1, w: x < K + 0.1 ? smooth(K - 0.05, K + 0.045, x) : 1 };
+  };
+  const xs = [...range(-0.08, 0.2, 0.028), ...range(0.21, 0.27, 0.005), ...range(0.285, K + 0.25, 0.017), ...range(K + 0.255, A + 0.02, 0.007)];
+  sweep(B, xs, 22, ring, what, (u, v, w) => [u, v, w], P_LEG, [true, false]);
+  shoeBind(B, bone0 + 2, A);
+}
 
-  // The shoe: a trainer, lofted from the heel to the toe along +y (the foot's frame, the ankle at
-  // the origin, +x down the leg): rounded sections, the sole a pale band under a darker upper.
-  const shoe: Ring[] = [];
-  const S = A;
-  // [y along the foot, top (x of the upper's top), bottom (x of the sole's bottom), half width]
-  const sp: [number, number, number, number][] = [
-    [-0.055, 0.005, 0.075, 0.026],
-    [-0.045, -0.012, 0.078, 0.034],
-    [-0.02, -0.018, 0.08, 0.037],
-    [0.02, 0.0, 0.08, 0.039],
-    [0.06, 0.022, 0.08, 0.042],
-    [0.1, 0.036, 0.08, 0.043],
-    [0.135, 0.044, 0.079, 0.04],
-    [0.16, 0.05, 0.077, 0.032],
-    [0.175, 0.056, 0.074, 0.02],
+/**
+ * The trainer, in the foot's frame (the ankle at the origin, +x down the leg, +y toward the toes, +z
+ * the leg's right): the upper swept from the heel to the toe, a rubber sole under it wrapping up at
+ * the toe into a cap and round the heel, two straps across the instep, a tab at the heel.
+ */
+function shoeBind(B: Bind, bone: number, A: number): void {
+  // [y, top (x of the upper's top), bottom (x), half width, centre z]
+  const prof: number[][] = [
+    [-0.058, 0.0, 0.066, 0.024, 0.0],
+    [-0.052, -0.016, 0.068, 0.032, 0.0],
+    [-0.035, -0.022, 0.068, 0.036, 0.0],
+    [-0.01, -0.012, 0.068, 0.037, 0.0],
+    [0.02, 0.006, 0.068, 0.039, 0.002],
+    [0.06, 0.022, 0.068, 0.042, 0.004],
+    [0.1, 0.034, 0.068, 0.043, 0.005],
+    [0.13, 0.04, 0.068, 0.041, 0.005],
+    [0.155, 0.046, 0.068, 0.034, 0.004],
+    [0.172, 0.052, 0.066, 0.022, 0.003],
+    [0.18, 0.056, 0.064, 0.01, 0.002],
   ];
-  // Built as a tube along y: rings in (x, z), stored with x along the tube as for the legs, then
-  // turned: bind (u along the tube, v, w) → foot frame (x = v, y = u, z = w), plus the ankle's place.
-  const tmp = newBind();
-  for (const [y, top, bot, hw] of sp) {
-    const cy = (top + bot) / 2;
-    const ry = (bot - top) / 2;
-    shoe.push({ x: y, ry, rz: hw, cy, m: M_SHOE, ao: 0.95, b0: bone0 + 2, b1: bone0 + 2, w: 0 });
-  }
-  tube(tmp, shoe, 20, true, true);
-  const base = B.pos.length / 3;
-  for (let i = 0; i < tmp.pos.length / 3; i++) {
-    const u = tmp.pos[i * 3];
-    const v = tmp.pos[i * 3 + 1];
-    const w = tmp.pos[i * 3 + 2];
-    // (Squarer than an ellipse: a shoe's sides are fairly flat.)
-    const nu = tmp.nrm[i * 3];
-    const nv = tmp.nrm[i * 3 + 1];
-    const nw = tmp.nrm[i * 3 + 2];
-    B.pos.push(S + v, u, w * 1.0);
-    B.nrm.push(nv, nu, nw);
-    B.b0.push(bone0 + 2);
-    B.b1.push(bone0 + 2);
-    B.w1.push(0);
-    // The sole: the lowest part of the shoe (toward +x, down the leg) and the toe's bumper.
-    const ring = sp[Math.min(sp.length - 1, Math.floor(i / 20))];
-    const sole = v > ring[2] - 0.016 || (u > 0.15 && v > ring[2] - 0.03);
-    B.mat.push(sole ? M_SOLE : M_SHOE, sole ? 0.8 : 0.95);
-  }
-  for (const k of tmp.idx) B.idx.push(base + k);
+  const at = (y: number) => lerpRows(prof, y);
+  // A rounded box section: flatter sides and bottom than an ellipse.
+  const sec = (a: number, top: number, bot: number, hw: number, cz: number, e = 0.55): [number, number] => {
+    const c = Math.cos(a);
+    const s = Math.sin(a);
+    const cx = (top + bot) / 2;
+    const rx = (bot - top) / 2;
+    return [cx + rx * Math.sign(c) * Math.abs(c) ** e, cz + hw * Math.sign(s) * Math.abs(s) ** e];
+  };
+  const place = (u: number, v: number, w: number): V3 => [A + v, u, w];
+  const ys = range(-0.058, 0.18, 0.009);
+  // The upper. (Ring angle 0 toward +x: down, the sole's side; π up toward the laces.)
+  sweep(
+    B,
+    ys,
+    18,
+    (y, a) => {
+      const [top, , hw, cz] = at(y);
+      return sec(a, top, 0.066, hw, cz);
+    },
+    (y, a) => {
+      // The toe cap: rubber over the front of the toe; the heel's counter a little darker (trim).
+      const toe = y > 0.13 && Math.cos(a) > -0.5;
+      const heel = y < -0.03 && Math.cos(a) > -0.7;
+      return { m: toe ? M_SOLE : heel ? M_TRIM : M_SHOE, ao: 0.95, b0: bone, b1: bone, w: 0 };
+    },
+    place,
+    P_SHOE,
+    [true, true],
+  );
+  // The sole: wider than the upper, flat underneath, its edge rising round the toe and the heel.
+  sweep(
+    B,
+    range(-0.062, 0.186, 0.0093),
+    18,
+    (y, a) => {
+      const yy = clamp(y, -0.058, 0.18);
+      const [, , hw, cz] = at(yy);
+      const rise = 0.012 * smooth(0.12, 0.186, y) + 0.008 * (1 - smooth(-0.062, -0.04, y));
+      const end = y > 0.18 || y < -0.058 ? 0.6 : 1;
+      return sec(a, 0.052 - rise, 0.082, (hw + 0.004) * end, cz, 0.35);
+    },
+    () => ({ m: M_SOLE, ao: 0.85, b0: bone, b1: bone, w: 0 }),
+    place,
+    P_SHOE,
+    [true, true],
+  );
+  // Two straps across the instep, and the tab at the heel.
+  const strap = (y0: number, wy: number) => {
+    sweep(
+      B,
+      [y0, y0 + wy * 0.25, y0 + wy * 0.75, y0 + wy],
+      20,
+      (y, a) => {
+        const [top, , hw, cz] = at(y);
+        // (Over the top half of the upper only: the ring squashed onto it.)
+        const [v, w] = sec(a, top - 0.004, 0.05, hw + 0.003, cz);
+        return [Math.min(v, 0.05), w];
+      },
+      () => ({ m: M_TRIM, ao: 0.9, b0: bone, b1: bone, w: 0 }),
+      place,
+      P_SHOE,
+      [true, true],
+    );
+  };
+  strap(0.03, 0.02);
+  strap(0.075, 0.02);
+  sweep(
+    B,
+    [-0.068, -0.062, -0.058],
+    12,
+    (y, a) => [-0.012 + 0.016 * Math.cos(a), 0.006 * Math.sin(a)],
+    () => ({ m: M_TRIM, ao: 0.9, b0: bone, b1: bone, w: 0 }),
+    place,
+    P_SHOE,
+    [true, true],
+  );
 }
 
 /** The torso in bind space: from the hips (0) up the spine (+x) to the shoulders (TORSO_H), the chest +y, the left side +z. */
 const TORSO_H = 0.42;
 function torsoBind(B: Bind, bone: number): void {
-  const prof: [number, number, number, number][] = [
-    // x, depth (front/back), half width, ao
-    [-0.06, 0.06, 0.12, 0.5],
-    [0.0, 0.07, 0.13, 0.7],
-    [0.08, 0.07, 0.125, 0.85],
-    [0.16, 0.065, 0.118, 0.9],
-    [0.25, 0.068, 0.125, 0.95],
-    [0.33, 0.07, 0.132, 0.95],
-    [0.39, 0.06, 0.13, 0.9],
-    [0.43, 0.035, 0.1, 0.8],
+  // [x, depth front, depth back, half width]
+  // (A child's shape: the tummy rounder than the chest, the chest sloping back to the collarbones.)
+  const rows: number[][] = [
+    [-0.07, 0.055, 0.06, 0.115],
+    [-0.02, 0.066, 0.068, 0.128],
+    [0.04, 0.072, 0.066, 0.126],
+    [0.12, 0.075, 0.062, 0.118],
+    [0.2, 0.071, 0.064, 0.122],
+    [0.28, 0.063, 0.066, 0.13],
+    [0.34, 0.052, 0.064, 0.136],
+    [0.39, 0.04, 0.058, 0.132],
+    [0.425, 0.03, 0.045, 0.1],
+    [0.445, 0.022, 0.03, 0.06],
   ];
-  tube(
+  sweep(
     B,
-    prof.map(([x, ry, rz, ao]) => ({ x, ry, rz, cy: 0.01, m: M_SHIRT, ao, b0: bone, b1: bone, w: 0 })),
-    20,
-    true,
-    true,
+    range(-0.07, 0.445, 0.0172),
+    24,
+    (x, a) => {
+      const [df, db, hw] = lerpRows(rows, x);
+      const c = Math.cos(a);
+      const s = Math.sin(a);
+      // (Squarer than an ellipse toward the shoulders.)
+      const e = 0.85 - 0.25 * smooth(0.25, 0.4, x);
+      return [(c > 0 ? df : db) * Math.sign(c) * Math.abs(c) ** e + 0.01, hw * Math.sign(s) * Math.abs(s) ** e];
+    },
+    (x) => ({ m: M_SHIRT, ao: 0.55 + 0.4 * smooth(-0.07, 0.05, x), b0: bone, b1: bone, w: 0 }),
+    (u, v, w) => [u, v, w],
+    P_TORSO,
+    [true, true],
   );
 }
 
 /** The torso's front surface at a height and across (bind space: y out from the spine). */
 function torsoFront(x: number, z: number): number {
-  const ry = x < 0.16 ? 0.07 - (x / 0.16) * 0.005 : 0.065 + ((x - 0.16) / 0.17) * 0.005;
-  const rz = 0.12 + (x > 0.16 ? ((x - 0.16) / 0.17) * 0.012 : 0);
-  const q = clamp(z / rz, -0.98, 0.98);
-  return 0.01 + ry * Math.sqrt(1 - q * q);
+  const rows: number[][] = [
+    [-0.07, 0.055, 0.115],
+    [-0.02, 0.066, 0.128],
+    [0.04, 0.072, 0.126],
+    [0.12, 0.075, 0.118],
+    [0.2, 0.071, 0.122],
+    [0.28, 0.063, 0.13],
+    [0.34, 0.052, 0.136],
+    [0.39, 0.04, 0.132],
+    [0.425, 0.03, 0.1],
+  ];
+  const [df, hw] = lerpRows(rows, x);
+  const q = clamp(Math.abs(z) / hw, 0, 0.98);
+  // (The same squared-off section as the sweep: solve |c|^e for the front at this width.)
+  const e = 0.85 - 0.25 * smooth(0.25, 0.4, x);
+  const s = q ** (1 / e);
+  const c = Math.sqrt(Math.max(0, 1 - s * s));
+  return 0.01 + df * c ** e;
 }
 
 /** A slow random walk, eased (calm fidgets). */
@@ -398,6 +607,8 @@ export interface BodyInput {
   shoulder: THREE.Vector3;
   /** The torso's lean as the arm's rig has it (hand3d.ts `body`): the head follows it, and moves on its own besides. */
   body: THREE.Vector3;
+  /** The eye as it is (car.view, in the car's body): the body is posed only when some of it can be in the picture. */
+  view?: THREE.PerspectiveCamera | null;
 }
 
 const NB = 7; // bones: 0-2 right leg, 3-5 left leg, 6 torso
@@ -422,15 +633,30 @@ export class Body3D {
 
   constructor(seed: number, shared: Record<string, THREE.IUniform>) {
     const B = this.bind;
-    legBind(B, 0);
-    legBind(B, 3);
+    legBind(B, 0, 1);
+    legBind(B, 3, -1);
     torsoBind(B, 6);
+    // Smooth normals for the bind shapes, from the faces.
+    {
+      const g0 = new THREE.BufferGeometry();
+      g0.setAttribute('position', new THREE.BufferAttribute(new Float32Array(B.pos), 3));
+      g0.setIndex(B.idx.slice());
+      g0.computeVertexNormals();
+      const nn = g0.getAttribute('normal');
+      for (let k = 0; k < nn.count; k++) {
+        B.nrm[k * 3] = nn.getX(k);
+        B.nrm[k * 3 + 1] = nn.getY(k);
+        B.nrm[k * 3 + 2] = nn.getZ(k);
+      }
+      g0.dispose();
+    }
     this.beltStart = B.pos.length / 3;
     // The belt: a ribbon of BELT_N pairs (shoulder strap and lap strap), posed each frame.
     for (let i = 0; i < BELT_N; i++)
       for (let s = 0; s < 2; s++) {
         B.pos.push(0, 0, 0);
         B.nrm.push(0, 1, 0);
+        B.bnd.push(0, 0, 0, P_OTHER);
         B.b0.push(-1);
         B.b1.push(-1);
         B.w1.push(0);
@@ -450,6 +676,7 @@ export class Body3D {
     for (let i = 0; i < bp.count; i++) {
       B.pos.push(bp.getX(i), bp.getY(i), bp.getZ(i));
       B.nrm.push(bn.getX(i), bn.getY(i), bn.getZ(i));
+      B.bnd.push(0, 0, 0, P_OTHER);
       B.b0.push(-2);
       B.b1.push(-2);
       B.w1.push(0);
@@ -462,6 +689,7 @@ export class Body3D {
     g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(B.pos), 3).setUsage(THREE.DynamicDrawUsage));
     g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(B.nrm), 3).setUsage(THREE.DynamicDrawUsage));
     g.setAttribute('aMat', new THREE.BufferAttribute(new Float32Array(B.mat), 2));
+    g.setAttribute('aBind', new THREE.BufferAttribute(new Float32Array(B.bnd), 4));
     g.setIndex(B.idx);
     this.geo = g;
     // Bind frames: thigh at the hip, shin at the knee, foot at the ankle; the torso at the hips.
@@ -488,6 +716,10 @@ export class Body3D {
         uDim: shared.uDim,
         uShorts: { value: new THREE.Color(SHORTS[Math.abs(seed * 7 + 3) % SHORTS.length]) },
         uShoe: { value: new THREE.Color(SHOES[Math.abs(seed * 13 + 5) % SHOES.length]) },
+        uTrim: { value: new THREE.Color(TRIMS[Math.abs(seed * 13 + 5) % SHOES.length]) },
+        uNight: shared.uNight,
+        uBend: { value: 0 },
+        uTun: { value: new THREE.Color(0, 0, 0) },
       },
     });
     this.mesh = new THREE.Mesh(g, this.mat);
@@ -586,10 +818,12 @@ export class Body3D {
     // ---- The torso: from between the hips, bending to the shoulders the arm's rig places ----
     const pel = new THREE.Vector3((HIPS[0][0] + HIPS[1][0]) / 2 + slide * 0.8, HIPS[0][1] - 0.005, (HIPS[0][2] + HIPS[1][2]) / 2);
     // (The shoulders' middle: in from the right shoulder, a little lower, as the arm leans it.)
-    const top = o.shoulder.clone().add(o.lean).add(this.v.set(-0.03, -0.045, -0.165));
+    // (The head sits well forward of the chest, as a child's does leaning to look out: the eye a hand's
+    // breadth in front of the collarbones, so looking down shows the chest and the belt across it.)
+    const top = o.shoulder.clone().add(o.lean).add(this.v.set(-0.085, -0.05, -0.165));
     // (The head's own moves beyond the torso's lean, slumping back or sitting up, are the upper body's too:
     // the shoulders go with the head, so the eye stays above the chest.)
-    top.add(this.v.copy(BODY_NOW.offset).sub(o.body).multiplyScalar(0.85));
+    top.add(this.v.copy(BODY_NOW.offset).sub(BODY_NOW.lookBack).sub(o.body).multiplyScalar(0.85));
     const spine = top.clone().sub(pel);
     const len = spine.length();
     const SX = spine.normalize();
@@ -597,6 +831,15 @@ export class Body3D {
     const fwd = new THREE.Vector3(Math.cos(0.25), 0, Math.sin(0.25));
     const SY = fwd.addScaledVector(SX, -fwd.dot(SX)).normalize();
     this.frame(this.mats[6], pel, SX, SY, len / TORSO_H);
+    // (How far forward the spine leans from upright: the T-shirt rolls over the belly as it bends.)
+    this.mat.uniforms.uBend.value = smooth(0.12, 0.5, SX.x);
+    // ---- In the picture at all? (Mostly not: the legs and the chest are below the frame until the head
+    // looks down, slumps or leans far.) The knees, the feet and the chest's front against the view, with a margin. ----
+    if (o.view && !this.seen(o.view, pel, top)) {
+      this.mesh.visible = false;
+      return;
+    }
+    this.mesh.visible = true;
     // ---- Pose the vertices ----
     const P = this.geo.getAttribute('position') as THREE.BufferAttribute;
     const N = this.geo.getAttribute('normal') as THREE.BufferAttribute;
@@ -645,6 +888,27 @@ export class Body3D {
     N.needsUpdate = true;
   }
 
+  private pv = new THREE.Vector3();
+  private pm = new THREE.Matrix4();
+  private seen(view: THREE.PerspectiveCamera, pel: THREE.Vector3, top: THREE.Vector3): boolean {
+    view.updateMatrix();
+    const inv = this.pm.copy(view.matrix).invert();
+    const test = (p: THREE.Vector3) => {
+      const q = this.pv.copy(p).applyMatrix4(inv);
+      if (q.z > -0.02) return false;
+      q.applyMatrix4(view.projectionMatrix);
+      return q.y > -1.35 && Math.abs(q.x) < 1.6;
+    };
+    for (let i = 0; i < 6; i++) {
+      const m = this.mats[i];
+      if (test(this.pv.setFromMatrixPosition(m).clone())) return true;
+    }
+    // (The toes, the chest's front.)
+    for (const leg of [2, 5]) if (test(this.pv.set(0.02, 0.17, 0).applyMatrix4(this.mats[leg]).clone())) return true;
+    if (test(pel.clone().lerp(top, 0.6).add(this.pv.set(0.07, 0, 0)))) return true;
+    return false;
+  }
+
   /**
    * The seatbelt: from the pillar behind the right shoulder, over the shoulder (in from the arm's
    * joint, clear of the sleeve), down across the chest to the buckle by the left hip; then the lap
@@ -672,7 +936,7 @@ export class Body3D {
       const k = i / (n2 - 1);
       const x = TORSO_H - 0.03 - k * (TORSO_H - 0.03 + 0.005);
       const z = -0.07 + k * 0.19;
-      const y = torsoFront(x, z) + 0.006;
+      const y = torsoFront(x, z) + 0.009;
       pts.push(tb(x, y, z));
       // (Outward from the surface: mostly the chest's front.)
       nrm.push(tn(0.1, 1, z * 2.5).normalize());

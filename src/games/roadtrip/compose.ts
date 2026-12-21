@@ -347,7 +347,9 @@ const FRAG = /* glsl */ `
     }
     // Lightning: a faint flicker on everything outside.
     w += vec3(0.05, 0.055, 0.07) * flash;
-    vec4 gl = texture2D(glowT, fUv) * cabin;
+    // (Past the picture the glow fades out over a short way rather than smearing the edge's own.)
+    vec2 outD = max(max(-fUv, fUv - 1.0), 0.0);
+    vec4 gl = texture2D(glowT, fUv) * cabin * (1.0 - smoothstep(0.0, 0.06, max(outD.x, outD.y)));
     float gk = (r.x > tabBox.x && r.x < tabBox.z && r.y > tabBox.y && r.y < tabBox.w) ? max(glowK, tabK) : glowK;
     vec3 L = gl.rgb * gk;
     // The light falls on the painted surfaces (and a little glows on its own, over the open glass too).
@@ -360,7 +362,12 @@ const FRAG = /* glsl */ `
     vec3 c = mix(w, o.rgb * (tint + L * 1.5) * (1.0 - sh * shadowK), o.a) + L * 0.3;
     // The lower cabin where the painting ends: painted colour, lit as the painting is.
     vec4 lc = texture2D(handC, vUv) * cabin;
-    if (lc.a > 1e-4) c = mix(c, lc.rgb / lc.a * (tint + L * 0.6) * (1.0 - sh * shadowK * 0.5), lc.a);
+    if (lc.a > 1e-4) {
+      // (Lit as the painting is: the cabin's tint, the dash's glow, a tunnel's lamps sweeping by.)
+      vec3 lcc = lc.rgb / lc.a;
+      vec3 lit = lcc * (tint + L * 0.6) * (1.0 - sh * shadowK * 0.5) + lcc * tunC * (1.0 - smoothstep(60.0, 520.0, abs(r.x - tunX))) * 0.7;
+      c = mix(c, lit, lc.a);
+    }
     // (A tunnel lamp's light sweeping back through the cabin as it passes.)
     c += o.a * o.rgb * tunC * (1.0 - smoothstep(60.0, 420.0, abs(r.x - tunX))) * (0.6 + 0.4 * smoothstep(756.0, 200.0, r.y));
     // The arm in the car, over everything painted.
@@ -435,7 +442,7 @@ export class Compose {
     warpK: { value: 0 },
   };
   /** The child's arm, drawn in its own pass (hand3d.ts) into two layers: outside the window and inside the car. */
-  hand: { render(renderer: THREE.WebGLRenderer, camera: THREE.Camera, warp?: THREE.Texture): void } | null = null;
+  hand: { render(renderer: THREE.WebGLRenderer, camera: THREE.Camera, warp?: THREE.Texture, tunnel?: THREE.Color): void } | null = null;
   private handT: THREE.WebGLRenderTarget;
   private handSamples = 4;
   private size = [1, 1];
@@ -637,7 +644,7 @@ export class Compose {
     if (warp) this.warp.render(r, rest.camera, cam, rest.body);
     r.setRenderTarget(this.handT);
     // (Still clearing to nothing: the renderer clears again as it draws.)
-    if (this.hand && !this.outside) this.hand.render(r, camera, warp ? this.warp.target.texture : undefined);
+    if (this.hand && !this.outside) this.hand.render(r, camera, warp ? this.warp.target.texture : undefined, this.u.tunC.value);
     r.setClearColor(this.keepC, ca);
     if (crop) cam.clearViewOffset();
     this.glass.render(r, this.u.travel.value, env.window, !this.outside);

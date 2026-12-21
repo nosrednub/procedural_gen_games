@@ -18,6 +18,12 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { WINDOW_SUN_GLSL } from './hand3d-mat';
 import { SEAT, WINDOW_Z, DASH } from './cabin-geom';
 import { PAD } from './paint';
+import { BODY_NOW } from './head';
+
+const smooth01 = (x: number) => {
+  const t = Math.min(1, Math.max(0, x));
+  return t * t * (3 - 2 * t);
+};
 
 // Kinds (aKind): how a surface takes the light and its grain.
 const CLOTH = 0;
@@ -59,6 +65,7 @@ const FRAG = /* glsl */ `
   uniform vec4 uWinY;
   uniform float uWinZ;
   uniform float uPx;
+  uniform float uFeather;
   ${WINDOW_SUN_GLSL}
   float h1(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
   float hash3(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
@@ -81,7 +88,9 @@ const FRAG = /* glsl */ `
       if (wv.a < 0.5) show = 1.0;
       else {
         vec2 r = vec2(wv.x * 1344.0, (1.0 - wv.y) * 756.0);
-        show = smoothstep(756.0, 764.0, r.y);
+        // (Looking down or slumped, the painting's last rows give way to the lower cabin over a band,
+        // so the painted seat corner and the toys on it fade into the seat back instead of ending in an edge.)
+        show = smoothstep(756.0 - uFeather, 764.0, r.y);
         if (r.x < -uPad.x || r.x > 1344.0 + uPad.x || r.y < -uPad.y) show = 1.0;
       }
     }
@@ -99,8 +108,9 @@ const FRAG = /* glsl */ `
     float tone = s * 0.92 + sun * sunK;
     // Hard steps with a dithered seam between them, in whole art pixels.
     vec2 px = floor(gl_FragCoord.xy / uPx);
-    float q = tone * 6.0 + (bayer4(px) - 0.5) * 0.16;
-    float band = floor(q) / 6.0;
+    // (Soft steps: each tone step turns over a narrow seam, no dither pattern across a flat face.)
+    float q = tone * 6.0;
+    float band = (floor(q) + smoothstep(0.78, 1.0, fract(q))) / 6.0;
     vec3 col = vCol * (0.6 + 0.95 * band);
     // (A warm cast where the sun lies.)
     col += vec3(0.2, 0.13, 0.05) * smoothstep(0.15, 0.5, sun * sunK) * 0.6;
@@ -110,8 +120,6 @@ const FRAG = /* glsl */ `
       col *= 0.94 + 0.12 * vn3(vPos * 300.0);
       if (g > 0.93) col *= 1.12;
       else if (g < 0.06) col *= 0.82;
-      // (The weave: a fine dot pattern.)
-      col *= 1.0 + 0.05 * (mod(px.x + px.y, 2.0) - 0.5);
     } else if (kind == ${CARPET}) {
       col *= 0.82 + 0.3 * vn3(vPos * 420.0) * (0.7 + 0.6 * g);
     } else if (kind == ${VINYL}) {
@@ -223,9 +231,17 @@ export class CabinLower {
         const k = p.x < -0.55 ? 0 : -0.293;
         n.set(n.x - k * n.y, n.y, n.z).normalize();
       };
-      add(-1.4, front, armTop(front) - 0.075, armTop(front), WZ - 0.075, WZ + 0.01, armC, VINYL, 0.012, lift);
-      add(-1.4, front, armTop(front) - 0.11, armTop(front) - 0.07, WZ - 0.05, WZ + 0.01, 0x38302c, VINYL, 0.012, lift);
+      // A real rear-door armrest: a soft padded pad a forearm long, its end rounded, the moulding under
+      // it stepping back into the door, a pull cup sunk in its top near the back.
+      const back = -0.62;
+      add(back, front, armTop(front) - 0.068, armTop(front) + 0.004, WZ - 0.082, WZ + 0.01, armC, CLOTH, 0.032, lift);
+      add(back + 0.03, front, armTop(front) - 0.105, armTop(front) - 0.055, WZ - 0.05, WZ + 0.01, 0x38302c, VINYL, 0.018, lift);
+      add(-0.53, -0.41, armTop(front) + 0.002, armTop(front) + 0.0065, WZ - 0.062, WZ - 0.022, 0x151314, PLASTIC, 0.002, lift);
+      add(-0.53, -0.41, armTop(front) + 0.003, armTop(front) + 0.0072, WZ - 0.064, WZ - 0.06, 0x7a6a5c, PLASTIC, 0.001, lift);
     }
+    // The door's back edge and the trim beyond it, by the child's hip.
+    add(-1.0, -0.975, 0.28, 0.95, WZ - 0.012, WZ + 0.03, 0x121011, PLASTIC, 0.004);
+    add(-1.4, -0.995, 0.28, 0.95, WZ - 0.03, WZ + 0.03, 0x4a4038, VINYL, 0.02);
     add(-0.98, -0.08, 0.3, 0.43, WZ - 0.065, WZ + 0.01, 0x262123, PLASTIC, 0.015);
     add(-0.97, -0.09, 0.415, 0.432, WZ - 0.07, WZ - 0.04, 0x4a4244, PLASTIC, 0.006);
     add(-1.4, 0.115, 0.25, 0.3, WZ - 0.04, WZ + 0.03, 0x1a1718, PLASTIC, 0.008);
@@ -245,6 +261,7 @@ export class CabinLower {
         uRes: { value: new THREE.Vector2(1, 1) },
         uPad: { value: new THREE.Vector2(PAD.x, PAD.top) },
         uPx: { value: 1 },
+        uFeather: { value: 0 },
         uSunDir: shared.uSunDir,
         uSunCol: shared.uSunCol,
         uWinX: shared.uWinX,
@@ -263,6 +280,9 @@ export class CabinLower {
     U.uWarpK.value = warp ? 1 : 0;
     U.uRes.value.set(w, h);
     U.uPx.value = artPx;
+    // (How far the painting's bottom rows fade into the lower cabin: while looking down or slumped.)
+    const k = Math.max(BODY_NOW.look, smooth01((-BODY_NOW.offset.y - 0.012) / 0.035));
+    U.uFeather.value = 90 * k;
     this.mesh.visible = !!warp;
   }
 }

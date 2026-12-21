@@ -822,7 +822,7 @@ export class Hand3D {
     this.tabS = ease(this.tabS, o.tab, 1.6, 3);
     U.uGlow.value = this.glowS;
     U.uTab.value = this.tabS;
-    this.body3d.update({ t: o.t, lean: this.lean, shoulder: SHOULDER, body: this.body });
+    this.body3d.update({ t: o.t, lean: this.lean, shoulder: SHOULDER, body: this.body, view: o.view ?? null });
     this.ms = performance.now() - t0;
   }
   /**
@@ -1681,9 +1681,10 @@ export class Hand3D {
   }
 
   /** Draw the arm into the bound target (the hand pass), with the world's camera. */
-  render(renderer: THREE.WebGLRenderer, camera: THREE.Camera, warp?: THREE.Texture): void {
+  render(renderer: THREE.WebGLRenderer, camera: THREE.Camera, warp?: THREE.Texture, tunnel?: THREE.Color): void {
     const rt = renderer.getRenderTarget();
     this.lower.prepare(warp, rt ? rt.width : 1, rt ? rt.height : 1, 1);
+    if (tunnel) (this.body3d.mat.uniforms.uTun.value as THREE.Color).copy(tunnel);
     const now = performance.now();
     const fdt = this.fadeAt < 0 ? 1 : clamp((now - this.fadeAt) / 1000, 0, 0.25);
     this.fadeAt = now;
