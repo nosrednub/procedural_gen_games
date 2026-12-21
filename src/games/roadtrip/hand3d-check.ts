@@ -190,6 +190,9 @@ export function stress(h: Hand3D, n: number, seed: number) {
   let prevPoint: THREE.Vector3 | null = null;
   const prevE = new THREE.Vector3();
   let worst = { elbow: 1e9, frame: -1, win: 0, at: [0, 0] as Pt };
+  let wrist = { dev: 0, ext: 0, frame: -1, win: 0, pose: '', roll: null as number | null, glass: 0 };
+  let pose = '';
+  let roll: number | null = null;
   for (let i = 0; i < n; i++) {
     if (--seg <= 0) {
       seg = 10 + Math.floor(r() * 110);
@@ -198,8 +201,10 @@ export function stress(h: Hand3D, n: number, seed: number) {
       if (r() < 0.15) win = [0, 0, 1, 1, 0.5, 0.2, 0.8][Math.floor(r() * 7)];
       D.env({ window: win });
       D.raw(r() < 0.5);
-      D.force(r() < 0.15 ? null : { pose: r() < 0.2 ? 'fist' : POSES[Math.floor(r() * POSES.length)], strength: 0.5 + r() * 0.5 });
-      D.roll(r() < 0.6 ? null : r() < 0.5 ? Math.round(r()) : r());
+      pose = r() < 0.15 ? 'game' : r() < 0.2 ? 'fist' : POSES[Math.floor(r() * POSES.length)];
+      D.force(pose === 'game' ? null : { pose: pose as HandPose, strength: 0.5 + r() * 0.5 });
+      roll = r() < 0.6 ? null : r() < 0.5 ? Math.round(r()) : r();
+      D.roll(roll);
       outK = win < 0.3 && r() < 0.08 ? 1 : 0;
       dtK = [1 / 60, 1 / 60, 1 / 60, 1 / 30, 1 / 144, 1 / 20, 0.1][Math.floor(r() * 7)];
     }
@@ -214,6 +219,8 @@ export function stress(h: Hand3D, n: number, seed: number) {
     w.msMax = Math.max(w.msMax, R.ms);
     const j = readJoints(h);
     if (j.elbow < worst.elbow) worst = { elbow: +j.elbow.toFixed(1), frame: i, win, at: [Math.round(at[0]), Math.round(at[1])] };
+    const wb = Math.max(Math.abs(j.dev) - 15, j.ext - 35, -20 - j.ext);
+    if (wb > Math.max(Math.abs(wrist.dev) - 15, wrist.ext - 35, -20 - wrist.ext)) wrist = { dev: +j.dev.toFixed(1), ext: +j.ext.toFixed(1), frame: i, win, pose, roll, glass: +(h as unknown as { glassG: number }).glassG.toFixed(2) };
     w.elbowMin = Math.min(w.elbowMin, j.elbow);
     w.elbowMax = Math.max(w.elbowMax, j.elbow);
     w.hingeOff = Math.max(w.hingeOff, Math.abs(j.hingeOff));
@@ -241,7 +248,7 @@ export function stress(h: Hand3D, n: number, seed: number) {
   D.release();
   D.env(null);
   const rd = (v: number) => +v.toFixed(2);
-  return { ...Object.fromEntries(Object.entries(w).map(([k, v]) => [k, rd(k === 'ms' ? v / n : v)])), worst };
+  return { ...Object.fromEntries(Object.entries(w).map(([k, v]) => [k, rd(k === 'ms' ? v / n : v)])), worst, wrist };
 }
 
 function inPoly(poly: readonly Pt[], x: number, y: number) {

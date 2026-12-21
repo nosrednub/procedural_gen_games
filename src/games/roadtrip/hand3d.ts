@@ -168,6 +168,10 @@ const ROLL_MAX = 2.9;
  */
 const TW_MIN = -8 * DEG;
 const TW_MAX = 178 * DEG;
+/** The wrist's own range, as drawn whatever asks it (wristGuard): a child's, past the rig's comfortable one above. */
+const WG_FLEX = -60 * DEG;
+const WG_EXT = 55 * DEG;
+const WG_DEV = 25 * DEG;
 
 const SLEEVE = [0x4a7ab0, 0xd86a5a, 0xe8d06a, 0x6aa07a, 0xe8e4dc, 0x8a6ab0];
 /** Natural spread of the fingers when held together. */
@@ -1578,6 +1582,47 @@ export class Hand3D {
     return sum > 0 ? out.multiplyScalar(1 / sum) : idx;
   }
 
+  /**
+   * The hand as it is about to be drawn, read against the forearm (whatever turned it: the solve,
+   * the guard's blend toward the last pose, the turn toward the glass): the forearm's twist, the
+   * side bend and the bend up or down at the wrist. Each is held within a child's range (the twist
+   * TW_MIN..TW_MAX, the side bend ±WG_DEV, flexion WG_FLEX..extension WG_EXT) and the hand rebuilt
+   * from them, and the skin's twist is taken from the hand as drawn, so the two always agree.
+   * (Before, the twist was the solve's and the hand was turned afterwards: they could part by half
+   * a turn, and the wrist read as broken.)
+   */
+  private wristGuard(a: THREE.Vector3, Ye: THREE.Vector3): void {
+    const hz = this.wgZ.set(0, 0, 1).applyQuaternion(this.handQ);
+    const hx = this.wgX.set(1, 0, 0).applyQuaternion(this.handQ);
+    // The twisted forearm's back: across the forearm and across the hand's z (the side bend turns
+    // the hand about it, the flexion leaves the hand's z where it is).
+    const Y = this.wgY.crossVectors(hz, a);
+    if (Y.lengthSq() < 1e-8) Y.copy(this.wgX.set(0, 1, 0).applyQuaternion(this.handQ)).addScaledVector(a, -this.wgX.dot(a));
+    Y.normalize();
+    hx.set(1, 0, 0).applyQuaternion(this.handQ);
+    let tw = Math.atan2(this.wgT.crossVectors(Ye, Y).dot(a), Ye.dot(Y));
+    // (Of the turns that give the same hand, the one nearest the twist last drawn.)
+    tw = this.twC + Math.atan2(Math.sin(tw - this.twC), Math.cos(tw - this.twC));
+    const twK = clamp(tw, TW_MIN - 4 * DEG, TW_MAX + 4 * DEG);
+    const Yt = this.wgY.copy(Ye).applyAxisAngle(a, twK);
+    const Zt = this.wgT.crossVectors(a, Yt);
+    const dev = Math.atan2(-hz.dot(a), hz.dot(Zt));
+    const ext = Math.asin(clamp(hx.dot(Yt), -1, 1));
+    const devK = clamp(dev, -WG_DEV, WG_DEV);
+    const extK = clamp(ext, WG_FLEX, WG_EXT);
+    this.twC = twK;
+    if (twK === tw && devK === dev && extK === ext) return;
+    this.fa3.makeBasis(a, Yt, Zt);
+    this.handQ.setFromRotationMatrix(this.fa3).multiply(this.qd.setFromAxisAngle(this.Yax, -devK)).multiply(this.qe.setFromAxisAngle(this.Zax, extK));
+    this.wristHeld++;
+  }
+  /** Frames the wrist guard had to hold the hand (for testing). */
+  wristHeld = 0;
+  private wgX = V();
+  private wgY = V();
+  private wgZ = V();
+  private wgT = V();
+
   private tmpM = [0, 1, 2].map(() => new THREE.Matrix4());
   private Hm = new THREE.Matrix4();
   /** Every bone's matrix (car space) from the solved arm and the drawn channels. */
@@ -1594,6 +1639,8 @@ export class Hand3D {
     // skin never thins or ripples). (orientHand measured the twist: the palm-down back's angle off
     // the elbow's, within a quarter turn, plus the roll, held in the forearm's range.)
     const Ye = this.elbowBack(a, V());
+    // ---- The wrist as drawn, held within what a wrist does (the last word, on the final pose) ----
+    this.wristGuard(a, Ye);
     this.mat.uniforms.uTwist.value = this.twC;
     // The upper arm: along itself, sharing the forearm's hinge (the elbow bends about one axis, the
     // same in both bones, whatever the bend). (Its back was the forearm's back with the upper arm's
