@@ -46,6 +46,7 @@ jobs:
           path: .test-site
           retention-days: 1
           if-no-files-found: error
+          include-hidden-files: true # (.test-site starts with a dot: hidden files are skipped unless asked for)
 
   # The shareable package that gets deployed (built from the commit itself, in parallel with the tests).
   package:
