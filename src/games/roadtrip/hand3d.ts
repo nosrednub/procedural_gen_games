@@ -137,6 +137,8 @@ const PHI_RATE = 12;
 const BELOW_MIN = 0.008;
 /** ...and seen from the eye below that line by at least this (the side's measure, hand3d-check.ts eyeSide). */
 const SEEN_MIN = 0.03;
+/** The most the elbow may swing in toward the child's middle from straight down (radians). */
+const IN_MAX = 30 * DEG;
 /** How far the air may carry the hand (m): back along the car, and up or down. */
 const AIR_BACK = 0.16;
 const AIR_UP = 0.13;
@@ -495,6 +497,9 @@ if (typeof window !== 'undefined') {
     },
     async shot(o: { pose?: string; view?: string; w?: number; h?: number; tip?: Pt; window?: number; roll?: number } = {}) {
       return current && (await import('./hand3d-check')).shot(current, o);
+    },
+    async elbowAt(o: { pose?: string; tip?: Pt; window?: number; roll?: number; frames?: number; raw?: boolean }) {
+      return current && (await import('./hand3d-check')).elbowAt(current, o);
     },
   };
 }
@@ -1110,6 +1115,8 @@ export class Hand3D {
   /** The torso's whole lean (car space, m): the shoulder moves by this; the head takes `body`, a part of it. */
   readonly torso = V();
   private bodyV = V();
+  /** How far the child sits in from the door to give the arm room (0..1, eased: leanBody). */
+  private roomK = 0;
   private bodyTo = V();
   private btC = V();
   private btW = V();
@@ -1144,6 +1151,15 @@ export class Hand3D {
       const rearK = smooth(OUT.rearFrom, OUT.rearTo, tp.x - SHOULDER.x);
       this.leanWant(tp, OUT, to);
       if (rearK > 0) (to.x += OUT.rearBack * rearK), (to.z += OUT.rearIn * rearK), to.clamp(OUT.bodyMin, OUT.bodyMax);
+      // (Where the arm, its elbow hanging as an elbow does, would still lie in the door or cross the
+      // frame (the hand close in and low by the front of the window), the child sits in from the door
+      // and back a little, giving the arm room, rather than the elbow swinging in across the chest.
+      // Eased: a moment in the door grows it, a moment clear lets it go.)
+      this.clearInto();
+      const inT = this.acc > 0.004 ? 1 : 0;
+      this.roomK += (inT - this.roomK) * Math.min(1, dt * (inT ? 8 : 0.8));
+      to.z += OUT.bodyMin.z * this.roomK;
+      to.x += OUT.bodyMin.x * this.roomK;
       // (The air pushing the hand back and lifting it: the shoulder gives a little with it.)
       to.x += this.airX * this.airFit * 0.3;
       to.y += this.airY * this.airFit * 0.15;
@@ -2011,22 +2027,29 @@ export class Hand3D {
    */
   private allowedRange(S: THREE.Vector3, W: THREE.Vector3): void {
     this.belowRange();
-    const lo = this.brLo, hi = this.brHi;
-    if (!this.seenRange(S, W)) {
-      this.arLo = lo;
-      this.arHi = hi;
-      return;
+    let lo = this.brLo, hi = this.brHi;
+    // (Of those, the elbow swung in toward the child's middle by at most IN_MAX from straight down:
+    // past that the forearm folds back up across the chest, the point of the elbow forward and in,
+    // which is the arm bent the wrong way round. Outward, toward the door, as far as below the line
+    // allows. Which way the swivel turns the elbow in: the side of the circle at straight down.)
+    if (this.rrC > 1e-5) {
+      const mid = (lo + hi) / 2;
+      const h1 = (hi - lo) / 2;
+      const dz = -Math.sin(mid) * this.pC.z + Math.cos(mid) * this.sideC.z;
+      const lim = Math.min(h1, IN_MAX);
+      if (dz < 0) hi = mid + lim;
+      else lo = mid - lim;
     }
+    this.arLo = lo;
+    this.arHi = hi;
+    // (And where the eye sees it below the line too, where the two meet.)
+    if (!this.seenRange(S, W)) return;
     const mid = (lo + hi) / 2;
     const h1 = (hi - lo) / 2;
     const d = Math.atan2(Math.sin(this.srMid - mid), Math.cos(this.srMid - mid));
     const a = Math.max(-h1, d - this.srHalf);
     const b = Math.min(h1, d + this.srHalf);
-    if (a > b) {
-      this.arLo = lo;
-      this.arHi = hi;
-      return;
-    }
+    if (a > b) return;
     this.arLo = mid + a;
     this.arHi = mid + b;
   }

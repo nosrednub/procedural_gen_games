@@ -196,6 +196,17 @@ const LIMITS = {
  * over 15 mm) and the elbow points forward and in (fwdIn); the rig's time (ms, p99, over1: frames over
  * 1 ms) and its work per frame (trial placements, solves, swivel costs).
  */
+/** How far the elbow is swung in toward the child's middle from straight down, about the shoulder-to-wrist line (degrees; 0 when outward). */
+export function inboard(R: Rig): number {
+  const n = new THREE.Vector3().subVectors(R.W, R.S).normalize();
+  const d = new THREE.Vector3(0, -1, 0);
+  d.addScaledVector(n, -d.dot(n)).normalize();
+  const p = new THREE.Vector3().subVectors(R.E, R.S);
+  p.addScaledVector(n, -p.dot(n)).normalize();
+  const side = p.clone().addScaledVector(d, -p.dot(d));
+  return side.z < 0 ? Math.acos(Math.max(-1, Math.min(1, p.dot(d)))) * DEG : 0;
+}
+
 export function stress(h: Hand3D, n: number, seed: number, o: { tilt?: boolean } = {}) {
   const R = rigOf(h);
   const D = dbg();
@@ -204,7 +215,7 @@ export function stress(h: Hand3D, n: number, seed: number, o: { tilt?: boolean }
   const w = {
     elbowMin: 1e9, elbowMax: -1e9, hingeOff: 0, elbowRoll: 0, bendMin: 1e9, bendMax: -1e9,
     extMin: 1e9, extMax: -1e9, devMax: 0, wristRoll: 0, fingerOff: 0, fingerBelow: 0, fingerAbove: 0,
-    pointUp: -1e9, pointFlip: 0, elbowJump: 0, ms: 0, msMax: 0, frames: n, eyeFlips: 0, eyeNeg: 0, penMax: 0, penFrames: 0, fwdIn: 0, penDown: 0, penDownBig: 0, downFrames: 0,
+    pointUp: -1e9, pointFlip: 0, elbowJump: 0, ms: 0, msMax: 0, frames: n, eyeFlips: 0, eyeNeg: 0, penMax: 0, penFrames: 0, fwdIn: 0, fwd: 0, penDown: 0, penDownBig: 0, downFrames: 0,
   };
   let seg = 0;
   let to: Pt = [700, 380];
@@ -286,6 +297,8 @@ export function stress(h: Hand3D, n: number, seed: number, o: { tilt?: boolean }
         if (fwdAt.length < 400) fwdAt.push([Math.round(at[0]), Math.round(at[1]), pose, roll === null ? -1 : +roll.toFixed(1), Math.round(j.bend)]);
       }
     }
+    // (Any window, any pose: the elbow never swung in toward the child's middle past 35° from straight down, the forearm folded back across the chest.)
+    if (!raw && outK === 0 && j.bend > 30 && inboard(R) > 35) w.fwd++;
     if (j.elbow < worst.elbow) worst = { elbow: +j.elbow.toFixed(1), frame: i, win, at: [Math.round(at[0]), Math.round(at[1])] };
     const wb = Math.max(Math.abs(j.dev) - 15, j.ext - 35, -20 - j.ext);
     if (wb > Math.max(Math.abs(wrist.dev) - 15, wrist.ext - 35, -20 - wrist.ext)) wrist = { dev: +j.dev.toFixed(1), ext: +j.ext.toFixed(1), frame: i, win, pose, roll, glass: +(h as unknown as { glassG: number }).glassG.toFixed(2) };
@@ -735,5 +748,21 @@ export function penCheck(h: Hand3D, spots: Pt[]) {
   }
   D.release();
   D.env(null);
+  return out;
+}
+
+/**
+ * The arm settled at one spot (as `settle`), read back in the car's axes (x forward, y up, z out
+ * through the door): shoulder, elbow, wrist, where the point of the elbow faces (off the
+ * shoulder-to-wrist line), and the bend (degrees).
+ */
+export function elbowAt(h: Hand3D, o: { pose?: string; tip?: Pt; window?: number; roll?: number; frames?: number; raw?: boolean }) {
+  const R = rigOf(h);
+  settle(h, o);
+  const j = readJoints(h);
+  const r3 = (v: THREE.Vector3) => v.toArray().map((x) => +x.toFixed(3));
+  const out = { S: r3(R.S), E: r3(R.E), W: r3(R.W), point: r3(j.point), bend: +j.bend.toFixed(1), pen: Math.round(R.clearance() * 1000), inboard: Math.round(inboard(R)), tipAt: h.tipAt.map(Math.round) };
+  dbg().release();
+  dbg().env(null);
   return out;
 }

@@ -159,8 +159,25 @@ test('window down: the arm stays out of the door and the frame, and the elbow ou
   // about 300 now).
   const r = await page.evaluate(() => (window as any).__hand.stress(4000, 7));
   expect(r.penDownBig, 'frames with the arm in the door or the frame').toBeLessThanOrEqual(45);
-  expect(r.fwdIn, 'frames with the elbow forward and in').toBeLessThanOrEqual(340);
+  // The elbow never swung in toward the child's middle (past 35° from straight down about the
+  // shoulder-to-wrist line), the forearm folded back up across the chest: the arm bent the wrong way
+  // round, as the player saw it. (Before the limit: about 1 in 9 bent poses across the window.)
+  expect(r.fwd, 'frames with the elbow swung in toward the child (bent the wrong way)').toBe(0);
   expect(r.eyeFlips).toBe(0);
+});
+
+test('window down: the elbow never bends the wrong way where the player saw it (hand high, or low by the front of the window)', async ({ trip: page }) => {
+  await ready(page, 'ride');
+  // The spots where the elbow used to swing forward and in, toward the front seat, with the forearm
+  // folded back up behind it (hand3d-check.ts elbowAt: degrees in from straight down).
+  const spots = [[560, 340], [620, 340], [620, 400], [645, 280], [700, 460], [730, 360], [815, 360], [705, 140], [700, 190]];
+  const bad: string[] = [];
+  for (const pose of ['flat', 'wave', 'open'])
+    for (const tip of spots) {
+      const r = await page.evaluate(([pose, tip]) => (window as any).__hand.elbowAt({ pose, tip, window: 0 }), [pose, tip] as const);
+      if (r.inboard > 35) bad.push(`${pose} at ${tip}: ${r.inboard}° in`);
+    }
+  expect(bad, 'elbow swung in toward the child').toEqual([]);
 });
 
 // ---- The hand in the air (hand3d.ts aero): lift from the tilt, drag with the speed squared ----
