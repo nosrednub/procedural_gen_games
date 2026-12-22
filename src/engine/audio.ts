@@ -1440,6 +1440,26 @@ export class Ambience {
     }
   }
 
+  private handAirFx: { rush: { f: BiquadFilterNode; gain: AudioParam }; thump: { f: BiquadFilterNode; gain: AudioParam } } | null = null;
+  /**
+   * A hand held out of a moving car's window: `k` 0..1 how hard the air blows on it (its pressure on
+   * what's out, how square it is to the air), `buffet` 0..1 a passing vehicle's bow wave. A rush that
+   * rises and brightens with `k`, and a low thump with each buffet, over the bed (so a closing window
+   * muffles them with the rest, setBedMuffle). Built the first time it's called; scenes that never
+   * call it are untouched.
+   */
+  setHandAir(k: number, buffet = 0): void {
+    const ctx = this.ctx;
+    if (!this.started || !ctx) return;
+    if (!this.handAirFx) this.handAirFx = { rush: this.layer(ctx, 'bandpass', 700, 0.9, 0, 0.4), thump: this.layer(ctx, 'lowpass', 160, 0.8, 0, 1.1) };
+    const t = ctx.currentTime;
+    const a = clamp(k, 0, 1);
+    const b = clamp(buffet, 0, 1);
+    this.handAirFx.rush.gain.setTargetAtTime(0.012 * a + 0.05 * a * a, t, 0.12);
+    this.handAirFx.rush.f.frequency.setTargetAtTime(480 + 1100 * a, t, 0.2);
+    this.handAirFx.thump.gain.setTargetAtTime(0.08 * b, t, 0.04);
+  }
+
   /** 0..1 drives the current bed (wind strength, fire busyness, ...). */
   setIntensity(g: number): void {
     this.live.intensity = clamp(g, 0, 1);

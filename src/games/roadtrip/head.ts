@@ -12,7 +12,10 @@
 //
 // With the window down the arm out in the air rides lines far away: a head that moves sideways
 // would slide the hand along them (about 1 px per mm). So the window-down head mostly turns and
-// breathes; it moves by more only with the window up, where the hand is on the glass.
+// breathes; it moves by more with the window up, where the hand is on the glass, and with the window
+// down only when the child leans far forward for the window's front corner (hand3d.ts reachEye, at
+// most maxReach, eased by the head's spring); the arm then aims from where the head has gone, so the
+// hand stays on its line as seen.
 import * as THREE from 'three';
 import { REST_TIP } from './hand3d';
 import { paintedAt, restRay } from './view-warp';
@@ -48,6 +51,8 @@ export const HEAD = {
   downFollow: 0.05,
   maxUp: 0.24,
   maxDown: 0.006,
+  /** With the window down, the most the head goes with the body leaning far forward for the front corner (m; hand3d.ts reachEye). */
+  maxReach: 0.05,
   gazeUp: 0.12,
   gazeDown: 0.07,
   breathe: 0.0025,
@@ -78,6 +83,8 @@ export interface HeadInput {
   t: number;
   /** The torso's lean (car space, m; hand3d.ts `body`) and the shoulder's whole offset (`lean`). */
   body: THREE.Vector3;
+  /** With the window down, where the head goes for a long lean forward (car space, m; hand3d.ts reachEye). */
+  reach?: THREE.Vector3;
   lean: THREE.Vector3;
   /** 0..1 the window up and the arm drawing on it (hand3d.ts glassG). */
   glass: number;
@@ -128,6 +135,7 @@ export class Head {
   private lastT = -1;
   private vel = new THREE.Vector3();
   private want = new THREE.Vector3();
+  private reachC = new THREE.Vector3();
   private turnV = [0, 0, 0];
   private quiet = 0;
   private bounceP = 0;
@@ -238,8 +246,9 @@ export class Head {
 
     // ---- Where the eye wants to be (car space) ----
     const w = this.want.set(0, 0, 0);
-    // The torso's lean, the window up: the head goes with it.
-    const fo = (v: number, a: number, b: number) => v * (v > 0 ? a : b);
+    // The torso's lean, the window up: the head goes with it. (With the window down only a long lean
+    // forward moves it, below: reach.)
+    const fo = (v: number, a: number, b: number) => v * (v > 0 ? a : b) * g;
     w.x += fo(o.body.x, HEAD.follow.x, HEAD.followBack.x);
     w.y += fo(o.body.y, HEAD.follow.y, HEAD.followBack.y);
     w.z += fo(o.body.z, HEAD.follow.z, HEAD.followBack.z);
@@ -272,6 +281,13 @@ export class Head {
     // The most the eye moves: far with the window up, a little with it down.
     const max = HEAD.maxDown + (HEAD.maxUp - HEAD.maxDown) * g;
     if (w.length() > max) w.setLength(max);
+    // The window down, leaning far forward for the front corner: the head goes with the body that far
+    // (the spring below eases it there and back: no sway).
+    if (o.reach && g < 1) {
+      const r = this.reachC.copy(o.reach);
+      if (r.length() > HEAD.maxReach) r.setLength(HEAD.maxReach);
+      w.addScaledVector(r, 1 - g);
+    }
     // Looking down at the lap (below): the child sits back and the head comes back over the hips, the
     // chin down; for a look right down at the chest, further back into the seat. (Past the limit above:
     // looking down, the hand out of the window is out of the picture, so its lines can't slide.)

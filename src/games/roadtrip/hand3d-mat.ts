@@ -79,6 +79,10 @@ const VERT = /* glsl */ `
   // the wrist, where it meets the hand's turn exactly. An exact rotation, never a blend of turned
   // bones, so the skin keeps its volume and shows no bands or ripples however far the palm turns.
   uniform float uTwist;
+  // The air coming in at the window on the sleeve (hand3d.ts airK, 0..1) and the clock: the cloth
+  // ripples, small waves running up the sleeve from its hem, quicker and deeper the harder it blows.
+  uniform float uFlap;
+  uniform float uTime;
   const float TW_X0 = ${(ELBOW_X + 0.016).toFixed(4)};
   const float TW_L = ${(-(ELBOW_X + 0.016)).toFixed(4)};
   float twistShare(float x) {
@@ -121,6 +125,11 @@ const VERT = /* glsl */ `
     }
     #include <skinnormal_vertex>
     #include <begin_vertex>
+    if (uFlap > 0.001 && aMat.w > 0.01) {
+      float a = atan(position.z, position.y);
+      float w = sin(position.x * 70.0 + uTime * (18.0 + 14.0 * uFlap) + a * 2.0) * 0.6 + sin(position.x * 43.0 - uTime * 23.0 + a * 3.0 + 1.3) * 0.4;
+      transformed += normal * (aMat.w * uFlap * (0.0012 + 0.0026 * uFlap) * w);
+    }
     #include <skinning_vertex>
     vBind = position;
     vPos = transformed;
@@ -335,6 +344,8 @@ export function skinMaterial(): THREE.ShaderMaterial {
       uDim: { value: 1 },
       uAll: { value: 0 },
       uTwist: { value: 0 },
+      uFlap: { value: 0 },
+      uTime: { value: 0 },
       uFade: { value: 1 },
     },
   });

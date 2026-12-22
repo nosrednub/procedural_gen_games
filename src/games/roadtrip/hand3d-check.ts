@@ -189,10 +189,14 @@ const LIMITS = {
 
 /**
  * Drive the arm through `n` frames of random targets, speeds, poses, palm turns, window states
- * (window up included: the drawing posture, fists high on the glass), frame times and the outside
- * view, and report the worst of every joint as drawn (degrees).
+ * (window up included: the drawing posture, fists high on the glass), frame times, the outside
+ * view, the hand tilted into the air and the palm turned to the wind, and report the worst of every
+ * joint as drawn (degrees); how often the elbow is seen crossing the arm from the eye (eyeFlips); with
+ * the window down, how often the arm goes into the door or the frame (penDown, over 6 mm; penDownBig,
+ * over 15 mm) and the elbow points forward and in (fwdIn); the rig's time (ms, p99, over1: frames over
+ * 1 ms) and its work per frame (trial placements, solves, swivel costs).
  */
-export function stress(h: Hand3D, n: number, seed: number) {
+export function stress(h: Hand3D, n: number, seed: number, o: { tilt?: boolean } = {}) {
   const R = rigOf(h);
   const D = dbg();
   const r = rng(seed);
@@ -200,7 +204,7 @@ export function stress(h: Hand3D, n: number, seed: number) {
   const w = {
     elbowMin: 1e9, elbowMax: -1e9, hingeOff: 0, elbowRoll: 0, bendMin: 1e9, bendMax: -1e9,
     extMin: 1e9, extMax: -1e9, devMax: 0, wristRoll: 0, fingerOff: 0, fingerBelow: 0, fingerAbove: 0,
-    pointUp: -1e9, pointFlip: 0, elbowJump: 0, ms: 0, msMax: 0, frames: n, eyeFlips: 0, eyeNeg: 0,
+    pointUp: -1e9, pointFlip: 0, elbowJump: 0, ms: 0, msMax: 0, frames: n, eyeFlips: 0, eyeNeg: 0, penMax: 0, penFrames: 0, fwdIn: 0, penDown: 0, penDownBig: 0, downFrames: 0,
   };
   let seg = 0;
   let to: Pt = [700, 380];
@@ -209,8 +213,18 @@ export function stress(h: Hand3D, n: number, seed: number) {
   let win = 0;
   let outK = 0;
   let dtK = 1 / 60;
+  let raw = false;
+  let tilt = 0;
+  let palm = 0;
   let prevPoint: THREE.Vector3 | null = null;
   let lastSide = 0;
+  /** Each frame's rig time (ms), for the 99th percentile; and where each view-side flip happened. */
+  const times: number[] = [];
+  /** Where the elbow pointed forward and in (window down): the spot, the pose, the palm's roll, the bend. */
+  const fwdAt: (number | string)[][] = [];
+  const work = { place: 0, solve: 0, cost: 0, maxSolve: 0 };
+  const slow = { ms: 0, frame: -1, place: 0, solve: 0, cost: 0 };
+  const flips: { frame: number; win: number; glass: number; at: Pt; pose: string; roll: number | null; bend: number; side: number }[] = [];
   const prevE = new THREE.Vector3();
   let worst = { elbow: 1e9, frame: -1, win: 0, at: [0, 0] as Pt };
   let wrist = { dev: 0, ext: 0, frame: -1, win: 0, pose: '', roll: null as number | null, glass: 0 };
@@ -223,12 +237,18 @@ export function stress(h: Hand3D, n: number, seed: number) {
       speed = r() < 0.15 ? 200 : 2 + r() * 30;
       if (r() < 0.15) win = [0, 0, 1, 1, 0.5, 0.2, 0.8][Math.floor(r() * 7)];
       D.env({ window: win });
-      D.raw(r() < 0.5);
+      raw = r() < 0.5;
+      D.raw(raw);
       pose = r() < 0.15 ? 'game' : r() < 0.2 ? 'fist' : POSES[Math.floor(r() * POSES.length)];
       D.force(pose === 'game' ? null : { pose: pose as HandPose, strength: 0.5 + r() * 0.5 });
       roll = r() < 0.6 ? null : r() < 0.5 ? Math.round(r()) : r();
       D.roll(roll);
       outK = win < 0.3 && r() < 0.08 ? 1 : 0;
+      // (The hand tilted into the air, either way, or the palm turned to the wind, now and then.)
+      tilt = r() < 0.35 ? r() * 2 - 1 : 0;
+      palm = r() < 0.12 ? 1 : 0;
+      // (`tilt: false`: the hand left level, as the stress was before the player could tilt it.)
+      if (o.tilt === false) tilt = palm = 0;
       dtK = [1 / 60, 1 / 60, 1 / 60, 1 / 30, 1 / 144, 1 / 20, 0.1][Math.floor(r() * 7)];
     }
     const dx = to[0] - at[0], dy = to[1] - at[1];
@@ -237,10 +257,35 @@ export function stress(h: Hand3D, n: number, seed: number) {
     at = [at[0] + dx * k, at[1] + dy * k];
     D.tip(at);
     t += dtK;
-    step(h, t, { outsideK: outK, speed: 25 * r() });
+    step(h, t, { outsideK: outK, speed: 25 * r(), tilt, palm });
     w.ms += R.ms;
     w.msMax = Math.max(w.msMax, R.ms);
+    times.push(R.ms);
+    const wk = (h as unknown as { work: { place: number; solve: number; cost: number } }).work;
+    if (wk) {
+      work.place += wk.place;
+      work.solve += wk.solve;
+      work.cost += wk.cost;
+      work.maxSolve = Math.max(work.maxSolve, wk.solve);
+      if (R.ms > slow.ms) Object.assign(slow, { ms: R.ms, frame: i, ...wk });
+    }
+    // (How far the arm, as drawn, goes into the door or through the frame: it may rest on the lip by a few mm.)
+    const pen = R.clearance();
+    w.penMax = Math.max(w.penMax, pen * 1000);
+    if (pen > 0.006) w.penFrames++;
     const j = readJoints(h);
+    // (The window down, the hand where the game would let it go, seen from the back seat: the arm out of
+    // the door and the frame, and the point of the elbow never forward and in across the child.)
+    const glass = (h as unknown as { glassG: number }).glassG;
+    if (win === 0 && glass === 0 && !raw && outK === 0) {
+      w.downFrames++;
+      if (pen > 0.006) w.penDown++;
+      if (pen > 0.015) w.penDownBig++;
+      if (j.bend > 30 && j.point.x > 0.3 && j.point.z < -0.1) {
+        w.fwdIn++;
+        if (fwdAt.length < 400) fwdAt.push([Math.round(at[0]), Math.round(at[1]), pose, roll === null ? -1 : +roll.toFixed(1), Math.round(j.bend)]);
+      }
+    }
     if (j.elbow < worst.elbow) worst = { elbow: +j.elbow.toFixed(1), frame: i, win, at: [Math.round(at[0]), Math.round(at[1])] };
     const wb = Math.max(Math.abs(j.dev) - 15, j.ext - 35, -20 - j.ext);
     if (wb > Math.max(Math.abs(wrist.dev) - 15, wrist.ext - 35, -20 - wrist.ext)) wrist = { dev: +j.dev.toFixed(1), ext: +j.ext.toFixed(1), frame: i, win, pose, roll, glass: +(h as unknown as { glassG: number }).glassG.toFixed(2) };
@@ -265,7 +310,10 @@ export function stress(h: Hand3D, n: number, seed: number) {
     w.pointUp = Math.max(w.pointUp, j.point.y);
     // (Seen from the eye: the elbow crossing to the other side of the line while bent 30° or more.)
     if (j.bend > 30 && Math.abs(j.eyeSide) > 0.02) {
-      if (lastSide !== 0 && Math.sign(j.eyeSide) !== lastSide) w.eyeFlips++;
+      if (lastSide !== 0 && Math.sign(j.eyeSide) !== lastSide) {
+        w.eyeFlips++;
+        if (flips.length < 60) flips.push({ frame: i, win, glass: +(h as unknown as { glassG: number }).glassG.toFixed(2), at: [Math.round(at[0]), Math.round(at[1])], pose, roll, bend: +j.bend.toFixed(0), side: +j.eyeSide.toFixed(3) });
+      }
       lastSide = Math.sign(j.eyeSide);
       if (j.eyeSide < 0) w.eyeNeg++;
     }
@@ -277,7 +325,11 @@ export function stress(h: Hand3D, n: number, seed: number) {
   D.release();
   D.env(null);
   const rd = (v: number) => +v.toFixed(2);
-  return { ...Object.fromEntries(Object.entries(w).map(([k, v]) => [k, rd(k === 'ms' ? v / n : v)])), worst, wrist };
+  times.sort((a, b) => a - b);
+  const p99 = rd(times[Math.min(times.length - 1, Math.floor(times.length * 0.99))] ?? 0);
+  const over1 = times.filter((x) => x > 1).length;
+  const perFrame = { place: rd(work.place / n), solve: rd(work.solve / n), cost: rd(work.cost / n), maxSolve: work.maxSolve };
+  return { ...Object.fromEntries(Object.entries(w).map(([k, v]) => [k, rd(k === 'ms' ? v / n : v)])), p99, over1, perFrame, slow, worst, wrist, flips, fwdAt };
 }
 
 function inPoly(poly: readonly Pt[], x: number, y: number) {
@@ -314,7 +366,7 @@ function rayThrough(cam: THREE.PerspectiveCamera, p: Pt) {
  * glass in both. The car standing (no wind on the hand). `raw`: the target not first clamped to the
  * rig's own idea of its reach (default true).
  */
-export function coverage(h: Hand3D, o: { step?: number; tol?: number; raw?: boolean; only?: number } = {}) {
+export function coverage(h: Hand3D, o: { step?: number; tol?: number; raw?: boolean; only?: number; strict?: boolean } = {}) {
   const R = rigOf(h);
   const D = dbg();
   const stepPx = o.step ?? 24;
@@ -341,8 +393,18 @@ export function coverage(h: Hand3D, o: { step?: number; tol?: number; raw?: bool
       if (row & 1) line.reverse();
       pts.push(...line);
     }
+    // (The window down, the head goes where head.ts takes it for the body's lean, settled: the eye the
+    // spot is aimed and seen from.)
+    const view = cam.clone();
+    const reach = (h as unknown as { reachEye: THREE.Vector3 }).reachEye;
+    const at = () => {
+      view.position.copy(cam.position);
+      if (win === 0 && reach) view.position.add(reach);
+      view.updateMatrix();
+      return view;
+    };
     D.tip(pts[0]);
-    for (let i = 0; i < 120; i++) step(h, (t += 1 / 60), { speed: 0, outsideK: 0 });
+    for (let i = 0; i < 120; i++) step(h, (t += 1 / 60), { speed: 0, outsideK: 0, view: at() });
     let ok = 0, okQ = 0, nQ = 0, seen = 0;
     const miss: [number, number, number][] = [];
     for (const p of pts) {
@@ -352,7 +414,7 @@ export function coverage(h: Hand3D, o: { step?: number; tol?: number; raw?: bool
       const lastB = new THREE.Vector3();
       let still = 0;
       for (let i = 0; i < 240 && still < 10; i++) {
-        step(h, (t += 1 / 60), { speed: 0, outsideK: 0 });
+        step(h, (t += 1 / 60), { speed: 0, outsideK: 0, view: at() });
         ms += R.ms;
         frames++;
         const a = anchorAt(h);
@@ -364,15 +426,20 @@ export function coverage(h: Hand3D, o: { step?: number; tol?: number; raw?: bool
       // (Less the wind's and the gestures' small push: where the arm itself put the fingertip.)
       const a = anchorAt(h).sub((h as unknown as { pushAt?: THREE.Vector3 }).pushAt ?? new THREE.Vector3());
       const r = rayThrough(cam, p);
+      // (Seen from the eye where the head is: its ray through the spot, the rest eye's way.)
+      if (win === 0) r.o.copy(at().position);
       let err: number;
       if (win === 0) {
         const v = a.clone().sub(r.o);
         err = v.clone().addScaledVector(r.u, -v.dot(r.u)).length();
         // (Seen there at all, the hand on the eye's ray, in the car or out: for the record.)
         if (err <= tol && R.clearance() <= 0.006) seen++;
-        // (At the opening: out past the glass's plane, or at most 3 cm short of it where the spot is
-        // so low over the lip that out there the eye's ray is already below the door's top.)
-        if (a.z < WIN_Z - 0.03) err = Math.max(err, WIN_Z - 0.03 - a.z);
+        // (At the opening: out past the glass's plane, or at most 3 cm short of it. Low over the lip,
+        // where out there the arm would go through the door, the hand may hover or rest over the door's
+        // top instead, the forearm on it: up to 6 cm in. `strict`: 3 cm everywhere, as before.)
+        const low = !o.strict && p[1] > lipY(p[0]) - 70;
+        const short = low ? 0.06 : 0.03;
+        if (a.z < WIN_Z - short) err = Math.max(err, WIN_Z - short - a.z);
       } else {
         // (On the glass: the fingertip on the eye's ray through the spot, and the pad touching the glass.)
         const v = a.clone().sub(r.o);

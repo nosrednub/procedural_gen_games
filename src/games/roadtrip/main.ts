@@ -29,6 +29,8 @@ import { touch, touchStep } from './touch-input';
 import { paintInterior, paintLight, paintGlow } from './interior';
 import { Head } from './head';
 import { Hand3D, REST_TIP, REST_LIFT, handAngle as aim } from './hand3d';
+import { HandAir } from './hand-air';
+import { tunnelLight } from './tunnel-light';
 import { OutsideView } from './outside-view';
 import { setFloraCamera } from './tree-pool';
 import { REF_W, REF_H } from './paint';
@@ -237,6 +239,17 @@ let mode: Mode = 'title';
 /** Hand height on screen (normalised, -1 bottom .. 1 top) and its speed. */
 let handY = 0.05;
 let handV = 0;
+/**
+ * The hand in the air (hand3d.ts aero): its tilt, −1 leading edge down (it dives) .. 1 up (it climbs),
+ * and the palm turned square to the wind (0..1). Held Q / E tilt it and F turns the palm; a finger
+ * dragged up or down tilts it with its speed; riding along it surfs by itself. Eased.
+ */
+let handTilt = 0;
+let handPalm = 0;
+let fingerY = -1;
+let fingerVY = 0;
+const airKeys = new Set<string>();
+const handAir = new HandAir();
 /** The line being followed, and since when a better one has been on offer. */
 let following: Hit | null = null;
 let betterFor = 0;
@@ -300,7 +313,9 @@ function moveHand(dt: number, t: number) {
     const has = (a: string, b: string) => held.has(a) || held.has(b);
     const dy = (has('arrowup', 'w') ? 1 : 0) - (has('arrowdown', 's') ? 1 : 0);
     const dx = (has('arrowright', 'd') ? 1 : 0) - (has('arrowleft', 'a') ? 1 : 0);
-    handV += (dy * 1.25 - handV) * Math.min(1, dt * 9);
+    // (Tilted into the air, the hand climbs or dives with the air's lift: surfing it, Q / E.)
+    const surf = airKeys.has('e') || airKeys.has('q') ? clamp(arm.climb, -1.2, 1.2) * 0.75 : 0;
+    handV += (dy * 1.25 + surf - handV) * Math.min(1, dt * 9);
     handVX += (dx * 0.8 - handVX) * Math.min(1, dt * 7);
   } else {
     // Autopilot: a child's hand, a little behind the line and a little loose.
@@ -355,6 +370,21 @@ function moveHand(dt: number, t: number) {
   handTip[1] = ty;
   // The hand points left (forward), so a line rising to the left (negative slope) lifts the fingers.
   handLift += (REST_LIFT + clamp(-Math.atan(slope) * 0.6, -0.25, 0.25) + clamp(handV * 0.1, -0.08, 0.08) - handLift) * Math.min(1, dt * 6);
+  // The hand's tilt into the air and the palm: the keys, a finger's speed, or (riding along, left to
+  // itself) a slow surf up and down the air.
+  let tiltTo = 0;
+  if (airKeys.has('e')) tiltTo += 1;
+  if (airKeys.has('q')) tiltTo -= 1;
+  if (touch.target) {
+    const y = touch.target[1];
+    if (fingerY >= 0 && dt > 0) fingerVY += ((y - fingerY) / dt - fingerVY) * Math.min(1, dt * 8);
+    fingerY = y;
+    // (Dragged up, the leading edge goes up: a hand climbing the air; down, it dives.)
+    tiltTo = clamp(-fingerVY / 320, -1, 1);
+  } else (fingerY = -1), (fingerVY = 0);
+  if (!airKeys.size && !touch.target && mode === 'ride' && idle >= 5) tiltTo = 0.3 * Math.sin(t * 0.55) + 0.12 * Math.sin(t * 1.43 + 1.1);
+  handTilt += (tiltTo - handTilt) * Math.min(1, dt * 9);
+  handPalm += ((airKeys.has('f') ? 1 : 0) - handPalm) * Math.min(1, dt * 6);
 }
 
 // ---- Input ----
@@ -373,6 +403,11 @@ addEventListener('keydown', (e) => {
     e.preventDefault();
   }
   if (mode !== 'title' && play.key(k, true)) e.preventDefault(); // (the gesture keys work riding along too)
+  if (mode !== 'title' && (k === 'q' || k === 'e' || k === 'f')) {
+    airKeys.add(k);
+    idle = 0;
+    e.preventDefault();
+  }
   if (k === 'escape' && mode !== 'title') showCard();
   if (k === 'n' && mode !== 'title' && !e.repeat) skipLandscape();
   if (k === 'l' && mode !== 'title' && !e.repeat) head.glance(); // a look down at the legs, when asked (they come by themselves only rarely)
@@ -388,9 +423,10 @@ addEventListener('keydown', (e) => {
 addEventListener('keyup', (e) => {
   outside.key(e.key.toLowerCase(), false);
   held.delete(e.key.toLowerCase());
+  airKeys.delete(e.key.toLowerCase());
   play.key(e.key.toLowerCase(), false);
 });
-addEventListener('blur', () => (held.clear(), play.clearKeys()));
+addEventListener('blur', () => (held.clear(), airKeys.clear(), play.clearKeys()));
 touch.enabled = () => mode !== 'title' && !outside.want && !ui.paused;
 
 function begin(m: Mode) {
@@ -403,12 +439,13 @@ function begin(m: Mode) {
   document.body.classList.toggle('riding', true);
   if (m === 'play') play.reset();
   styleDue = true;
-  if (document.body.classList.contains('touch')) return void tipFor(m === 'play' ? 'drag to move your hand · it reaches for what it touches · two fingers wave' : 'the hand follows on its own; drag to take it', 9);
-  tipFor(m === 'play' ? 'arrows move your hand · space pinch or grip · Z point · X turn over · C fist · V wave · L look down' : 'the hand follows on its own; arrow keys to take it · Z point · X turn over · C fist · V wave · L look down', 9);
+  if (document.body.classList.contains('touch')) return void tipFor(m === 'play' ? 'drag to move your hand · drag up or down to surf the wind · two fingers wave' : 'the hand follows on its own; drag to take it, up and down to surf the wind', 9);
+  tipFor(m === 'play' ? 'arrows move your hand · Q E tilt it into the wind · F palm to the wind · space pinch or grip · Z point · X turn over · C fist · V wave · L look down' : 'the hand follows on its own; arrow keys to take it · Q E tilt into the wind · F palm to the wind · Z point · X turn over · C fist · V wave · L look down', 9);
 }
 function showCard() {
   if (mode === 'play') saveBest();
   play.clearKeys();
+  airKeys.clear();
   mode = 'title';
   titleT = 99;
   $('card').classList.remove('gone');
@@ -453,6 +490,7 @@ function step(dt: number) {
     else arm.poke('wave');
   }
   drive.update(dt, t);
+  handAir.update(dt, drive.s, drive.v, tunnelLight.k, !!route.crossingAt(drive.s));
   // Plan the road well past the farthest land, so no hill is ever built over where the road will go.
   route.ensure(drive.s + 7000);
   const p = route.at(drive.s);
@@ -628,6 +666,8 @@ function sounds(_dt: number) {
     }
   }
   audio.setIntensity(clamp(drive.v / CRUISE, 0, 1.2));
+  // (The air on the hand out of the window: none when it's in, or the view is outside the car.)
+  audio.setHandAir(outside.active ? 0 : arm.airK, arm.buffetK);
   audio.setNight(sky.night);
   audio.setEnergy(0.25 + 0.2 * (drive.v / CRUISE));
 }
@@ -668,8 +708,8 @@ const carQ = new THREE.Quaternion();
  * test running many steps at once sees the arm follow as it would frame by frame). */
 function pose() {
   const n = sky.night;
-  arm.update({ t, tip: handTip, lift: aim(handLift), speed: drive.v, vy: handV, onLine: handOn, steer: mode === 'play' || idle < 5, auto: mode === 'ride' && idle >= 5 && !play.holding, intent, night: n, glow: pass.u.glowK.value, tab: pass.u.tabK.value, sun: sky.light.sun, ambient: sky.light.ambient, camera: car.camera, view: car.view, outsideK: outside.reachK });
-  head.update({ t, body: arm.body, lean: arm.lean, glass: arm.glassG, tip: arm.tipAt, event: awarded, busy: idle < 5, streak: play.mult > 1, night: n, outside: outside.active });
+  arm.update({ t, tip: handTip, lift: aim(handLift), speed: drive.v, vy: handV, onLine: handOn, steer: mode === 'play' || idle < 5, auto: mode === 'ride' && idle >= 5 && !play.holding, intent, night: n, glow: pass.u.glowK.value, tab: pass.u.tabK.value, sun: sky.light.sun, ambient: sky.light.ambient, camera: car.camera, view: car.view, outsideK: outside.reachK, tilt: handTilt, palm: handPalm, air: handAir });
+  head.update({ t, body: arm.body, reach: arm.reachEye, lean: arm.lean, glass: arm.glassG, tip: arm.tipAt, event: awarded, busy: idle < 5, streak: play.mult > 1, night: n, outside: outside.active });
   awarded = false;
 }
 
@@ -778,7 +818,7 @@ Object.assign(window, {
       return hits;
     },
     get hand() {
-      return { handX, handY, tip: [...handTip], drawn: arm.tipAt, ms: arm.ms, outside: arm.outside, gesture: (k: 'spread' | 'wave') => arm.poke(k), following, score: play.score, mode, intent, pose: play.pose, targets: play.targets.map((x) => `${x.name}:${Math.round(x.err)}`) };
+      return { handX, handY, tilt: handTilt, palm: handPalm, air: { buffet: handAir.buffet, gust: handAir.gust, tunnel: handAir.tunnel, bridge: handAir.bridge, k: arm.airK }, tip: [...handTip], drawn: arm.tipAt, ms: arm.ms, outside: arm.outside, gesture: (k: 'spread' | 'wave') => arm.poke(k), following, score: play.score, mode, intent, pose: play.pose, targets: play.targets.map((x) => `${x.name}:${Math.round(x.err)}`) };
     },
     step(n: number, dt = 1 / 60) {
       for (let k = 0; k < n; k++) (step(dt), k < n - 1 && pose());
