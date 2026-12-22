@@ -56,7 +56,7 @@ import { CabinLower } from './cabin-lower';
 import { loadBakedArm, compareGeometry } from './arm-bake';
 import { CHILD } from './child-body';
 import type { AirNow } from './hand-air';
-import { HEAD } from './head';
+import { HEAD, BODY_NOW } from './head';
 
 type Pt = [number, number];
 const REF_W = 1344;
@@ -186,6 +186,8 @@ const OUT = { near: 0.33, far: 0.42, stoop: 0.7, bodyMin: new THREE.Vector3(-0.0
 const SWING_FREE = false;
 /** With the window down, the most the head goes with a long forward lean (m: eyeReachOf). */
 const REACH_EYE = 0.05;
+/** How much of the torso's lean eases off as the child looks right down at the feet (sitting back: head.ts lookBack, body3d.ts). */
+const SIT_BACK = 1;
 const EYE_K = 0.55;
 const EYE_LEAN = 0.12;
 /** Where a hand asked too close to the shoulder is held instead: ahead and toward the window. */
@@ -1210,6 +1212,11 @@ export class Hand3D {
         to.copy(full).multiplyScalar(lo);
       }
     }
+    // (Looking down at the feet, the child sits back in the seat, as the head does (head.ts lookBack): the lean
+    // eases off, so the shoulder the torso is drawn up to (body3d.ts) is under the head, not out ahead of the
+    // eye. From the start of the look, so the shoulder is back by the time it is in the picture; none riding.)
+    const sit = BODY_NOW.look;
+    if (sit > 0) to.multiplyScalar(1 - Math.min(1, sit) * SIT_BACK);
     const w = IN.bodyW;
     const n = Math.max(1, Math.ceil(dt / (1 / 240)));
     const h = dt / n;

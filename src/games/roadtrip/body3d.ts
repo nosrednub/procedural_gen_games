@@ -7,12 +7,14 @@
 // The legs move with the mood (head.ts BODY_NOW, on the head's own phases, so each kick is the jolt
 // the head feels): excited, they kick and bounce at the heels; bored, they swing, one then the other,
 // kicking the seat in front; sleepy, the knees come up and they go still; calm, they shift now and
-// then. The hips stay on the seat; the torso bends from them to the shoulders, which the arm's rig
-// moves (hand3d.ts `lean`), so the arm's own shoulder stays where it is.
+// then. The hips stay on the seat (sliding forward only for a long reach); the chest hangs below the
+// head, turned and tilted toward the right shoulder, and the right shoulder is the arm's own (hand3d.ts
+// S): the sleeve always comes out of the ball of the shoulder, one T-shirt from the sleeve to the chest.
 //
 // All of it is one small mesh posed on the CPU each frame (a few thousand vertices: linear blend
-// skinning of the legs' rings, the torso stretched between the hips and the shoulders, the belt a
-// ribbon laid over the chest).
+// skinning of the legs' rings; the tummy stretching from the hips to the chest, which keeps its shape,
+// the shoulder girdle carrying the ball of the shoulder the last few centimetres to the arm's; the belt
+// a ribbon laid over the chest).
 import * as THREE from 'three';
 import { WINDOW_SUN_GLSL } from './hand3d-mat';
 import { BODY_NOW } from './head';
@@ -32,17 +34,28 @@ export const HIPS: V3[] = CHILD.hips;
 /** Thigh (hip to knee) and shin (knee to ankle) (child-body.ts). */
 const L1 = CHILD.thigh;
 const L2 = CHILD.shin;
+/** The shorts' hem down the thigh from the hip (m; lower behind by HEM_DROP), and the sock's top down the leg. */
+const HEM0 = 0.232;
+const HEM_DROP = 0.02;
+const CUFF = L1 + 0.258;
+/** The T-shirt's hem up the torso from the hips (m): below it, the shorts' waist. */
+const WAIST = 0.025;
+/** Where the neck comes out of the T-shirt's collar, at the top of the torso (bind x). */
+const NECK_X = 0.399;
 
-// Materials (aMat.x): what each vertex is.
-const M_SKIN = 0;
-const M_SHIRT = 1;
-const M_SHORTS = 2;
-const M_SOCK = 3;
+// Materials (aMat.x): what each vertex is. (Numbered so that what meets in one triangle is next in the
+// count: shorts, skin, sock down the leg; the toe's rubber, the upper, the heel's trim round the shoe. The
+// number is blended across a triangle, so between shorts and skin numbered 2 and 0 a band of 1, the
+// T-shirt, ran round the hem, and between the sock and the skin bands of the T-shirt and the shorts.)
+const M_SHORTS = 0;
+const M_SKIN = 1;
+const M_SOCK = 2;
+const M_SOLE = 3;
 const M_SHOE = 4;
-const M_SOLE = 5;
-const M_BELT = 6;
-const M_METAL = 7;
-const M_TRIM = 8;
+const M_TRIM = 5;
+const M_SHIRT = 6;
+const M_BELT = 7;
+const M_METAL = 8;
 // Parts (aBind.w): what the bind-space coordinates are for (the shader's folds and creases).
 const P_LEG = 0;
 const P_TORSO = 1;
@@ -114,12 +127,29 @@ const FRAG = /* glsl */ `
   void main() {
     vec3 N = normalize(vN);
     vec3 V = normalize(uEye - vPos);
-    if (dot(N, V) < 0.0 && vMat.x > 5.5 && vMat.x < 6.5) N = -N;
+    if (dot(N, V) < 0.0 && vMat.x > ${M_BELT - 0.5} && vMat.x < ${M_BELT + 0.5}) N = -N;
     vec3 L = normalize(uSunDir);
     int id = int(vMat.x + 0.5);
     int part = int(vBind.w + 0.5);
     vec3 b = vBind.xyz;
     float ao = vMat.y;
+    // (Where the T-shirt's hem lies over the shorts, and the collar: to the pixel, from the bind-space point,
+    // so each is one clean line, not the mesh's rings. Down the leg, the rings carry the shorts' hem and the
+    // sock's top.)
+    float waistUnder = 1.0;
+    float collar = 0.0;
+    if (part == ${P_TORSO}) {
+      float at = atan(b.z, b.y - 0.01);
+      // The T-shirt's collar, ribbed, round the base of the neck (the neck itself is never in the picture: the
+      // chest hangs below and behind the eye).
+      if (b.x > ${(NECK_X - 0.009).toFixed(4)}) collar = 1.0;
+      float wx = ${WAIST.toFixed(4)} + 0.006 * sin(at * 3.0 + 0.7);
+      if (b.x < wx) {
+        id = ${M_SHORTS};
+        // (In the T-shirt's shade just under its hem.)
+        waistUnder = mix(0.62, 1.0, smoothstep(0.0, 0.018, wx - b.x));
+      }
+    }
     // How big a pixel is here (m): fine detail fades where it can't be held.
     float px = length(fwidth(vPos));
     float fine = 1.0 - smoothstep(0.0008, 0.002, px);
@@ -131,7 +161,7 @@ const FRAG = /* glsl */ `
       float front = smoothstep(-0.01, 0.04, b.y);
       float roll = pow(0.5 + 0.5 * sin(b.x * 58.0 + sin(b.z * 22.0) * 1.4), 2.0) * (1.0 - smoothstep(0.14, 0.27, b.x)) * smoothstep(-0.02, 0.03, b.x);
       float drag = pow(0.5 + 0.5 * sin((b.x * 0.9 - b.z * 1.1) * 52.0), 2.0) * smoothstep(0.2, 0.38, b.x) * smoothstep(0.02, -0.1, b.z);
-      h = roll * front * (0.35 + 0.9 * uBend) + drag * 0.5 + (vnoise(b * 700.0) - 0.5) * 0.03 * fine;
+      h = roll * front * (0.35 + 0.9 * uBend) + drag * 0.5 + (vnoise(b * 700.0) - 0.5) * 0.015 * fine;
     } else if (id == ${M_SHORTS}) {
       // Folds hanging from the hem and gathered at the hip.
       float a = atan(b.z, b.y);
@@ -177,8 +207,12 @@ const FRAG = /* glsl */ `
         alb = mix(alb, alb * vec3(1.02, 0.8, 0.78), clamp(flush, 0.0, 1.0) * 0.5);
       }
     }
-    if (id == ${M_SHIRT}) alb = uCloth * (0.9 + 0.15 * vnoise(vPos * 1400.0)) * (1.0 - 0.18 * clamp(h, 0.0, 1.5) * 0.4);
-    else if (id == ${M_SHORTS}) alb = uShorts * (0.88 + 0.1 * vnoise(vPos * 600.0)) * (1.0 - 0.12 * h);
+    if (id == ${M_SHIRT}) {
+      alb = uCloth * (0.9 + 0.15 * vnoise(vPos * 1400.0)) * (1.0 - 0.18 * clamp(h, 0.0, 1.5) * 0.4);
+      // (The collar's rib knit, a shade darker, and its stitched edge.)
+      if (collar > 0.5) alb *= 0.82 + 0.1 * smoothstep(0.3, 0.7, fract(atan(b.z, b.y - 0.01) * 40.0 / 6.2832));
+    }
+    else if (id == ${M_SHORTS}) alb = uShorts * (0.88 + 0.1 * vnoise(vPos * 600.0)) * (1.0 - 0.12 * h) * waistUnder;
     else if (id == ${M_SOCK}) alb = vec3(0.86, 0.85, 0.82) * (0.92 + 0.1 * vnoise(vPos * 1200.0));
     else if (id == ${M_SHOE}) { alb = uShoe * (0.92 + 0.08 * vnoise(vPos * 500.0)); rough = 0.5; sheenK = 0.6; }
     else if (id == ${M_SOLE}) { alb = vec3(0.86, 0.85, 0.81) * (1.0 - 0.25 * h); rough = 0.7; sheenK = 0.3; }
@@ -254,7 +288,7 @@ function sweep(
   seg: number,
   ring: (u: number, a: number) => [number, number],
   what: (u: number, a: number) => { m: number; ao: number; b0: number; b1: number; w: number },
-  place: (u: number, v: number, w: number) => V3,
+  place: (u: number, v: number, w: number, a: number) => V3,
   part: number,
   caps: [boolean, boolean],
 ): void {
@@ -264,7 +298,7 @@ function sweep(
     for (let i = 0; i < seg; i++) {
       const a = (i / seg) * Math.PI * 2;
       const [v, w] = ring(u, a);
-      const p = place(u, v, w);
+      const p = place(u, v, w, a);
       B.pos.push(p[0], p[1], p[2]);
       B.bnd.push(p[0], p[1], p[2], part);
       B.nrm.push(0, 0, 0);
@@ -280,6 +314,22 @@ function sweep(
       const b = base + r * seg + ((i + 1) % seg);
       B.idx.push(a, a + seg, b, b, a + seg, b + seg);
     }
+  // (Facing out: check one face against the ring's centre, and turn them all if it faces in.)
+  const P = (k: number) => new THREE.Vector3(B.pos[k * 3], B.pos[k * 3 + 1], B.pos[k * 3 + 2]);
+  {
+    const r0 = Math.floor(us.length / 2);
+    const ka = base + r0 * seg;
+    const n = new THREE.Vector3().crossVectors(P(ka + seg).sub(P(ka)), P(ka + 1).sub(P(ka)));
+    const c = new THREE.Vector3();
+    for (let i = 0; i < seg; i++) c.add(P(ka + i));
+    c.multiplyScalar(1 / seg);
+    if (n.dot(P(ka).sub(c)) < 0)
+      for (let k = idx0; k < B.idx.length; k += 3) {
+        const t = B.idx[k + 1];
+        B.idx[k + 1] = B.idx[k + 2];
+        B.idx[k + 2] = t;
+      }
+  }
   const cap = (r: number, dir: number) => {
     // (A small dome: the ring's centre, pushed out a little.)
     let cv = 0;
@@ -290,7 +340,7 @@ function sweep(
       cw += w / seg;
     }
     const step = Math.abs(us[Math.min(us.length - 1, r + 1)] - us[Math.max(0, r - 1)]) * 0.5 || 0.01;
-    const p = place(us[r] + dir * step * 0.8, cv, cw);
+    const p = place(us[r] + dir * step * 0.8, cv, cw, 0);
     const ci = B.pos.length / 3;
     B.pos.push(p[0], p[1], p[2]);
     B.bnd.push(p[0], p[1], p[2], part);
@@ -300,29 +350,31 @@ function sweep(
     B.b1.push(q.b1);
     B.w1.push(q.w);
     B.mat.push(q.m, q.ao);
+    // (Facing out, away from the ring: each cap checked on its own.)
+    const k0 = B.idx.length;
     for (let i = 0; i < seg; i++) {
       const a = base + r * seg + i;
       const b = base + r * seg + ((i + 1) % seg);
-      if (dir < 0) B.idx.push(ci, b, a);
-      else B.idx.push(ci, a, b);
+      B.idx.push(ci, a, b);
     }
+    const c = new THREE.Vector3();
+    for (let i = 0; i < seg; i++) c.add(P(base + r * seg + i));
+    c.multiplyScalar(1 / seg);
+    const out = P(ci).sub(c);
+    let face = 0;
+    for (let k = k0; k < B.idx.length; k += 3) {
+      const a = P(B.idx[k]);
+      face += new THREE.Vector3().crossVectors(P(B.idx[k + 1]).sub(a), P(B.idx[k + 2]).sub(a)).dot(out);
+    }
+    if (face < 0)
+      for (let k = k0; k < B.idx.length; k += 3) {
+        const t = B.idx[k + 1];
+        B.idx[k + 1] = B.idx[k + 2];
+        B.idx[k + 2] = t;
+      }
   };
   if (caps[0]) cap(0, -1);
   if (caps[1]) cap(us.length - 1, 1);
-  // (Facing out: check one face against the ring's centre, and turn them all if it faces in.)
-  const P = (k: number) => new THREE.Vector3(B.pos[k * 3], B.pos[k * 3 + 1], B.pos[k * 3 + 2]);
-  const r0 = Math.floor(us.length / 2);
-  const ka = base + r0 * seg;
-  const n = new THREE.Vector3().crossVectors(P(ka + seg).sub(P(ka)), P(ka + 1).sub(P(ka)));
-  const c = new THREE.Vector3();
-  for (let i = 0; i < seg; i++) c.add(P(ka + i));
-  c.multiplyScalar(1 / seg);
-  if (n.dot(P(ka).sub(c)) < 0)
-    for (let k = idx0; k < B.idx.length; k += 3) {
-      const t = B.idx[k + 1];
-      B.idx[k + 1] = B.idx[k + 2];
-      B.idx[k + 2] = t;
-    }
 }
 
 /** Piecewise-linear lookup in [x, ...values] rows. */
@@ -375,9 +427,14 @@ function legBind(B: Bind, bone0: number, inner: number): void {
     [A, 0.026, 0.028],
     [A + 0.02, 0.027, 0.028],
   ];
-  const hem = (a: number) => 0.232 + 0.02 * (1 - Math.cos(a)) * 0.5;
-  const cuff = K + 0.258;
-  const ring = (x: number, a: number): [number, number] => {
+  const hem = (a: number) => HEM0 + HEM_DROP * (1 - Math.cos(a)) * 0.5;
+  const cuff = CUFF;
+  // (The rings near the hem follow it round the leg, lower behind: the shorts end on one ring, HEM_U, so
+  // their edge is one clean line, not a step at each ring the hem crosses. u is the ring, x where it is.)
+  const HEM_U = HEM0 + HEM_DROP / 2;
+  const at = (u: number, a: number) => u + (hem(a) - HEM_U) * (1 - smooth(0.012, 0.03, Math.abs(u - HEM_U)));
+  const ring = (u: number, a: number): [number, number] => {
+    const x = at(u, a);
     const [ry, rz] = lerpRows(base, x);
     const c = Math.cos(a);
     const s = Math.sin(a);
@@ -393,31 +450,34 @@ function legBind(B: Bind, bone0: number, inner: number): void {
     // (The thigh a little flattened underneath, where it rests on the seat.)
     add -= 0.008 * (1 - smooth(0.2, 0.3, x)) * bump(adiff(a, Math.PI), 0.7);
     // The shorts: a cloth's thickness over the leg, a rolled hem, folds.
-    const hx = hem(a);
-    if (x < hx + 0.0005) {
-      add += 0.007 + 0.003 * bump(x - (hx - 0.004), 0.004);
+    if (u < HEM_U) {
+      add += 0.007 + 0.003 * bump(u - (HEM_U - 0.004), 0.004);
       add += 0.0035 * Math.sin(a * 6 + x * 30 + 1.3) * smooth(0.08, 0.22, x);
       // (Wider toward the hem: shorts stand off a child's thigh.)
-      add += 0.012 * smooth(0.1, hx, x);
+      add += 0.012 * smooth(0.1, HEM_U, u);
     }
     // The sock: a little thicker, its cuff folded over.
     if (x > cuff) add += 0.0025 + 0.003 * bump(x - (cuff + 0.008), 0.008);
     r = (r0 + add) / r0;
     return [ry * c * r, rz * s * r];
   };
-  const what = (x: number, a: number) => {
-    const m = x < hem(a) ? M_SHORTS : x > cuff ? M_SOCK : M_SKIN;
+  const what = (u: number, a: number) => {
+    const x = at(u, a);
+    // (The hem's edge, turning in to the leg, is the shorts' too.)
+    const m = u < HEM_U + 0.0009 ? M_SHORTS : x > cuff ? M_SOCK : M_SKIN;
     // Occlusion: under the hem, behind the knee, at the sock's cuff, up at the hip.
     let ao = 0.95 - 0.35 * (1 - smooth(-0.08, 0.02, x));
-    if (m === M_SKIN) ao -= 0.3 * bump(x - hem(a), 0.012);
+    if (m === M_SKIN) ao -= 0.3 * bump(u - HEM_U, 0.012);
     ao -= 0.25 * bump(x - K, 0.02) * bump(adiff(a, Math.PI), 0.8);
     if (m === M_SOCK) ao -= 0.25 * bump(x - (A + 0.01), 0.012);
     const foot = smooth(A - 0.012, A + 0.012, x);
     if (foot > 0) return { m, ao, b0: bone0 + 1, b1: bone0 + 2, w: foot };
     return { m, ao, b0: bone0, b1: bone0 + 1, w: x < K + 0.1 ? smooth(K - 0.05, K + 0.045, x) : 1 };
   };
-  const xs = [...range(-0.08, 0.2, 0.028), ...range(0.21, 0.27, 0.005), ...range(0.285, K + 0.25, 0.017), ...range(K + 0.255, A + 0.02, 0.007)];
-  sweep(B, xs, 22, ring, what, (u, v, w) => [u, v, w], P_LEG, [true, false]);
+  // (Close together at the hem: its roll, and its edge between two rings a millimetre apart.)
+  const hemRings = [-0.028, -0.022, -0.016, -0.011, -0.007, -0.0035, -0.0006, 0.0006, 0.0012, 0.004, 0.009, 0.015, 0.022, 0.03].map((d) => HEM_U + d);
+  const xs = [...range(-0.08, 0.2, 0.028), ...hemRings, ...range(0.285, K + 0.25, 0.017), ...range(K + 0.255, A + 0.02, 0.007)];
+  sweep(B, xs, 22, ring, what, (u, v, w, a) => [at(u, a), v, w], P_LEG, [true, false]);
   shoeBind(B, bone0 + 2, A);
 }
 
@@ -520,87 +580,151 @@ function shoeBind(B: Bind, bone: number, A: number): void {
   );
 }
 
-/** The torso in bind space: from the hips (0) up the spine (+x) to the shoulders (TORSO_H), the chest +y, the left side +z. */
-const TORSO_H = 0.42;
-function torsoBind(B: Bind, bone: number): void {
-  // [x, depth front, depth back, half width]
-  // (A child's shape: the tummy rounder than the chest, the chest sloping back to the collarbones.)
-  const rows: number[][] = [
-    [-0.07, 0.055, 0.06, 0.115],
-    [-0.02, 0.066, 0.068, 0.128],
-    [0.04, 0.072, 0.066, 0.126],
-    [0.12, 0.075, 0.062, 0.118],
-    [0.2, 0.071, 0.064, 0.122],
-    [0.28, 0.063, 0.066, 0.13],
-    [0.34, 0.052, 0.064, 0.136],
-    [0.39, 0.04, 0.058, 0.132],
-    [0.425, 0.03, 0.045, 0.1],
-    [0.445, 0.022, 0.03, 0.06],
-  ];
+/** The torso in bind space: from the hips (0) up the spine (+x) to the line of the shoulders (TORSO_H), the chest +y, the left side +z. */
+const TORSO_H = 0.37;
+/**
+ * The right shoulder joint in the torso's bind space (m): high on the chest's side, half the shoulders' width
+ * out (child-body.ts). The pose puts it exactly where the arm's own root is (hand3d.ts S), so the sleeve
+ * always comes out of the shoulder. The left one mirrors it.
+ */
+const SH_X = 0.339; // (An 8-year-old's hip joints to shoulder joints: about 0.34 m.)
+const SH_Y = 0.012;
+const SH_Z = CHILD.chestFromShoulder[2];
+/**
+ * The ball of the shoulder (the deltoid under the T-shirt) round each joint: a little bigger than the
+ * sleeve's own domed end (hand3d-mesh.ts, 0.039 m about the joint), so the sleeve comes out of it however the
+ * arm is turned, and the end of the sleeve is never seen.
+ */
+const DELT_R = 0.049;
+/**
+ * Below CHEST_B0 the tummy stretches or squashes with the pose, above CHEST_B1 the chest and the shoulders keep
+ * their shape (between, the waist bends from the one to the other); CHEST_X is where the tummy's bone ends.
+ */
+const CHEST_X = 0.23;
+const CHEST_B0 = 0.15;
+const CHEST_B1 = 0.285;
+/** How far the tummy stretches before the hips slide forward on the seat, and the most they slide (m). */
+const STRETCH_MAX = 1.3;
+const SCOOT_MAX = 0.14;
+/** The chest's up, from the spine's lean (0) to straight up (1): the child sits up in the chest, the tummy rounding. */
+const CHEST_UPRIGHT = 0.5;
+/** The most the line of the shoulders tilts (the right shoulder raised or dropped) and turns from square to the car (radians). */
+const TILT_MAX = 0.3;
+const TURN_MAX = 0.6;
+/** The shoulder girdle's reach: all of the shoulder's ball moves with the joint, nothing past GIRDLE_OUT from it (bind space, m). */
+/** The most the girdle carries the shoulder (m): further, the chest itself goes after it. */
+const GIRDLE_MAX = 0.06;
+const GIRDLE_IN = DELT_R + 0.004;
+const GIRDLE_OUT = DELT_R + 0.075;
+/** How much of the girdle's move a bind-space point of the torso takes. */
+function girdleW(x: number, y: number, z: number): number {
+  // (hypot3: called for the belt's points every frame, and the engine's own hypot makes a little garbage.)
+  const d = hypot3(x - SH_X, y - SH_Y, z - SH_Z);
+  return 1 - smooth(GIRDLE_IN, GIRDLE_OUT, d);
+}
+// [x, depth front, depth back, half width]
+// (A child's shape: the tummy rounder than the chest, the chest sloping back to the collarbones; the tops of
+// the shoulders sloping in to the neck's base, where the T-shirt's collar is.)
+const TORSO_ROWS: number[][] = [
+  [-0.06, 0.058, 0.062, 0.122],
+  [-0.02, 0.066, 0.068, 0.13],
+  [0.04, 0.07, 0.066, 0.126],
+  [0.1, 0.072, 0.062, 0.117],
+  [0.17, 0.069, 0.063, 0.117],
+  [0.24, 0.063, 0.065, 0.124],
+  [0.29, 0.056, 0.064, 0.13],
+  [0.33, 0.049, 0.059, 0.13],
+  [0.36, 0.042, 0.052, 0.124],
+  [0.38, 0.036, 0.045, 0.112],
+  [0.395, 0.032, 0.038, 0.075],
+  [0.405, 0.03, 0.034, 0.046],
+];
+const TORSO_BOT = TORSO_ROWS[0][0];
+const TORSO_TOP = TORSO_ROWS[TORSO_ROWS.length - 1][0];
+const smin = (a: number, b: number, k: number) => {
+  const h = Math.max(k - Math.abs(a - b), 0) / k;
+  return Math.min(a, b) - h * h * k * 0.25;
+};
+/**
+ * The torso's surface as a field (bind space, m; < 0 inside): the trunk's rounded-square section about the
+ * spine (its middle a centimetre forward), with the two shoulders' balls blended in smoothly (the slope of the
+ * shoulders up to the neck, the armpit's crease below).
+ */
+function torsoField(x: number, y: number, z: number): number {
+  const [df, db, hw] = lerpRows(TORSO_ROWS, clamp(x, TORSO_BOT, TORSO_TOP));
+  const yy = y - 0.01;
+  const rho = Math.hypot(yy, z);
+  let trunk = rho;
+  if (rho > 1e-9) {
+    const c = yy / rho;
+    const s = z / rho;
+    // (Squarer than an ellipse toward the shoulders: |y/a|^p + |z/b|^p = 1.)
+    const p = 2 / (0.85 - 0.2 * smooth(0.22, 0.34, x));
+    const r = (Math.abs(c / (c > 0 ? df : db)) ** p + Math.abs(s / hw) ** p) ** (-1 / p);
+    trunk = rho - r;
+  }
+  // (Past the ends, the field rises: the caps close it.)
+  trunk = Math.max(trunk, TORSO_BOT - 0.01 - x, x - TORSO_TOP - 0.01);
+  const dr = Math.hypot(x - SH_X, y - SH_Y, z - SH_Z) - DELT_R;
+  const dl = Math.hypot(x - SH_X, y - SH_Y, z + SH_Z) - DELT_R;
+  return smin(smin(trunk, dr, 0.026), dl, 0.026);
+}
+/** Where a ray out from the spine's middle at height x, angle a (0 front, π/2 left) leaves the torso (its outermost crossing). */
+function torsoRay(x: number, a: number): number {
+  const c = Math.cos(a);
+  const s = Math.sin(a);
+  let lo = 0;
+  let hi = 0.3;
+  for (let t = 0.3; t > 0; t -= 0.002)
+    if (torsoField(x, 0.01 + t * c, t * s) < 0) {
+      lo = t;
+      hi = t + 0.002;
+      break;
+    }
+  for (let i = 0; i < 16; i++) {
+    const m = (lo + hi) / 2;
+    if (torsoField(x, 0.01 + m * c, m * s) < 0) lo = m;
+    else hi = m;
+  }
+  return (lo + hi) / 2;
+}
+/** The torso's surface along a line from outside inward (bind space): the first point inside, from p + d·0.3 toward p. */
+function torsoHit(p: V3, d: V3): V3 {
+  let lo = 0.3;
+  let hi = 0.3;
+  for (let t = 0.3; t > -0.3; t -= 0.002)
+    if (torsoField(p[0] + d[0] * t, p[1] + d[1] * t, p[2] + d[2] * t) < 0) {
+      lo = t;
+      hi = t + 0.002;
+      break;
+    }
+  for (let i = 0; i < 16; i++) {
+    const m = (lo + hi) / 2;
+    if (torsoField(p[0] + d[0] * m, p[1] + d[1] * m, p[2] + d[2] * m) < 0) lo = m;
+    else hi = m;
+  }
+  const t = (lo + hi) / 2;
+  return [p[0] + d[0] * t, p[1] + d[1] * t, p[2] + d[2] * t];
+}
+function torsoBind(B: Bind, lower: number, upper: number): void {
+  // (Rings closer together up at the shoulders, and more of each ring's points round the sides, where the
+  // shoulders' balls are.)
+  const lin = (a: number, b: number, n: number) => Array.from({ length: n }, (_, i) => a + ((b - a) * i) / (n - 1));
+  const xs = [...lin(TORSO_BOT, 0.25, 17), ...lin(0.257, TORSO_TOP, 19)];
   sweep(
     B,
-    range(-0.07, 0.445, 0.0172),
-    24,
+    xs,
+    48,
     (x, a) => {
-      const [df, db, hw] = lerpRows(rows, x);
-      const c = Math.cos(a);
-      const s = Math.sin(a);
-      // (Squarer than an ellipse toward the shoulders.)
-      const e = 0.85 - 0.25 * smooth(0.25, 0.4, x);
-      return [(c > 0 ? df : db) * Math.sign(c) * Math.abs(c) ** e + 0.01, hw * Math.sign(s) * Math.abs(s) ** e];
+      const th = a + 0.2 * Math.sin(2 * a);
+      const t = torsoRay(x, th);
+      return [0.01 + t * Math.cos(th), t * Math.sin(th)];
     },
-    (x) => ({ m: M_SHIRT, ao: 0.55 + 0.4 * smooth(-0.07, 0.05, x), b0: bone, b1: bone, w: 0 }),
+    (x) => ({ m: M_SHIRT, ao: 0.55 + 0.4 * smooth(-0.07, 0.05, x), b0: lower, b1: upper, w: smooth(CHEST_B0, CHEST_B1, x) }),
     (u, v, w) => [u, v, w],
     P_TORSO,
     [true, true],
   );
-}
-
-/** The torso's front surface at a height and across (bind space: y out from the spine). */
-const TORSO_ROWS: number[][] = [
-  [-0.07, 0.055, 0.115],
-  [-0.02, 0.066, 0.128],
-  [0.04, 0.072, 0.126],
-  [0.12, 0.075, 0.118],
-  [0.2, 0.071, 0.122],
-  [0.28, 0.063, 0.13],
-  [0.34, 0.052, 0.136],
-  [0.39, 0.04, 0.132],
-  [0.425, 0.03, 0.1],
-];
-/** (The belt asks for this a few dozen times a frame: so no new arrays each time.) */
-let torsoDf = 0;
-let torsoHw = 0;
-function torsoRows(x: number): void {
-  const rows = TORSO_ROWS;
-  if (x <= rows[0][0]) {
-    torsoDf = rows[0][1];
-    torsoHw = rows[0][2];
-    return;
-  }
-  for (let i = 1; i < rows.length; i++)
-    if (x <= rows[i][0]) {
-      const a = rows[i - 1];
-      const b = rows[i];
-      const t = (x - a[0]) / (b[0] - a[0]);
-      const s = t * t * (3 - 2 * t);
-      torsoDf = a[1] + (b[1] - a[1]) * s;
-      torsoHw = a[2] + (b[2] - a[2]) * s;
-      return;
-    }
-  torsoDf = rows[rows.length - 1][1];
-  torsoHw = rows[rows.length - 1][2];
-}
-function torsoFront(x: number, z: number): number {
-  torsoRows(x);
-  const df = torsoDf;
-  const hw = torsoHw;
-  const q = clamp(Math.abs(z) / hw, 0, 0.98);
-  // (The same squared-off section as the sweep: solve |c|^e for the front at this width.)
-  const e = 0.85 - 0.25 * smooth(0.25, 0.4, x);
-  const s = q ** (1 / e);
-  const c = Math.sqrt(Math.max(0, 1 - s * s));
-  return 0.01 + df * c ** e;
 }
 
 /** A slow random walk, eased (calm fidgets). */
@@ -631,7 +755,7 @@ export interface BodyInput {
   lean: THREE.Vector3;
   /** The right shoulder at rest (car space). */
   shoulder: THREE.Vector3;
-  /** The torso's lean as the arm's rig has it (hand3d.ts `body`): the head follows it, and moves on its own besides. */
+  /** The torso's lean as the arm's rig has it (hand3d.ts `body`): the head follows it, and moves on its own besides. (The chest hangs below the head as it is, head.ts BODY_NOW.offset, which has this in it.) */
   body: THREE.Vector3;
   /** The eye as it is (car.view, in the car's body): the body is posed only when some of it can be in the picture. */
   view?: THREE.PerspectiveCamera | null;
@@ -719,7 +843,7 @@ export function basisInto(m: THREE.Matrix4, x: THREE.Vector3, y: THREE.Vector3, 
   return m;
 }
 const BELT_ANCHOR = new THREE.Vector3(-0.98, 1.22, 0.79);
-const NB = 7; // bones: 0-2 right leg, 3-5 left leg, 6 torso
+const NB = 8; // bones: 0-2 right leg, 3-5 left leg, 6 the tummy (stretching), 7 the chest and shoulders
 const BELT_N = 26;
 
 export class Body3D {
@@ -739,6 +863,7 @@ export class Body3D {
   private bB0!: Int8Array;
   private bB1!: Int8Array;
   private bW1!: Float64Array;
+  private bWg!: Float64Array;
   // Scratch, so posing the legs, the torso and the belt makes no garbage.
   private lk = new THREE.Vector3();
   private lx2 = new THREE.Vector3();
@@ -747,9 +872,23 @@ export class Body3D {
   private lx3 = new THREE.Vector3();
   private ly3 = new THREE.Vector3();
   private tPel = new THREE.Vector3();
+  private tPel0 = new THREE.Vector3();
+  private tS = new THREE.Vector3();
   private tTop = new THREE.Vector3();
-  private tSpine = new THREE.Vector3();
-  private tFwd = new THREE.Vector3();
+  private tPiv = new THREE.Vector3();
+  private tZ0 = new THREE.Vector3();
+  private tZw = new THREE.Vector3();
+  private tR0 = new THREE.Vector3();
+  private tR1 = new THREE.Vector3();
+  private tCX = new THREE.Vector3();
+  private tCY = new THREE.Vector3();
+  private tCZ = new THREE.Vector3();
+  /** How far the shoulder girdle has carried the right shoulder from where the chest alone would have it (car space, m). */
+  readonly girdle = new THREE.Vector3();
+  private tSX = new THREE.Vector3();
+  private tSY = new THREE.Vector3();
+  private tSZ = new THREE.Vector3();
+  private tV = new THREE.Vector3();
   private pc = new THREE.Vector3();
   private seenView: THREE.PerspectiveCamera | null = null;
   private bPts: THREE.Vector3[] = Array.from({ length: BELT_N }, () => new THREE.Vector3());
@@ -779,7 +918,9 @@ export class Body3D {
     const B = this.bind;
     legBind(B, 0, 1);
     legBind(B, 3, -1);
-    torsoBind(B, 6);
+    const torso0 = B.pos.length / 3;
+    torsoBind(B, 6, 7);
+    const torso1 = B.pos.length / 3;
     // Smooth normals for the bind shapes, from the faces.
     {
       const g0 = new THREE.BufferGeometry();
@@ -842,9 +983,28 @@ export class Body3D {
     this.bB0 = Int8Array.from(B.b0);
     this.bB1 = Int8Array.from(B.b1);
     this.bW1 = Float64Array.from(B.w1);
+    // (How much each of the torso's vertices goes with the shoulder girdle.)
+    this.bWg = new Float64Array(this.beltStart);
+    for (let i = torso0; i < torso1; i++) this.bWg[i] = girdleW(B.pos[i * 3], B.pos[i * 3 + 1], B.pos[i * 3 + 2]);
     this.skinE = this.skin.map((m) => m.elements);
+    // The belt's points on the torso (bind space): over the right shoulder by the neck, down the chest to the
+    // buckle by the left hip, a little proud of the T-shirt.
+    {
+      const over = torsoHit([TORSO_H, -0.01, -0.075], [1, 0, 0]);
+      this.beltOver = [over[0] + 0.008, over[1], over[2]];
+      const n2 = BELT_N / 2 - 3;
+      for (let i = 0; i < n2; i++) {
+        const k = i / (n2 - 1);
+        const x = TORSO_H - 0.03 - k * (TORSO_H - 0.03 + 0.005);
+        const z = -0.07 + k * 0.19;
+        const p = torsoHit([x, 0.01, z], [0, 1, 0]);
+        this.beltChest.push(x, p[1] + 0.009, z);
+      }
+      const bk = torsoHit([-0.005, 0.01, 0.12], [0, 1, 0]);
+      this.beltBuckle = [-0.005, bk[1] + 0.006, 0.12];
+    }
     // Bind frames: thigh at the hip, shin at the knee, foot at the ankle; the torso at the hips.
-    const bindAt = [0, L1, L1 + L2, 0, L1, L1 + L2, 0];
+    const bindAt = [0, L1, L1 + L2, 0, L1, L1 + L2, 0, 0];
     this.inv = bindAt.map((x) => new THREE.Matrix4().makeTranslation(-x, 0, 0));
     this.mat = new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3,
@@ -880,6 +1040,18 @@ export class Body3D {
   }
   private buckleStart = 0;
   private buckleN = 0;
+  /** The belt's points in the torso's bind space (constructor). */
+  private beltOver: V3 = [0, 0, 0];
+  private beltChest: number[] = [];
+  private beltBuckle: V3 = [0, 0, 0];
+  /** The right shoulder joint as posed (car space): where the arm's root is (hand3d.ts S). For testing. */
+  readonly shoulderAt = new THREE.Vector3();
+  /** How far the hips have slid forward on the seat after a shoulder reaching far (car space, m). */
+  readonly scoot = new THREE.Vector3();
+  /** The torso's stretch below the chest (1 as built). */
+  stretch = 1;
+  /** The shoulders' ball, the joint in the torso's bind space and its radius, and the T-shirt's and the shorts' hems (for testing). */
+  static readonly shape = { shoulder: [SH_X, SH_Y, SH_Z], deltoid: DELT_R, top: TORSO_TOP, hem: [HEM0, HEM_DROP], cuff: CUFF, waist: WAIST, girdleMax: GIRDLE_MAX, mat: { shorts: M_SHORTS, skin: M_SKIN, sock: M_SOCK } };
 
   private X = new THREE.Vector3();
   private Y = new THREE.Vector3();
@@ -905,12 +1077,38 @@ export class Body3D {
     const bP = BODY_NOW.bounceP;
     const sP = BODY_NOW.swingP;
     const bounce = Math.max(0, Math.sin(bP)) ** 2;
-    // ---- The legs ----
     // (Bored, the child has slid forward on the seat: the hips go with it.)
     const slide = 0.05 * bo + 0.015 * ex - 0.02 * sl;
+    // ---- The torso: from between the hips up to the chest, which hangs below the head; the right shoulder is the arm's ----
+    const pel = this.tPel.set((HIPS[0][0] + HIPS[1][0]) / 2 + slide * 0.8, HIPS[0][1] - 0.005, (HIPS[0][2] + HIPS[1][2]) / 2);
+    this.tPel0.copy(pel);
+    const S = this.tS.copy(o.shoulder).add(o.lean);
+    // (The middle of the shoulders below the head, wherever the head has gone with the body or on its own: the
+    // eye a hand's breadth in front of the collarbones, as a child's is leaning to look out, so looking down
+    // shows the chest and the belt across it, never the top of the neck. Looking down, the neck bends and the
+    // chest stays where it is.)
+    const cfs = CHILD.chestFromShoulder;
+    const top = this.tTop
+      .copy(o.shoulder)
+      .add(BODY_NOW.offset)
+      .sub(BODY_NOW.lookBack)
+      .add(this.v.set(cfs[0], cfs[1], cfs[2]));
+    this.poseTorso(pel, S, top);
+    // (The shoulder girdle reaches only so far: past GIRDLE_MAX the chest goes with the shoulder, leaning
+    // with it, and is posed again. Riding, with the shoulder well forward of the head, the chest leans with
+    // it; looking down, the child sits back (hand3d.ts SIT_BACK) and the chest stays under the head.)
+    const gl = this.girdle.length();
+    if (gl > GIRDLE_MAX) {
+      top.addScaledVector(this.girdle, 1 - GIRDLE_MAX / gl);
+      this.poseTorso(pel.copy(this.tPel0), S, top);
+    }
+    const scoot = this.scoot;
+    // (How far forward the spine leans from upright: the T-shirt rolls over the belly as it bends.)
+    this.mat.uniforms.uBend.value = smooth(0.12, 0.5, this.tSX.x);
+    // ---- The legs (from the hips, slid forward with the torso if it has slid) ----
     for (let leg = 0; leg < 2; leg++) {
       const side = leg === 0 ? 1 : -1;
-      const H = this.w.set(HIPS[leg][0] + slide, HIPS[leg][1] - 0.01 * bo, HIPS[leg][2]);
+      const H = this.w.set(HIPS[leg][0] + slide + scoot.x, HIPS[leg][1] - 0.01 * bo, HIPS[leg][2] + scoot.z);
       // Thigh: up from horizontal (pitch), out from straight ahead (yaw, toward its own side), the knee rolled out.
       let pitch = 0.06;
       let yaw = 0.07 * side;
@@ -966,28 +1164,9 @@ export class Body3D {
       const Y3 = this.ly3.copy(X2).multiplyScalar(sa).addScaledVector(Y2, ca);
       this.frame(this.mats[leg * 3 + 2], A, X3, Y3);
     }
-    // ---- The torso: from between the hips, bending to the shoulders the arm's rig places ----
-    const pel = this.tPel.set((HIPS[0][0] + HIPS[1][0]) / 2 + slide * 0.8, HIPS[0][1] - 0.005, (HIPS[0][2] + HIPS[1][2]) / 2);
-    // (The shoulders' middle: in from the right shoulder, a little lower, as the arm leans it.)
-    // (The head sits well forward of the chest, as a child's does leaning to look out: the eye a hand's
-    // breadth in front of the collarbones, so looking down shows the chest and the belt across it.)
-    const cfs = CHILD.chestFromShoulder;
-    const top = this.tTop.copy(o.shoulder).add(o.lean).add(this.v.set(cfs[0], cfs[1], cfs[2]));
-    // (The head's own moves beyond the torso's lean, slumping back or sitting up, are the upper body's too:
-    // the shoulders go with the head, so the eye stays above the chest.)
-    top.add(this.v.copy(BODY_NOW.offset).sub(BODY_NOW.lookBack).sub(o.body).multiplyScalar(0.85));
-    const spine = this.tSpine.copy(top).sub(pel);
-    const len = spine.length();
-    const SX = spine.normalize();
-    // (The chest faces forward and a little toward the window, the way the child sits turned.)
-    const fwd = this.tFwd.set(Math.cos(0.25), 0, Math.sin(0.25));
-    const SY = fwd.addScaledVector(SX, -fwd.dot(SX)).normalize();
-    this.frame(this.mats[6], pel, SX, SY, len / TORSO_H);
-    // (How far forward the spine leans from upright: the T-shirt rolls over the belly as it bends.)
-    this.mat.uniforms.uBend.value = smooth(0.12, 0.5, SX.x);
     // ---- In the picture at all? (Mostly not: the legs and the chest are below the frame until the head
     // looks down, slumps or leans far.) The knees, the feet and the chest's front against the view, with a margin. ----
-    if (o.view && !this.seen(o.view, pel, top)) {
+    if (o.view && !this.seen(o.view, S)) {
       this.mesh.visible = false;
       return;
     }
@@ -999,9 +1178,80 @@ export class Body3D {
     const na = N.array as Float32Array;
     for (let i = 0; i < NB; i++) this.skin[i].multiplyMatrices(this.mats[i], this.inv[i]);
     this.skinVerts(pa, na);
-    this.poseBelt(pa, na, this.mats[6], len / TORSO_H, pel);
+    this.poseBelt(pa, na, pel);
     P.needsUpdate = true;
     N.needsUpdate = true;
+  }
+
+  /**
+   * The chest's and the tummy's bones. The chest keeps its shape, its middle at `top`, more upright than the
+   * spine and turned so the line of the shoulders runs from the middle toward the arm's shoulder S (the child
+   * turns in the seat, the right shoulder leading, and raises it as the arm reaches), as far as a body turns and
+   * tilts; the tummy runs from the hips (pel: slid forward if it must) to the bottom of the chest, stretching or
+   * squashing. The girdle (the shoulder's own, drawn forward, up and out) takes the shoulder's ball the rest of
+   * the way to S.
+   */
+  private poseTorso(pel: THREE.Vector3, S: THREE.Vector3, top: THREE.Vector3): void {
+    const LX = this.tSX;
+    const LY = this.tSY;
+    const LZ = this.tSZ;
+    const CX = this.tCX;
+    const CY = this.tCY;
+    const CZ = this.tCZ;
+    // (The chest's up: between straight up and the spine's lean.)
+    const up = this.tR0.copy(top).sub(pel).normalize().lerp(this.v.set(0, 1, 0), CHEST_UPRIGHT).normalize();
+    // (The shoulders' line: from the right shoulder to the middle, the chest's left.)
+    CZ.copy(top).sub(S).normalize();
+    // (Tilted no more than TILT_MAX against the chest's up...)
+    let e = CZ.dot(up);
+    const eMax = Math.sin(TILT_MAX);
+    if (Math.abs(e) > eMax) {
+      CZ.addScaledVector(up, -e).normalize().multiplyScalar(Math.sqrt(1 - eMax * eMax)).addScaledVector(up, e > 0 ? eMax : -eMax);
+      e = e > 0 ? eMax : -eMax;
+    }
+    // (...and turned no more than TURN_MAX from square to the car, about it.)
+    const flat = this.tR1.copy(CZ).addScaledVector(up, -e);
+    const fl = flat.length();
+    const z0 = this.tZ0.set(0, 0, -1).addScaledVector(up, up.z).normalize();
+    if (fl > 1e-6) {
+      flat.multiplyScalar(1 / fl);
+      const c = clamp(flat.dot(z0), -1, 1);
+      if (Math.acos(c) > TURN_MAX) {
+        const side = this.tZw.copy(flat).addScaledVector(z0, -c).normalize();
+        flat.copy(z0).multiplyScalar(Math.cos(TURN_MAX)).addScaledVector(side, Math.sin(TURN_MAX));
+      }
+      CZ.copy(flat).multiplyScalar(fl).addScaledVector(up, e).normalize();
+    } else CZ.copy(z0);
+    CX.copy(up).addScaledVector(CZ, -up.dot(CZ)).normalize();
+    CY.crossVectors(CZ, CX).normalize();
+    // (Its middle, at the joints' height a little in front of the spine, on `top`.)
+    basisInto(this.mats[7], CX, CY, CZ).setPosition(this.w.copy(top).addScaledVector(CX, -SH_X).addScaledVector(CY, -SH_Y));
+    // The tummy: from the hips to the bottom of the chest. (Reaching far, the hips slide forward along the seat
+    // rather than the tummy stretching on.)
+    const bot = this.tPiv.copy(top).addScaledVector(CX, CHEST_X - SH_X).addScaledVector(CY, -SH_Y);
+    const scoot = this.scoot.set(0, 0, 0);
+    let g = this.tV.copy(bot).sub(pel).length();
+    if (g > CHEST_X * STRETCH_MAX) {
+      const v = this.tV.copy(bot).sub(pel);
+      const hl = Math.sqrt(v.x * v.x + v.z * v.z);
+      if (hl > 1e-6) {
+        let d = (g - CHEST_X * STRETCH_MAX) / Math.max(0.3, hl / g);
+        if (d > SCOOT_MAX) d = SCOOT_MAX;
+        scoot.set((v.x / hl) * d, 0, (v.z / hl) * d);
+        pel.add(scoot);
+        g = this.tV.copy(bot).sub(pel).length();
+      }
+    }
+    LX.copy(bot).sub(pel).multiplyScalar(1 / g);
+    LY.copy(CY).addScaledVector(LX, -CY.dot(LX)).normalize();
+    LZ.crossVectors(LX, LY);
+    const st = g / CHEST_X;
+    this.stretch = st;
+    basisInto(this.mats[6], this.v.copy(LX).multiplyScalar(st), LY, LZ).setPosition(pel);
+    this.girdle.set(0, 0, 0);
+    this.torsoPoint(SH_X, SH_Y, SH_Z, this.shoulderAt);
+    this.girdle.copy(S).sub(this.shoulderAt);
+    this.shoulderAt.copy(S);
   }
 
   /** Every vertex of the legs and the torso in its pose: the bones' skin matrices (above) on the bind shapes. (Its own method, so the engine tunes it up at once, not when the whole update has been run enough.) */
@@ -1012,6 +1262,10 @@ export class Body3D {
     const bB0 = this.bB0;
     const bB1 = this.bB1;
     const bW1 = this.bW1;
+    const bWg = this.bWg;
+    const gx = this.girdle.x;
+    const gy = this.girdle.y;
+    const gz = this.girdle.z;
     for (let i = 0; i < this.beltStart; i++) {
       const b0 = bB0[i];
       const b1 = bB1[i];
@@ -1066,9 +1320,10 @@ export class Body3D {
         sum = pr;
         l = Math.sqrt(sum) * hm || 1;
       }
-      pa[i * 3] = px;
-      pa[i * 3 + 1] = py;
-      pa[i * 3 + 2] = pz;
+      const wg = bWg[i];
+      pa[i * 3] = px + gx * wg;
+      pa[i * 3 + 1] = py + gy * wg;
+      pa[i * 3 + 2] = pz + gz * wg;
       na[i * 3] = qx / l;
       na[i * 3 + 1] = qy / l;
       na[i * 3 + 2] = qz / l;
@@ -1077,14 +1332,21 @@ export class Body3D {
 
   private pv = new THREE.Vector3();
   private pm = new THREE.Matrix4();
-  private seen(view: THREE.PerspectiveCamera, pel: THREE.Vector3, top: THREE.Vector3): boolean {
+  private seen(view: THREE.PerspectiveCamera, S: THREE.Vector3): boolean {
     view.updateMatrix();
     this.pm.copy(view.matrix).invert();
     this.seenView = view;
     for (let i = 0; i < 6; i++) if (this.inPicture(this.pv.setFromMatrixPosition(this.mats[i]))) return true;
     // (The toes, the chest's front.)
     for (let leg = 2; leg < 6; leg += 3) if (this.inPicture(this.pv.set(0.02, 0.17, 0).applyMatrix4(this.mats[leg]))) return true;
-    if (this.inPicture(this.pc.copy(pel).lerp(top, 0.6).add(this.pv.set(0.07, 0, 0)))) return true;
+    if (this.inPicture(this.torsoPoint(0.25, 0.08, 0, this.pc))) return true;
+    // (The shoulder: where the arm's joint is in the picture, the sleeve's end would be, so the shoulder it
+    // comes out of is drawn. Nearer the edge than that, the sleeve itself hides it.)
+    const q = this.pc.copy(S).applyMatrix4(this.pm);
+    if (q.z < -0.02) {
+      q.applyMatrix4(view.projectionMatrix);
+      if (Math.abs(q.x) < 1 && Math.abs(q.y) < 1) return true;
+    }
     return false;
   }
   /** Whether car-space point p is in front of the eye and within the frame (with a margin), by the view `seen` is asking about. */
@@ -1095,20 +1357,37 @@ export class Body3D {
     return q.y > -1.35 && Math.abs(q.x) < 1.6;
   }
 
+  /** A point of the torso's bind space as posed (car space): the tummy's and the chest's bones blended as its vertices are. */
+  private torsoPoint(x: number, y: number, z: number, out: THREE.Vector3): THREE.Vector3 {
+    const a = this.mats[6].elements;
+    const b = this.mats[7].elements;
+    const w = smooth(CHEST_B0, CHEST_B1, x);
+    const u = 1 - w;
+    out.x = (a[0] * x + a[4] * y + a[8] * z + a[12]) * u + (b[0] * x + b[4] * y + b[8] * z + b[12]) * w;
+    out.y = (a[1] * x + a[5] * y + a[9] * z + a[13]) * u + (b[1] * x + b[5] * y + b[9] * z + b[13]) * w;
+    out.z = (a[2] * x + a[6] * y + a[10] * z + a[14]) * u + (b[2] * x + b[6] * y + b[10] * z + b[14]) * w;
+    const gw = girdleW(x, y, z);
+    if (gw > 0) out.addScaledVector(this.girdle, gw);
+    return out;
+  }
+
   /**
    * The seatbelt: from the pillar behind the right shoulder, over the shoulder (in from the arm's
    * joint, clear of the sleeve), down across the chest to the buckle by the left hip; then the lap
    * strap from the buckle across the hips to the anchor by the door. On the torso's surface, a
    * little proud of it.
    */
-  private poseBelt(pa: Float32Array, na: Float32Array, T: THREE.Matrix4, sx: number, pel: THREE.Vector3): void {
+  private poseBelt(pa: Float32Array, na: Float32Array, pel: THREE.Vector3): void {
     const HALF = BELT_N / 2;
     const pts = this.bPts;
     const nrm = this.bNrmV;
     // Shoulder strap: from behind the shoulder (the pillar's guide, fixed to the car) over the shoulder top.
     // (Bind z runs to the child's left here: the torso's frame has x up the spine, y forward.)
     const anchor = BELT_ANCHOR;
-    const over = this.bOver.set(TORSO_H + 0.008, -0.01, -0.075).applyMatrix4(T);
+    // (The chest's bone, unstretched: the belt's way round the torso turned with it.)
+    const T = this.mats[7];
+    const bo = this.beltOver;
+    const over = this.torsoPoint(bo[0], bo[1], bo[2], this.bOver);
     for (let i = 0; i < 3; i++) {
       const k = i / 3;
       pts[i].copy(anchor).lerp(over, 0.55 + 0.45 * k);
@@ -1116,17 +1395,16 @@ export class Body3D {
     }
     // Down the chest: from the shoulder's front to the left hip, on the shirt.
     const n2 = HALF - 3;
+    const bc = this.beltChest;
     for (let i = 0; i < n2; i++) {
-      const k = i / (n2 - 1);
-      const x = TORSO_H - 0.03 - k * (TORSO_H - 0.03 + 0.005);
-      const z = -0.07 + k * 0.19;
-      const y = torsoFront(x, z) + 0.009;
-      pts[3 + i].set(x, y, z).applyMatrix4(T);
+      const z = bc[i * 3 + 2];
+      this.torsoPoint(bc[i * 3], bc[i * 3 + 1], z, pts[3 + i]);
       // (Outward from the surface: mostly the chest's front.)
       nrm[3 + i].set(0.1, 1, z * 2.5).transformDirection(T).normalize();
     }
     // Lap strap: from the buckle across over the thighs to the anchor by the door.
-    const buckle = this.bBuckle.set(-0.005, torsoFront(0, 0.12) + 0.006, 0.12).applyMatrix4(T);
+    const bb = this.beltBuckle;
+    const buckle = this.torsoPoint(bb[0], bb[1], bb[2], this.bBuckle);
     const right = this.bRight.set(pel.x - 0.08, pel.y - 0.04, 0.8);
     for (let i = 0; i < HALF; i++) {
       const k = i / (HALF - 1);
@@ -1136,7 +1414,6 @@ export class Body3D {
       p.x += 0.05 * Math.sin(k * Math.PI);
       nrm[HALF + i].set(0.45, 1, 0).normalize();
     }
-    void sx;
     const hw = 0.023;
     for (let i = 0; i < BELT_N; i++) {
       const p = pts[i];
