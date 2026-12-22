@@ -52,7 +52,7 @@ const BREEDS: Record<string, Pal> = {
   pied: { COAT: '#e6dccb', BELLY: '#e6dccb', POINTS: '#e0d6c4', FACE: '#e6dccb', MUZZLE: '#5a4a40', NOSE: '#2a2220', HOOF: '#3a3028', EARIN: '#5a3e2a', HORN: '#8a7a66', MANE: '#5a3e2a', patch: ['#5a3e2a', 0.46, 3.2], fluff: 0.015 },
   fox: { COAT: '#c4622a', WINTER: '#c8683a', BELLY: '#f0e6d8', POINTS: '#2a201c', FACE: '#c86830', MUZZLE: '#f0e6d8', NOSE: '#1a1414', HOOF: '#2a201c', EARIN: '#b85a26', TIP: '#f4efe6', LEG: '#b45a28', fluff: 0.012 },
   rabbit: { COAT: '#8a7458', WINTER: '#8a7c68', BELLY: '#e8e0d0', POINTS: '#86704e', FACE: '#86704e', MUZZLE: '#a8927a', NOSE: '#5a4038', HOOF: '#8a7458', EARIN: '#7a6448', TIP: '#f4f0ea', LEG: '#8a7458', fluff: 0.006 },
-  marmot: { COAT: '#8a6a48', BELLY: '#c09a68', POINTS: '#4a3a2c', FACE: '#5a4836', MUZZLE: '#c8b8a0', NOSE: '#9a8a74', HOOF: '#3a2e24', EARIN: '#5e4c3a', LEG: '#7a5c3e' },
+  marmot: { COAT: '#7a5a3c', BELLY: '#d2b07e', POINTS: '#40322a', FACE: '#5a4634', MUZZLE: '#b29a7c', NOSE: '#2a201a', HOOF: '#3a2e24', EARIN: '#5e4c3a', LEG: '#6e5238' },
 };
 export const BREED_ROW: Record<string, number> = Object.fromEntries(Object.keys(BREEDS).map((b, i) => [b, i]));
 const NBREED = Object.keys(BREEDS).length;

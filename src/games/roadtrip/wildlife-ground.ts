@@ -243,7 +243,9 @@ function birdPose(gl: WildGL, m: Mob, w: Wild): void {
     m.hp += (wantP - m.hp) * e;
     if (m.st === 'fly') {
       // Slow, deep beats; the neck drawn back into its S, the legs trailing.
-      const p = flying(m.clk * 0.16 + own, 0.75);
+      // (Broad wings deeply bowed, the hands curved down at the bottom of each slow stroke.)
+      const p = flying(m.clk * 0.16 + own, 0.85);
+      p.bend += 0.28;
       p.tuck = m.tk;
       p.neck = m.nk;
       p.pitch = m.hp;

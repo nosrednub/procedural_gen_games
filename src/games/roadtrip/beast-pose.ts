@@ -296,7 +296,9 @@ export class Beast {
       if (i < 2) sF = Math.max(sF, s);
       else sH = Math.max(sH, s);
     }
-    const lift = G.sus * legLen * (1 - Math.max(sF, sH));
+    // (A hop is thrown by the long hind legs: it leaves the ground by their length, not the short forelegs'.)
+    const hindLen = sp.hind.len[0] + sp.hind.len[1] + sp.hind.len[2];
+    const lift = G.sus * (this.gait === 'hop' ? Math.max(legLen, hindLen) : legLen) * (1 - Math.max(sF, sH));
     const rock = G.rock * (sH - sF);
     const flex = G.flex * (sH - sF);
     const bob = -G.bob * legLen * (0.5 - 0.5 * Math.cos(ph * TAU * 2));
@@ -523,9 +525,14 @@ export class Beast {
       // The foot hangs from the ankle at its angle (if the leg can't quite reach, it falls short).
       const rest1 = -Math.PI / 2;
       const rest3 = Math.atan2(d0.y - c0.y, d0.x - c0.x);
-      seg(u, hx, hy, hz, a0, a1 - rest1);
-      seg(u + 1, kx, ky, hz, b0, a2 - rest1);
-      seg(u + 2, ex, ey, hz, c0, Math.atan2(-Math.cos(ta), -Math.sin(ta)) - rest3);
+      // Sat right up, the forelegs come in toward the middle so the paws meet at the chest: the
+      // leg's plane tilted about the shoulder.
+      const tilt = fore && S.sit > 1 ? Math.sign(a0.z) * 0.6 * clamp(S.sit - 1, 0, 1) : 0;
+      const ct = Math.cos(tilt);
+      const st = Math.sin(tilt);
+      seg(u, hx, hy, hz, a0, a1 - rest1, tilt);
+      seg(u + 1, kx, hy + (ky - hy) * ct, hz + (ky - hy) * st, b0, a2 - rest1, tilt);
+      seg(u + 2, ex, hy + (ey - hy) * ct, hz + (ey - hy) * st, c0, Math.atan2(-Math.cos(ta), -Math.sin(ta)) - rest3, tilt);
     }
 
     // ---- Out ----
@@ -562,7 +569,9 @@ function child(b: number, parent: number, j: THREE.Vector3): void {
   M[b].makeTranslation(p.x, p.y, p.z).multiply(Rt[b]).multiply(tmp.makeTranslation(-j.x, -j.y, -j.z));
 }
 
-/** A leg segment: its joint now at (x, y, z), turned by `a` about z from rest (joint `j`). */
-function seg(b: number, x: number, y: number, z: number, j: THREE.Vector3, a: number): void {
-  M[b].makeTranslation(x, y, z).multiply(tmp.makeRotationZ(a)).multiply(tmp2.makeTranslation(-j.x, -j.y, -j.z));
+/** A leg segment: its joint now at (x, y, z), turned by `a` about z from rest (joint `j`), its plane tilted `tilt` about x. */
+function seg(b: number, x: number, y: number, z: number, j: THREE.Vector3, a: number, tilt = 0): void {
+  M[b].makeTranslation(x, y, z);
+  if (tilt) M[b].multiply(tmp.makeRotationX(tilt));
+  M[b].multiply(tmp.makeRotationZ(a)).multiply(tmp2.makeTranslation(-j.x, -j.y, -j.z));
 }

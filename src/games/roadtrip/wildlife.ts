@@ -29,11 +29,11 @@ import { Critters, Flutter, deerBrain, rabbitBrain, foxBrain, roadrunnerBrain, m
 import { progress } from './progress';
 import { env } from './env';
 import { LOOK } from './car';
-import { beastLight, animalPerf } from './beast-mesh';
-import { Birds, BIRD_LOOKS, rest } from './bird-mesh';
+import { beastLight, animalPerf, beastGeometry } from './beast-mesh';
+import { Birds, BIRD_LOOKS, rest, neckFold } from './bird-mesh';
 import { ripples } from './wildlife-ripple';
 import { Beast } from './beast-pose';
-import { SPECS } from './beast-geo';
+import { SPECS, R as REG } from './beast-geo';
 import * as THREE from 'three';
 
 /** Road ahead rolled for life: ground cells, and the sky's. */
@@ -471,7 +471,7 @@ export default function wildlife(c: DecorCtx): Decor {
     }
     {
       const rng = roll(3);
-      if (want('owl', (env.day > 0.42 && env.day < 0.88 ? 1 : 0) * 0.05 * biomes(w, s0, [...WOODS, 'farm', 'meadow', 'pasture']), rng)) {
+      if (want('owl', (env.day > 0.42 && env.day < 0.88 ? 1 : 0) * 0.08 * biomes(w, s0, [...WOODS, 'farm', 'meadow', 'pasture']), rng)) {
         const qs = s0 + rng.range(60, 110);
         const qp = at(qs, rng.range(15, 40));
         const v = rng.range(7, 9);
@@ -501,7 +501,7 @@ export default function wildlife(c: DecorCtx): Decor {
       const p = (1 - wi) * (dp.dusk + dp.night * 0.25) * 0.14 * (biomes(w, s0, [...WOODS, ...WET]) + biomes(w, s0, ['farm', 'meadow']) * 0.5) * (env.rain < 0.3 ? 1 : 0);
       if (want('bat', p, rng)) {
         const s = s0 + rng.range(120, 220);
-        const qp = at(s, rng.range(10, 30));
+        const qp = at(s, rng.range(6, 20));
         live.push(new Darters(w, gl, 'bat', rng, rng.int(3, 6), qp.x, qp.z, s));
       }
     }
@@ -612,7 +612,35 @@ export default function wildlife(c: DecorCtx): Decor {
         const out = new Float32Array(20 * 12);
         for (let k = 0; k < (o.secs ?? 4) * 30; k++) b.update(1 / 30, gr, 0.1);
         b.solve(out, 0);
-        return { tailClear: b.tailClear, lying: b.lying };
+        // The hip joint's height off the ground (metres): the hips' bone carries the hind legs' top.
+        const h = b.rest.legs[2][0];
+        const hipY = out[4] * h.x + out[5] * h.y + out[6] * h.z + out[7];
+        // And the shoulder's (the chest's bone carries the forelegs' top).
+        const f = b.rest.legs[0][0];
+        const shoulderY = out[16] * f.x + out[17] * f.y + out[18] * f.z + out[19];
+        return { tailClear: b.tailClear, lying: b.lying, hipY, shoulderY };
+      },
+      /** A bird shape's folded neck (bird-mesh.ts neckFold). */
+      neckFold,
+      /**
+       * Testing a species' face: how wide its nose, muzzle and one eye are (metres across, from its
+       * mesh), and its skull's height.
+       */
+      face(species: string) {
+        const g = beastGeometry(species);
+        const P = g.attributes.position.array as ArrayLike<number>;
+        const RG = g.attributes.aReg.array as ArrayLike<number>;
+        const span = (reg: number, oneSide = false) => {
+          let lo = Infinity;
+          let hi = -Infinity;
+          for (let i = 0; i < RG.length / 2; i++) {
+            if (Math.round(RG[i * 2]) !== reg || (oneSide && P[i * 3 + 2] < 0)) continue;
+            lo = Math.min(lo, P[i * 3 + 1]);
+            hi = Math.max(hi, P[i * 3 + 1]);
+          }
+          return hi - lo;
+        };
+        return { nose: span(REG.NOSE), muzzle: span(REG.MUZZLE), eye: span(REG.EYE, true), head: SPECS[species].head.h * 2 };
       },
       /** How many rings are on the water now; and how many birds in each bird mesh this frame. */
       ripples: () => ripples().count,
