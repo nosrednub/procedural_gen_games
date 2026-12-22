@@ -1,0 +1,147 @@
+// Road Trip's frame budget: what a frame draws, how long the script's parts of it take, how the land is
+// built (a step at a time, never a whole tile at once), and the frame governor (quality.ts) settling
+// without pumping. Software WebGL draws slowly, so nothing here times the drawing itself: the counts
+// are exact, the script's own times are generous (limit(): three times as long on GitHub's runners).
+import type { Page } from '@playwright/test';
+import { test, expect, openRoadTrip, worldReady, isTouchProject, limit } from './helpers';
+
+/** At a fixed place, driven a moment, with everything around built. */
+async function settleAt(page: Page, s: number) {
+  await page.evaluate((s) => {
+    const rt = (window as any).__rt;
+    rt.goTo(s);
+    rt.buildAll();
+    rt.step(30, 1 / 30);
+    rt.buildAll();
+    rt.step(1, 1 / 30);
+  }, s);
+}
+
+/** One measured frame's draw calls and triangles, by pass. */
+async function drawn(page: Page) {
+  return page.evaluate(() => {
+    const rt = (window as any).__rt;
+    rt.perf.reset();
+    rt.step(1, 1 / 30);
+    const r = rt.perf.report();
+    let calls = 0;
+    let tris = 0;
+    for (const k in r.draws) (calls += r.draws[k].calls), (tris += r.draws[k].tris);
+    return { calls, tris, byPass: r.draws, info: rt.pass.rendererInfo() };
+  });
+}
+
+test('a frame stays within its draw calls and triangles, and the script within its time', async ({ page }, info) => {
+  test.setTimeout(limit(300_000));
+  const touch = isTouchProject(info);
+  await openRoadTrip(page, 'seed=744106&weather=clear&manual&biome=forest&time=0.15');
+  await worldReady(page);
+  // In a forest (the most trees, the most grass): the heaviest landscape to draw.
+  await settleAt(page, 600);
+  const d = await drawn(page);
+  console.log(`${info.project.name}: ${d.calls} draw calls, ${Math.round(d.tris / 1000)}k triangles ${JSON.stringify(d.byPass)}`);
+  // (Measured at about 430 calls and 2.1M triangles on a desktop, 300 calls and 1.9M on a phone:
+  // a third more is room for the world to grow, past it something is drawing far too much.)
+  expect(d.calls, 'draw calls in one frame').toBeLessThan(touch ? 450 : 600);
+  expect(d.tris, 'triangles in one frame').toBeLessThan(2_900_000);
+  // The render targets are the visible part of the picture, never bigger than the canvas.
+  expect(d.info.world.w).toBeLessThanOrEqual(d.info.canvas[0]);
+  expect(d.info.world.h).toBeLessThanOrEqual(d.info.canvas[1]);
+
+  // Driving on: the land ahead is built a step at a time (a few rows of ground, or one decorator), so no
+  // frame waits on a whole tile; and the script's parts of a frame stay small.
+  const r = await page.evaluate(() => {
+    const rt = (window as any).__rt;
+    rt.perf.reset();
+    // (Forty frames of a tenth of a second each: four seconds of road, a hundred metres, tiles to build.)
+    for (let i = 0; i < 40; i++) rt.step(3, 1 / 30);
+    return { rep: rt.perf.report(), counts: rt.land.counts };
+  });
+  console.log(`${info.project.name}: tiles ${JSON.stringify(r.rep.tiles)}, max ms ${JSON.stringify(r.rep.max)}`);
+  expect(r.rep.tiles.built, 'tiles built while driving').toBeGreaterThan(0);
+  // (A step is a few ms on a desktop: the slowest decorator, or a few rows of ground.)
+  expect(r.rep.tiles.step, 'the longest single step of building').toBeLessThan(limit(30));
+  // The script's parts other than building and drawing, in the slowest of these frames (three steps each).
+  const parts = ['drive', 'strips', 'scenery', 'animals', 'crossings', 'skylife', 'traffic', 'wildlife', 'soundscape', 'sky', 'matrices', 'lines', 'play'];
+  const worst = Math.max(...parts.map((k) => r.rep.max[k] ?? 0));
+  expect(worst, `the slowest part of the frame (${JSON.stringify(r.rep.max)})`).toBeLessThan(limit(60));
+  // The child's arm and head, posed (hand3d.ts, head.ts): the rig's share of a frame.
+  expect(r.rep.avg.rig, 'posing the arm and head (ms a frame)').toBeLessThan(limit(25));
+});
+
+test('the frame governor steps down when frames are late, back up when there is room, and settles', async ({ page }, info) => {
+  test.skip(isTouchProject(info), 'the governor is the same code on every device');
+  test.setTimeout(limit(240_000));
+  // (?manual: no real frames reach the governor; ?quality=auto: it's on, fed made-up frames below.)
+  await openRoadTrip(page, 'seed=744106&weather=clear&manual&quality=auto');
+  await worldReady(page);
+  const q = (fn: string, ...a: number[]) => page.evaluate(([fn, a]) => {
+    const Q = (window as any).__rt.quality;
+    if (fn !== 'state') Q[fn](...a);
+    return Q.state;
+  }, [fn, a] as const);
+  const start = await q('state');
+  expect(start.mode).toBe('auto');
+  expect(start.picture).toBe(4);
+  // A GPU that can't keep up: every frame two beats long, the script's work small. The picture steps down.
+  let s = await q('feed', 16.7, 3, 60);
+  expect(s.picture, 'steady frames change nothing').toBe(4);
+  s = await q('feed', 33.4, 3, 300);
+  expect(s.picture, 'late frames lower the picture').toBeLessThan(4);
+  expect(s.work, 'the work is not to blame').toBe(3);
+  const low = await page.evaluate(() => (window as any).__rt.pass.rendererInfo());
+  expect(low.world.w, 'the world is drawn smaller').toBeLessThan(low.canvas[0]);
+  // A device that manages rungs 0..2 on time and is late above: it must settle, not pump. (Ten minutes of
+  // frames, each as long as the rung it's drawn at makes it; the level noted every five seconds.)
+  const changes0 = (await q('state')).changes;
+  const levels = await page.evaluate(() => {
+    const Q = (window as any).__rt.quality;
+    const seen: number[] = [];
+    let ms = 0;
+    for (let f = 0; ms < 600_000; f++) {
+      const st = Q.state;
+      if (f % 300 === 0) seen.push(st.picture);
+      const iv = st.picture <= 2 ? 16.7 : 30;
+      Q.feed(iv, 3);
+      ms += iv;
+    }
+    return seen;
+  });
+  const end = await q('state');
+  console.log(`governor: ${end.changes - changes0} changes over ten minutes, levels ${levels.join('')}, last: ${end.last}`);
+  expect(end.picture, 'it settles on the best rung that keeps time').toBe(2);
+  expect(end.changes - changes0, 'it tries the rung above now and then, ever more rarely').toBeLessThan(12);
+  // (Over the last five minutes it held its level nearly all the time.)
+  const tail = levels.slice(-60);
+  expect(tail.filter((l) => l === 2).length).toBeGreaterThan(54);
+  // CPU-bound: the frames late with the script's own work filling them: the work's ladder goes down, not the picture.
+  await q('set', 4, 3);
+  s = await q('feed', 33.4, 30, 300);
+  expect(s.work, 'the work steps down').toBeLessThan(3);
+  // With room again, it comes back up.
+  s = await q('feed', 16.7, 3, 60 * 120);
+  expect(s.picture).toBe(4);
+  expect(s.work).toBe(3);
+});
+
+test('?quality= fixes the level, and the low rung draws less', async ({ page }, info) => {
+  test.skip(isTouchProject(info), 'the same on every device');
+  test.setTimeout(limit(240_000));
+  await openRoadTrip(page, 'seed=744106&weather=clear&manual&quality=low&biome=forest&time=0.15');
+  await worldReady(page);
+  const st = await page.evaluate(() => (window as any).__rt.quality.state);
+  expect(st.mode).toBe('fixed');
+  expect([st.picture, st.work]).toEqual([1, 1]);
+  // Fixed: late frames change nothing.
+  const after = await page.evaluate(() => {
+    const Q = (window as any).__rt.quality;
+    Q.feed(50, 40, 600);
+    return Q.state;
+  });
+  expect([after.picture, after.work]).toEqual([1, 1]);
+  await settleAt(page, 600);
+  const d = await drawn(page);
+  expect(d.info.world.samples, 'no antialiasing on the low rung').toBe(0);
+  expect(d.info.world.w).toBeLessThan(d.info.canvas[0] * 0.7);
+  expect(d.info.shadows[0]?.w).toBe(1024);
+});

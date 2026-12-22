@@ -17,6 +17,7 @@ import skylife from './skylife';
 import traffic from './traffic';
 import wildlife from './wildlife';
 import soundscape from './soundscape';
+import { lap, now, type Part } from './perf';
 
 export interface DecorCtx {
   route: Route;
@@ -55,12 +56,26 @@ export interface Warm {
 
 /** The modules, in order. Each is `(ctx) => Decor`. */
 const MODULES: ((c: DecorCtx) => Decor)[] = [scenery, animals, crossings, skylife, traffic, wildlife, soundscape];
+/** Their names, for what each frame costs (perf.ts). */
+const NAMES: Part[] = ['scenery', 'animals', 'crossings', 'skylife', 'traffic', 'wildlife', 'soundscape'];
 
-export function decorations(c: DecorCtx) {
-  const mods = MODULES.map((m) => m(c));
+/**
+ * Every module, built one at a time with `between` awaited after each (a breath: the title card is up
+ * meanwhile, and a phone takes half a second for some of them).
+ */
+export async function decorations(c: DecorCtx, between: () => Promise<void> = async () => {}) {
+  const mods: Decor[] = [];
+  for (const m of MODULES) {
+    mods.push(m(c));
+    await between();
+  }
   return {
     update(dt: number, t: number, car: CarView) {
-      for (const m of mods) m.update?.(dt, t, car);
+      let pt = now();
+      for (let i = 0; i < mods.length; i++) {
+        mods[i].update?.(dt, t, car);
+        pt = lap(NAMES[i], pt);
+      }
     },
     tracks(car: CarView): Track[] {
       return mods.flatMap((m) => m.tracks?.(car) ?? []);
@@ -68,8 +83,15 @@ export function decorations(c: DecorCtx) {
     bump(s: number): number {
       return mods.reduce((a, m) => Math.max(a, m.bump?.(s) ?? 0), 0);
     },
-    warm(): Warm[] {
-      return mods.flatMap((m) => (m.warm ? [m.warm()] : []));
+    /** The throwaways of each module (see Decor.warm), one module at a time with `between` after each. */
+    async warm(between: () => Promise<void> = async () => {}): Promise<Warm[]> {
+      const out: Warm[] = [];
+      for (const m of mods) {
+        if (!m.warm) continue;
+        out.push(m.warm());
+        await between();
+      }
+      return out;
     },
   };
 }

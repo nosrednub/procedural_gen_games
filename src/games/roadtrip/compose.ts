@@ -13,6 +13,7 @@ import { clock } from './weather';
 import { GRADE, GRADE_GLSL } from './grade';
 import { Glass, WIPE_BINS } from './glass';
 import { ViewWarp } from './view-warp';
+import { lap, now, passDrew, gpuBegin, gpuEnd } from './perf';
 
 const MAXP = 10;
 type P2 = [number, number];
@@ -384,8 +385,49 @@ const pad = (pts: [number, number][]) => {
 };
 
 export class Compose {
-  /** The world (4× MSAA: leaves and grass use alpha-to-coverage). */
-  readonly target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, samples: 4, depthBuffer: true });
+  /** The world (4× MSAA: leaves and grass use alpha-to-coverage; fewer samples on a lower rung of quality.ts). */
+  target = Compose.worldTarget(4);
+  private static worldTarget(samples: number): THREE.WebGLRenderTarget {
+    return new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, samples, depthBuffer: true });
+  }
+  /** The world's render resolution as a fraction of the screen's (quality.ts): the cabin and the arm stay sharp. */
+  private worldScale = 1;
+
+  /**
+   * The world's resolution (a fraction of the screen's) and antialiasing samples (quality.ts). Below full
+   * size the world is drawn smooth into the frame (not in blocks); the painted cabin and the arm keep the
+   * screen's own pixels.
+   */
+  setQuality(scale: number, samples: number, armSamples = this.armSamples): void {
+    this.armSamples = armSamples;
+    const hs = this.pixel ? 0 : armSamples;
+    if (hs !== this.handSamples) {
+      this.handSamples = hs;
+      this.handT.dispose();
+      this.handT = this.makeHandTarget();
+    }
+    if (samples !== this.target.samples) {
+      const t = Compose.worldTarget(samples);
+      this.target.dispose();
+      this.target = t;
+      this.u.world.value = t.texture;
+    }
+    this.worldScale = scale;
+    const f = scale < 0.999 && !this.pixel ? THREE.LinearFilter : THREE.NearestFilter;
+    const tx = this.target.texture;
+    if (tx.minFilter !== f) {
+      tx.minFilter = tx.magFilter = f;
+      tx.needsUpdate = true;
+    }
+    this.sizeWorld();
+  }
+  private sizeWorld(): void {
+    const [vw, vh] = this.vis;
+    this.target.setSize(Math.max(1, Math.round(vw * this.worldScale)), Math.max(1, Math.round(vh * this.worldScale)));
+  }
+  private pixel = false;
+  /** The arm's antialiasing samples in the full-resolution look (quality.ts). */
+  private armSamples = 4;
   readonly overlay = document.createElement('canvas');
   readonly octx: CanvasRenderingContext2D;
   /** The cabin's own lights (see paintGlow): repaint it, then call glowChanged(). */
@@ -459,6 +501,8 @@ export class Compose {
   private wtex: THREE.CanvasTexture;
 
   constructor(private renderer: THREE.WebGLRenderer) {
+    // (The renderer's counters run over the whole frame: read between passes to tell them apart, perf.ts.)
+    renderer.info.autoReset = false;
     this.handT = this.makeHandTarget();
     this.octx = this.overlay.getContext('2d')!;
     this.tex = new THREE.CanvasTexture(this.overlay);
@@ -515,12 +559,8 @@ export class Compose {
 
   /** Pixel art (stepped colour, strong dither) or full resolution (fine grain only). */
   setLook(pixel: boolean): void {
-    const samples = pixel ? 0 : 4;
-    if (samples !== this.handSamples) {
-      this.handSamples = samples;
-      this.handT.dispose();
-      this.handT = this.makeHandTarget();
-    }
+    this.pixel = pixel;
+    this.setQuality(this.worldScale, this.target.samples);
     this.u.levels.value = pixel ? 44 : 160;
     this.u.dith.value = pixel ? 0.9 : 0.6;
     this.u.grain.value = pixel ? 0 : GRADE.grain;
@@ -541,7 +581,7 @@ export class Compose {
     c.style.height = `${cssH}px`;
     this.whole = [w, h];
     this.vis = [visW, visH, Math.floor((w - visW) / 2), Math.floor((h - visH) / 2)];
-    this.target.setSize(visW, visH);
+    this.sizeWorld();
     this.size = [visW, visH];
     this.handT.setSize(visW, visH);
     this.warp.setSize(visW, visH);
@@ -587,6 +627,45 @@ export class Compose {
     this.u.wideM.value.set(w / this.wide.width, h / this.wide.height, left / this.wide.width, 0);
   }
 
+  /** The projection `camera` is drawn with: only the visible part of the picture (as render() crops it). */
+  projectionFor(camera: THREE.Camera, out: THREE.Matrix4): THREE.Matrix4 {
+    const cam = camera as THREE.PerspectiveCamera;
+    const [w, h] = this.whole;
+    const [vw, vh, ox, oy] = this.vis;
+    if (!this.outside && cam.isPerspectiveCamera && (vw < w || vh < h)) {
+      cam.setViewOffset(w, h, ox, oy, vw, vh);
+      out.copy(cam.projectionMatrix);
+      cam.clearViewOffset();
+    } else out.copy(cam.projectionMatrix);
+    return out;
+  }
+
+  /** The render targets and what the renderer holds (a testing aid: scripts/perf.mjs, tests/perf.spec.ts). */
+  rendererInfo() {
+    const r = this.renderer;
+    const rt = (t: THREE.WebGLRenderTarget) => ({ w: t.width, h: t.height, samples: t.samples, layers: t.textures.length });
+    const shadows: { w: number; h: number }[] = [];
+    r.shadowMap.enabled &&
+      this.lastScene?.traverseVisible((o) => {
+        const l = o as THREE.DirectionalLight;
+        if (l.isLight && l.castShadow && l.shadow) shadows.push({ w: l.shadow.mapSize.x, h: l.shadow.mapSize.y });
+      });
+    const cv = r.domElement;
+    return {
+      canvas: [cv.width, cv.height],
+      world: rt(this.target),
+      arm: rt(this.handT),
+      warp: rt(this.warp.target),
+      overlay: [this.overlay.width, this.overlay.height],
+      wide: [this.wide.width, this.wide.height],
+      shadows,
+      geometries: r.info.memory.geometries,
+      textures: r.info.memory.textures,
+      programs: r.info.programs?.length ?? 0,
+    };
+  }
+  private lastScene: THREE.Scene | null = null;
+
   /** The glow layer was repainted: upload it once (it doesn't change frame to frame). */
   glowChanged(): void {
     this.gtex.needsUpdate = true;
@@ -630,9 +709,20 @@ export class Compose {
     const crop = !this.outside && cam.isPerspectiveCamera && (vw < w || vh < h);
     if (crop) cam.setViewOffset(w, h, ox, oy, vw, vh);
     this.u.cabin.value = this.outside ? 0 : 1;
+    this.lastScene = scene;
+    const info = r.info.render;
+    r.info.reset();
+    let pt = now();
+    gpuBegin('world');
     r.setRenderTarget(this.target);
     r.render(scene, camera);
+    gpuEnd();
+    pt = lap('world', pt);
+    passDrew('world', info.calls, info.triangles);
+    let c0 = info.calls;
+    let t0 = info.triangles;
     // The arm's two layers, cleared to nothing first.
+    gpuBegin('arm');
     r.setRenderTarget(this.handT);
     r.getClearColor(this.keepC);
     const ca = r.getClearAlpha();
@@ -642,19 +732,35 @@ export class Compose {
     const warp = !this.outside && !!rest && cam.isPerspectiveCamera;
     this.u.warpK.value = warp ? 1 : 0;
     if (warp) this.warp.render(r, rest.camera, cam, rest.body);
+    pt = lap('warp', pt);
     r.setRenderTarget(this.handT);
     // (Still clearing to nothing: the renderer clears again as it draws.)
     if (this.hand && !this.outside) this.hand.render(r, camera, warp ? this.warp.target.texture : undefined, this.u.tunC.value);
     r.setClearColor(this.keepC, ca);
+    gpuEnd();
+    pt = lap('arm', pt);
+    passDrew('arm', info.calls - c0, info.triangles - t0);
+    c0 = info.calls;
+    t0 = info.triangles;
     if (crop) cam.clearViewOffset();
+    gpuBegin('glass');
     this.glass.render(r, this.u.travel.value, env.window, !this.outside);
+    gpuEnd();
+    pt = lap('glass', pt);
+    passDrew('glass', info.calls - c0, info.triangles - t0);
+    c0 = info.calls;
+    t0 = info.triangles;
     r.setRenderTarget(null);
     // Only the visible part of the canvas is drawn (the rest is off screen).
     r.setViewport(ox, h - oy - vh, vw, vh);
     r.setScissor(ox, h - oy - vh, vw, vh);
     r.setScissorTest(true);
+    gpuBegin('finish');
     r.render(this.quadScene, this.quadCam);
+    gpuEnd();
     r.setScissorTest(false);
     r.setViewport(0, 0, w, h);
+    lap('finish', pt);
+    passDrew('finish', info.calls - c0, info.triangles - t0);
   }
 }

@@ -48,6 +48,11 @@ import type { StyleId } from '../../engine/audio';
 import type { Sfx, Cue } from '../../engine/world';
 import { warmShaders, warmSights } from './warm';
 import { paintFloraAside } from './flora-load';
+import * as perf from './perf';
+import { Quality, type Picture, type Work } from './quality';
+import { setGrass } from './grass-blades';
+import { setTreeCaps } from './tree-pool';
+import { coarse } from '../../engine/mobile';
 
 wireBack();
 
@@ -142,6 +147,7 @@ renderer.setPixelRatio(1);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 const pass = new Compose(renderer);
+perf.useGL(renderer.getContext());
 const interior = document.createElement('canvas');
 /** The same cabin without its lowered glass: the frame draws the pane itself once the window moves. */
 const interiorBare = document.createElement('canvas');
@@ -195,7 +201,35 @@ await breathe();
 await flora.done;
 // Everything else by the road and in the fields plugs in here (decor.ts).
 const decorCtx = { route, land, strips, scene, world, car, rng: rng.fork(), sound: (k: Sfx, pan: number) => audio.sfx(k, pan), cue: (c: Cue) => audio.cue(c, 0.5) };
-const extra = decorations(decorCtx);
+const extra = await decorations(decorCtx, breathe);
+// How much each frame draws, kept to what the device manages (quality.ts): ?quality=high|med|low|auto.
+const quality = new Quality({ level: params.get('quality'), coarse: coarse(), manual: params.has('manual') });
+/** ms of each frame the land may build in (the work's rung; more when the ground near the car is behind). */
+let buildMs = 6;
+function applyQuality(p: Picture, w: Work) {
+  pass.setQuality(p.scale, p.msaa, p.armMsaa);
+  const sh = sky.light.sun.shadow;
+  if (sh.mapSize.x !== p.shadow) {
+    sh.mapSize.set(p.shadow, p.shadow);
+    sh.map?.dispose();
+    sh.map = null;
+  }
+  setGrass(p.grass, p.grassFade);
+  setTreeCaps(w.trees, w.shrubs);
+  buildMs = w.build;
+}
+quality.onChange = applyQuality;
+applyQuality(...quality.settings);
+// (On battery and running low, where the browser tells (Chromium's Battery API): the middle rungs, no higher.)
+(navigator as Navigator & { getBattery?: () => Promise<EventTarget & { charging: boolean; level: number }> })
+  .getBattery?.()
+  .then((b) => {
+    const check = () => quality.saver(!b.charging && b.level <= 0.2);
+    check();
+    b.addEventListener('levelchange', check);
+    b.addEventListener('chargingchange', check);
+  })
+  .catch(() => {});
 await breathe();
 
 /** The bare cabin needs painting (paintBare). */
@@ -231,6 +265,21 @@ function resize() {
 resize();
 addEventListener('resize', resize);
 await breathe();
+
+// ---- Matrices: once a frame where they can be ----
+// The world moves past the car, so every object's matrix is worked out again each frame: once in the
+// step (the lines and what the child sees need them) and once more as the renderer starts. The land,
+// the road and the trees don't change in between, so the renderer's own pass leaves them as the step
+// left them (`fresh`: set by the step's update, used up by the next).
+const held3d = [land.root, strips.root, ...world.children.filter((o) => o.name === 'trees3d')].map((o) => {
+  const full = o.updateMatrixWorld.bind(o);
+  const h = { fresh: false };
+  o.updateMatrixWorld = (force?: boolean) => {
+    if (h.fresh) return void (h.fresh = false);
+    full(force);
+  };
+  return h;
+});
 
 // ---- The hand ----
 let mode: Mode = 'title';
@@ -441,6 +490,8 @@ let lastBiome = route.stretchAt(drive.s).biome;
 let poleIndex = new Map<object, number>();
 
 function step(dt: number) {
+  // (The land and the road move this step: no update of their matrices is skipped until the step's own.)
+  for (const h of held3d) h.fresh = false;
   t += dt;
   idle += dt;
   // Touch screens: a finger down steers like a held arrow key; in Play the gestures come by themselves; two fingers wave.
@@ -452,6 +503,7 @@ function step(dt: number) {
     if (mode === 'play') (play.key('v', true), setTimeout(() => play.key('v', false), 900));
     else arm.poke('wave');
   }
+  let pt = perf.now();
   drive.update(dt, t);
   // Plan the road well past the farthest land, so no hill is ever built over where the road will go.
   route.ensure(drive.s + 7000);
@@ -464,9 +516,14 @@ function step(dt: number) {
   car.update(dt, t, drive.v, route.curve(drive.s), drive.brake, extra.bump(drive.s));
   // (From the back seat the land behind is let go; outside, it's kept all round: land.ts FAR_BEHIND.)
   land.wide = outside.want || outside.active;
-  land.update(dt, t, view);
+  pt = perf.lap('drive', pt);
+  // (The near ground falling behind the car gets more time, so it never runs out.)
+  land.update(dt, t, view, land.behind > 2 ? Math.max(buildMs, 6) : buildMs);
+  pt = perf.lap('land', pt);
   strips.update(dt, t, view);
+  pt = perf.lap('strips', pt);
   extra.update(dt, t, view);
+  pt = perf.now();
   // Light: the day goes on, and the shadow box sits where the child is looking.
   const day = fixedTime ?? (START + t / cycle) % 1;
   const look = p.h + LOOK;
@@ -474,8 +531,11 @@ function step(dt: number) {
   outside.update(dt, drive.v, drive.brake, route.curve(drive.s));
   const near = 14 * (1 - outside.k);
   sky.apply(day, new THREE.Vector3(Math.cos(look) * near, 0, Math.sin(look) * near), t);
+  pt = perf.lap('sky', pt);
   setFloraCamera(outside.active ? outside.camera : null);
   scene.updateMatrixWorld();
+  for (const h of held3d) h.fresh = true;
+  pt = perf.lap('matrices', pt);
   // The lines in view, and the hand on them.
   tracks = [...roadTracks(route, drive.s, p.x, p.z), ...extra.tracks(view)];
   // (Only what the child can see: in a window, near enough, not behind the land.)
@@ -484,6 +544,7 @@ function step(dt: number) {
   // along the top of that band: the hand follows the treeline's rise and fall below it.
   if (mode === 'ride' && idle >= 5) hits = hits.map((h) => (h.kind === 'trees' && h.y > COMFY_TOP ? { ...h, y: COMFY_TOP - 0.12 + clamp((h.y - COMFY_TOP) / 0.5, 0, 1) * 0.12, slope: h.slope * 0.25 } : h));
   moveHand(dt, t);
+  pt = perf.lap('lines', pt);
   const out = play.update({
     dt,
     t,
@@ -536,6 +597,7 @@ function step(dt: number) {
   progress.mode = mode;
   sounds(dt);
   hud(dt);
+  perf.lap('play', pt);
 }
 
 const WET = ['lake', 'wetland', 'coast', 'paddy'] as const;
@@ -645,23 +707,36 @@ function hud(dt: number) {
 let titleT = 0;
 /** `?manual` (for the tests): after the first frame the page draws only when __rt.step() is called, so a slow software renderer isn't kept busy between test commands. */
 const manual = params.has('manual');
+/** What the first frame took (ms): building what wasn't built yet, compiling, drawing (perf.ts). */
+let firstFrameMs = 0;
+let lastNow = 0;
 function frame(now: number) {
   if (!manual) requestAnimationFrame(frame);
+  const f0 = performance.now();
+  const interval = now - lastNow;
+  lastNow = now;
   // (Never below 0: a frame stamped before the last build step finished would run time backwards.)
   const dt = clamp((now - last) / 1000, 0, 0.05);
   last = now;
   // (The tablet up: the trip waits. The title card waits too: the world settles for a moment behind it, then holds still until a choice is made.)
   if (!ui.paused && !(mode === 'title' && (titleT += dt) > 1.2)) step(dt);
+  // (Held behind the title card: the land around goes on being built meanwhile, the car standing still.)
+  else if (mode === 'title' && !ui.paused) land.update(0, t, view, 10);
   draw();
+  perf.endFrame();
+  // (Only the drive's frames are judged: not hidden, not held behind the card or the tablet.)
+  if (ready && !document.hidden && mode !== 'title' && !ui.paused) quality.frame(interval, performance.now() - f0);
   if (!ready) {
     // The first frame is drawn (behind the card): a choice made while waiting starts now.
     ready = true;
+    firstFrameMs = Math.round(performance.now() - f0);
     setTimeout(paintBare, 300);
     if (pending) begin(pending);
   }
 }
 
 const sunDir = new THREE.Vector3();
+const cullP = new THREE.Matrix4();
 const carQ = new THREE.Quaternion();
 /** The painted car and hand over the world, the light inside for the time of day. */
 /** The child's arm and head posed for this moment (each drawn frame; and each step of __rt.step, so a
@@ -674,6 +749,7 @@ function pose() {
 }
 
 function draw() {
+  let pt = perf.now();
   const o = pass.octx;
   // 'copy' replaces every pixel (the open windows too), so no separate clear is needed.
   o.globalCompositeOperation = 'copy';
@@ -700,6 +776,7 @@ function draw() {
   tabWake = Math.max(ui.paused ? 1 : 0, tabWake - (performance.now() - tabLast) / 1000 / 6);
   tabLast = performance.now();
   pass.u.tabK.value = Math.min(1, tabWake * 1.5) * (0.35 + 0.65 * n);
+  pt = perf.lap('interior', pt);
   pose();
   head.apply(car.camera, car.view, ...pass.visX);
   // From outside: the world through the outside camera, the arm in it (drawn back in as the window winds up), no cabin.
@@ -710,6 +787,11 @@ function draw() {
   if (fx) fx.style.visibility = outside.active ? 'hidden' : '';
   // (And the points and notes over the picture: seen from outside they'd sit on the car's glass.)
   document.body.classList.toggle('outside', outside.active);
+  // Tiles out of view are left out before the renderer walks the scene (land.ts cull).
+  const cam = outside.active ? outside.camera : car.view;
+  cam.updateMatrixWorld();
+  land.cull(pass.projectionFor(cam, cullP), cam.matrixWorld);
+  perf.lap('rig', pt);
   pass.render(scene, outside.active ? outside.camera : car.view, outside.active ? null : { camera: car.camera, body: car.body });
 }
 let tabWake = 0;
@@ -720,14 +802,21 @@ progress.on((e) => {
 
 // Build what's around the start before the first frame, so it doesn't appear piece by piece.
 route.ensure(drive.s + 7000);
-for (let k = 0; k < 400 && !land.settled; k++) land.update(0, 0, { ...view, ...{ x: route.at(drive.s).x, z: route.at(drive.s).z, h: route.at(drive.s).h } }, 50);
+{
+  // (In slices with a breath between: the title card answers meanwhile.)
+  const at = { ...view, ...{ x: route.at(drive.s).x, z: route.at(drive.s).z, h: route.at(drive.s).h } };
+  for (let k = 0; k < 400 && !land.settled; k++) {
+    land.update(0, 0, at, 90);
+    await breathe();
+  }
+}
 await breathe();
 // Every shader the drive will need, compiled under the title card (warm.ts): no hitch the first time a bridge, a bus or a town comes by.
 // (Before the first frame, so that frame doesn't stop to compile them one by one.)
 let warmed: { ms: number; programs: number } | null = null;
 scene.updateMatrixWorld();
 // (The throwaways are built first, with a breath before they are drawn.)
-const warmSets = [...extra.warm(), warmSights(decorCtx, drive.s + 4000)];
+const warmSets = [...(await extra.warm(breathe)), warmSights(decorCtx, drive.s + 4000)];
 await breathe();
 const warmMs = await warmShaders({ renderer, scene, camera: car.camera, target: pass.target, sets: warmSets });
 warmed = { ms: Math.round(warmMs), programs: renderer.info.programs?.length ?? 0 };
@@ -740,7 +829,11 @@ function skipLandscape() {
   route.ensure(st.s1 + 7000);
   const next = route.stretches[st.i + 1];
   if (!next) return;
-  drive.s = next.s0 + 60;
+  goTo(next.s0 + 60);
+}
+/** On to road position s at once, the land and strips around it built before the next frame. */
+function goTo(s: number) {
+  drive.s = s;
   drive.v = CRUISE;
   const p = route.at(drive.s);
   Object.assign(view, { x: p.x, z: p.z, s: drive.s, h: p.h, speed: drive.v });
@@ -768,6 +861,21 @@ Object.assign(window, {
     radio,
     /** The weather and window state (read it; the tests also set env.windowUser). */
     env,
+    /** What the frames cost, by part, since the last perf.reset() (perf.ts). */
+    perf: { report: perf.report, reset: perf.reset, gpu: perf.gpu, get first() { return firstFrameMs; } },
+    /** The frame governor (quality.ts): its state; set the rungs; feed it made-up frames (ms) to see what it does. */
+    quality: {
+      get state() {
+        return quality.state;
+      },
+      get settings() {
+        return quality.settings;
+      },
+      set: (picture: number, work: number) => quality.set(picture, work),
+      feed: (interval: number, work: number, n = 1) => {
+        for (let i = 0; i < n; i++) quality.frame(interval, work);
+      },
+    },
     get warmed() {
       return warmed;
     },
@@ -783,11 +891,16 @@ Object.assign(window, {
     step(n: number, dt = 1 / 60) {
       for (let k = 0; k < n; k++) (step(dt), k < n - 1 && pose());
       draw();
+      perf.endFrame();
     },
     jump(s: number) {
       drive.s = s;
     },
     skip: () => skipLandscape(),
+    /** On to road position s, built at once (like N). */
+    goTo: (s: number) => goTo(s),
+    /** Build all the land still to build, at once (a test aid: then the frame's draw calls are what driving there draws). */
+    buildAll: () => land.update(0, t, view, 1e9),
     /** Hold the car still for `secs` seconds (tests of things that don't need the road to go by: no new landscape to build). */
     stop: (secs = 9999) => limitSpeed('test', 0, secs, 0.1),
   },

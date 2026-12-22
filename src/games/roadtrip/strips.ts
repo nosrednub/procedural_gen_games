@@ -3,6 +3,7 @@
 // and their wires, the fences. Other modules add to each strip (bridges,
 // junctions, things by the roadside) through `decorate`.
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RNG, hash3, lerp } from '../../engine/rng';
 import { batchStatic, lam, mesh, boxGeo } from '../../engine/kit';
 import { freeGeometry } from './free';
@@ -261,8 +262,10 @@ function paved(m: THREE.MeshLambertMaterial, grain: number): THREE.MeshLambertMa
   m.customProgramCacheKey = () => 'rt-paved';
   return m;
 }
-const PAINT_Y = snowyPaint(new THREE.MeshBasicMaterial({ color: 0xd8b040 }));
-const PAINT_W = snowyPaint(new THREE.MeshBasicMaterial({ color: 0xd8d8d0 }));
+// (One material for both colours, each line carrying its own: a strip's paint is then one draw, not two.)
+const PAINT = snowyPaint(new THREE.MeshBasicMaterial({ color: 0xffffff, vertexColors: true }));
+const PAINT_Y = new THREE.Color(0xd8b040);
+const PAINT_W = new THREE.Color(0xd8d8d0);
 
 /** The road's paint (unlit) goes under the snow early: it lies along the edges and the centre line first. */
 function snowyPaint(m: THREE.MeshBasicMaterial): THREE.MeshBasicMaterial {
@@ -399,6 +402,7 @@ export class Strips {
     const ctx: StripCtx = { route: this.route, s0, s1, group, rng, far: !detailed, tick: (f) => st.ticks.push(f) };
     for (const d of this.decorators) d(ctx);
     batchStatic(group);
+    mergeWires(group);
     this.strips.set(i, st);
     this.root.add(group);
   }
@@ -406,9 +410,10 @@ export class Strips {
   // ---- The road ---------------------------------------------------------------------
 
   /** A ribbon across the road from d0 to d1 at height y above the road, sampled every 2 m from s0 to s1. */
-  private ribbon(s0: number, s1: number, d0: number, d1: number, y: number, mat: THREE.Material, dash?: [number, number]): THREE.Mesh | null {
+  private ribbon(s0: number, s1: number, d0: number, d1: number, y: number, mat: THREE.Material, dash?: [number, number], colour?: THREE.Color): THREE.Mesh | null {
     const r = this.route;
     const pos: number[] = [];
+    const col: number[] = [];
     const across: number[] = [];
     const along: number[] = [];
     const idx: number[] = [];
@@ -426,6 +431,7 @@ export class Strips {
         for (const d of [d0, d1]) {
           r.worldOf(q, d, p);
           pos.push(p.x, ry, p.z);
+          if (colour) col.push(colour.r, colour.g, colour.b);
           across.push(d);
           along.push(q - wrap);
         }
@@ -439,6 +445,7 @@ export class Strips {
     // (Across the road, metres from the car's lane centre: where snow settles on it.)
     g.setAttribute('aD', new THREE.Float32BufferAttribute(across, 1));
     g.setAttribute('aS', new THREE.Float32BufferAttribute(along, 1));
+    if (colour) g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     g.setIndex(idx);
     g.computeVertexNormals();
     const m = new THREE.Mesh(g, mat);
@@ -447,16 +454,33 @@ export class Strips {
   }
 
   private road(group: THREE.Group, s0: number, s1: number): void {
-    const add = (m: THREE.Mesh | null) => m && group.add(m);
+    // (The ribbons of one material are merged: a strip of road is three draws, gravel, asphalt and paint.)
+    const byMat = new Map<THREE.Material, THREE.Mesh[]>();
+    const add = (m: THREE.Mesh | null) => m && byMat.set(m.material as THREE.Material, [...(byMat.get(m.material as THREE.Material) ?? []), m]);
     add(this.ribbon(s0, s1, ROAD.far - 1.1, ROAD.far, 0.02, GRAVEL));
     add(this.ribbon(s0, s1, ROAD.near, ROAD.shoulder, 0.02, GRAVEL));
     add(this.ribbon(s0, s1, ROAD.far, ROAD.near, 0.03, ASPHALT));
     // Paint: white edge lines, a dashed yellow centre line. No passing near junctions: solid.
-    add(this.ribbon(s0, s1, EDGE + 0.05, EDGE + 0.2, 0.035, PAINT_W));
-    add(this.ribbon(s0, s1, ROAD.far + 0.08, ROAD.far + 0.2, 0.035, PAINT_W));
+    add(this.ribbon(s0, s1, EDGE + 0.05, EDGE + 0.2, 0.035, PAINT, undefined, PAINT_W));
+    add(this.ribbon(s0, s1, ROAD.far + 0.08, ROAD.far + 0.2, 0.035, PAINT, undefined, PAINT_W));
     const j = this.route.junctionAfter(s0 - 120);
     const solid = j && s1 > j.s - 120 && s0 < j.s + 40;
-    add(this.ribbon(s0, s1, ROAD.centre - 0.07, ROAD.centre + 0.07, 0.035, PAINT_Y, solid ? undefined : [12, 4]));
+    add(this.ribbon(s0, s1, ROAD.centre - 0.07, ROAD.centre + 0.07, 0.035, PAINT, solid ? undefined : [12, 4], PAINT_Y));
+    for (const [mat, ms] of byMat) {
+      if (ms.length === 1) {
+        group.add(ms[0]);
+        continue;
+      }
+      const merged = mergeGeometries(ms.map((m) => m.geometry));
+      for (const m of ms) m.geometry.dispose();
+      if (!merged) {
+        for (const m of ms) group.add(m);
+        continue;
+      }
+      const m = new THREE.Mesh(merged, mat);
+      m.receiveShadow = true;
+      group.add(m);
+    }
   }
 
   // ---- Power poles and wires ------------------------------------------------------------
@@ -627,6 +651,47 @@ export class Strips {
         }
       }
     }
+  }
+}
+
+/**
+ * The strip's wires (power lines, fence wire) as one set of line segments per material: a power span is
+ * six strands, a fence section three, each its own draw otherwise. (The same points in pairs: a pluck
+ * moves each point the same in either segment, so the strand stays whole.)
+ */
+function mergeWires(group: THREE.Group): void {
+  const by = new Map<THREE.Material, THREE.Line[]>();
+  for (const o of group.children) {
+    const l = o as THREE.Line;
+    if (!l.isLine || (l as THREE.LineSegments).isLineSegments || (l.material !== POWER && l.material !== WIRE)) continue;
+    by.set(l.material, [...(by.get(l.material) ?? []), l]);
+  }
+  for (const [mat, lines] of by) {
+    if (lines.length < 2) continue;
+    const aU = mat === POWER;
+    let n = 0;
+    for (const l of lines) n += (l.geometry.attributes.position.count - 1) * 2;
+    const pos = new Float32Array(n * 3);
+    const us = aU ? new Float32Array(n) : null;
+    let v = 0;
+    for (const l of lines) {
+      const P = l.geometry.attributes.position;
+      const U = l.geometry.attributes.aU;
+      for (let i = 0; i < P.count - 1; i++)
+        for (const k of [i, i + 1]) {
+          pos[v * 3] = P.getX(k);
+          pos[v * 3 + 1] = P.getY(k);
+          pos[v * 3 + 2] = P.getZ(k);
+          if (us) us[v] = U ? U.getX(k) : 0;
+          v++;
+        }
+      l.removeFromParent();
+      l.geometry.dispose();
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    if (us) g.setAttribute('aU', new THREE.BufferAttribute(us, 1));
+    group.add(new THREE.LineSegments(g, mat));
   }
 }
 

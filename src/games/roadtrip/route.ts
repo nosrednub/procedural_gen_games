@@ -1809,6 +1809,9 @@ const SAMPLE: TerrainSample = { h: 0, bed: 0, low: 0, base: 0, dist: 0, d: 0, s:
 const REG = { cov: 0 };
 const RNEAR = { r: Infinity, y: 0, rail: -1, i: -1 };
 const RCTX: ReliefCtx = { x: 0, z: 0, dist: 0, d: 0, s: 0, st: null as unknown as Stretch, base: 0, bends: 0 };
-const key = (cx: number, cz: number) => (cx + 32768) * 65536 + (cz + 32768);
+// (A small integer, 15 bits a side, so the maps' lookups never box a number: thousands of lookups a frame
+// otherwise make tens of megabytes of garbage a second. The cells wrap every 32768 of them, over 1000 km
+// even for the smallest; a far cell sharing a key only adds samples the distance checks then pass over.)
+const key = (cx: number, cz: number) => ((cx & 0x7fff) << 15) | (cz & 0x7fff);
 const cell = (x: number, z: number) => key(Math.floor(x / CELL), Math.floor(z / CELL));
 const tmp = { x: 0, z: 0 };
