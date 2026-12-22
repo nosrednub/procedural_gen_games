@@ -150,3 +150,103 @@ test('arm limits: no joint bends past its limit (when the arm has a stress test)
   // Seen from the eye the elbow never crosses to the far side of the arm (it would look bent the wrong way).
   expect(r.eyeFlips, 'elbow seen crossing the arm from the eye').toBe(0);
 });
+
+// ---- The hand in the air (hand3d.ts aero): lift from the tilt, drag with the speed squared ----
+
+/** Hold the car at `v` m/s for n steps of 1/30 s, the arm posed every step (drawn once at the end). */
+const drive = (page: Page, n: number, v: number) =>
+  page.evaluate(([n, v]) => {
+    const D = (window as any).__rt.drive;
+    const own = D.update;
+    D.update = function (...a: unknown[]) {
+      own.apply(this, a);
+      this.v = v;
+    };
+    try {
+      D.v = v;
+      (window as any).__rt.step(n, 1 / 30);
+    } finally {
+      delete D.update;
+    }
+  }, [n, v] as const);
+const wind = (page: Page) => page.evaluate(() => (window as any).__hand.state().wind as [number, number, number]);
+
+test('wind: at a standstill the air does nothing to the hand', async ({ trip: page }) => {
+  await ready(page, 'play');
+  await page.evaluate(() => (window as any).__hand.env({ window: 0 }));
+  await drive(page, 30, 0);
+  const [back, up] = await wind(page);
+  expect(Math.abs(back), 'pushed back').toBeLessThan(0.002);
+  expect(Math.abs(up), 'lifted').toBeLessThan(0.002);
+});
+
+test('wind: at speed, E tilts the hand up and it climbs; Q tilts it down and it dives', async ({ trip: page }, info) => {
+  test.skip(isTouchProject(info), 'keyboard');
+  await ready(page, 'play');
+  await page.evaluate(() => (window as any).__hand.env({ window: 0 }));
+  await drive(page, 30, 17);
+  try {
+    const a = await tip(page);
+    await page.keyboard.down('e');
+    await drive(page, 20, 17);
+    await page.keyboard.up('e');
+    const b = await tip(page);
+    expect(b[1], 'climbed (screen y falls)').toBeLessThan(a[1] - 40);
+    await page.keyboard.down('q');
+    await drive(page, 20, 17);
+    await page.keyboard.up('q');
+    const c = await tip(page);
+    expect(c[1], 'dived').toBeGreaterThan(b[1] + 30);
+  } finally {
+    await page.keyboard.up('e');
+    await page.keyboard.up('q');
+  }
+});
+
+test('wind: the palm turned to the wind (F) is pushed back far more than the flat hand', async ({ trip: page }, info) => {
+  test.skip(isTouchProject(info), 'keyboard');
+  await ready(page, 'play');
+  await page.evaluate(() => {
+    const H = (window as any).__hand;
+    H.env({ window: 0 });
+    H.tip([820, 300]);
+  });
+  try {
+    await drive(page, 45, 17);
+    const [flat] = await wind(page);
+    await page.keyboard.down('f');
+    await drive(page, 45, 17);
+    const [palm] = await wind(page);
+    // (Back is negative: the flat hand a centimetre or two, the palm several times as far.)
+    expect(flat, 'the flat hand is pushed back a little').toBeLessThan(-0.003);
+    expect(palm, 'the palm is pushed back far more').toBeLessThan(flat * 3);
+    expect(palm).toBeLessThan(-0.06);
+  } finally {
+    await page.keyboard.up('f');
+  }
+});
+
+test('window down: the fingertip reaches most of the opening, and the head goes with a long lean only', async ({ trip: page }) => {
+  await ready(page, 'ride');
+  // Every spot 24 px apart in the opening above the lowered glass, the car standing (hand3d-check.ts).
+  const c = await page.evaluate(() => (window as any).__hand.coverage({ only: 0 }));
+  // (It was 0.58 before the head went with the lean and the hand could rest over the lip.)
+  expect(c.down.frac, 'share of the opening reached').toBeGreaterThanOrEqual(0.72);
+  expect(c.down.seenOnRay, 'share where the fingertip is on the spot as seen').toBeGreaterThanOrEqual(0.84);
+  // Reaching for the front corner the head goes forward with the body, a few centimetres at most;
+  // riding out in the middle of the window it stays where it is.
+  const eye = (p: [number, number]) =>
+    page.evaluate((p) => {
+      const w = window as any;
+      w.__hand.env({ window: 0 });
+      w.__hand.tip(p);
+      for (let i = 0; i < 4; i++) w.__rt.step(30, 1 / 30);
+      const R = w.__rt;
+      return R.car.view.position.distanceTo(R.car.camera.position) as number;
+    }, p);
+  const front = await eye([600, 170]);
+  const middle = await eye([820, 300]);
+  expect(front, 'the head leans in for the front corner').toBeGreaterThan(0.015);
+  expect(front, '...gently').toBeLessThan(0.065);
+  expect(middle, 'the head stays put for the middle').toBeLessThan(0.015);
+});

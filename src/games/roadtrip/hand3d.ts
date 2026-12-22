@@ -33,9 +33,13 @@
 // window allows and the arm reaches: past the window plane into the airstream when
 // the glass is down, a hand's breadth inside it when the glass is coming up.
 //
-// Out there the hand is a small wing: lift from its angle of attack and the car's
-// speed, drag pushing it back, gusts and turbulence, through a stiff spring (the
-// child's arm): the whole hand lifts and gives a little, the wrist barely.
+// Out there the hand is a small wing (aero): lift from its angle of attack, which the player sets
+// (tilt: the leading edge up and it climbs, down and it dives; Ride along surfs by itself), and drag
+// that grows with the speed squared and with how square the palm is to the air (palm: turned to the
+// wind it is shoved back hard); gusts, a passing vehicle's bow wave, a tunnel's churn and a bridge's
+// crosswind (hand-air.ts). All of it through a soft spring, the child's arm: the hand rises, dives and
+// is pushed back, the elbow and shoulder giving with it; nothing at a standstill. The fingers flutter
+// and spread in strong air and the sleeve ripples (airK).
 import * as THREE from 'three';
 import type { HandIntent } from './hand-intent';
 import { HandMotion, type IdleKind, PITCH, ROLL, YAW, TFAN, TH, FAN, FLEX, PINCH, OX, OY, TUCK, POSES } from './hand-motion';
@@ -51,6 +55,7 @@ import { Body3D } from './body3d';
 import { CabinLower } from './cabin-lower';
 import { loadBakedArm, sameGeometry } from './arm-bake';
 import { CHILD } from './child-body';
+import type { AirNow } from './hand-air';
 
 type Pt = [number, number];
 const REF_W = 1344;
@@ -115,6 +120,8 @@ const R_HAND = 0.03;
 const R_HAND_V = 0.012;
 /** The hand, for clearing the car: a flat hand's length along the palm from the wrist (hand frame, m). */
 const HAND_PROXY = new THREE.Vector3(0.125, 0, 0);
+/** The solve's rounds for a trial placement (place, not drawn). */
+const TRIAL_ROUNDS = 5;
 /** The most the elbow moves in a frame at 60 fps (m): a quick arm, never a jump. */
 const ELBOW_STEP = 0.0165;
 /** The most the spot the arm is solved for moves in a frame at 60 fps (reference pixels): a little quicker than the arrows move the hand. */
@@ -125,6 +132,12 @@ const PHI_RATE = 12;
 const BELOW_MIN = 0.008;
 /** ...and seen from the eye below that line by at least this (the side's measure, hand3d-check.ts eyeSide). */
 const SEEN_MIN = 0.03;
+/** How far the air may carry the hand (m): back along the car, and up or down. */
+const AIR_BACK = 0.16;
+const AIR_UP = 0.13;
+/** The wrist's pitch for a full tilt (radians), and for the palm turned square to the wind. */
+const TILT_PITCH = 0.42;
+const PALM_PITCH = 1.3;
 /** The upper arm at most this far above horizontal. */
 const RISE_MAX = 60 * DEG;
 /** How far the shoulder leans toward the hand when it reaches past the arm (m): the child leaning over. */
@@ -164,6 +177,8 @@ const IN = { flex: 140 * DEG, rise: 65 * DEG, lean: 0, hideShoulder: false, touc
 const OUT = { near: 0.33, far: 0.42, stoop: 0.7, bodyMin: new THREE.Vector3(-0.05, -0.14, -0.12), bodyMax: new THREE.Vector3(0.24, 0.04, 0.08) };
 /** How much of the torso's lean the head takes (head.ts moves the eye by it), and the most it takes (m). */
 const SWING_FREE = false;
+/** With the window down, the most the head goes with a long forward lean (m: eyeReachOf). */
+const REACH_EYE = 0.05;
 const EYE_K = 0.55;
 const EYE_LEAN = 0.12;
 /** Where a hand asked too close to the shoulder is held instead: ahead and toward the window. */
@@ -317,6 +332,12 @@ export interface Hand3DInput {
   view?: THREE.PerspectiveCamera;
   /** 0..1 how far the view has stepped outside the car (outside-view.ts): the same rig, reaching further out. */
   outsideK?: number;
+  /** The hand tilted into the air: −1 its leading edge right down (it dives) .. 1 right up (it climbs): the player's (Q / E, a finger's speed) or Ride along's own surfing. */
+  tilt?: number;
+  /** 0..1 the palm turned square to the wind (F): it catches the air and is shoved back. */
+  palm?: number;
+  /** The air round the car beyond its speed and the weather (hand-air.ts): a vehicle's bow wave, a tunnel, a bridge. */
+  air?: AirNow;
 }
 
 // ---- Testing aids: window.__hand ----
@@ -625,17 +646,21 @@ export class Hand3D {
   }
 
   private rayO = V();
+  /** The eye's move from rest that the rig aims from (car space, m): the head's, with the window down (none as it comes up). */
+  private eyeOff = V();
   private rayU = V();
   /** The eye's ray through a point of the picture (reference coordinates), in car space. */
   private ray(cam: THREE.PerspectiveCamera, x: number, y: number) {
     const u = this.rayU.set((x / REF_W) * 2 - 1, 1 - (y / REF_H) * 2, 0.5).applyMatrix4(cam.projectionMatrixInverse);
     u.applyMatrix4(cam.matrix).sub(cam.position).normalize();
-    this.rayO.copy(cam.position);
+    // (The window down, from the eye where the head has gone, looking the rest eye's way: the hand is
+    // put where the far line it rides is seen from there, whatever the lean has moved the head.)
+    this.rayO.copy(cam.position).add(this.eyeOff);
     return { o: this.rayO, u };
   }
-  /** Car space → reference coordinates. */
+  /** Car space → reference coordinates (as seen from the moved eye with the window down, eyeOff). */
   private toScreen(p: THREE.Vector3, cam: THREE.PerspectiveCamera): Pt {
-    const v = p.clone().applyMatrix4(this.m4.copy(cam.matrix).invert()).applyMatrix4(cam.projectionMatrix);
+    const v = p.clone().sub(this.eyeOff).applyMatrix4(this.m4.copy(cam.matrix).invert()).applyMatrix4(cam.projectionMatrix);
     return [((v.x + 1) / 2) * REF_W, ((1 - v.y) / 2) * REF_H];
   }
   private sillY(x: number): number {
@@ -647,8 +672,11 @@ export class Hand3D {
   /** The renderer the arm was last drawn with (for the testing aids' close-ups). */
   rend: THREE.WebGLRenderer | null = null;
 
+  /** This frame's work: trial placements, two-bone solves, swivel costs (for profiling: hand3d-check.ts stress). */
+  readonly work = { place: 0, solve: 0, cost: 0 };
   update(o: Hand3DInput): void {
     const t0 = performance.now();
+    this.work.place = this.work.solve = this.work.cost = 0;
     this.lastIn = o;
     const cam = o.camera;
     this.camC = cam;
@@ -693,8 +721,25 @@ export class Hand3D {
       this.touchK = tt > this.touchK ? Math.min(tt, this.touchK + dt * 3) : Math.max(tt, this.touchK - dt * 3);
     }
 
-    // ---- The wind on the hand (a small wing on a firm arm) ----
+    // ---- The wind on the hand (a small wing on a soft arm) ----
     this.aero(dt, o, E, share);
+    // In strong air the fingers spread a little and flutter, the little finger most (drawn only: the
+    // pose's anchor, from the base channels, stays where it is).
+    {
+      const a = this.airK;
+      if (a > 0.01) {
+        for (let k = 0; k < 4; k++) {
+          const f = Math.sin(o.t * (23 + k * 4.1) + k * 1.9) * 0.6 + Math.sin(o.t * (37 + k * 5.3) + k) * 0.4;
+          D[FAN + k] += a * (0.05 * (k - 1.2) + 0.03 * f);
+          D[FLEX + k * 3 + 1] += a * 0.05 * f * (0.6 + 0.2 * k);
+          D[FLEX + k * 3 + 2] += a * 0.07 * f * (0.6 + 0.2 * k);
+        }
+        D[TFAN] -= a * 0.06;
+      }
+      // The sleeve ripples in the air coming in at the window (hand3d-mat.ts).
+      this.mat.uniforms.uFlap.value = a;
+      this.mat.uniforms.uTime.value = o.t;
+    }
     // ---- The wrist: its own model, from the channels, within its limits, smoothed ----
     this.wrist(D, dt);
 
@@ -713,6 +758,8 @@ export class Hand3D {
       aim[0] += dx * k;
       aim[1] += dy * k;
     }
+    if (o.view) this.eyeOff.subVectors(o.view.position, cam.position).multiplyScalar(1 - this.glassG);
+    else this.eyeOff.set(0, 0, 0);
     const r = this.ray(cam, aim[0], aim[1]);
     // Seen from outside the car (eased with the view), the arm reaches on out along the same ray and
     // then a little further out from the door (PUSH_OUT, below): the forearm over the door's top and
@@ -783,8 +830,24 @@ export class Hand3D {
     if (dOut > dIn + 1e-4) {
       this.qKeep.copy(this.handQ);
       this.place(r, dOut, anchor, null, false);
+      // Where the arm out there would go through the frame or the door (a spot low over the glass's
+      // lip, say), the hand comes back in along the ray only as far as it must: hovering over the lip
+      // or resting there, the forearm on the door's top, not drawn right back into the car.
+      let dSafe = dIn;
+      const penOut = this.pen;
+      if (penOut > 0.004) {
+        let lo = dIn;
+        let hi = dOut;
+        for (let i = 0; i < 4; i++) {
+          const mid = (lo + hi) / 2;
+          this.place(r, mid, anchor, null, false);
+          if (this.pen > 0.004) hi = mid;
+          else lo = mid;
+        }
+        dSafe = lo;
+      }
       this.handQ.copy(this.qKeep);
-      want = dOut + (dIn - dOut) * smooth(0, 0.015, this.pen);
+      want = dOut + (dSafe - dOut) * smooth(0, 0.015, penOut);
     }
     if (this.depth < 0) this.depth = want;
     // (Sprung, critically damped: in or out along the ray over a fraction of a second, setting off
@@ -807,11 +870,40 @@ export class Hand3D {
     // (Riding a line or steered, the fingertips stay on their spot: the air shows in the wrist
     // and the fingers instead.)
     const hold = 1 - 0.85 * Math.max(clamp(o.onLine, 0, 1), o.steer ? 0.6 : 0);
+    // (Not the air's steady push back, nor the lift the player asks for with a tilt: those show, as an
+    // arm out in the air at speed shows them, whatever the hand is doing.)
+    const holdX = Math.max(hold, 0.75);
+    // (Riding along, the hand surfing by itself: its rise and fall shows, gently, round its line.)
+    const holdY = o.auto ? Math.max(hold, 0.5) : hold;
     // (The motion's offsets are in the picture's pixels: as far in metres as a pixel is at this depth.)
     const px = this.depth / 565;
-    const push = V().set((this.ox - D[OX] * px) * hold, (this.oy - D[OY] * px) * hold, 0);
+    const push = V().set(this.airX * holdX - D[OX] * px * hold, this.airY * holdY - D[OY] * px * hold, 0);
     // (Seen from outside, carried out from the door only as far as the arm still clears the window's
     // opening and the door: where the push would take it through, less, or none; eased, so it never jumps.)
+    // (The air carries the hand only as far as the arm still clears the window's frame and the door:
+    // where all of it would take the arm through, half, or none; eased, quick to give way, slow back.)
+    {
+      const ax = this.airX * holdX;
+      const ay = this.airY * holdY;
+      let fit = 1;
+      // (Clear last frame with all of it, and as drawn well clear of the frame now: no need to try.)
+      if (Math.abs(ax) + Math.abs(ay) > 0.004 && !(this.airFit >= 1 && this.pen < 0.002)) {
+        this.qKeep.copy(this.handQ);
+        for (const f of [1, 0.5, 0]) {
+          fit = f;
+          push.x += ax * (f - 1);
+          push.y += ay * (f - 1);
+          this.place(r, this.depth, anchor, push, false);
+          push.x -= ax * (f - 1);
+          push.y -= ay * (f - 1);
+          if (this.pen < 0.004) break;
+        }
+        this.handQ.copy(this.qKeep);
+      }
+      this.airFit = fit < this.airFit ? Math.max(fit, this.airFit - dt * 8) : Math.min(fit, this.airFit + dt * 1.5);
+      push.x -= ax * (1 - this.airFit);
+      push.y -= ay * (1 - this.airFit);
+    }
     const pz = PUSH_OUT * ro * (1 - inK);
     let pf = 0;
     if (pz > 1e-4) {
@@ -930,15 +1022,18 @@ export class Hand3D {
     // out of the window to the front of it, or back by the post; the view hardly moves, head.ts).
     if (g < 1) {
       want(this.btC.copy(r.o).addScaledVector(r.u, (zDown - r.o.z) / uz), OUT, to);
+      // (The air pushing the hand back and lifting it: the shoulder gives a little with it.)
+      to.x += this.airX * this.airFit * 0.3;
+      to.y += this.airY * this.airFit * 0.15;
       // (Only as far as keeps the shoulder out of the picture: the view doesn't follow the body with the
       // window down, and leaning forward the end of the sleeve would come into view.)
-      if (this.camC && this.shoulderSeen(to, this.camC)) {
+      if (this.camC && this.shoulderSeen(to, this.camC, 'down')) {
         let lo = 0;
         let hi = 1;
         const full = this.btV.copy(to);
         for (let i = 0; i < 8; i++) {
           const mid = (lo + hi) / 2;
-          if (this.shoulderSeen(to.copy(full).multiplyScalar(mid), this.camC)) hi = mid;
+          if (this.shoulderSeen(to.copy(full).multiplyScalar(mid), this.camC, 'down')) hi = mid;
           else lo = mid;
         }
         to.copy(full).multiplyScalar(lo);
@@ -989,16 +1084,32 @@ export class Hand3D {
     // moves gently, a good deal less than the shoulder, and never more than EYE_LEAN.)
     this.body.copy(this.torso).multiplyScalar(EYE_K);
     if (this.body.length() > EYE_LEAN) this.body.setLength(EYE_LEAN);
+    // (The window down, the head goes with the torso only for a long lean forward, the front corner:
+    // head.ts eases the eye there and back.)
+    this.eyeReachOf(this.torso, this.reachEye).multiplyScalar(1 - g);
   }
+  /**
+   * With the window down, where the head goes for the torso's lean `off` (car space, m): with it only
+   * once it leans well forward (reaching for the window's front corner), half as far, at most REACH_EYE.
+   * Leaning less, as riding the lines out in the middle of the window does, the head stays put, so the
+   * hand doesn't slide along the far lines it rides.
+   */
+  private eyeReachOf(off: THREE.Vector3, out: THREE.Vector3): THREE.Vector3 {
+    out.copy(off).multiplyScalar(0.5 * smooth(0.06, 0.14, off.x));
+    if (out.length() > REACH_EYE) out.setLength(REACH_EYE);
+    return out;
+  }
+  /** The window down, the head's move for the torso's lean (eyeReachOf): head.ts takes it, eased. */
+  readonly reachEye = V();
   /** Whether the shoulder, moved by `off` (car space), would be in the picture: its ball (the sleeve's end) anywhere on screen in front of the eye. */
-  private shoulderSeen(off: THREE.Vector3, cam: THREE.PerspectiveCamera, eyeMoves = false): boolean {
+  private shoulderSeen(off: THREE.Vector3, cam: THREE.PerspectiveCamera, eyeMoves: boolean | 'down' = false): boolean {
     const c = this.ssC.copy(SHOULDER).add(off);
     // (The eye going with the body as far as head.ts takes it, the window up: seen from there.)
-    if (eyeMoves) {
+    if (eyeMoves === true) {
       const e = this.ssE.copy(off).multiplyScalar(EYE_K);
       if (e.length() > EYE_LEAN) e.setLength(EYE_LEAN);
       c.sub(e);
-    }
+    } else if (eyeMoves === 'down') c.sub(this.eyeReachOf(off, this.ssE));
     const inv = this.m4.copy(cam.matrix).invert();
     for (const [dx, dy] of [[0, 0], [0, 1], [1, 0], [-1, 0], [0.7, 0.7], [-0.7, 0.7]]) {
       const p = this.ssP.set(dx * 0.05, dy * 0.05, 0).applyQuaternion(cam.quaternion).add(c).applyMatrix4(inv);
@@ -1035,52 +1146,112 @@ export class Hand3D {
     }
   }
 
+  /**
+   * The air on the hand: a small wing on a soft spring (the child's arm, holding it out but letting the
+   * air move it). The angle of attack is the wrist's tilt as the player sets it (Q / E, a finger's
+   * speed; Ride along's own slow surf) or the palm turned to the wind, plus the gusts'. Lift is the
+   * thin wing's, stalling past about 30°; drag grows as the palm comes square to the air. Both go with
+   * the air's pressure (the speed squared, so nothing at a standstill) and how much of the hand is out.
+   * (Not the hand's angle as drawn: an arm reaching up to the top of the window would then lift the
+   * hand on its own.) A passing vehicle's bow wave shoves the hand back, then draws it in; a tunnel
+   * takes the crosswind away and churns the air; a bridge's crosswind is stronger.
+   */
   private aero(dt: number, o: Hand3DInput, E: typeof env, share: number): void {
     const t = o.t;
     const v = Math.max(0, o.speed);
-    const wind = clamp(E.wind, 0, 1);
+    const air = o.air;
+    const tun = clamp(air?.tunnel ?? 0, 0, 1);
+    const wind = clamp(E.wind, 0, 1) * (1 + 0.8 * clamp(air?.bridge ?? 0, 0, 1)) * (1 - 0.7 * tun);
     const k = this.outK;
-    // Gusts: a few incommensurate swells, rougher at speed and in wind.
-    const rough = (1.3 + 3.0 * wind) * (0.35 + 0.65 * Math.min(1, share));
-    const gv = (0.6 * Math.sin(t * 1.74) + 0.35 * Math.sin(t * 4.91 + 1.3) + 0.2 * Math.sin(t * 8.3 + 2.1) + 0.12 * Math.sin(t * 13.7 + 0.4)) * rough;
+    // The player's tilt and the palm, as the wrist turns them: quick, eased, never a snap.
+    {
+      const to = clamp(o.tilt ?? 0, -1, 1);
+      const n = Math.max(1, Math.ceil(dt / (1 / 240)));
+      const h = dt / n;
+      for (let i = 0; i < n; i++) {
+        this.tiltV += (100 * (to - this.tiltS) - 20 * this.tiltV) * h;
+        this.tiltS += this.tiltV * h;
+      }
+      const pt = clamp(o.palm ?? 0, 0, 1);
+      this.palmS += (pt - this.palmS) * Math.min(1, dt * (pt > this.palmS ? 6 : 4));
+    }
+    // Gusts: a few incommensurate swells, rougher at speed and in wind; a tunnel's churn quicker.
+    const rough = (1.3 + 3.0 * wind + 2.2 * tun) * (0.35 + 0.65 * Math.min(1, share));
+    const gv = (0.6 * Math.sin(t * 1.74) + 0.35 * Math.sin(t * 4.91 + 1.3) + 0.2 * Math.sin(t * 8.3 + 2.1) + 0.12 * Math.sin(t * 13.7 + 0.4) + tun * 0.35 * Math.sin(t * 21.3 + 0.9)) * rough;
     const gh = (Math.sin(t * 0.61) + 0.5 * Math.sin(t * 2.3 + 1)) * (0.6 + 2 * wind);
     const ve = Math.max(0, v + gh * Math.min(1, v / 3));
     const q = 0.6 * ve * ve;
-    const alpha = this.th + 0.12 + Math.atan2(gv, Math.max(ve, 2.5));
-    const cl = Math.sin(2 * alpha) * (1 - 0.7 * smooth(0.35, 0.6, Math.abs(alpha)));
-    const cd = 0.12 + 1.1 * Math.sin(alpha) ** 2;
-    const A = 0.011;
+    // The hand's angle into the air: the wrist's tilt as the player (or the ride) sets it, the line's
+    // pitch, the wrist's own give, a little set into the air at rest; and the gusts'. How square the
+    // palm is to the air goes with it (0 edge on, 1 the palm square to the wind).
+    const tilt = TILT_PITCH * this.tiltS + PALM_PITCH * this.palmS;
+    const alpha = tilt + 0.03 + 0.5 * this.th + Math.atan2(gv, Math.max(ve, 2.5));
+    const square = Math.abs(Math.sin(clamp(alpha, -1.5, 1.5)));
+    // (A thin wing: lift rising with the angle, falling off past the stall.)
+    const cl = Math.sin(2 * alpha) * (1 - 0.75 * smooth(0.45, 0.85, Math.abs(alpha)));
+    const cd = 0.1 + 1.15 * square * square;
+    const A = 0.012;
     const lift = q * A * cl * k;
-    const drag = q * A * cd * k;
-    // Holding still (steering, or riding a line) stiffens the arm, but it still drifts.
-    const want = 1 + (o.steer ? 0.7 : 0) + clamp(o.onLine, 0, 1) * 1.2;
+    // (How hard the air lifts the hand against what it does at the car's cruising speed held flat:
+    // main.ts carries the hand up or down the window with it while the player tilts it.)
+    this.climb = clamp(lift / (0.6 * CRUISE * CRUISE * A * 0.75), -1.5, 1.5);
+    // (The bow wave of a passing vehicle: back along the car, and a jolt up or down with it.)
+    const bw = (air?.buffet ?? 0) * k;
+    const drag = q * A * cd * k + Math.max(0, bw);
+    this.airK = clamp((q * A * (0.25 + cd)) / 2.4, 0, 1) * k;
+    this.buffetK = clamp(Math.abs(bw) / 1.2, 0, 1);
+    // The arm: soft (the child lets the air carry the hand), stiffer while holding still on a line or
+    // steered, but never rigid; a little bounce in it, as a hand surfing the air has.
+    const want = 1 + (o.steer ? 0.3 : 0) + clamp(o.onLine, 0, 1) * 0.6;
     this.stiff += (want - this.stiff) * Math.min(1, dt * 3);
-    const m = 0.35;
-    const ky = 24 * this.stiff;
-    const kx = 32 * this.stiff;
-    const zeta = 0.5;
+    const m = 0.3;
+    const ky = 9 * this.stiff;
+    const kx = 12 * this.stiff;
+    const zy = 0.45;
+    const zx = 0.7;
     const steps = Math.max(1, Math.ceil(dt * 240));
     const h = dt / steps;
     const I = 0.006;
     const kt = 0.9 * this.stiff;
     const kb = 0.8;
+    // (A bow wave's draw toward the car, and the churn in a tunnel: up and down.)
+    const jolt = -0.6 * bw + tun * q * A * 0.12 * Math.sin(t * 17.1 + 0.3) * k;
     for (let i = 0; i < steps; i++) {
-      this.vyw += ((lift - ky * this.oy - 2 * zeta * Math.sqrt(ky * m) * this.vyw) / m) * h;
+      this.vyw += ((lift + jolt - ky * this.oy - 2 * zy * Math.sqrt(ky * m) * this.vyw) / m) * h;
       this.oy += this.vyw * h;
-      this.vx += ((-drag - kx * this.ox - 2 * zeta * Math.sqrt(kx * m) * this.vx) / m) * h;
+      this.vx += ((-drag - kx * this.ox - 2 * zx * Math.sqrt(kx * m) * this.vx) / m) * h;
       this.ox += this.vx * h;
       // The wrist's pitch: lift ahead of the wrist raises it a little; the child's wrist holds it firm.
       const torque = lift * 0.03 - kt * this.th - 2 * 0.95 * Math.sqrt(kt * I) * this.thv;
       this.thv += (torque / I) * h;
       this.th += this.thv * h;
-      const bt = gv * 0.002 * k * Math.min(1, v / 6) - kb * this.bank - 2 * 0.8 * Math.sqrt(kb * 0.004) * this.bankV;
+      const bt = (gv * 0.002 * Math.min(1, v / 6) + bw * 0.01) * k - kb * this.bank - 2 * 0.8 * Math.sqrt(kb * 0.004) * this.bankV;
       this.bankV += (bt / 0.004) * h;
       this.bank += this.bankV * h;
     }
+    // (As far as an arm gives: eased into its limits, never a jump.)
+    const knee = (x: number, lim: number) => (Math.abs(x) <= lim * 0.6 ? x : Math.sign(x) * (lim - lim * 0.4 * Math.exp(-(Math.abs(x) - lim * 0.6) / (lim * 0.4))));
+    this.airX = this.ox < 0 ? knee(this.ox, AIR_BACK) : Math.min(this.ox, 0.02);
+    this.airY = knee(this.oy, AIR_UP);
     this.th = clamp(this.th, -0.1, 0.18);
-    this.bank = clamp(this.bank, -0.1, 0.1);
-    this.wind = [this.ox, this.oy, this.th];
+    this.bank = clamp(this.bank, -0.12, 0.12);
+    this.wind = [this.airX, this.airY, this.th];
   }
+  /** Where the air has carried the hand (m: along the car, up), within what the arm gives. */
+  private airX = 0;
+  private airY = 0;
+  /** 0..1 how much of the air's push the arm takes (less where it would go through the frame or the door). */
+  private airFit = 1;
+  /** The player's tilt (−1..1) and the palm to the wind (0..1), as the wrist has turned them. */
+  private tiltS = 0;
+  private tiltV = 0;
+  private palmS = 0;
+  /** 0..1 how hard the air blows on the hand now (its pressure on what is out of the window): the sound, the sleeve, the fingers. */
+  airK = 0;
+  /** 0..1 a passing vehicle's bow wave on the hand now. */
+  buffetK = 0;
+  /** The air's lift on the hand (about −1..1; 1 a full tilt up at cruising speed): the player surfing it climbs or dives. */
+  climb = 0;
 
   /**
    * The wrist and the forearm's roll, as their own small model: targets from the channels (the
@@ -1092,8 +1263,10 @@ export class Hand3D {
     this.tau = clamp(dbg.roll ?? D[ROLL], -0.05, 1.05) * Math.PI + this.bank;
     const roll = soft(this.tau, ROLL_MIN, ROLL_MAX, 0.12);
     // "Fingers up" is extension with the palm down, flexion with it turned up.
-    const pitch = D[PITCH] + this.th;
-    const ext = soft(W_REST + pitch * Math.cos(clamp(roll, 0, Math.PI)), W_FLEX, W_EXT);
+    // (The player's tilt and the palm turned to the wind are the wrist's: bent back hard for the palm,
+    // as far as a child's wrist goes.)
+    const pitch = D[PITCH] + this.th + TILT_PITCH * this.tiltS + PALM_PITCH * this.palmS;
+    const ext = soft(W_REST + pitch * Math.cos(clamp(roll, 0, Math.PI)), W_FLEX, W_EXT + (WG_EXT - 3 * DEG - W_EXT) * this.palmS);
     const dev = soft(D[YAW] * 0.9, -W_DEV, W_DEV, 0.3);
     const n = Math.max(1, Math.ceil(dt / (1 / 240)));
     const h = dt / n;
@@ -1106,7 +1279,7 @@ export class Hand3D {
       this.wRollV += (256 * (roll - this.wRoll) - 32 * this.wRollV) * h;
       this.wRoll += this.wRollV * h;
     }
-    this.wExt = clamp(this.wExt, W_FLEX, W_EXT);
+    this.wExt = clamp(this.wExt, W_FLEX, W_EXT + (WG_EXT - 3 * DEG - W_EXT) * this.palmS);
     this.wDev = clamp(this.wDev, -W_DEV, W_DEV);
     this.wRoll = clamp(this.wRoll, ROLL_MIN, ROLL_MAX);
   }
@@ -1119,6 +1292,7 @@ export class Hand3D {
    * (how far the arm goes through the frame or door).
    */
   private place(r: { o: THREE.Vector3; u: THREE.Vector3 }, d: number, anchor: THREE.Vector3, push: THREE.Vector3 | null, keep: boolean): void {
+    this.work.place++;
     const tip = this.T;
     tip.copy(r.o).addScaledVector(r.u, d);
     if (push) tip.add(push);
@@ -1126,7 +1300,10 @@ export class Hand3D {
     // (Folded to draw on the glass, the hand's turn moves the wrist further for each turn of the
     // forearm: more rounds, each taking less of the turn, or they see-saw frame to frame.)
     const g = this.glassG;
-    const N = g > 0 ? Math.round(10 + (IN.rounds + 4 - 10) * g) : 10;
+    // (A trial placement, only to see how far out the hand can go, needs fewer: it starts from the
+    // hand as drawn and the depth it decides is followed by a spring anyway.)
+    const N0 = g > 0 ? Math.round(10 + (IN.rounds + 4 - 10) * g) : 10;
+    const N = keep ? N0 : Math.min(N0, TRIAL_ROUNDS);
     const relax = g > 0 ? 0.5 + (IN.relax - 0.5) * g : 0.5;
     this.turning = keep;
     // (Rounds until the hand has stopped turning, each taking part of the turn: with the arm well
@@ -1208,6 +1385,7 @@ export class Hand3D {
    * Where a limit moves the wrist, `stretched` says so (main.ts then holds the hand back).
    */
   private solveArm(keep: boolean): void {
+    this.work.solve++;
     const S = this.S.copy(SHOULDER).add(this.torso);
     const W = this.W;
     const n = this.nC.subVectors(W, S);
@@ -1305,6 +1483,7 @@ export class Hand3D {
         let best = Infinity;
         let bp = phi;
         const cost = (p: number) => {
+          this.work.cost++;
           this.elbowAt(p, E);
           const d = Math.atan2(Math.sin(p - sw), Math.cos(p - sw));
           // (The point of the elbow, out from the shoulder-to-wrist line: forward of it, or in toward
