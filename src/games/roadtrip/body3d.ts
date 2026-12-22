@@ -557,19 +557,44 @@ function torsoBind(B: Bind, bone: number): void {
 }
 
 /** The torso's front surface at a height and across (bind space: y out from the spine). */
+const TORSO_ROWS: number[][] = [
+  [-0.07, 0.055, 0.115],
+  [-0.02, 0.066, 0.128],
+  [0.04, 0.072, 0.126],
+  [0.12, 0.075, 0.118],
+  [0.2, 0.071, 0.122],
+  [0.28, 0.063, 0.13],
+  [0.34, 0.052, 0.136],
+  [0.39, 0.04, 0.132],
+  [0.425, 0.03, 0.1],
+];
+/** (The belt asks for this a few dozen times a frame: so no new arrays each time.) */
+let torsoDf = 0;
+let torsoHw = 0;
+function torsoRows(x: number): void {
+  const rows = TORSO_ROWS;
+  if (x <= rows[0][0]) {
+    torsoDf = rows[0][1];
+    torsoHw = rows[0][2];
+    return;
+  }
+  for (let i = 1; i < rows.length; i++)
+    if (x <= rows[i][0]) {
+      const a = rows[i - 1];
+      const b = rows[i];
+      const t = (x - a[0]) / (b[0] - a[0]);
+      const s = t * t * (3 - 2 * t);
+      torsoDf = a[1] + (b[1] - a[1]) * s;
+      torsoHw = a[2] + (b[2] - a[2]) * s;
+      return;
+    }
+  torsoDf = rows[rows.length - 1][1];
+  torsoHw = rows[rows.length - 1][2];
+}
 function torsoFront(x: number, z: number): number {
-  const rows: number[][] = [
-    [-0.07, 0.055, 0.115],
-    [-0.02, 0.066, 0.128],
-    [0.04, 0.072, 0.126],
-    [0.12, 0.075, 0.118],
-    [0.2, 0.071, 0.122],
-    [0.28, 0.063, 0.13],
-    [0.34, 0.052, 0.136],
-    [0.39, 0.04, 0.132],
-    [0.425, 0.03, 0.1],
-  ];
-  const [df, hw] = lerpRows(rows, x);
+  torsoRows(x);
+  const df = torsoDf;
+  const hw = torsoHw;
   const q = clamp(Math.abs(z) / hw, 0, 0.98);
   // (The same squared-off section as the sweep: solve |c|^e for the front at this width.)
   const e = 0.85 - 0.25 * smooth(0.25, 0.4, x);
@@ -579,6 +604,9 @@ function torsoFront(x: number, z: number): number {
 }
 
 /** A slow random walk, eased (calm fidgets). */
+const WAN_EVERY_A: [number, number] = [3, 9];
+const WAN_EVERY_B: [number, number] = [2, 7];
+const WAN_EVERY_C: [number, number] = [5, 14];
 class Wander {
   v = 0;
   private to = 0;
@@ -609,6 +637,63 @@ export interface BodyInput {
   view?: THREE.PerspectiveCamera | null;
 }
 
+/**
+ * Math.hypot(x, y) and Math.hypot(x, y, z), to the last bit (the engine's own method, with Kahan's sum, scaled by
+ * the largest): but without the engine's call, which makes a little garbage each time it is made, and
+ * the skinning and the arm's solve make it thousands of times a frame.
+ */
+export function hypot2(x: number, y: number): number {
+  const ax = Math.abs(x);
+  const ay = Math.abs(y);
+  let max = 0;
+  if (ax > max) max = ax;
+  if (ay > max) max = ay;
+  if (max === Infinity) return Infinity;
+  if (x !== x || y !== y) return NaN;
+  if (max === 0) return 0;
+  let sum = 0;
+  let comp = 0;
+  let n = ax / max;
+  let summand = n * n - comp;
+  let prelim = sum + summand;
+  comp = prelim - sum - summand;
+  sum = prelim;
+  n = ay / max;
+  summand = n * n - comp;
+  prelim = sum + summand;
+  sum = prelim;
+  return Math.sqrt(sum) * max;
+}
+export function hypot3(x: number, y: number, z: number): number {
+  const ax = Math.abs(x);
+  const ay = Math.abs(y);
+  const az = Math.abs(z);
+  let max = 0;
+  if (ax > max) max = ax;
+  if (ay > max) max = ay;
+  if (az > max) max = az;
+  if (max === Infinity) return Infinity;
+  if (x !== x || y !== y || z !== z) return NaN;
+  if (max === 0) return 0;
+  let sum = 0;
+  let comp = 0;
+  let n = ax / max;
+  let summand = n * n - comp;
+  let prelim = sum + summand;
+  comp = prelim - sum - summand;
+  sum = prelim;
+  n = ay / max;
+  summand = n * n - comp;
+  prelim = sum + summand;
+  comp = prelim - sum - summand;
+  sum = prelim;
+  n = az / max;
+  summand = n * n - comp;
+  prelim = sum + summand;
+  sum = prelim;
+  return Math.sqrt(sum) * max;
+}
+const BELT_ANCHOR = new THREE.Vector3(-0.98, 1.22, 0.79);
 const NB = 7; // bones: 0-2 right leg, 3-5 left leg, 6 torso
 const BELT_N = 26;
 
@@ -621,6 +706,42 @@ export class Body3D {
   private beltStart = 0;
   private geo: THREE.BufferGeometry;
   private mats: THREE.Matrix4[] = Array.from({ length: NB }, () => new THREE.Matrix4());
+  /** Each bone's matrix with its bind frame taken off (what the vertices are posed by), and their elements. */
+  private skin: THREE.Matrix4[] = Array.from({ length: NB }, () => new THREE.Matrix4());
+  private skinE: number[][] = [];
+  private bPos!: Float64Array;
+  private bNrm!: Float64Array;
+  private bB0!: Int8Array;
+  private bB1!: Int8Array;
+  private bW1!: Float64Array;
+  // Scratch, so posing the legs, the torso and the belt makes no garbage.
+  private lk = new THREE.Vector3();
+  private lx2 = new THREE.Vector3();
+  private ly2 = new THREE.Vector3();
+  private la = new THREE.Vector3();
+  private lx3 = new THREE.Vector3();
+  private ly3 = new THREE.Vector3();
+  private tPel = new THREE.Vector3();
+  private tTop = new THREE.Vector3();
+  private tSpine = new THREE.Vector3();
+  private tFwd = new THREE.Vector3();
+  private pc = new THREE.Vector3();
+  private seenView: THREE.PerspectiveCamera | null = null;
+  private bPts: THREE.Vector3[] = Array.from({ length: BELT_N }, () => new THREE.Vector3());
+  private bNrmV: THREE.Vector3[] = Array.from({ length: BELT_N }, () => new THREE.Vector3());
+  private bOver = new THREE.Vector3();
+  private bBuckle = new THREE.Vector3();
+  private bRight = new THREE.Vector3();
+  private bT = new THREE.Vector3();
+  private bW = new THREE.Vector3();
+  private bN = new THREE.Vector3();
+  private bQ = new THREE.Vector3();
+  private bD = new THREE.Vector3();
+  private bUp = new THREE.Vector3();
+  private bSide = new THREE.Vector3();
+  private bV = new THREE.Vector3();
+  private bNn = new THREE.Vector3();
+  private bM = new THREE.Matrix4();
   private inv: THREE.Matrix4[] = [];
   private lastT = -1;
   private wan: Wander[];
@@ -690,6 +811,13 @@ export class Body3D {
     g.setAttribute('aBind', new THREE.BufferAttribute(new Float32Array(B.bnd), 4));
     g.setIndex(B.idx);
     this.geo = g;
+    // (The bind shapes as typed arrays: the per-vertex loop each frame then runs on unboxed numbers, with no garbage.)
+    this.bPos = Float64Array.from(B.pos);
+    this.bNrm = Float64Array.from(B.nrm);
+    this.bB0 = Int8Array.from(B.b0);
+    this.bB1 = Int8Array.from(B.b1);
+    this.bW1 = Float64Array.from(B.w1);
+    this.skinE = this.skin.map((m) => m.elements);
     // Bind frames: thigh at the hip, shin at the knee, foot at the ankle; the torso at the hips.
     const bindAt = [0, L1, L1 + L2, 0, L1, L1 + L2, 0];
     this.inv = bindAt.map((x) => new THREE.Matrix4().makeTranslation(-x, 0, 0));
@@ -767,9 +895,9 @@ export class Body3D {
       let ankle = 0.22;
       // Calm: shifts now and then, a foot turning, the knees drifting apart and together.
       const wv = this.wan;
-      flex += calm * wv[leg].at(t, dt, 14 * DEG, [3, 9], 1.5);
-      ankle += calm * wv[leg + 2].at(t, dt, 0.25, [2, 7], 2);
-      yaw += calm * wv[4].at(t, dt, 0.08, [5, 14], 1) * side;
+      flex += calm * wv[leg].at(t, dt, 14 * DEG, WAN_EVERY_A, 1.5);
+      ankle += calm * wv[leg + 2].at(t, dt, 0.25, WAN_EVERY_B, 2);
+      yaw += calm * wv[4].at(t, dt, 0.08, WAN_EVERY_C, 1) * side;
       // Excited: kicking, one then the other, the heels bouncing with the head's bounce.
       const kick = Math.max(0, Math.sin(bP / 2 + leg * Math.PI)) ** 2;
       flex -= ex * (55 * DEG * kick);
@@ -799,34 +927,35 @@ export class Body3D {
       const m0 = this.mats[leg * 3];
       this.frame(m0, H, X, Y);
       // Shin: the thigh's axis turned back by the bend, about the knee's hinge (the thigh's z).
-      const K = H.clone().addScaledVector(X, L1);
+      const K = this.lk.copy(H).addScaledVector(X, L1);
       const c = Math.cos(flex);
       const s = Math.sin(flex);
-      const X2 = X.clone().multiplyScalar(c).addScaledVector(Y, -s);
-      const Y2 = X.clone().multiplyScalar(s).addScaledVector(Y, c);
+      const X2 = this.lx2.copy(X).multiplyScalar(c).addScaledVector(Y, -s);
+      const Y2 = this.ly2.copy(X).multiplyScalar(s).addScaledVector(Y, c);
       this.frame(this.mats[leg * 3 + 1], K, X2, Y2);
       // Foot: the shin's frame turned by the ankle (toes down +).
-      const A = K.clone().addScaledVector(X2, L2);
+      const A = this.la.copy(K).addScaledVector(X2, L2);
       const ca = Math.cos(ankle);
       const sa = Math.sin(ankle);
-      const X3 = X2.clone().multiplyScalar(ca).addScaledVector(Y2, -sa);
-      const Y3 = X2.clone().multiplyScalar(sa).addScaledVector(Y2, ca);
+      const X3 = this.lx3.copy(X2).multiplyScalar(ca).addScaledVector(Y2, -sa);
+      const Y3 = this.ly3.copy(X2).multiplyScalar(sa).addScaledVector(Y2, ca);
       this.frame(this.mats[leg * 3 + 2], A, X3, Y3);
     }
     // ---- The torso: from between the hips, bending to the shoulders the arm's rig places ----
-    const pel = new THREE.Vector3((HIPS[0][0] + HIPS[1][0]) / 2 + slide * 0.8, HIPS[0][1] - 0.005, (HIPS[0][2] + HIPS[1][2]) / 2);
+    const pel = this.tPel.set((HIPS[0][0] + HIPS[1][0]) / 2 + slide * 0.8, HIPS[0][1] - 0.005, (HIPS[0][2] + HIPS[1][2]) / 2);
     // (The shoulders' middle: in from the right shoulder, a little lower, as the arm leans it.)
     // (The head sits well forward of the chest, as a child's does leaning to look out: the eye a hand's
     // breadth in front of the collarbones, so looking down shows the chest and the belt across it.)
-    const top = o.shoulder.clone().add(o.lean).add(this.v.set(...CHILD.chestFromShoulder));
+    const cfs = CHILD.chestFromShoulder;
+    const top = this.tTop.copy(o.shoulder).add(o.lean).add(this.v.set(cfs[0], cfs[1], cfs[2]));
     // (The head's own moves beyond the torso's lean, slumping back or sitting up, are the upper body's too:
     // the shoulders go with the head, so the eye stays above the chest.)
     top.add(this.v.copy(BODY_NOW.offset).sub(BODY_NOW.lookBack).sub(o.body).multiplyScalar(0.85));
-    const spine = top.clone().sub(pel);
+    const spine = this.tSpine.copy(top).sub(pel);
     const len = spine.length();
     const SX = spine.normalize();
     // (The chest faces forward and a little toward the window, the way the child sits turned.)
-    const fwd = new THREE.Vector3(Math.cos(0.25), 0, Math.sin(0.25));
+    const fwd = this.tFwd.set(Math.cos(0.25), 0, Math.sin(0.25));
     const SY = fwd.addScaledVector(SX, -fwd.dot(SX)).normalize();
     this.frame(this.mats[6], pel, SX, SY, len / TORSO_H);
     // (How far forward the spine leans from upright: the T-shirt rolls over the belly as it bends.)
@@ -843,19 +972,23 @@ export class Body3D {
     const N = this.geo.getAttribute('normal') as THREE.BufferAttribute;
     const pa = P.array as Float32Array;
     const na = N.array as Float32Array;
-    const Bd = this.bind;
-    const skin = this.mats.map((m, i) => m.clone().multiply(this.inv[i]));
-    const e = skin.map((m) => m.elements);
+    for (let i = 0; i < NB; i++) this.skin[i].multiplyMatrices(this.mats[i], this.inv[i]);
+    const e = this.skinE;
+    const bPos = this.bPos;
+    const bNrm = this.bNrm;
+    const bB0 = this.bB0;
+    const bB1 = this.bB1;
+    const bW1 = this.bW1;
     for (let i = 0; i < this.beltStart; i++) {
-      const b0 = Bd.b0[i];
-      const b1 = Bd.b1[i];
-      const w = Bd.w1[i];
-      const x = Bd.pos[i * 3];
-      const y = Bd.pos[i * 3 + 1];
-      const z = Bd.pos[i * 3 + 2];
-      const nx = Bd.nrm[i * 3];
-      const ny = Bd.nrm[i * 3 + 1];
-      const nz = Bd.nrm[i * 3 + 2];
+      const b0 = bB0[i];
+      const b1 = bB1[i];
+      const w = bW1[i];
+      const x = bPos[i * 3];
+      const y = bPos[i * 3 + 1];
+      const z = bPos[i * 3 + 2];
+      const nx = bNrm[i * 3];
+      const ny = bNrm[i * 3 + 1];
+      const nz = bNrm[i * 3 + 2];
       const a = e[b0];
       let px = a[0] * x + a[4] * y + a[8] * z + a[12];
       let py = a[1] * x + a[5] * y + a[9] * z + a[13];
@@ -873,7 +1006,7 @@ export class Body3D {
         qy = qy * u + (b[1] * nx + b[5] * ny + b[9] * nz) * w;
         qz = qz * u + (b[2] * nx + b[6] * ny + b[10] * nz) * w;
       }
-      const l = Math.hypot(qx, qy, qz) || 1;
+      const l = hypot3(qx, qy, qz) || 1;
       pa[i * 3] = px;
       pa[i * 3 + 1] = py;
       pa[i * 3 + 2] = pz;
@@ -890,21 +1023,20 @@ export class Body3D {
   private pm = new THREE.Matrix4();
   private seen(view: THREE.PerspectiveCamera, pel: THREE.Vector3, top: THREE.Vector3): boolean {
     view.updateMatrix();
-    const inv = this.pm.copy(view.matrix).invert();
-    const test = (p: THREE.Vector3) => {
-      const q = this.pv.copy(p).applyMatrix4(inv);
-      if (q.z > -0.02) return false;
-      q.applyMatrix4(view.projectionMatrix);
-      return q.y > -1.35 && Math.abs(q.x) < 1.6;
-    };
-    for (let i = 0; i < 6; i++) {
-      const m = this.mats[i];
-      if (test(this.pv.setFromMatrixPosition(m).clone())) return true;
-    }
+    this.pm.copy(view.matrix).invert();
+    this.seenView = view;
+    for (let i = 0; i < 6; i++) if (this.inPicture(this.pv.setFromMatrixPosition(this.mats[i]))) return true;
     // (The toes, the chest's front.)
-    for (const leg of [2, 5]) if (test(this.pv.set(0.02, 0.17, 0).applyMatrix4(this.mats[leg]).clone())) return true;
-    if (test(pel.clone().lerp(top, 0.6).add(this.pv.set(0.07, 0, 0)))) return true;
+    for (let leg = 2; leg < 6; leg += 3) if (this.inPicture(this.pv.set(0.02, 0.17, 0).applyMatrix4(this.mats[leg]))) return true;
+    if (this.inPicture(this.pc.copy(pel).lerp(top, 0.6).add(this.pv.set(0.07, 0, 0)))) return true;
     return false;
+  }
+  /** Whether car-space point p is in front of the eye and within the frame (with a margin), by the view `seen` is asking about. */
+  private inPicture(p: THREE.Vector3): boolean {
+    const q = this.pv.copy(p).applyMatrix4(this.pm);
+    if (q.z > -0.02) return false;
+    q.applyMatrix4(this.seenView!.projectionMatrix);
+    return q.y > -1.35 && Math.abs(q.x) < 1.6;
   }
 
   /**
@@ -915,18 +1047,16 @@ export class Body3D {
    */
   private poseBelt(pa: Float32Array, na: Float32Array, T: THREE.Matrix4, sx: number, pel: THREE.Vector3): void {
     const HALF = BELT_N / 2;
-    const tb = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z).applyMatrix4(T);
-    const tn = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z).transformDirection(T);
-    const pts: THREE.Vector3[] = [];
-    const nrm: THREE.Vector3[] = [];
+    const pts = this.bPts;
+    const nrm = this.bNrmV;
     // Shoulder strap: from behind the shoulder (the pillar's guide, fixed to the car) over the shoulder top.
     // (Bind z runs to the child's left here: the torso's frame has x up the spine, y forward.)
-    const anchor = new THREE.Vector3(-0.98, 1.22, 0.79);
-    const over = tb(TORSO_H + 0.008, -0.01, -0.075);
+    const anchor = BELT_ANCHOR;
+    const over = this.bOver.set(TORSO_H + 0.008, -0.01, -0.075).applyMatrix4(T);
     for (let i = 0; i < 3; i++) {
       const k = i / 3;
-      pts.push(anchor.clone().lerp(over, 0.55 + 0.45 * k));
-      nrm.push(tn(1, -0.4, 0.2).normalize());
+      pts[i].copy(anchor).lerp(over, 0.55 + 0.45 * k);
+      nrm[i].set(1, -0.4, 0.2).transformDirection(T).normalize();
     }
     // Down the chest: from the shoulder's front to the left hip, on the shirt.
     const n2 = HALF - 3;
@@ -935,21 +1065,20 @@ export class Body3D {
       const x = TORSO_H - 0.03 - k * (TORSO_H - 0.03 + 0.005);
       const z = -0.07 + k * 0.19;
       const y = torsoFront(x, z) + 0.009;
-      pts.push(tb(x, y, z));
+      pts[3 + i].set(x, y, z).applyMatrix4(T);
       // (Outward from the surface: mostly the chest's front.)
-      nrm.push(tn(0.1, 1, z * 2.5).normalize());
+      nrm[3 + i].set(0.1, 1, z * 2.5).transformDirection(T).normalize();
     }
     // Lap strap: from the buckle across over the thighs to the anchor by the door.
-    const buckle = tb(-0.005, torsoFront(0, 0.12) + 0.006, 0.12);
-    const right = new THREE.Vector3(pel.x - 0.08, pel.y - 0.04, 0.8);
+    const buckle = this.bBuckle.set(-0.005, torsoFront(0, 0.12) + 0.006, 0.12).applyMatrix4(T);
+    const right = this.bRight.set(pel.x - 0.08, pel.y - 0.04, 0.8);
     for (let i = 0; i < HALF; i++) {
       const k = i / (HALF - 1);
-      const p = buckle.clone().lerp(right, k);
+      const p = pts[HALF + i].copy(buckle).lerp(right, k);
       // (Lifted over the thighs where they leave the hips.)
       p.y += Math.sin(Math.min(1, k * 1.25) * Math.PI) * 0.05 + 0.03 * (1 - k);
       p.x += 0.05 * Math.sin(k * Math.PI);
-      pts.push(p);
-      nrm.push(new THREE.Vector3(0.45, 1, 0).normalize());
+      nrm[HALF + i].set(0.45, 1, 0).normalize();
     }
     void sx;
     const hw = 0.023;
@@ -957,16 +1086,16 @@ export class Body3D {
       const p = pts[i];
       const a = pts[Math.max(0, i - 1)];
       const b = pts[Math.min(BELT_N - 1, i + 1)];
-      const tng = b.clone().sub(a);
+      const tng = this.bT.copy(b).sub(a);
       if (i === HALF - 1) tng.copy(p).sub(a);
       if (i === HALF) tng.copy(b).sub(p);
       tng.normalize();
       const n = nrm[i];
-      const wv = new THREE.Vector3().crossVectors(n, tng).normalize();
-      const nn = new THREE.Vector3().crossVectors(tng, wv).normalize();
+      const wv = this.bW.crossVectors(n, tng).normalize();
+      const nn = this.bN.crossVectors(tng, wv).normalize();
       const j = (this.beltStart + i * 2) * 3;
       for (let s = 0; s < 2; s++) {
-        const q = p.clone().addScaledVector(wv, s ? hw : -hw);
+        const q = this.bQ.copy(p).addScaledVector(wv, s ? hw : -hw);
         pa[j + s * 3] = q.x;
         pa[j + s * 3 + 1] = q.y;
         pa[j + s * 3 + 2] = q.z;
@@ -976,15 +1105,16 @@ export class Body3D {
       }
     }
     // The latch plate in the buckle at the left hip, turned with the lap strap.
-    const d = pts[HALF + 1].clone().sub(pts[HALF]).normalize();
-    const up = new THREE.Vector3(0.45, 1, 0).normalize();
-    const side = new THREE.Vector3().crossVectors(up, d).normalize();
-    const m = new THREE.Matrix4().makeBasis(d, side, up).setPosition(buckle.clone().addScaledVector(d, -0.01));
-    const Bd = this.bind;
+    const d = this.bD.copy(pts[HALF + 1]).sub(pts[HALF]).normalize();
+    const up = this.bUp.set(0.45, 1, 0).normalize();
+    const side = this.bSide.crossVectors(up, d).normalize();
+    const m = this.bM.makeBasis(d, side, up).setPosition(this.bQ.copy(buckle).addScaledVector(d, -0.01));
+    const bPos = this.bPos;
+    const bNrm = this.bNrm;
     for (let i = 0; i < this.buckleN; i++) {
       const k = this.buckleStart + i;
-      const v = new THREE.Vector3(Bd.pos[k * 3], Bd.pos[k * 3 + 1], Bd.pos[k * 3 + 2]).applyMatrix4(m);
-      const n = new THREE.Vector3(Bd.nrm[k * 3], Bd.nrm[k * 3 + 1], Bd.nrm[k * 3 + 2]).transformDirection(m);
+      const v = this.bV.set(bPos[k * 3], bPos[k * 3 + 1], bPos[k * 3 + 2]).applyMatrix4(m);
+      const n = this.bNn.set(bNrm[k * 3], bNrm[k * 3 + 1], bNrm[k * 3 + 2]).transformDirection(m);
       pa[k * 3] = v.x;
       pa[k * 3 + 1] = v.y;
       pa[k * 3 + 2] = v.z;

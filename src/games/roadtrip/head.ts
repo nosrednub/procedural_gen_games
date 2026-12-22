@@ -102,6 +102,15 @@ export interface HeadInput {
   outside: boolean;
 }
 
+/** How far (m) the eye goes with the torso's lean v (more forward than back), the window up by g. */
+const follows = (v: number, a: number, b: number, g: number) => v * (v > 0 ? a : b) * g;
+/** How long (seconds, least and most) the head holds each fidget and each look about, calm or bored. */
+const EVERY_BORED: [number, number] = [4, 10];
+const EVERY_CALM: [number, number] = [9, 24];
+const GAZE_YAW_BORED: [number, number] = [2.5, 6];
+const GAZE_YAW_CALM: [number, number] = [5, 14];
+const GAZE_PITCH_BORED: [number, number] = [3, 7];
+const GAZE_PITCH_CALM: [number, number] = [6, 16];
 /** A slow random walk: a new target every few seconds, eased to. */
 class Drift {
   v = 0;
@@ -248,10 +257,9 @@ export class Head {
     const w = this.want.set(0, 0, 0);
     // The torso's lean, the window up: the head goes with it. (With the window down only a long lean
     // forward moves it, below: reach.)
-    const fo = (v: number, a: number, b: number) => v * (v > 0 ? a : b) * g;
-    w.x += fo(o.body.x, HEAD.follow.x, HEAD.followBack.x);
-    w.y += fo(o.body.y, HEAD.follow.y, HEAD.followBack.y);
-    w.z += fo(o.body.z, HEAD.follow.z, HEAD.followBack.z);
+    w.x += follows(o.body.x, HEAD.follow.x, HEAD.followBack.x, g);
+    w.y += follows(o.body.y, HEAD.follow.y, HEAD.followBack.y, g);
+    w.z += follows(o.body.z, HEAD.follow.z, HEAD.followBack.z, g);
     // The shoulder's own reach-lean, the window down: a little of it.
     const own = (1 - g) * HEAD.downFollow;
     w.x += (o.lean.x - o.body.x) * own;
@@ -261,7 +269,7 @@ export class Head {
     w.y += Math.sin(br) * HEAD.breathe * (1 + 0.6 * sk);
     // Shifting in the seat now and then (more often when bored, hardly when sleepy).
     const fid = 1 + 1.5 * bk - 0.7 * sk;
-    const every: [number, number] = bk > 0.5 ? [4, 10] : [9, 24];
+    const every = bk > 0.5 ? EVERY_BORED : EVERY_CALM;
     w.x += this.dx.update(t, dt, HEAD.settle * fid, every, 1.2);
     w.y += this.dy.update(t, dt, HEAD.settle * 0.4 * fid, every, 1.2);
     w.z += this.dz.update(t, dt, HEAD.settle * 0.6 * fid, every, 1.2);
@@ -326,8 +334,8 @@ export class Head {
     let pt = -Math.atan((o.tip[1] - REST_TIP[1]) / F) * gz;
     if (pt < 0) pt *= 0.35;
     // Bored: looking about (ahead to the road, up, down at the seat), held a while each time.
-    yw += this.gyaw.update(t, dt, (1.2 + 5 * bk) * DEG, bk > 0.5 ? [2.5, 6] : [5, 14], 1.5);
-    pt += this.gpitch.update(t, dt, (0.8 + 2.5 * bk) * DEG, bk > 0.5 ? [3, 7] : [6, 16], 1.5);
+    yw += this.gyaw.update(t, dt, (1.2 + 5 * bk) * DEG, bk > 0.5 ? GAZE_YAW_BORED : GAZE_YAW_CALM, 1.5);
+    pt += this.gpitch.update(t, dt, (0.8 + 2.5 * bk) * DEG, bk > 0.5 ? GAZE_PITCH_BORED : GAZE_PITCH_CALM, 1.5);
     yw += this.dyaw.update(t, dt, HEAD.settleTurn * fid, every, 1.2);
     pt += this.dpitch.update(t, dt, HEAD.settleTurn * 0.5 * fid, every, 1.2);
     // Breathing nods it; sleepy droops it and tips it onto the side; excited lifts the chin.
@@ -407,57 +415,57 @@ export class Head {
       view.far = rest.far;
       view.updateProjectionMatrix();
     }
-    // The head's move, scaled by `k` (1 all of it), tipped up by `up` more.
-    const set = (k: number, up: number) => {
-      view.position.copy(rest.position).addScaledVector(this.offset, k);
-      this.e.set(this.pitch * k + up, this.yaw * k, this.roll * k, 'YXZ');
-      view.quaternion.copy(rest.quaternion).multiply(this.q.setFromEuler(this.e));
-      view.updateMatrix();
-    };
-    set(1, 0);
+    this.placeView(rest, view, 1, 0);
     let g = 0;
     let k = 1;
     if (this.offset.lengthSq() > 1e-8 || Math.abs(this.pitch) + Math.abs(this.yaw) + Math.abs(this.roll) > 1e-5) {
       rest.updateMatrix();
-      const fits = () => this.covers(rest, view, x0, x1, -1);
-      if (!fits()) {
+      if (!this.covers(rest, view, x0, x1, -1)) {
         // The top edge or a side shows past the wide painting (below it the lower cabin is built, so
         // the bottom is always covered). Tipping the head down brings the top edge back (monotonic);
         // a side that shows at any tip is mended only by making less of the move (k).
-        const TIP = 0.3;
-        const tipFor = (kk: number): number | null => {
-          set(kk, 0);
-          if (fits()) return 0;
-          set(kk, -TIP);
-          if (!fits()) return null;
-          let lo = -TIP;
-          let hi = 0;
-          for (let i = 0; i < 10; i++) {
-            const m = (lo + hi) / 2;
-            set(kk, m);
-            if (fits()) lo = m;
-            else hi = m;
-          }
-          return lo;
-        };
-        let t = tipFor(1);
+        let t = this.tipFor(rest, view, x0, x1, 1);
         if (t === null) {
           let lo = 0;
           let hi = 1;
           for (let i = 0; i < 8; i++) {
             const m = (lo + hi) / 2;
-            if (tipFor(m) !== null) lo = m;
+            if (this.tipFor(rest, view, x0, x1, m) !== null) lo = m;
             else hi = m;
           }
           k = lo;
-          t = tipFor(k) ?? 0;
+          t = this.tipFor(rest, view, x0, x1, k) ?? 0;
         }
         g = t;
       }
     }
     this.guard = g;
     this.allowed = k;
-    set(k, g);
+    this.placeView(rest, view, k, g);
+  }
+  /** The view as the head's move, scaled by `k` (1 all of it), tipped up by `up` more, puts it. */
+  private placeView(rest: THREE.PerspectiveCamera, view: THREE.PerspectiveCamera, k: number, up: number): void {
+    view.position.copy(rest.position).addScaledVector(this.offset, k);
+    this.e.set(this.pitch * k + up, this.yaw * k, this.roll * k, 'YXZ');
+    view.quaternion.copy(rest.quaternion).multiply(this.q.setFromEuler(this.e));
+    view.updateMatrix();
+  }
+  /** How far the head is tipped (radians, down negative) to keep the painting's top edge out of the picture when it makes `kk` of its move; null where no tip does. */
+  private tipFor(rest: THREE.PerspectiveCamera, view: THREE.PerspectiveCamera, x0: number, x1: number, kk: number): number | null {
+    const TIP = 0.3;
+    this.placeView(rest, view, kk, 0);
+    if (this.covers(rest, view, x0, x1, -1)) return 0;
+    this.placeView(rest, view, kk, -TIP);
+    if (!this.covers(rest, view, x0, x1, -1)) return null;
+    let lo = -TIP;
+    let hi = 0;
+    for (let i = 0; i < 10; i++) {
+      const m = (lo + hi) / 2;
+      this.placeView(rest, view, kk, m);
+      if (this.covers(rest, view, x0, x1, -1)) lo = m;
+      else hi = m;
+    }
+    return lo;
   }
   /** How much of the head's move the painting's edges let it make this frame (1: all of it). */
   allowed = 1;
@@ -495,23 +503,31 @@ export class Head {
    */
   private covers(rest: THREE.PerspectiveCamera, view: THREE.PerspectiveCamera, x0: number, x1: number, side: 1 | -1): boolean {
     const R = this.rimOf(rest);
-    const inv = this.m4.copy(view.matrix).invert();
-    const at = (X: THREE.Vector3) => {
-      const p = this.gv.copy(X).applyMatrix4(inv);
-      if (p.z > -1e-3) return null;
-      p.applyMatrix4(view.projectionMatrix);
-      return [((p.x + 1) / 2) * 1344, ((1 - p.y) / 2) * 756];
-    };
-    for (const X of side > 0 ? [] : R.top) {
-      const q = at(X);
-      if (!q || q[0] < x0 || q[0] > x1) continue;
-      if (side > 0 ? q[1] < 756 : q[1] > 0) return false;
+    this.m4.copy(view.matrix).invert();
+    if (side <= 0)
+      for (let i = 0; i < R.top.length; i++) {
+        if (!this.project(R.top[i], view)) continue;
+        const qx = this.pqx, qy = this.pqy;
+        if (qx < x0 || qx > x1) continue;
+        if (side > 0 ? qy < 756 : qy > 0) return false;
+      }
+    for (let i = 0; i < R.side.length; i++) {
+      if (!this.project(R.side[i], view)) continue;
+      const qx = this.pqx, qy = this.pqy;
+      if (qy < 0 || qy > 756) continue;
+      if (qx > x0 && qx < x1) return false;
     }
-    for (const X of R.side) {
-      const q = at(X);
-      if (!q || q[1] < 0 || q[1] > 756) continue;
-      if (q[0] > x0 && q[0] < x1) return false;
-    }
+    return true;
+  }
+  /** Where a point of the painting's edge is in the view (reference px, pqx and pqy); false when it is behind the eye. */
+  private pqx = 0;
+  private pqy = 0;
+  private project(X: THREE.Vector3, view: THREE.PerspectiveCamera): boolean {
+    const p = this.gv.copy(X).applyMatrix4(this.m4);
+    if (p.z > -1e-3) return false;
+    p.applyMatrix4(view.projectionMatrix);
+    this.pqx = ((p.x + 1) / 2) * 1344;
+    this.pqy = ((1 - p.y) / 2) * 756;
     return true;
   }
 }

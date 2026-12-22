@@ -119,6 +119,10 @@ function rng(seed: number) {
   let s = seed >>> 0 || 1;
   return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
 }
+/** How far each finger fans out as the hand spreads (flat hand). */
+const SPREAD_FAN = [-0.09, -0.02, 0.05, 0.11];
+/** The weight asked of pose i when the intent is pose pi at strength str: the flat hand takes what the intent leaves. */
+const poseWeight = (i: number, pi: number, str: number) => (i === 0 ? (pi === 0 ? 1 : 1 - str) : i === pi ? str : 0);
 const smooth01 = (x: number) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
 /** Rise, hold, fall over 0..1 (the share of the time spent rising and falling). */
 const envelope = (p: number, edge = 0.25) => smooth01(p / edge) * smooth01((1 - p) / edge);
@@ -202,7 +206,7 @@ export class HandMotion {
       slow[FLEX + k * 3] = c * 0.35;
       slow[FLEX + k * 3 + 1] = c * 0.75;
       slow[FLEX + k * 3 + 2] = c * 0.55;
-      slow[FAN + k] = this.spread * [-0.09, -0.02, 0.05, 0.11][k];
+      slow[FAN + k] = this.spread * SPREAD_FAN[k];
     }
     slow[TFAN] = 0;
     slow[TH] = -0.06 * (1 - tight);
@@ -215,12 +219,11 @@ export class HandMotion {
     const pi = intent ? Math.max(0, poseIndex(intent.pose)) : 0;
     /** How strongly a pose other than the flat hand is asked for (a flat intent leaves the hand free for idles). */
     const strP = pi > 0 ? str : 0;
-    const wt = (i: number) => (i === 0 ? (pi === 0 ? 1 : 1 - str) : i === pi ? str : 0);
     this.activeIntent = strP > 0.3 ? this.activeIntent + dt : 0;
     const goal = this.goal;
     goal.fill(0);
     for (let i = 1; i < POSES.length; i++) {
-      const wi = wt(i);
+      const wi = poseWeight(i, pi, str);
       if (wi <= 0) continue;
       const T = POSE_T[i];
       for (let c = 0; c < N; c++) goal[c] += wi * (c === PITCH || c === YAW || c === OX || c === OY || c === PINCH || c === TUCK || c === KNUCKLE || c === ROLL ? T[c] : T[c] - slow[c]);
@@ -243,7 +246,7 @@ export class HandMotion {
         this.s[c] += this.sv[c] * h;
       }
       for (let i = 0; i < POSES.length; i++) {
-        const a = 34 * (wt(i) - this.w[i]) - 2 * 0.95 * Math.sqrt(34) * this.wv[i];
+        const a = 34 * (poseWeight(i, pi, str) - this.w[i]) - 2 * 0.95 * Math.sqrt(34) * this.wv[i];
         this.wv[i] += a * h;
         this.w[i] += this.wv[i] * h;
       }
