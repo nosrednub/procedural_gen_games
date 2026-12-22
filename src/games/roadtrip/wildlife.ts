@@ -395,6 +395,8 @@ export default function wildlife(c: DecorCtx): Decor {
         if (crop === 0 || crop === 4) continue;
         r = rng.range(1.8, 3.5);
       } else if (short && pick < 0.6) d = rng.range(5, 16);
+      // Along a fence, some up on its rail (seen over the grass), the rest just beyond it.
+      else if (fence && pick < 0.4) d = fence.d + rng.range(0.8, 3);
       // The gravel shoulder (the cars pass by: they'll be up and away as the car comes).
       else d = rng.range(3.0, 3.9);
       const q = at(s, d);

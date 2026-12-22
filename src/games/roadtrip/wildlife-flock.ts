@@ -78,6 +78,8 @@ export interface FlockSpot {
 export class GroundFlock implements Group {
   readonly birds: Bird[] = [];
   private startled = false;
+  /** Testing: nothing puts them up (to watch them feed). */
+  calm = false;
   private cx: number;
   private cz: number;
   /** How near the car comes before they go (metres; more the faster it's going). */
@@ -106,7 +108,7 @@ export class GroundFlock implements Group {
     const sd = sideDir(w, spot.s);
     for (let i = 0; i < n; i++) {
       // A few up on the rail (in a row along it), the rest on the ground.
-      const onRail = !!spot.rail && rng.chance(0.3);
+      const onRail = !!spot.rail && rng.chance(spot.d - spot.rail.d < 4 ? 0.5 : 0.3);
       let x: number;
       let z: number;
       let y: number;
@@ -202,7 +204,7 @@ export class GroundFlock implements Group {
     const car = w.car;
     // Left well behind: done.
     if (this.spot.s < car.s - 40) return false;
-    if (!this.startled) {
+    if (!this.startled && !this.calm) {
       // The car coming (they go sooner the faster it comes), or a big vehicle going by.
       const d = flat(w, this.cx, this.cz);
       if (car.speed > 2 && d < this.shy + car.speed * (this.spot.d > 6 ? 0.15 : this.shy < 8 ? 0.3 : 0.9)) this.startle(car.x, car.z);

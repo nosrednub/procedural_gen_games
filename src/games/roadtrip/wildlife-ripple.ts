@@ -36,15 +36,23 @@ class Pool {
         attribute vec3 aRing;
         varying vec2 vP;
         varying vec3 vRing;
+        varying float vFar;
         void main() {
           vP = position.xz * 2.0;
           vRing = aRing;
-          gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+          // Seen low across the water from far off a ring is a line a pixel high: farther away they're
+          // drawn a little wider and stronger, so a duck's wake still shows.
+          vec4 c = modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+          float far = clamp(distance(c.xyz, cameraPosition) / 22.0, 1.0, 2.2);
+          vFar = far;
+          vec3 p = position * vec3(far, 1.0, far);
+          gl_Position = projectionMatrix * viewMatrix * modelMatrix * instanceMatrix * vec4(p, 1.0);
         }`,
       fragmentShader: /* glsl */ `
         uniform vec3 uLight;
         varying vec2 vP;
         varying vec3 vRing;
+        varying float vFar;
         // A ring at radius r (0..1 of the card), width w: 1 on it, 0 off.
         float ring(float d, float r, float w) { return smoothstep(r - w, r, d) * (1.0 - smoothstep(r, r + w * 0.7, d)); }
         void main() {
@@ -52,10 +60,10 @@ class Pool {
           float d = length(vP);
           // Spreading fast, then slower; the ring widening as it goes.
           float rr = pow(a, 0.7) * 0.92;
-          float w = 0.05 + 0.12 * a;
+          float w = (0.05 + 0.12 * a) * (0.6 + 0.4 * vFar);
           float crest = ring(d, rr, w) + 0.45 * ring(d, rr * 0.62, w * 0.8);
           float trough = ring(d, rr - w * 1.1, w * 0.9);
-          float fade = pow(1.0 - a, 1.6) * vRing.y;
+          float fade = pow(1.0 - a, 1.6) * vRing.y * (0.7 + 0.3 * vFar);
           float lit = crest * 0.55 * fade;
           float dark = trough * 0.32 * fade;
           if (lit + dark < 0.004) discard;

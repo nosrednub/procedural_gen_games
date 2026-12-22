@@ -42,6 +42,8 @@ test('a sparrow on the ground hops: little jumps with pauses between', async ({ 
     const w = window as any;
     // Far enough ahead that the car, creeping up from a standstill, doesn't put it up.
     const f = w.__wild.place('sparrow', 45, 3.5, '1', undefined, 0, 11);
+    // (Nothing to put it up: no car, no passing truck, no hand.)
+    f.calm = true;
     const b = f.birds[0];
     const xs: number[][] = [];
     let high = 0;
@@ -76,15 +78,17 @@ test('small birds on the ground fly up as the car comes', async ({ trip: page })
     const w = window as any;
     w.__rt.step(4, 1 / 30);
     w.__wild.clear();
-    const f = w.__wild.place('sparrow', 70, 3.4, '5');
+    const f = w.__wild.place('sparrow', 70, 3.4, '5', undefined, 0, 5);
     // (Until the car is level with them: it may have to wait at a junction on the way.)
     let modes = '';
     let speed = 0;
     for (let k = 0; k < 100 && w.__rt.drive.s < f.spot.s; k++) {
       w.__rt.step(12, 1 / 30);
-      modes = f.birds.map((b: any) => b.mode).join(',');
       speed = Math.max(speed, w.__rt.drive.v);
     }
+    // (A second more: the last of them may still be about to go.)
+    w.__rt.step(30, 1 / 30);
+    modes = f.birds.map((b: any) => b.mode).join(',');
     return { last: modes, speed, passed: w.__rt.drive.s >= f.spot.s };
   });
   expect(r.passed, 'the car came by').toBe(true);
