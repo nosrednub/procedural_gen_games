@@ -18,6 +18,11 @@ const cur = new Float64Array(N);
 const sum = new Float64Array(N);
 const max = new Float64Array(N);
 let frames = 0;
+/** The rig's ms in each of the last RIG_N frames (its spikes: p99 and max). */
+const RIG_N = 1200;
+const rigMs = new Float32Array(RIG_N);
+const rigIx = index.get('rig')!;
+let rigN = 0;
 /** The slowest single tile built this window, and how many were built. */
 let tileMax = 0;
 let tilesBuilt = 0;
@@ -55,6 +60,8 @@ export function passDrew(name: keyof typeof passes, calls: number, tris: number)
 
 /** The frame is over: fold it into the window. */
 export function endFrame(): void {
+  rigMs[frames % RIG_N] = cur[rigIx];
+  rigN = Math.min(RIG_N, rigN + 1);
   for (let i = 0; i < N; i++) {
     sum[i] += cur[i];
     if (cur[i] > max[i]) max[i] = cur[i];
@@ -80,7 +87,9 @@ export function report() {
   }
   const draws: Record<string, { calls: number; tris: number }> = {};
   for (const k in passSum) draws[k] = { calls: Math.round(passSum[k][0] / f), tris: Math.round(passSum[k][1] / f) };
-  return { frames, avg, max: top, tiles: { built: tilesBuilt, slowest: +tileMax.toFixed(2), step: +stepMax.toFixed(2) }, draws, gpu: gpuReport() };
+  const rs = Array.from(rigMs.subarray(0, rigN)).sort((a, b) => a - b);
+  const rig = { avg: avg.rig, p99: +(rs[Math.min(rs.length - 1, Math.floor(rs.length * 0.99))] ?? 0).toFixed(2), max: +(rs[rs.length - 1] ?? 0).toFixed(2) };
+  return { frames, avg, max: top, rig, tiles: { built: tilesBuilt, slowest: +tileMax.toFixed(2), step: +stepMax.toFixed(2) }, draws, gpu: gpuReport() };
 }
 
 export function reset(): void {
@@ -88,6 +97,7 @@ export function reset(): void {
   max.fill(0);
   cur.fill(0);
   frames = 0;
+  rigN = 0;
   tileMax = 0;
   tilesBuilt = 0;
   stepMax = 0;
