@@ -56,6 +56,7 @@ import { CabinLower } from './cabin-lower';
 import { loadBakedArm, sameGeometry } from './arm-bake';
 import { CHILD } from './child-body';
 import type { AirNow } from './hand-air';
+import { HEAD } from './head';
 
 type Pt = [number, number];
 const REF_W = 1344;
@@ -446,8 +447,8 @@ if (typeof window !== 'undefined') {
       return current;
     },
     /** Testing aids (hand3d-check.ts): a randomized stress of the joints, the reach's coverage of the window, close-up pictures. */
-    async stress(n = 4000, seed = 1) {
-      return current && (await import('./hand3d-check')).stress(current, n, seed);
+    async stress(n = 4000, seed = 1, o: { tilt?: boolean } = {}) {
+      return current && (await import('./hand3d-check')).stress(current, n, seed, o);
     },
     async coverage(o: { step?: number; tol?: number } = {}) {
       return current && (await import('./hand3d-check')).coverage(current, o);
@@ -648,6 +649,9 @@ export class Hand3D {
   private rayO = V();
   /** The eye's move from rest that the rig aims from (car space, m): the head's, with the window down (none as it comes up). */
   private eyeOff = V();
+  private eyeV = V();
+  private eyeTo = V();
+  private eyeD = V();
   private rayU = V();
   /** The eye's ray through a point of the picture (reference coordinates), in car space. */
   private ray(cam: THREE.PerspectiveCamera, x: number, y: number) {
@@ -758,8 +762,18 @@ export class Hand3D {
       aim[0] += dx * k;
       aim[1] += dy * k;
     }
-    if (o.view) this.eyeOff.subVectors(o.view.position, cam.position).multiplyScalar(1 - this.glassG);
-    else this.eyeOff.set(0, 0, 0);
+    // (The eye's lean for the front corner, followed as head.ts follows it, by the same spring: only that
+    // part of the head's move, not a glance down at the lap or a fidget in the seat.)
+    {
+      const w = HEAD.w;
+      const n = Math.max(1, Math.ceil(dt / (1 / 240)));
+      const h = dt / n;
+      const to = this.eyeTo.copy(this.reachEye).multiplyScalar(HEAD.maxReach > 0 ? Math.min(1, HEAD.maxReach / Math.max(1e-6, this.reachEye.length())) : 0);
+      for (let i = 0; i < n; i++) {
+        this.eyeV.addScaledVector(this.eyeD.subVectors(to, this.eyeOff), w * w * h).addScaledVector(this.eyeV, -2 * w * h);
+        this.eyeOff.addScaledVector(this.eyeV, h);
+      }
+    }
     const r = this.ray(cam, aim[0], aim[1]);
     // Seen from outside the car (eased with the view), the arm reaches on out along the same ray and
     // then a little further out from the door (PUSH_OUT, below): the forearm over the door's top and
@@ -1025,6 +1039,7 @@ export class Hand3D {
       // (The air pushing the hand back and lifting it: the shoulder gives a little with it.)
       to.x += this.airX * this.airFit * 0.3;
       to.y += this.airY * this.airFit * 0.15;
+      to.clamp(OUT.bodyMin, OUT.bodyMax);
       // (Only as far as keeps the shoulder out of the picture: the view doesn't follow the body with the
       // window down, and leaning forward the end of the sleeve would come into view.)
       if (this.camC && this.shoulderSeen(to, this.camC, 'down')) {

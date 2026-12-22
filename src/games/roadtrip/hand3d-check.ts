@@ -196,7 +196,7 @@ const LIMITS = {
  * over 15 mm) and the elbow points forward and in (fwdIn); the rig's time (ms, p99, over1: frames over
  * 1 ms) and its work per frame (trial placements, solves, swivel costs).
  */
-export function stress(h: Hand3D, n: number, seed: number) {
+export function stress(h: Hand3D, n: number, seed: number, o: { tilt?: boolean } = {}) {
   const R = rigOf(h);
   const D = dbg();
   const r = rng(seed);
@@ -245,6 +245,8 @@ export function stress(h: Hand3D, n: number, seed: number) {
       // (The hand tilted into the air, either way, or the palm turned to the wind, now and then.)
       tilt = r() < 0.35 ? r() * 2 - 1 : 0;
       palm = r() < 0.12 ? 1 : 0;
+      // (`tilt: false`: the hand left level, as the stress was before the player could tilt it.)
+      if (o.tilt === false) tilt = palm = 0;
       dtK = [1 / 60, 1 / 60, 1 / 60, 1 / 30, 1 / 144, 1 / 20, 0.1][Math.floor(r() * 7)];
     }
     const dx = to[0] - at[0], dy = to[1] - at[1];
