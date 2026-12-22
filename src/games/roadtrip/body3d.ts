@@ -973,6 +973,14 @@ export class Body3D {
     const pa = P.array as Float32Array;
     const na = N.array as Float32Array;
     for (let i = 0; i < NB; i++) this.skin[i].multiplyMatrices(this.mats[i], this.inv[i]);
+    this.skinVerts(pa, na);
+    this.poseBelt(pa, na, this.mats[6], len / TORSO_H, pel);
+    P.needsUpdate = true;
+    N.needsUpdate = true;
+  }
+
+  /** Every vertex of the legs and the torso in its pose: the bones' skin matrices (above) on the bind shapes. (Its own method, so the engine tunes it up at once, not when the whole update has been run enough.) */
+  private skinVerts(pa: Float32Array, na: Float32Array): void {
     const e = this.skinE;
     const bPos = this.bPos;
     const bNrm = this.bNrm;
@@ -1006,7 +1014,33 @@ export class Body3D {
         qy = qy * u + (b[1] * nx + b[5] * ny + b[9] * nz) * w;
         qz = qz * u + (b[2] * nx + b[6] * ny + b[10] * nz) * w;
       }
-      const l = hypot3(qx, qy, qz) || 1;
+      // (Math.hypot(qx, qy, qz), written out: a call that hands back a number makes garbage, and this is the busiest line there is.)
+      const ax = Math.abs(qx);
+      const ay = Math.abs(qy);
+      const az = Math.abs(qz);
+      let hm = 0;
+      if (ax > hm) hm = ax;
+      if (ay > hm) hm = ay;
+      if (az > hm) hm = az;
+      let l = 1;
+      if (hm === Infinity) l = Infinity;
+      else if (qx === qx && qy === qy && qz === qz && hm !== 0) {
+        let nn = ax / hm;
+        let su = nn * nn;
+        let pr = su;
+        let cp = pr - 0 - su;
+        let sum = pr;
+        nn = ay / hm;
+        su = nn * nn - cp;
+        pr = sum + su;
+        cp = pr - sum - su;
+        sum = pr;
+        nn = az / hm;
+        su = nn * nn - cp;
+        pr = sum + su;
+        sum = pr;
+        l = Math.sqrt(sum) * hm || 1;
+      }
       pa[i * 3] = px;
       pa[i * 3 + 1] = py;
       pa[i * 3 + 2] = pz;
@@ -1014,9 +1048,6 @@ export class Body3D {
       na[i * 3 + 1] = qy / l;
       na[i * 3 + 2] = qz / l;
     }
-    this.poseBelt(pa, na, this.mats[6], len / TORSO_H, pel);
-    P.needsUpdate = true;
-    N.needsUpdate = true;
   }
 
   private pv = new THREE.Vector3();

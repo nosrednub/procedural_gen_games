@@ -1639,6 +1639,36 @@ export class Hand3D {
   private nearPhi(x: number): number {
     return this.phiS + Math.atan2(Math.sin(x - this.phiS), Math.cos(x - this.phiS));
   }
+  /**
+   * Math.hypot(hx, hy) into hr, to the last bit (body3d.ts hypot2): its own method that takes and gives its numbers in
+   * fields, since the solve asks for it a few times for each of its trials, and a call with computed numbers
+   * makes a little garbage each time.
+   */
+  private hx = 0;
+  private hy = 0;
+  private hr = 0;
+  private hyp(): void {
+    const x = this.hx;
+    const y = this.hy;
+    const ax = Math.abs(x);
+    const ay = Math.abs(y);
+    let max = 0;
+    if (ax > max) max = ax;
+    if (ay > max) max = ay;
+    if (max === Infinity) this.hr = Infinity;
+    else if (x !== x || y !== y) this.hr = NaN;
+    else if (max === 0) this.hr = 0;
+    else {
+      let n = ax / max;
+      let summand = n * n;
+      const prelim = summand;
+      const comp = prelim - 0 - summand;
+      const sum = prelim;
+      n = ay / max;
+      summand = n * n - comp;
+      this.hr = Math.sqrt(sum + summand) * max;
+    }
+  }
   /** The limit limitPhi cuts the elbow's circle at (z), and the swivel it comes to. */
   private lzMax = 0;
   private lphi = 0;
@@ -1731,7 +1761,10 @@ export class Hand3D {
     // swivels there the one nearer where it was is kept (so it never flips side to side).
     const A = this.rrC * this.pC.z;
     const B = this.rrC * this.sideC.z;
-    this.lmR = hypot2(A, B);
+    this.hx = A;
+    this.hy = B;
+    this.hyp();
+    this.lmR = this.hr;
     this.lmBase = Math.atan2(B, A);
     const zIn = WIN_Z - DOOR_IN - R_UP;
     // (Out by the fingertips' place, not the wrist's: the wrist moves as the hand turns with the
@@ -1977,7 +2010,10 @@ export class Hand3D {
     nv.divideScalar(nl);
     const A = this.rrC * this.pC.dot(nv);
     const B = this.rrC * this.sideC.dot(nv);
-    const Rv = hypot2(A, B);
+    this.hx = A;
+    this.hy = B;
+    this.hyp();
+    const Rv = this.hr;
     if (Rv < 1e-5) return false;
     // (The margin, as the side's measure has it (hand3d-check.ts eyeSide: normalised by the distances
     // from the eye), about the elbow's distance: a little past the line, or as far as a nearly
@@ -1996,7 +2032,10 @@ export class Hand3D {
   private srC = V();
   private belowRange(): void {
     const p = this.pC, s = this.sideC;
-    const R = hypot2(p.y, s.y);
+    this.hx = p.y;
+    this.hy = s.y;
+    this.hyp();
+    const R = this.hr;
     const beta = Math.atan2(s.y, p.y);
     if (R < 1e-4 || this.rrC < 1e-5) {
       this.brLo = beta + Math.PI - 1.2;
@@ -2131,19 +2170,61 @@ export class Hand3D {
    */
   private palmDown(a: THREE.Vector3, out: THREE.Vector3): THREE.Vector3 {
     const el = this.elbowBack(a, this.pdC);
-    const w = 1 - smooth(0.7, 0.92, Math.abs(a.y));
-    out.set(0, 1, 0).addScaledVector(a, -a.y);
-    if (out.lengthSq() < 1e-8) return out.copy(el);
-    out.normalize().multiplyScalar(w).addScaledVector(el, 1 - w);
-    out.addScaledVector(a, -out.dot(a));
-    return out.lengthSq() < 1e-10 ? out.copy(el) : out.normalize();
+    // (smooth(0.7, 0.92, |a.y|), and the vector arithmetic, written out: this is asked for hundreds of times a frame.)
+    const ay = a.y < 0 ? -a.y : a.y;
+    let t = (ay - 0.7) / (0.92 - 0.7);
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    const w = 1 - t * t * (3 - 2 * t);
+    out.x = 0;
+    out.y = 1;
+    out.z = 0;
+    const na = -a.y;
+    out.x += a.x * na;
+    out.y += a.y * na;
+    out.z += a.z * na;
+    if (out.x * out.x + out.y * out.y + out.z * out.z < 1e-8) return out.copy(el);
+    let l = Math.sqrt(out.x * out.x + out.y * out.y + out.z * out.z) || 1;
+    let inv = 1 / l;
+    out.x *= inv;
+    out.y *= inv;
+    out.z *= inv;
+    out.x *= w;
+    out.y *= w;
+    out.z *= w;
+    const w1 = 1 - w;
+    out.x += el.x * w1;
+    out.y += el.y * w1;
+    out.z += el.z * w1;
+    const nd = -(out.x * a.x + out.y * a.y + out.z * a.z);
+    out.x += a.x * nd;
+    out.y += a.y * nd;
+    out.z += a.z * nd;
+    const ls = out.x * out.x + out.y * out.y + out.z * out.z;
+    if (ls < 1e-10) return out.copy(el);
+    l = Math.sqrt(ls) || 1;
+    inv = 1 / l;
+    out.x *= inv;
+    out.y *= inv;
+    out.z *= inv;
+    return out;
   }
   /** Across forearm `a`: away from the point of the elbow (the back of a pronated hand). */
   private elbowBack(a: THREE.Vector3, out: THREE.Vector3): THREE.Vector3 {
     out.subVectors(this.E, this.S);
-    out.addScaledVector(a, -out.dot(a));
-    if (out.lengthSq() < 1e-10) out.set(0, -1, 0).addScaledVector(a, a.y);
-    return out.normalize().negate();
+    const nd = -(out.x * a.x + out.y * a.y + out.z * a.z);
+    out.x += a.x * nd;
+    out.y += a.y * nd;
+    out.z += a.z * nd;
+    if (out.x * out.x + out.y * out.y + out.z * out.z < 1e-10) out.set(0, -1, 0).addScaledVector(a, a.y);
+    const l = Math.sqrt(out.x * out.x + out.y * out.y + out.z * out.z) || 1;
+    const inv = 1 / l;
+    out.x *= inv;
+    out.y *= inv;
+    out.z *= inv;
+    out.x = -out.x;
+    out.y = -out.y;
+    out.z = -out.z;
+    return out;
   }
   private pdC = V();
   private aC = V();
