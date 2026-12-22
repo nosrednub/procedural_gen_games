@@ -154,3 +154,42 @@ test('?quality= fixes the level, and the low rung draws less', async ({ page }, 
   expect(d.info.world.w).toBeLessThan(d.info.canvas[0] * 0.7);
   expect(d.info.shadows[0]?.w).toBe(1024);
 });
+
+test("the child's arm, head and body make little garbage a frame, driving and looking down at the legs", async ({ page }, info) => {
+  test.skip(info.project.name === 'webkit', 'the heap sampler is Chromium (CDP)');
+  test.setTimeout(limit(240_000));
+  await openRoadTrip(page, 'seed=744106&weather=clear&manual&biome=farm&time=0.15');
+  await worldReady(page);
+  await page.click('#ride', { force: true });
+  await page.waitForFunction(() => (window as any).__rt?.hand.mode === 'ride', null, { timeout: limit(90_000) });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('HeapProfiler.enable');
+  /** Bytes the rig allocates a frame over n frames run (not drawn): every sample under a function of the arm, head or body (hand3d.ts, hand-motion.ts, head.ts, body3d.ts, cabin-lower.ts: one chunk in the built site). */
+  const kbPerFrame = async (n: number) => {
+    await cdp.send('HeapProfiler.startSampling', { samplingInterval: 512, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
+    await page.evaluate((n) => (window as any).__rt.run(n, 1 / 30), n);
+    const { profile } = await cdp.send('HeapProfiler.stopSampling');
+    const ARM = /hand3d|hand-motion|head\.ts|body3d|cabin-lower/;
+    let bytes = 0;
+    const walk = (node: any, inArm: boolean) => {
+      const here = inArm || ARM.test(node.callFrame.url);
+      if (here) bytes += node.selfSize;
+      for (const c of node.children) walk(c, here);
+    };
+    walk(profile.head, false);
+    return bytes / 1024 / n;
+  };
+  // (Warmed first: the engine runs everything slowly, and boxes every number, until it has tuned the code up, and
+  // that starts over when the heap sampler is switched on or off. Run, not drawn, a minute of driving at 30 frames a
+  // second takes a second or two. The look down is warmed again: its legs are a new path.)
+  await page.evaluate(() => (window as any).__rt.run(1800, 1 / 30));
+  const driving = await kbPerFrame(600);
+  await page.evaluate(() => (window as any).__head.look(600, 55));
+  await page.evaluate(() => (window as any).__rt.run(2400, 1 / 30));
+  const looking = await kbPerFrame(600);
+  console.log(`${info.project.name}: the rig makes ${driving.toFixed(1)} KB a frame driving, ${looking.toFixed(1)} KB looking down`);
+  // (Measured before: about 200 KB a frame driving and 1.2 MB looking down at the legs; now under 10. Garbage is what
+  // makes a phone stop for a clean-up now and then, so the bound is well below the old and some above the new.)
+  expect(driving, 'KB of garbage a frame from the arm, head and body driving').toBeLessThan(20);
+  expect(looking, 'KB of garbage a frame from the arm, head and body looking down').toBeLessThan(20);
+});

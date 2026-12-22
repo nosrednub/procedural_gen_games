@@ -2510,7 +2510,6 @@ export class Hand3D {
 
   private tmpM = [0, 1, 2].map(() => new THREE.Matrix4());
   private Hm = new THREE.Matrix4();
-  /** Every bone's matrix (car space) from the solved arm and the drawn channels. */
   private pA = V();
   private pYe = V();
   private pUa = V();
@@ -2525,6 +2524,7 @@ export class Hand3D {
     this.bones[i].matrix.compose(p, q, ONE);
     this.bones[i].matrixWorldNeedsUpdate = true;
   }
+  /** Every bone's matrix (car space) from the solved arm and the drawn channels. */
   private pose(ch: Float32Array): void {
     const S = this.S, E = this.E, W = this.W;
     const a = this.pA.subVectors(W, E).normalize();
