@@ -364,11 +364,12 @@ export class Beast {
     for (let e = 0; e < 2; e++) {
       const sd = e === 0 ? -1 : 1;
       const run = this.gait === 'bound' || this.gait === 'gallop' || this.gait === 'hop' ? mv : 0;
-      const back = (-Math.min(0, S.alert) * 0.9 + run * 0.5) * 1 - Math.max(0, S.alert) * 0.25 + S.sleep * 0.4;
+      // (+ turns the ear back toward the shoulders: laid back running or frightened, - pricked forward.)
+      const back = (-Math.min(0, S.alert) * 0.9 + run * (sp.ear.lay ?? 0.5)) * 1 - Math.max(0, S.alert) * 0.25 + S.sleep * 0.4;
       const flick = Math.sin(this.earK[e] * Math.PI * 3) * this.earK[e] * 0.35;
       const out2 = 0.1 * S.sleep - 0.12 * Math.max(0, S.alert);
       const bone = e === 0 ? EAR_L : EAR_R;
-      Rt[bone].copy(Rt[HEAD]).multiply(tmp.makeRotationZ(-back + flick)).multiply(tmp2.makeRotationX(sd * out2));
+      Rt[bone].copy(Rt[HEAD]).multiply(tmp.makeRotationZ(back + flick)).multiply(tmp2.makeRotationX(sd * out2));
       child(bone, HEAD, RS.ear[e]);
     }
     // Tail: hanging, swishing, or up (a deer's flag, a running fox's brush level). Lying or sat

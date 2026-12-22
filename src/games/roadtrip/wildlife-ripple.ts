@@ -64,7 +64,9 @@ class Pool {
           float crest = ring(d, rr, w) + 0.45 * ring(d, rr * 0.62, w * 0.8);
           float trough = ring(d, rr - w * 1.1, w * 0.9);
           float fade = pow(1.0 - a, 1.6) * vRing.y * (0.7 + 0.3 * vFar);
-          float lit = crest * 0.55 * fade;
+          // (Far off, a thin bright line along the crest: the sky caught in it, the way a ripple shows from afar.)
+          float glint = ring(d, rr, w * 0.3) * (vFar - 1.0) * 0.6;
+          float lit = (crest * 0.55 + glint) * fade;
           float dark = trough * 0.32 * fade;
           if (lit + dark < 0.004) discard;
           vec3 c = mix(vec3(0.08, 0.12, 0.14), vec3(0.95, 0.97, 1.0), lit / max(1e-4, lit + dark)) * uLight;

@@ -77,7 +77,12 @@ export interface BeastSpec {
    */
   head: { len: number; up: number; h: number; w: number; mh: number; mw: number; jaw?: number; sq?: number; poll?: number; round?: boolean; eye?: [number, number, number, number] };
   /** Ears: length, width, where along the head (0..1) and how high; up from the head, out to the side, back. */
-  ear: { len: number; w: number; at: number; y: number; out: number; back: number; tip?: boolean };
+  /**
+   * Ears: length, width, where along the head (0..1) and how high; up from the head, out to the side, back.
+   * `spoon`: long, broad and rounded at the end, with a pale lining inside (a rabbit's). `lay`: how far
+   * back (radians) they're laid as it runs.
+   */
+  ear: { len: number; w: number; at: number; y: number; out: number; back: number; tip?: boolean; spoon?: boolean; lay?: number };
   /** Tail: root, length, radius; hanging angle (from straight back, down); bushy (fox), flat (deer), white tip. */
   tail: { x: number; y: number; len: number; r: number; hang: number; bush?: number; flat?: number; tip?: number; hair?: boolean | number };
   antlers?: number;
@@ -320,16 +325,20 @@ export const SPECS: Record<string, BeastSpec> = {
       [-0.13, 0.1, 0.085, 0.078],
       [-0.07, 0.105, 0.1, 0.09],
       [0.02, 0.115, 0.095, 0.082],
-      [0.09, 0.135, 0.075, 0.066],
-      [0.13, 0.155, 0.04, 0.04],
+      [0.085, 0.135, 0.08, 0.068],
+      [0.125, 0.158, 0.062, 0.054],
+      [0.15, 0.175, 0.03, 0.03],
     ],
     spine: -0.02,
     fore: leg(0.085, 0.1, 0.04, [0.04, 0.045, 0.035], [[0.028, 0.024], [0.013, 0.011], [0.01, 0.009], [0.009, 0.009]], 0.012, 0.15, 1.2, true),
     hind: leg(-0.085, 0.095, 0.058, [0.065, 0.06, 0.1], [[0.065, 0.05], [0.03, 0.02], [0.016, 0.014], [0.014, 0.014]], 0.016, -1.35, -0.4, true),
-    neck: { x: 0.1, y: 0.165, len: 0.05, up: 1.0, r0: [0.062, 0.058], r1: [0.052, 0.048] },
-    head: { len: 0.11, up: -0.35, h: 0.05, w: 0.048, mh: 0.028, mw: 0.026, round: true, eye: [0.22, 0.3, 0.35, 0.82] },
-    ear: { len: 0.1, w: 0.032, at: 0.25, y: 0.02, out: 0.2, back: 0.55 },
-    tail: { x: -0.15, y: 0.135, len: 0.05, r: 0.028, hang: -0.3, tip: 1 },
+    // (Head, neck and shoulders one rounded form: the neck no thicker than the head it carries.)
+    neck: { x: 0.1, y: 0.158, len: 0.05, up: 0.9, r0: [0.064, 0.056], r1: [0.048, 0.045] },
+    head: { len: 0.115, up: -0.35, h: 0.054, w: 0.05, mh: 0.03, mw: 0.028, jaw: 0.3, round: true, eye: [0.22, 0.3, 0.35, 0.82] },
+    // (Long broad spoons, held up and back; laid flat along the back as it runs.)
+    ear: { len: 0.1, w: 0.042, at: 0.22, y: 0.015, out: 0.22, back: 0.6, spoon: true, lay: 1.2 },
+    // (A round white puff.)
+    tail: { x: -0.15, y: 0.135, len: 0.055, r: 0.03, hang: -0.4, tip: 1, bush: 1.3 },
     stride: [0.5, 0.8, 1.4],
     run: 'hop',
     gaits: [0.01, 0.02],
@@ -880,18 +889,37 @@ export function buildBeast(sp: BeastSpec, lod = 0): THREE.BufferGeometry {
     const d = hup.clone().multiplyScalar(Math.cos(ea.out)).addScaledVector(side, Math.sin(ea.out));
     d.multiplyScalar(Math.cos(ea.back)).addScaledVector(hax, -Math.sin(ea.back)).normalize();
     const bone = i === 0 ? EAR_L : EAR_R;
+    // (Which way the ear's hollow faces: forward; a rabbit's spoons half out to the side, so
+    // from the side you see their breadth, not their edge.)
+    const face = ea.spoon ? hax.clone().multiplyScalar(0.62).addScaledVector(side, 0.78).normalize() : hax;
     const er: Ring[] = [0, 0.15, 0.4, 0.65, 0.85, 1].map((t, k) => ({
       p: base.clone().addScaledVector(d, ea.len * t),
-      up: hax,
+      up: face,
       // (The broad face of the ear forward, its edge to the front: cupped toward what it hears.)
-      rh: ea.w * [0.24, 0.14, 0.11, 0.09, 0.07, 0.03][k],
-      rw: ea.w * [0.32, 0.48, 0.52, 0.44, 0.26, 0.04][k],
+      rh: ea.w * (ea.spoon ? [0.2, 0.12, 0.1, 0.09, 0.08, 0.04] : [0.24, 0.14, 0.11, 0.09, 0.07, 0.03])[k],
+      rw: ea.w * (ea.spoon ? [0.26, 0.42, 0.5, 0.5, 0.4, 0.12] : [0.32, 0.48, 0.52, 0.44, 0.26, 0.04])[k],
       b0: HEAD,
       b1: bone,
       w: t < 0.1 ? 0.3 : 1,
       reg: ea.tip && t > 0.7 ? R.POINTS : t > 0.1 && t < 0.9 ? R.COAT : R.COAT,
     }));
     g.loft(er, 8, { sub: 1 });
+    // A spoon of an ear has a pale, pinkish lining on its inner (front) face.
+    if (ea.spoon)
+      g.loft(
+        [0.12, 0.4, 0.65, 0.88].map((t, k) => ({
+          p: base.clone().addScaledVector(d, ea.len * t).addScaledVector(face, ea.w * [0.07, 0.07, 0.065, 0.05][k]),
+          up: face,
+          rh: ea.w * 0.035,
+          rw: ea.w * [0.26, 0.36, 0.34, 0.2][k],
+          b0: HEAD,
+          b1: bone,
+          w: 1,
+          reg: R.EARIN,
+        })),
+        6,
+        { sub: 1 },
+      );
   });
   // Antlers.
   if (sp.antlers) {

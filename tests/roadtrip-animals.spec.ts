@@ -207,3 +207,20 @@ test('a rabbit crouches low: its hips near the ground, not up on stilts', async 
   expect(r.hipY).toBeGreaterThan(0.05);
   expect(r.shoulderY).toBeLessThan(0.115);
 });
+
+test('big birds have shaped wings: tapering to the tip, fingered primaries on herons, hawks and crows', async ({ trip: page }) => {
+  const w = await page.evaluate(() => {
+    const W = (window as any).__wild;
+    return Object.fromEntries(['heron', 'hawk', 'crow', 'gull', 'owl', 'goose', 'duck', 'small'].map((s) => [s, W.wingChords(s)]));
+  });
+  for (const [shape, c] of Object.entries(w) as [string, { root: number; tip: number; fingers: number }][]) expect(c.tip, `${shape}: the tip narrower than the root`).toBeLessThan(c.root * 0.85);
+  for (const shape of ['heron', 'hawk', 'crow']) expect(w[shape].fingers, `${shape}: separate primaries`).toBeGreaterThanOrEqual(3);
+  // (A gull's wing comes to a point.)
+  expect(w.gull.tip).toBeLessThan(w.gull.root * 0.25);
+});
+
+test("a rabbit's ears are long broad spoons, not sticks", async ({ trip: page }) => {
+  const e = await page.evaluate(() => (window as any).__wild.ear('rabbit'));
+  expect(e.width / e.head, 'ear breadth against head length').toBeGreaterThan(0.38);
+  expect(e.length / e.head, 'ear length against head length').toBeGreaterThan(0.6);
+});

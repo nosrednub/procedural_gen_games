@@ -30,7 +30,7 @@ import { progress } from './progress';
 import { env } from './env';
 import { LOOK } from './car';
 import { beastLight, animalPerf, beastGeometry } from './beast-mesh';
-import { Birds, BIRD_LOOKS, rest, neckFold } from './bird-mesh';
+import { Birds, BIRD_LOOKS, rest, neckFold, wingChords } from './bird-mesh';
 import { ripples } from './wildlife-ripple';
 import { Beast } from './beast-pose';
 import { SPECS, R as REG } from './beast-geo';
@@ -620,8 +620,35 @@ export default function wildlife(c: DecorCtx): Decor {
         const shoulderY = out[16] * f.x + out[17] * f.y + out[18] * f.z + out[19];
         return { tailClear: b.tailClear, lying: b.lying, hipY, shoulderY };
       },
-      /** A bird shape's folded neck (bird-mesh.ts neckFold). */
+      /** A bird shape's folded neck (bird-mesh.ts neckFold), and its wing's chord at the root and the tip. */
       neckFold,
+      wingChords,
+      /** Testing: how long and how broad a species' left ear is (metres, from its mesh). */
+      ear(species: string) {
+        const g = beastGeometry(species);
+        const P = g.attributes.position.array as ArrayLike<number>;
+        const B = g.attributes.aBone.array as ArrayLike<number>;
+        const Wt = g.attributes.aW.array as ArrayLike<number>;
+        const pts: number[][] = [];
+        for (let i = 0; i < Wt.length; i++) if (Math.round(B[i * 2 + 1]) === 4 && Wt[i] > 0.99) pts.push([P[i * 3], P[i * 3 + 1], P[i * 3 + 2]]);
+        // The ear's long axis: its two farthest points; its breadth: the farthest any point is off that line, twice.
+        let a = pts[0];
+        let b = pts[0];
+        let best = 0;
+        for (const p of pts)
+          for (const q of pts) {
+            const d = Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+            if (d > best) [best, a, b] = [d, p, q];
+          }
+        const ax = [(b[0] - a[0]) / best, (b[1] - a[1]) / best, (b[2] - a[2]) / best];
+        let off = 0;
+        for (const p of pts) {
+          const v = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+          const t = v[0] * ax[0] + v[1] * ax[1] + v[2] * ax[2];
+          off = Math.max(off, Math.hypot(v[0] - ax[0] * t, v[1] - ax[1] * t, v[2] - ax[2] * t));
+        }
+        return { length: best, width: off * 2, head: SPECS[species].head.len };
+      },
       /**
        * Testing a species' face: how wide its nose, muzzle and one eye are (metres across, from its
        * mesh), and its skull's height.

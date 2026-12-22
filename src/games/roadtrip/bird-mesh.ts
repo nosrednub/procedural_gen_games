@@ -38,6 +38,8 @@ const NG = 11;
 // ---- Shapes ---------------------------------------------------------------------------------------
 
 interface BirdSpec {
+  /** Its shape's name (set when built). */
+  name?: string;
   /** Body length (without the tail), depth, width (metres). */
   L: number;
   D: number;
@@ -150,6 +152,38 @@ interface Joints {
   leg: number;
 }
 
+type WingKind = 'round' | 'pointed' | 'fingered' | 'owl' | 'bat';
+/** Each shape's wing outline: rounded (small birds), pointed (gulls, swallows, ducks, geese), fingered (herons, hawks, crows), broad and round (owls), a bat's. */
+const WING_KIND: Record<string, WingKind> = { small: 'round', swallow: 'pointed', crow: 'fingered', goose: 'pointed', gull: 'pointed', hawk: 'fingered', owl: 'owl', duck: 'pointed', heron: 'fingered', roadrunner: 'round', bat: 'bat' };
+const FINGERS: Record<string, number> = { crow: 5, hawk: 5, heron: 5 };
+
+/**
+ * A wing's outline: its chord at t (0 the shoulder .. 1 the tip, of the half span), where its
+ * leading edge is (model x), and how far out the sheet goes before the fingered primaries take over.
+ */
+function wingOutline(sp: BirdSpec, kind = WING_KIND[sp.name ?? ''] ?? 'round', fingers = FINGERS[sp.name ?? ''] ?? 0) {
+  const [, chord] = sp.wing;
+  // (A slight scallop of feather ends along the trailing edge.)
+  const scallop = (t: number) => 1 - 0.035 * (0.5 + 0.5 * Math.cos(t * Math.PI * 2 * 9)) * Math.min(1, t * 6);
+  const end = kind === 'fingered' ? 0.76 : 1;
+  let chordAt: (t: number) => number;
+  if (kind === 'pointed') chordAt = (t) => chord * ((1 - t) ** 0.8 * 0.92 + 0.06) * scallop(t);
+  else if (kind === 'fingered') chordAt = (t) => chord * (1 - 0.32 * (t / end)) * scallop(t);
+  else if (kind === 'owl') chordAt = (t) => chord * (1 - 0.12 * t) * Math.sqrt(Math.max(0.04, 1 - Math.max(0, (t - 0.62) / 0.38) ** 2)) * scallop(t);
+  else if (kind === 'bat') chordAt = (t) => chord * (1 - 0.3 * t) * Math.sqrt(Math.max(0.05, 1 - t * t * 0.7)) * (1 - 0.18 * Math.abs(Math.sin(t * Math.PI * 3)));
+  else chordAt = (t) => chord * (1 - 0.35 * t) * Math.sqrt(Math.max(0.04, 1 - Math.max(0, (t - 0.5) / 0.5) ** 2)) * scallop(t);
+  // The leading edge bows forward to the wrist, then sweeps back to the tip (far back for a pointed wing).
+  const le = (t: number) => chord * 0.35 - (kind === 'pointed' ? t * t * chord * 1.0 : t * chord * 0.22) + Math.sin(Math.PI * Math.min(1, t * 1.6)) * chord * 0.14 + sp.L * 0.12;
+  return { chord: chordAt, le, end, fingers: kind === 'fingered' ? fingers : 0, bat: kind === 'bat' };
+}
+
+/** Testing: a bird shape's wing chord near the root and near the tip (metres), and its primaries. */
+export function wingChords(shape: string): { root: number; tip: number; fingers: number } {
+  const sp = { ...SHAPES[shape], name: shape };
+  const o = wingOutline(sp);
+  return { root: o.chord(0.1), tip: o.chord(o.end * 0.97), fingers: o.fingers };
+}
+
 function buildShape(sp: BirdSpec, lod = 0): { geo: THREE.BufferGeometry; j: Joints } {
   const g = new Builder(lod);
   const { L, D, W } = sp;
@@ -238,27 +272,72 @@ function buildShape(sp: BirdSpec, lod = 0): { geo: THREE.BufferGeometry; j: Join
   }
 
   // The wings, spread (the shader folds them): out from the shoulder along z, the chord along x.
-  const [span, chord, shape] = sp.wing;
+  // Each a thin cambered sheet (thick and rounded at the leading edge, thickest at the wrist,
+  // thin to the trailing edge, a little scalloped along it), its outline the species' own:
+  // rounded, pointed, broad and round (an owl's), or the broad hand ending in separate
+  // fingered primaries (a heron's, a hawk's, a crow's). (A bat's: a membrane.)
+  const [span, chord] = sp.wing;
   const sh = v3(L * 0.12, D * 0.22, W * 0.3);
+  const ol = wingOutline(sp);
+  const hand = sp.hand ?? 0.72;
+  const NS = g.lod ? 8 : 16;
+  const NK = g.lod ? 3 : 5;
   for (const sd of [-1, 1]) {
-    const rings: Ring[] = [];
-    const ts = [0, 0.15, 0.32, 0.5, 0.65, 0.8, 0.92, 1];
-    for (const t of ts) {
-      let c: number;
-      if (shape === 1) c = chord * (1 - t) ** 0.75 + chord * 0.05;
-      else if (shape === 2) c = chord * (1 - 0.3 * t) * Math.sqrt(Math.max(0.03, 1 - Math.max(0, (t - 0.68) / 0.32) ** 2));
-      else if (shape === 3) c = chord * (1 - 0.3 * t) * Math.sqrt(Math.max(0.05, 1 - t * t * 0.7));
-      else c = chord * (1 - 0.4 * t) * Math.sqrt(Math.max(0.03, 1 - Math.max(0, (t - 0.55) / 0.45) ** 2));
-      // (The leading edge bows forward to the wrist, then sweeps back to the tip; the trailing edge carries the chord.)
-      const sweep = (shape === 1 ? t * t * chord * 1.1 : t * chord * 0.3) - Math.sin(Math.PI * Math.min(1, t * 1.6)) * chord * 0.14;
-      const p = sh.clone().add(v3(-sweep - c * 0.5 + chord * 0.35, 0, sd * span * t));
-      const outer = t > 0.5;
-      const part = sd < 0 ? (outer ? WING_LO : WING_LI) : outer ? WING_RO : WING_RI;
-      const thick = Math.max(0.003, chord * 0.09 * (1 - t * 0.7)) * (shape === 3 ? 0.4 : 1);
-      rings.push(ring(p, Y, thick, Math.max(0.004, c / 2), part, t, t > (sp.hand ?? 0.72) ? G.TIP : G.WING, 0));
+    const base: number[] = [];
+    for (let i = 0; i <= NS; i++) {
+      // (Closer together toward the tip, where the outline turns.)
+      const t = ol.end * (1 - (1 - i / NS) ** 1.35);
+      const c = Math.max(0.004, ol.chord(t));
+      const le = ol.le(t);
+      const part = sd < 0 ? (t > 0.5 ? WING_LO : WING_LI) : t > 0.5 ? WING_RO : WING_RI;
+      const reg = t > hand ? G.TIP : G.WING;
+      const thick = chord * 0.075 * (1 - t * 0.6) * (1 + 0.6 * Math.exp(-(((t - 0.42) / 0.13) ** 2))) * (ol.bat ? 0.35 : 1);
+      const camber = c * (ol.bat ? 0.05 : 0.07);
+      base.push(g.pos.length / 3);
+      // Round the section: the top surface front to back, then the underside back to front.
+      for (let k = 0; k < NK * 2; k++) {
+        const top = k < NK;
+        const u = top ? k / (NK - 1) : 1 - (k - NK) / (NK - 1);
+        const uu = top ? u : Math.min(1, Math.max(0, u));
+        const arch = camber * 4 * uu * (1 - uu);
+        const th = thick * Math.sqrt(Math.max(0, uu)) * (1 - uu) * 2.2;
+        const y = sh.y + arch + (top ? th : -th * 0.45) - 0.0005 * (top ? 0 : 1);
+        const x = le - c * (top ? u : u) + (top ? 0 : 0);
+        g.vert(v3(x, y, sd * span * t + sh.z * sd), part, part, t, reg, top ? 0 : 0.6);
+      }
     }
-    // (The loft runs out along z: rings face along it; their width lies along x.)
-    g.loft(rings, 6);
+    const m = NK * 2;
+    for (let i = 0; i < NS; i++)
+      for (let k = 0; k < m; k++) {
+        const a0 = base[i] + k;
+        const a1 = base[i] + ((k + 1) % m);
+        const b0 = base[i + 1] + k;
+        const b1 = base[i + 1] + ((k + 1) % m);
+        if (sd > 0) g.idx.push(b1, b0, a0, a1, b1, a0);
+        else g.idx.push(a0, b0, b1, a0, b1, a1);
+      }
+    // The fingered primaries: separate feathers fanned out from the hand, slots between them.
+    if (ol.fingers) {
+      const n = ol.fingers;
+      const t0 = ol.end;
+      const c0 = ol.chord(t0);
+      const le0 = ol.le(t0);
+      for (let f = 0; f < n; f++) {
+        const k = n > 1 ? f / (n - 1) : 0;
+        // (The leading one longest, pointing out; the rest shorter, swept back.)
+        const ang = -0.08 - k * 0.42;
+        const len = span * (1 - ol.end) * (1.05 - 0.4 * k);
+        const root = v3(le0 - c0 * (0.08 + k * 0.84), sh.y + chord * 0.01, sd * (span * t0 + sh.z));
+        const dir = v3(Math.sin(ang), -0.04, sd * Math.cos(ang));
+        const wd = (c0 / n) * 0.9;
+        const part = sd < 0 ? WING_LO : WING_RO;
+        g.loft(
+          [0, 0.55, 1].map((q, r) => ring(root.clone().addScaledVector(dir, len * q), Y, Math.max(0.002, chord * 0.012 * (1 - q * 0.6)), wd * [0.5, 0.46, 0.22][r], part, 1, G.TIP, 0)),
+          4,
+          { caps: false },
+        );
+      }
+    }
   }
 
   // Legs and feet.
@@ -330,7 +409,7 @@ const shapes = new Map<string, { geo: THREE.BufferGeometry; j: Joints }>();
 function shapeOf(name: string, lod = 0) {
   const key = lod ? name + ':far' : name;
   let s = shapes.get(key);
-  if (!s) shapes.set(key, (s = buildShape(SHAPES[name], lod)));
+  if (!s) shapes.set(key, (s = buildShape({ ...SHAPES[name], name }, lod)));
   return s;
 }
 
@@ -511,7 +590,9 @@ export function rest(): BirdPose {
 export function flying(ph: number, amp = 0.9, glide = 0): BirdPose {
   const a = ph * Math.PI * 2;
   const beat = Math.sin(a) * amp;
-  Object.assign(P, { flap: beat * (1 - glide) + 0.1 * glide, fold: 0, bend: (-Math.cos(a) * 0.45 - 0.05) * (1 - glide) + 0.06 * glide, tail: 0, pitch: 0, yaw: 0, legs: 0, swing: 0, neck: 0, tuck: 0 });
+  // (On the upstroke the hand lags and the wing draws in a little toward the body; it spreads again for the downstroke.)
+  const up = Math.max(0, Math.cos(a)) * (1 - glide);
+  Object.assign(P, { flap: beat * (1 - glide) + 0.1 * glide, fold: 0.1 * up, bend: (-Math.cos(a) * 0.45 - 0.05) * (1 - glide) + 0.06 * glide, tail: 0, pitch: 0, yaw: 0, legs: 0, swing: 0, neck: 0, tuck: 0 });
   return P;
 }
 
