@@ -7,6 +7,7 @@ import type { DecorCtx } from './decor';
 import type { CarView } from './land';
 import type { WildGL } from './wildlife-gl';
 import type { Biome } from './route';
+import { ROAD } from './route';
 import { env } from './env';
 import { REF_W, REF_H } from './paint';
 
@@ -35,6 +36,8 @@ export interface Wild {
   c: DecorCtx;
   seed: number;
   t: number;
+  /** This frame's step (seconds). */
+  dt: number;
   car: CarView;
   /** World position of the scene origin (the car), for projecting. */
   origin: THREE.Vector3;
@@ -87,6 +90,19 @@ export function onScreen(w: Wild, x: number, y: number, z: number, out: [number,
   out[0] = ((v.x + 1) / 2) * REF_W;
   out[1] = ((1 - v.y) / 2) * REF_H;
   return out;
+}
+
+/**
+ * What something stands on at (x, z): the ground, or by the road the gravel shoulder and the
+ * tarmac, which are laid flat at the road's height over the ground's dip (strips.ts), so a bird
+ * or a roadrunner on the shoulder stands on the gravel, not hidden under it.
+ */
+export function surfaceY(w: Wild, x: number, z: number): number {
+  const R = w.c.route;
+  const g = R.ground(x, z);
+  const q = R.near(x, z);
+  if (q.d > ROAD.far - 1.15 && q.d < ROAD.shoulder + 0.05) return Math.max(g, R.roadY(Math.max(0, q.s)) + 0.03);
+  return g;
 }
 
 /** Distance from the car (world, flat). */

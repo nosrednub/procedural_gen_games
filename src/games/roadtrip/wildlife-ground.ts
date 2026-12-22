@@ -21,8 +21,9 @@ import { RNG, clamp } from '../../engine/rng';
 import type { WildGL } from './wildlife-gl';
 import { QF, RF, GF, DF, Cell } from './wildlife-paint';
 import { rest, flying } from './bird-mesh';
-import { Group, Wild, Creature, flat, sideDir, TAU } from './wildlife-lib';
+import { Group, Wild, Creature, flat, sideDir, surfaceY, TAU } from './wildlife-lib';
 import { WATER } from './route';
+import { ripples } from './wildlife-ripple';
 import { Beast } from './beast-pose';
 import { SPECS } from './beast-geo';
 import { BREED_ROW } from './beast-mesh';
@@ -60,6 +61,10 @@ interface Mob {
   b: Beast | null;
   sp: string;
   breed: number;
+  /** A heron's neck, eased: folded into its S (0..1), stretched out (0..1), the head down. */
+  tk: number;
+  nk: number;
+  hp: number;
 }
 
 /** The kinds drawn as 3D animals: species and breed (the rest are sprites). */
@@ -77,9 +82,9 @@ export class Critters implements Group {
   ) {}
 
   add(gl: WildGL, kind: string, x: number, z: number, rng: RNG, size = 1, floor = -Infinity): Mob {
-    const y = Math.max(this.w.c.route.ground(x, z), floor);
+    const y = Math.max(surfaceY(this.w, x, z), floor);
     const q = this.w.c.route.near(x, z);
-    const m: Mob = { kind, x, y, z, h: rng.next() * TAU, v: 0, st: 'idle', timer: rng.range(1, 5), clk: rng.next() * 10, frame: 0, size, s: q.s, tx: x, tz: z, vy: 0, gt: 0, gy: y, floor, rng: rng.fork(), c: { kind: KIND_NAME[kind] ?? kind, x, y, z, state: 'idle', size: SIZE[kind] ?? 0.5 }, b: null, sp: '', breed: 0 };
+    const m: Mob = { kind, x, y, z, h: rng.next() * TAU, v: 0, st: 'idle', timer: rng.range(1, 5), clk: rng.next() * 10, frame: 0, size, s: q.s, tx: x, tz: z, vy: 0, gt: 0, gy: y, floor, rng: rng.fork(), c: { kind: KIND_NAME[kind] ?? kind, x, y, z, state: 'idle', size: SIZE[kind] ?? 0.5 }, b: null, sp: '', breed: 0, tk: 0.5, nk: 0, hp: 0 };
     const bo = BEAST_OF[kind];
     if (bo) {
       m.sp = bo[0];
@@ -163,7 +168,7 @@ export class Critters implements Group {
       }
     }
     const R = w.c.route;
-    b.update(dt, (x, z) => Math.max(R.ground(x, z), m.floor), 0.25);
+    b.update(dt, (x, z) => Math.max(surfaceY(w, x, z), m.floor), 0.25);
   }
 
   draw(gl: WildGL, w: Wild): void {
@@ -204,37 +209,55 @@ function birdPose(gl: WildGL, m: Mob, w: Wild): void {
       B.add(k, m.x, m.y, m.z, m.h, glide ? 0.25 : 0, 0, m.size, p, 0, 10);
       return;
     }
-    // Afloat, low in the water: paddling along (a little bob, the tail wagging), or up-ending to dabble.
+    // Afloat, low in the water: paddling along (a little bob, the tail wagging, the feet kicking
+    // under it), or up-ending to dabble.
     const p = rest();
-    p.legs = 0;
+    const stroke = Math.sin(w.t * 9 + m.size * 40);
+    p.legs = 0.45;
+    p.swing = stroke * 0.7;
     p.tail = -0.2 + Math.sin(w.t * 3 + own) * 0.08;
-    let y = WATER + 0.06 + Math.sin(w.t * 2.2 + own) * 0.008;
+    // (Less what the half-lowered legs lift it by: bird-mesh places a bird by its feet as its legs come down.)
+    let y = WATER + 0.06 - 0.05 * m.size + Math.sin(w.t * 2.2 + own) * 0.008 + stroke * 0.004;
     let pitch = Math.sin(w.t * 1.7 + own) * 0.04;
     if (m.frame === DF.dabble) {
       pitch = -1.25;
       y = WATER + 0.05;
       p.pitch = 0.5;
+      // (Tail up, the feet paddling in the air to keep it there.)
+      p.legs = 0;
+      p.swing = 0;
     } else if (m.frame === DF.bob) p.pitch = 0.25;
     B.add(k, m.x, y, m.z, m.h, pitch, 0, m.size, p, 0, 10);
     return;
   }
   if (k === 'heron' || k === 'egret') {
+    // The neck: folded into its S hunched at rest and in flight; drawn up tall when alert; stretched
+    // out low and forward stalking through the shallows; right out and down for the strike.
+    const peck = m.frame === GF.peck && m.st !== 'fly';
+    const wantT = m.st === 'fly' ? 1 : m.st === 'alert' || m.st === 'walk' || peck ? 0 : 0.55;
+    const wantN = peck ? 1 : m.st === 'walk' ? 0.55 : m.st === 'alert' ? 0.35 : 0;
+    const wantP = peck ? 1.0 : m.st === 'walk' ? 0.4 : 0;
+    const e = Math.min(1, w.dt * 3);
+    m.tk += (wantT - m.tk) * (m.st === 'fly' ? Math.min(1, w.dt * 1.2) : e);
+    m.nk += (wantN - m.nk) * e;
+    m.hp += (wantP - m.hp) * e;
     if (m.st === 'fly') {
-      // Slow, deep beats; the neck drawn back in, the legs trailing.
+      // Slow, deep beats; the neck drawn back into its S, the legs trailing.
       const p = flying(m.clk * 0.16 + own, 0.75);
-      p.pitch = 1.0;
+      p.tuck = m.tk;
+      p.neck = m.nk;
+      p.pitch = m.hp;
       B.add(k, m.x, m.y, m.z, m.h, 0.08, 0, m.size, p, 0, 10);
       return;
     }
     const p = rest();
     p.tail = -0.1;
-    if (m.frame === GF.peck) {
-      // The neck out and down: watching the water, or the strike.
-      p.neck = 1;
-      p.pitch = 1.0;
-    } else if (m.st === 'alert') p.neck = 0.6;
+    p.tuck = m.tk;
+    p.neck = m.nk;
+    p.pitch = m.hp;
     if (m.st === 'walk') p.swing = Math.sin((m.clk / 0.7) * Math.PI * 2) * 0.45;
-    B.add(k, m.x, m.y, m.z, m.h, m.frame === GF.peck ? 0.05 : 0.35, 0, m.size, p, 0, 10);
+    // (Stalking, the body leans forward over the stretched neck.)
+    B.add(k, m.x, m.y, m.z, m.h, 0.35 - m.nk * 0.35, 0, m.size, p, 0, 10);
     return;
   }
   if (k === 'roadrunner') {
@@ -271,7 +294,12 @@ function birdPose(gl: WildGL, m: Mob, w: Wild): void {
     p.pitch = 1.0;
     pitch = -0.2;
   }
-  if (m.st === 'walk') p.swing = Math.sin((m.clk / 0.24) * Math.PI * 2) * 0.5;
+  if (m.st === 'walk') {
+    // A crow walks: a long stride, the head nodding forward with each step.
+    const ph = (m.clk / 0.24) * Math.PI * 2;
+    p.swing = Math.sin(ph) * 0.5;
+    p.pitch = 0.15 + Math.abs(Math.sin(ph)) * 0.25;
+  }
   B.add(k, m.x, m.y, m.z, m.h, pitch, 0, m.size, p, 0, 10);
 }
 
@@ -291,7 +319,7 @@ function stepTo(m: Mob, dt: number, w: Wild, air = false): boolean {
   }
   if ((m.gt -= dt) <= 0) {
     m.gt = 0.2;
-    m.gy = Math.max(w.c.route.ground(m.x, m.z), m.floor);
+    m.gy = Math.max(surfaceY(w, m.x, m.z), m.floor);
   }
   if (!air) m.y += (m.gy - m.y) * Math.min(1, dt * 8);
   return dd - st < 0.05;
@@ -575,14 +603,24 @@ export function duckBrain(m: Mob, dt: number, w: Wild): void {
         m.st = 'idle';
         m.y = WATER;
         m.timer = r.range(1, 4);
+        // Down onto the water: a splash of rings.
+        ripples().emit(m.x, m.z, 1.8, 2.6, 1.3);
+        ripples().emit(m.x + Math.cos(m.h) * 0.5, m.z + Math.sin(m.h) * 0.5, 1.1, 1.8, 1);
       }
       return;
     }
-    case 'idle':
-      // Paddling slowly along in a line; dabbling now and then.
-      m.v = 0.35;
+    case 'idle': {
+      // Paddling slowly along in a line, each stroke a little surge (and a ring spreading behind:
+      // the rings it leaves open into its wake); dabbling now and then.
+      const stroke = Math.sin(w.t * 9 + m.size * 40);
+      const dabbling = m.frame === DF.dabble;
+      m.v = dabbling ? 0.05 : 0.35 * (1 + 0.45 * stroke);
       stepTo(m, dt, w, true);
       m.y = WATER;
+      if ((m.vy -= dt) <= 0) {
+        m.vy = dabbling ? r.range(0.7, 1.2) : r.range(0.42, 0.6);
+        ripples().emit(m.x - Math.cos(m.h) * 0.08, m.z - Math.sin(m.h) * 0.08, dabbling ? 1.1 : 0.6, dabbling ? 2.4 : 2.6, dabbling ? 0.9 : 0.75);
+      }
       if (Math.hypot(m.tx - m.x, m.tz - m.z) < 0.3) {
         m.tx = m.x + Math.cos(m.h + r.range(-0.6, 0.6)) * r.range(2, 5);
         m.tz = m.z + Math.sin(m.h + r.range(-0.6, 0.6)) * r.range(2, 5);
@@ -597,6 +635,7 @@ export function duckBrain(m: Mob, dt: number, w: Wild): void {
       }
       if (m.frame !== DF.dabble) m.frame = Math.sin(w.t * 2 + m.clk) > 0 ? DF.swim : DF.bob;
       return;
+    }
   }
 }
 
@@ -613,6 +652,8 @@ export function heronBrain(m: Mob, dt: number, w: Wild): void {
           m.tz = m.z + r.range(-1.5, 1.5);
         } else {
           m.frame = r.chance(0.5) ? GF.stand : GF.peck;
+          // The strike into the water.
+          if (m.frame === GF.peck && m.gy < WATER) ripples().emit(m.x + Math.cos(m.h) * 0.55 * m.size, m.z + Math.sin(m.h) * 0.55 * m.size, 0.8, 2, 0.8);
           m.timer = r.range(3, 10);
         }
       }
@@ -624,13 +665,17 @@ export function heronBrain(m: Mob, dt: number, w: Wild): void {
         }
       }
       return;
-    case 'walk':
+    case 'walk': {
+      const f0 = m.frame;
       m.frame = GF.walk + (Math.floor(m.clk / 0.25) % 2);
+      // Wading: each slow step leaves a ring.
+      if (m.frame !== f0 && m.gy < WATER) ripples().emit(m.x, m.z, 0.7, 1.8, 0.6);
       if (stepTo(m, dt, w)) {
         m.st = 'idle';
         m.timer = r.range(2, 6);
       }
       return;
+    }
     case 'alert':
       m.frame = GF.stand;
       if ((m.timer -= dt) <= 0) {

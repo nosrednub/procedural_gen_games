@@ -21,7 +21,7 @@ import type { TileCtx, CarView } from './land';
 import { WATER, Route, FenceRun } from './route';
 import { Beast } from './beast-pose';
 import { SPECS } from './beast-geo';
-import { BeastMesh, BREED_ROW, beastEye, beastFrame, beastLight, Species, FarmBreed } from './beast-mesh';
+import { BeastMesh, BREED_ROW, beastEye, beastFrame, beastLight, Species, FarmBreed, animalPerf } from './beast-mesh';
 
 /** Tiles further than this from the car are left alone (metres). */
 const AWAKE = 330;
@@ -606,12 +606,14 @@ export default function animals(c: DecorCtx): Decor {
       const dx = t.x0 + t.size / 2 - car.x;
       const dz = t.z0 + t.size / 2 - car.z;
       if (primed && dx * dx + dz * dz > AWAKE * AWAKE) return;
+      const t0 = performance.now();
       const night = car.night > 0.55;
       awake.set(th, time);
       for (const H of th.herds) tickHerd(th, H, dt, time, car, night);
       for (const a of th.animals) tickAnimal(th, a, dt, night);
       draw(th, primed ? dt : 0);
       primed = true;
+      animalPerf.herds += performance.now() - t0;
     });
   });
 
