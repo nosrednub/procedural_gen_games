@@ -1644,7 +1644,7 @@ export class Hand3D {
     return this.phiS + Math.atan2(Math.sin(x - this.phiS), Math.cos(x - this.phiS));
   }
   /**
-   * Math.hypot(hx, hy) into hr, to the last bit (body3d.ts hypot2): its own method that takes and gives its numbers in
+   * Math.hypot(hx, hy) into hr (body3d.ts hypot2: the same numbers as Chrome's own): its own method that takes and gives its numbers in
    * fields, since the solve asks for it a few times for each of its trials, and a call with computed numbers
    * makes a little garbage each time.
    */

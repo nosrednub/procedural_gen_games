@@ -638,9 +638,10 @@ export interface BodyInput {
 }
 
 /**
- * Math.hypot(x, y) and Math.hypot(x, y, z), to the last bit (the engine's own method, with Kahan's sum, scaled by
- * the largest): but without the engine's call, which makes a little garbage each time it is made, and
- * the skinning and the arm's solve make it thousands of times a frame.
+ * Math.hypot(x, y) and Math.hypot(x, y, z) as Chrome's engine works them out (Kahan's sum of the squares, scaled by the
+ * largest: the same numbers to the last bit there, checked on millions of values; another browser's hypot may differ in the
+ * very last bit, which no one could see), but without the engine's call, which makes a little garbage each time it is
+ * made, and the skinning and the arm's solve make it thousands of times a frame.
  */
 export function hypot2(x: number, y: number): number {
   const ax = Math.abs(x);
