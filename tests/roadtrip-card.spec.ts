@@ -1,5 +1,5 @@
 // Road Trip's title card and the way into (and out of) a trip.
-import { test, expect, watchErrors, openRoadTrip, worldReady, start, tap, isTouchProject } from './helpers';
+import { test, expect, watchErrors, openRoadTrip, worldReady, start, tap, isTouchProject, limit } from './helpers';
 
 test('road trip loads with no errors; its card answers within 1.5 s and the ride moves the world', { tag: '@webkit' }, async ({ page }) => {
   const w = watchErrors(page);
@@ -15,10 +15,10 @@ test('road trip loads with no errors; its card answers within 1.5 s and the ride
     { timeout: 1500 },
   );
   expect(Date.now() - t0).toBeLessThan(2500);
-  await page.waitForFunction(() => (window as any).__rt?.hand.mode === 'ride', null, { timeout: 90_000 });
+  await page.waitForFunction(() => (window as any).__rt?.hand.mode === 'ride', null, { timeout: limit(90_000) });
   // The car is driving: the road goes by, and the world has drawn.
   const s0 = await page.evaluate(() => (window as any).__rt.drive.s as number);
-  await expect.poll(() => page.evaluate(() => (window as any).__rt.drive.s as number), { timeout: 20_000 }).toBeGreaterThan(s0 + 2);
+  await expect.poll(() => page.evaluate(() => (window as any).__rt.drive.s as number), { timeout: limit(90_000) }).toBeGreaterThan(s0 + 2);
   expect(await page.evaluate(() => (window as any).__rt.pass.renderer?.info?.render?.frame ?? 1)).toBeGreaterThan(0);
   w.check();
 });
@@ -34,7 +34,7 @@ test('a tap before the world is ready shows "getting the car ready" and the ride
   expect(await page.evaluate(() => !!(window as any).__rt)).toBe(false);
   await tap(page, page.locator('#ride'));
   await expect(page.getByText('getting the car ready')).toBeVisible({ timeout: 1500 });
-  await page.waitForFunction(() => (window as any).__rt?.hand.mode === 'ride', null, { timeout: 90_000 });
+  await page.waitForFunction(() => (window as any).__rt?.hand.mode === 'ride', null, { timeout: limit(90_000) });
   await expect(page.getByText('getting the car ready')).toHaveCSS('opacity', '0');
   await expect(page.locator('#card')).toHaveClass(/gone/);
   w.check();

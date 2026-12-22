@@ -33,7 +33,7 @@ import { OutsideView } from './outside-view';
 import { setFloraCamera } from './tree-pool';
 import { REF_W, REF_H } from './paint';
 import { Sky, START } from './sky';
-import { Drive, CRUISE } from './drive';
+import { Drive, CRUISE, limitSpeed } from './drive';
 import { roadTracks, crossings, Track, Hit } from './track';
 import { visibleHits } from './sight';
 import { sightAim } from './sights';
@@ -788,5 +788,7 @@ Object.assign(window, {
       drive.s = s;
     },
     skip: () => skipLandscape(),
+    /** Hold the car still for `secs` seconds (tests of things that don't need the road to go by: no new landscape to build). */
+    stop: (secs = 9999) => limitSpeed('test', 0, secs, 0.1),
   },
 });

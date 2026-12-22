@@ -1,5 +1,8 @@
 import { test as base, expect, type Locator, type Page, type TestInfo } from '@playwright/test';
 
+/** A time limit (ms), three times as long on GitHub's slower runners (as playwright.config.ts does for the defaults). */
+export const limit = (ms: number) => ms * (process.env.CI ? 3 : 1);
+
 /** Collects page errors and console errors; call `.check()` at the end of a test. */
 export function watchErrors(page: Page) {
   const errors: string[] = [];
@@ -84,7 +87,7 @@ export const test = base.extend<{ trip: Page; page: Page }, { tripShared: { page
       await use({ page, errors: w.errors });
       await ctx.close();
     },
-    { scope: 'worker', timeout: 180_000 },
+    { scope: 'worker', timeout: limit(180_000) },
   ],
   trip: async ({ tripShared }, use) => {
     await resetTrip(tripShared.page);
@@ -128,5 +131,3 @@ export async function resetTrip(page: Page) {
 export const frames = (page: Page, n: number, dt = 0.1) =>
   page.evaluate(([n, dt]) => { for (let i = 0; i < n; i++) (window as any).__rt.step(1, dt); }, [n, dt] as const);
 
-/** A time limit (ms), three times as long on GitHub's slower runners (as playwright.config.ts does for the defaults). */
-export const limit = (ms: number) => ms * (process.env.CI ? 3 : 1);
