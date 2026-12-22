@@ -1,6 +1,6 @@
 // Same seed, same world; and the offline cache takes over on the second visit.
 import type { Page } from '@playwright/test';
-import { test, expect, openRoadTrip, worldReady, isTouchProject, patch } from './helpers';
+import { test, expect, openRoadTrip, worldReady, isTouchProject, patch, limit } from './helpers';
 
 /** What the road, the poles and the junctions are like: a fingerprint of the planned world. */
 async function load(page: Page, seed: number) {
@@ -35,6 +35,7 @@ async function summary(page: Page) {
 
 test('the same seed makes the same world, and a different seed a different one', async ({ trip, browser }, info) => {
   test.skip(isTouchProject(info), 'the planning is the same on every device');
+  test.setTimeout(limit(240_000)); // (two more whole loads of Road Trip)
   // (The shared trip page was loaded with seed 744106; two more loads: that seed again, and another.)
   const a = await summary(trip);
   const ctx = await browser.newContext();

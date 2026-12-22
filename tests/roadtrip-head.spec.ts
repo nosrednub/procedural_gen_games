@@ -1,6 +1,6 @@
 // The look down at the feet (a rare surprise, or on request) and the corner quick menu.
 import type { Page } from '@playwright/test';
-import { test, expect, start, isTouchProject, tap, frames, openRoadTrip, worldReady, QUERY } from './helpers';
+import { test, expect, start, isTouchProject, tap, frames, openRoadTrip, worldReady, QUERY, limit } from './helpers';
 
 const look = (page: Page) => page.evaluate(() => (window as any).__head.state().look as number);
 
@@ -13,15 +13,15 @@ test('L looks down within 1.5 s, and comes back up', async ({ trip: page }, info
   await ready(page);
   expect(await look(page)).toBeLessThan(0.1);
   await page.keyboard.press('l');
-  // (1.5 s of game time, a frame at a time.)
-  await frames(page, 15, 0.1);
+  // (1.5 s of game time: __rt.step poses the head every step and draws once at the end.)
+  await page.evaluate(() => (window as any).__rt.step(15, 0.1));
   expect(await look(page), 'looking down 1.5 s after L').toBeGreaterThan(0.85);
-  await expect.poll(async () => (await frames(page, 5), await look(page)), { timeout: 60_000 }).toBeLessThan(0.1);
+  await expect.poll(async () => (await page.evaluate(() => (window as any).__rt.step(5, 0.1)), await look(page)), { timeout: limit(60_000) }).toBeLessThan(0.1);
 });
 
 test('a bored child still does not look at his feet by himself in the first 100 seconds', async ({ page }, info) => {
   test.skip(isTouchProject(info), 'game-time logic, the same on every device');
-  test.setTimeout(240_000);
+  test.setTimeout(limit(240_000));
   await openRoadTrip(page, QUERY);
   await worldReady(page);
   await start(page, 'ride');

@@ -47,13 +47,13 @@ export async function openRoadTrip(page: Page, query = 'seed=744106') {
 
 /** True once the world has drawn its first frame (the title card then starts at once). */
 export async function worldReady(page: Page) {
-  await page.waitForFunction(() => !!(window as any).__rt && !!(window as any).__hand?.state(), null, { timeout: 90_000 });
+  await page.waitForFunction(() => !!(window as any).__rt && !!(window as any).__hand?.state(), null, { timeout: limit(90_000) });
 }
 
 /** Ride along or Play from the title card; waits until the mode is live. */
 export async function start(page: Page, mode: 'ride' | 'play') {
   await tap(page, page.locator(`#${mode}`));
-  await page.waitForFunction((m) => (window as any).__rt?.hand.mode === m, mode, { timeout: 90_000 });
+  await page.waitForFunction((m) => (window as any).__rt?.hand.mode === m, mode, { timeout: limit(90_000) });
 }
 
 export async function press(page: Page, key: string, ms = 0) {
@@ -127,3 +127,6 @@ export async function resetTrip(page: Page) {
  */
 export const frames = (page: Page, n: number, dt = 0.1) =>
   page.evaluate(([n, dt]) => { for (let i = 0; i < n; i++) (window as any).__rt.step(1, dt); }, [n, dt] as const);
+
+/** A time limit (ms), three times as long on GitHub's slower runners (as playwright.config.ts does for the defaults). */
+export const limit = (ms: number) => ms * (process.env.CI ? 3 : 1);

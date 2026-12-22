@@ -4,11 +4,13 @@
 import { defineConfig, devices } from '@playwright/test';
 
 const PORT = 5190;
+/** GitHub's runners draw WebGL in software, several times slower than a desktop: every time limit is three times as long there. */
+const SLOW = process.env.CI ? 3 : 1;
 
 export default defineConfig({
   testDir: 'tests',
-  timeout: 120_000,
-  expect: { timeout: 20_000 },
+  timeout: 120_000 * SLOW,
+  expect: { timeout: 20_000 * SLOW },
   fullyParallel: false,
   workers: 2,
   retries: process.env.CI ? 1 : 0,

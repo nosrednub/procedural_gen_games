@@ -1,14 +1,14 @@
 // Every page loads without errors and actually draws something that moves.
 import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { watchErrors } from './helpers';
+import { watchErrors, limit } from './helpers';
 
 /** The page's picture changes between two looks (something is animating). */
 async function animates(page: Page, sel = '#view') {
   const canvas = page.locator(sel);
   const first = await canvas.screenshot();
   await expect
-    .poll(async () => !(await canvas.screenshot()).equals(first), { message: 'the canvas never changed', timeout: 20_000, intervals: [400] })
+    .poll(async () => !(await canvas.screenshot()).equals(first), { message: 'the canvas never changed', timeout: limit(20_000), intervals: [400] })
     .toBe(true);
 }
 

@@ -1,6 +1,6 @@
 // The hand: gestures (Z X C V space), arrow keys, touch drag, and the arm's joint limits.
 import type { Page } from '@playwright/test';
-import { test, expect, start, isTouchProject, frames } from './helpers';
+import { test, expect, start, isTouchProject, frames, limit } from './helpers';
 
 // Clear weather (no rain: the window stays down and the hand is free to gesture).
 const tip = (page: Page) => page.evaluate(() => (window as any).__hand.state().tipAt as [number, number]);
@@ -25,9 +25,9 @@ for (const [key, pose] of GESTURES) {
     await page.keyboard.down(key);
     await frames(page, 2);
     expect(await page.evaluate(() => (window as any).__rt.hand.pose)).toBe(pose);
-    await expect.poll(async () => (await frames(page, 3), await weight()), { timeout: 60_000 }).toBeGreaterThan(0.6);
+    await expect.poll(async () => (await frames(page, 3), await weight()), { timeout: limit(60_000) }).toBeGreaterThan(0.6);
     await page.keyboard.up(key);
-    await expect.poll(async () => (await frames(page, 3), await weight()), { timeout: 60_000 }).toBeLessThan(0.3);
+    await expect.poll(async () => (await frames(page, 3), await weight()), { timeout: limit(60_000) }).toBeLessThan(0.3);
     expect(await page.evaluate(() => (window as any).__rt.hand.pose)).toBe('flat');
   });
 }
@@ -42,7 +42,7 @@ for (const [key, pose] of GESTURES) {
     try {
       await frames(page, 2);
       expect(await page.evaluate(() => (window as any).__rt.hand.pose)).toBe(pose);
-      await expect.poll(async () => (await frames(page, 3), await weight()), { timeout: 60_000 }).toBeGreaterThan(0.6);
+      await expect.poll(async () => (await frames(page, 3), await weight()), { timeout: limit(60_000) }).toBeGreaterThan(0.6);
     } finally {
       await page.keyboard.up(key); // (a key left held would steer the hand in the next test)
     }
@@ -55,7 +55,7 @@ test('Play: X turns the forearm over (roll changes)', async ({ trip: page }, inf
   const roll = () => page.evaluate(() => (window as any).__hand.state().roll as number);
   const before = await roll();
   await page.keyboard.down('x');
-  await expect.poll(async () => (await frames(page, 3), await roll()), { timeout: 60_000 }).toBeGreaterThan(before + 0.3);
+  await expect.poll(async () => (await frames(page, 3), await roll()), { timeout: limit(60_000) }).toBeGreaterThan(before + 0.3);
   await page.keyboard.up('x');
 });
 
@@ -66,7 +66,7 @@ test('Play: space pinches (or grips on a rail), and the pose follows', async ({ 
   await frames(page, 2);
   const p = await page.evaluate(() => (window as any).__rt.hand.pose as string);
   expect(['pinch', 'grip']).toContain(p);
-  await expect.poll(async () => (await frames(page, 3), await page.evaluate((k) => (window as any).__hand.state().w[k] as number, p)), { timeout: 60_000 }).toBeGreaterThan(0.6);
+  await expect.poll(async () => (await frames(page, 3), await page.evaluate((k) => (window as any).__hand.state().w[k] as number, p)), { timeout: limit(60_000) }).toBeGreaterThan(0.6);
   await page.keyboard.up(' ');
 });
 
@@ -121,11 +121,11 @@ test('touch: a one-finger drag on the picture moves the hand', async ({ trip: pa
   const lift = () => page.evaluate(() => (window as any).__finger('pointerup'));
   const [x0, y0] = await tip(page);
   await drag([x0 - 140, y0]);
-  await expect.poll(async () => (await frames(page, 3), (await tip(page))[0]), { timeout: 60_000 }).toBeLessThan(x0 - 40);
+  await expect.poll(async () => (await frames(page, 3), (await tip(page))[0]), { timeout: limit(60_000) }).toBeLessThan(x0 - 40);
   await lift();
   const [x1] = await tip(page);
   await drag([x1 + 140, y0]);
-  await expect.poll(async () => (await frames(page, 3), (await tip(page))[0]), { timeout: 60_000 }).toBeGreaterThan(x1 + 40);
+  await expect.poll(async () => (await frames(page, 3), (await tip(page))[0]), { timeout: limit(60_000) }).toBeGreaterThan(x1 + 40);
   await lift();
 });
 
