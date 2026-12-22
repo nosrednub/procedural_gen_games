@@ -863,6 +863,8 @@ scene.updateMatrixWorld();
 const warmSets = [...(await extra.warm(breathe)), warmSights(decorCtx, drive.s + 4000), strips.warm()];
 await breathe();
 const warmMs = await warmShaders({ renderer, scene, camera: car.camera, target: pass.target, sets: warmSets });
+// (And the arm's own pass: the legs and the lower cabin, hidden until the child looks down, and the glass's drops and finger.)
+pass.warmArm(car.view);
 warmed = { ms: Math.round(warmMs), programs: renderer.info.programs?.length ?? 0 };
 requestAnimationFrame(frame);
 if (params.has('autoplay')) choose('play'); // (only ?autoplay skips the title card; a stale ?play in the address must not)

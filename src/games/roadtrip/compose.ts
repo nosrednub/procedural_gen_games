@@ -388,7 +388,10 @@ export class Compose {
   /** The world (4× MSAA: leaves and grass use alpha-to-coverage; fewer samples on a lower rung of quality.ts). */
   target = Compose.worldTarget(4);
   private static worldTarget(samples: number): THREE.WebGLRenderTarget {
-    return new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, samples, depthBuffer: true });
+    const t = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, samples, depthBuffer: true });
+    // (Only its colour is read: its antialiased depth isn't copied out after each frame for nothing.)
+    t.resolveDepthBuffer = false;
+    return t;
   }
   /** The world's render resolution as a fraction of the screen's (quality.ts): the cabin and the arm stay sharp. */
   private worldScale = 1;
@@ -486,7 +489,7 @@ export class Compose {
     warpK: { value: 0 },
   };
   /** The child's arm, drawn in its own pass (hand3d.ts) into two layers: outside the window and inside the car. */
-  hand: { render(renderer: THREE.WebGLRenderer, camera: THREE.Camera, warp?: THREE.Texture, tunnel?: THREE.Color): void } | null = null;
+  hand: { render(renderer: THREE.WebGLRenderer, camera: THREE.Camera, warp?: THREE.Texture, tunnel?: THREE.Color): void; warm(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void } | null = null;
   private handT: THREE.WebGLRenderTarget;
   private handSamples = 4;
   private size = [1, 1];
@@ -553,6 +556,12 @@ export class Compose {
       depthBuffer: true,
     });
     for (const x of t.textures) (x.colorSpace = THREE.NoColorSpace), (x.generateMipmaps = false);
+    // The lower cabin's layer holds the painting's own colours (0..1, the painting is 8 bits a channel
+    // too): 8 bits suffice there. The arm's two keep half floats: linear light, bright sun past 1, and
+    // at night values a hundredth of that, which 8 bits would band.
+    t.textures[2].type = THREE.UnsignedByteType;
+    // (Only the colours are read: the depth isn't copied out after each frame.)
+    t.resolveDepthBuffer = false;
     this.u.handA.value = t.textures[0];
     this.u.handB.value = t.textures[1];
     this.u.handC.value = t.textures[2];
@@ -642,10 +651,57 @@ export class Compose {
     return out;
   }
 
+  private discard: number[] = [];
+  /**
+   * After an antialiased target is resolved into its textures, its samples are never read again
+   * (the next frame clears them): say so, so a phone's tiled GPU doesn't write them out to memory.
+   * (three.js does this only on Oculus's browser.)
+   */
+  private discardSamples(t: THREE.WebGLRenderTarget, layers: number): void {
+    if (!t.samples) return;
+    const r = this.renderer;
+    const fb = (r.properties.get(t) as { __webglMultisampledFramebuffer?: WebGLFramebuffer }).__webglMultisampledFramebuffer;
+    const gl = r.getContext() as WebGL2RenderingContext;
+    if (!fb || !gl.invalidateFramebuffer) return;
+    const a = this.discard;
+    a.length = 0;
+    for (let i = 0; i < layers; i++) a.push(gl.COLOR_ATTACHMENT0 + i);
+    a.push(t.stencilBuffer ? gl.DEPTH_STENCIL_ATTACHMENT : gl.DEPTH_ATTACHMENT);
+    r.state.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.invalidateFramebuffer(gl.FRAMEBUFFER, a);
+    r.state.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  /**
+   * Under the title card: the arm's pass drawn once with all of it shown (the legs, the lower
+   * cabin), and the glass's drops and finger compiled, so no shader of theirs compiles mid-ride.
+   */
+  warmArm(camera: THREE.Camera): void {
+    const r = this.renderer;
+    const keep = r.getRenderTarget();
+    r.getClearColor(this.keepC);
+    const ca = r.getClearAlpha();
+    r.setClearColor(0x000000, 0);
+    r.setRenderTarget(this.handT);
+    this.hand?.warm(r, camera);
+    r.setRenderTarget(keep);
+    r.setClearColor(this.keepC, ca);
+    this.glass.warm(r);
+  }
+
   /** The render targets and what the renderer holds (a testing aid: scripts/perf.mjs, tests/perf.spec.ts). */
   rendererInfo() {
     const r = this.renderer;
-    const rt = (t: THREE.WebGLRenderTarget) => ({ w: t.width, h: t.height, samples: t.samples, layers: t.textures.length });
+    // (GPU memory, estimated: each layer's samples and its resolved texture, and the depth's.)
+    const bpp = (x: THREE.Texture) => (x.type === THREE.UnsignedByteType ? 4 : x.type === THREE.HalfFloatType ? 8 : 16);
+    const mb = (t: THREE.WebGLRenderTarget) => {
+      const s = t.samples;
+      let b = 0;
+      for (const x of t.textures) b += bpp(x) * (s ? s + 1 : 1);
+      if (t.depthBuffer) b += 4 * (s ? s + 1 : 1);
+      return +((b * t.width * t.height) / 1048576).toFixed(1);
+    };
+    const rt = (t: THREE.WebGLRenderTarget) => ({ w: t.width, h: t.height, samples: t.samples, layers: t.textures.length, mb: mb(t) });
     const shadows: { w: number; h: number }[] = [];
     r.shadowMap.enabled &&
       this.lastScene?.traverseVisible((o) => {
@@ -718,27 +774,31 @@ export class Compose {
     gpuBegin('world');
     r.setRenderTarget(this.target);
     r.render(scene, camera);
+    this.discardSamples(this.target, 1);
     gpuEnd();
     pt = lap('world', pt);
     passDrew('world', info.calls, info.triangles);
     let c0 = info.calls;
     let t0 = info.triangles;
-    // The arm's two layers, cleared to nothing first.
     gpuBegin('arm');
-    r.setRenderTarget(this.handT);
-    r.getClearColor(this.keepC);
-    const ca = r.getClearAlpha();
-    r.setClearColor(0x000000, 0);
-    r.clear(true, true, false);
     // (The painting's place first: the lower cabin is drawn only where it ends.)
     const warp = !this.outside && !!rest && cam.isPerspectiveCamera;
     this.u.warpK.value = warp ? 1 : 0;
     if (warp) this.warp.render(r, rest.camera, cam, rest.body);
     pt = lap('warp', pt);
+    // The arm's layers, cleared to nothing once and drawn straight after (no other target between:
+    // a phone's GPU would otherwise write the cleared layers out and read them back in).
     r.setRenderTarget(this.handT);
-    // (Still clearing to nothing: the renderer clears again as it draws.)
+    r.getClearColor(this.keepC);
+    const ca = r.getClearAlpha();
+    const auto = r.autoClear;
+    r.setClearColor(0x000000, 0);
+    r.clear(true, true, false);
+    r.autoClear = false;
     if (this.hand && !this.outside) this.hand.render(r, camera, warp ? this.warp.target.texture : undefined, this.u.tunC.value);
+    r.autoClear = auto;
     r.setClearColor(this.keepC, ca);
+    this.discardSamples(this.handT, 3);
     gpuEnd();
     pt = lap('arm', pt);
     passDrew('arm', info.calls - c0, info.triangles - t0);

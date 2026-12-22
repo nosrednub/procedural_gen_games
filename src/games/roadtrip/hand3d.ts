@@ -2690,4 +2690,27 @@ export class Hand3D {
     renderer.render(this.root, camera);
     camera.layers.mask = keep;
   }
+
+  /**
+   * Under the title card: the arm's pass drawn once into the bound target with all of it shown (the
+   * legs and the chest, which are hidden until the child looks down, and the lower cabin), so their
+   * shaders are compiled for this pass now, not with a hitch on the first look down mid-ride.
+   * (Compiled with the world's scene they'd be the wrong programs: that scene has the sun's shadows.)
+   */
+  warm(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void {
+    const shown: [THREE.Object3D, boolean][] = [];
+    this.root.traverse((o) => {
+      shown.push([o, o.visible]);
+      o.visible = true;
+    });
+    const fade = this.mat.uniforms.uFade.value;
+    this.mat.uniforms.uFade.value = 1;
+    const keep = camera.layers.mask;
+    camera.layers.set(HAND_LAYER);
+    this.root.updateMatrixWorld(true);
+    renderer.render(this.root, camera);
+    camera.layers.mask = keep;
+    this.mat.uniforms.uFade.value = fade;
+    for (const [o, v] of shown) o.visible = v;
+  }
 }

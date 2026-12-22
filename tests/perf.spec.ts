@@ -193,3 +193,61 @@ test("the child's arm, head and body make little garbage a frame, driving and lo
   expect(driving, 'KB of garbage a frame from the arm, head and body driving').toBeLessThan(20);
   expect(looking, 'KB of garbage a frame from the arm, head and body looking down').toBeLessThan(20);
 });
+
+test('no shader compiles mid-ride: the arm, the legs, the lower cabin and the glass are compiled under the title card', async ({ page }, info) => {
+  test.setTimeout(limit(300_000));
+  await openRoadTrip(page, 'seed=744106&weather=clear&manual&biome=farm&time=0.15');
+  await worldReady(page);
+  /** The programs the arm's pass and the glass have: for each of their materials, the ids of the programs made for it. */
+  const programs = () =>
+    page.evaluate(() => {
+      const rt = (window as any).__rt;
+      const R = rt.pass.renderer;
+      const g = rt.pass.glass;
+      const mats: Record<string, any> = { arm: rt.arm.mat, legs: rt.arm.body3d.mat, lowerCabin: rt.arm.lower.mat, drops: g.dropMat, finger: g.stampMat, fogBack: g.decayMat };
+      const out: Record<string, string> = {};
+      for (const k in mats) out[k] = [...(R.properties.get(mats[k]).programs?.values() ?? [])].map((p: any) => p.id).join(',');
+      return out;
+    });
+  await page.waitForFunction(() => !!(window as any).__rt.perf.first, null, { timeout: limit(90_000) });
+  const ready = await programs();
+  for (const k in ready) expect(ready[k], `${k}: compiled under the title card`).not.toBe('');
+  const drawnArm = async () =>
+    page.evaluate(() => {
+      const rt = (window as any).__rt;
+      rt.perf.reset();
+      rt.step(1, 1 / 30);
+      return rt.perf.report().draws.arm as { calls: number; tris: number };
+    });
+  await page.click('#ride', { force: true });
+  await page.waitForFunction(() => (window as any).__rt?.hand.mode === 'ride', null, { timeout: limit(90_000) });
+  const steps = (n: number) => page.evaluate((n) => (window as any).__rt.step(n, 1 / 30), n);
+  await steps(60);
+  // Not looking down, the legs and the chest are left out of the arm's pass (the view grid, the lower cabin, the arm).
+  const riding = await drawnArm();
+  // The first look down at the legs (it was 120 to 190 ms of compiling on a desktop, several times that on a phone).
+  await page.evaluate(() => (window as any).__head.look(30, 55));
+  await steps(45);
+  const looking = await drawnArm();
+  await page.evaluate(() => (window as any).__head.look(30, 70));
+  await steps(45);
+  // The window up and the finger on the fogged glass, rain on it; then down again.
+  await page.evaluate(() => Object.assign((window as any).__rt.env, { windowUser: 1, rain: 1 }));
+  await steps(150);
+  await page.evaluate(() => ((window as any).__rt.env.windowUser = 0));
+  await steps(120);
+  // The view from outside, and back in.
+  await page.keyboard.press('o');
+  await steps(60);
+  await page.keyboard.press('o');
+  await steps(30);
+  const after = await programs();
+  console.log(`${info.project.name}: programs at the title card ${JSON.stringify(ready)}, after the ride ${JSON.stringify(after)}; arm pass riding ${JSON.stringify(riding)}, looking down ${JSON.stringify(looking)}`);
+  expect(after, 'none of their shaders compiled mid-ride').toEqual(ready);
+  expect(riding.calls, 'the arm pass draws the view grid, the lower cabin and the arm, not the legs').toBe(3);
+  expect(looking.calls, '...and the legs and chest when looking down').toBe(4);
+  // The arm's layers: the lower cabin's in 8 bits (the painting's own depth), the arm's two in half floats, 4 samples
+  // each at the top rung: 120 bytes a pixel with the depth, where it was 140.
+  const arm = await page.evaluate(() => (window as any).__rt.pass.rendererInfo().arm);
+  expect(arm.mb, `the arm's layers, MB (${JSON.stringify(arm)})`).toBeLessThanOrEqual(+((arm.w * arm.h * 120) / 1048576).toFixed(1));
+});

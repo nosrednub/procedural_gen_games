@@ -712,6 +712,20 @@ export class Glass {
     this.u.wsCrust.value = clamp(this.u.wsCrust.value + (env.snow * open * dt) / 50 - dt / 400, 0, 0.85);
   }
 
+  /**
+   * Under the title card: the drops' and the finger's (stamps') shaders compiled for the targets they
+   * draw into, so the first rain or the first line on the fogged glass doesn't stop to compile them.
+   */
+  warm(renderer: THREE.WebGLRenderer): void {
+    const keep = renderer.getRenderTarget();
+    renderer.setRenderTarget(this.drops);
+    renderer.compile(this.dropScene, this.cam);
+    renderer.setRenderTarget(this.mask);
+    renderer.compile(this.stampScene, this.cam);
+    renderer.compile(this.decayScene, this.cam);
+    renderer.setRenderTarget(keep);
+  }
+
   /** Each frame, before the finishing pass: run the glass on to now and draw its two textures. */
   render(renderer: THREE.WebGLRenderer, travel: number, win: number, cabin: boolean): void {
     let dt = this.lastT < 0 ? 0 : clock.t - this.lastT;
