@@ -9,6 +9,7 @@
 // ground, red-rock strata in the canyons) and from the altitude (snow on the peaks,
 // above a snow line that comes down in winter and with snow cover).
 import * as THREE from 'three';
+import { tile as perfTile, tileStep as perfStep, lap as perfLap } from './perf';
 import { RNG, hash3, clamp, lerp, smoothstep } from '../../engine/rng';
 import './fog';
 import { freeGeometry } from './free';
@@ -172,10 +173,53 @@ const FAR_MAT = terrainLayer(paintedGround(new THREE.MeshLambertMaterial({ verte
 /** The snow line through the year (metres): high in summer, low in winter. */
 const SNOW_LINE = [480, 700, 560, 300];
 
+type Queued = { far: boolean; ix: number; iz: number; key: string; d: number; dn: number };
+/** A tile being built: its group (not in the scene until it's done) and the steps left. */
+type Job = { q: Queued; group: THREE.Group; it: Iterator<void, Tile>; ms: number };
+/**
+ * A tile let go half built: its geometry freed, and whatever its decorators handed elsewhere told so
+ * (the 3D tree pool listens for this on the group it was given: tree-pool.ts).
+ */
+function dropBuilt(group: THREE.Group): void {
+  freeGeometry(group);
+  (group as unknown as THREE.Object3D<THREE.Object3DEventMap & { dropped: object }>).dispatchEvent({ type: 'dropped' });
+}
 interface Tile {
   key: string;
   group: THREE.Group;
   ticks: Tick[];
+  /** Round everything on it (the ground, with room above for trees and buildings and a margin). */
+  box: THREE.Box3;
+}
+/** Room around a tile's ground for what stands on it (m): up, and out to every side (a margin for the view moving). */
+const BOX_UP = 45;
+const BOX_OUT = 12;
+/** A tile's box from its ground mesh. */
+function tileBox(m: THREE.Mesh): THREE.Box3 {
+  const g = m.geometry;
+  g.computeBoundingBox();
+  const b = g.boundingBox!.clone();
+  b.min.x -= BOX_OUT;
+  b.min.z -= BOX_OUT;
+  b.max.x += BOX_OUT;
+  b.max.z += BOX_OUT;
+  b.min.y -= BOX_OUT;
+  b.max.y += BOX_UP;
+  return b;
+}
+
+function copySample(o: TerrainSample, T: TerrainSample): void {
+  o.h = T.h;
+  o.bed = T.bed;
+  o.low = T.low;
+  o.base = T.base;
+  o.dist = T.dist;
+  o.d = T.d;
+  o.s = T.s;
+  o.w.set(T.w);
+  o.wet = T.wet;
+  o.fill = T.fill;
+  o.fillCore = T.fillCore;
 }
 
 export class Land {
@@ -183,7 +227,12 @@ export class Land {
   private near = new Map<string, Tile>();
   private far = new Map<string, Tile>();
   /** Tiles to build: `d` orders them; `dn` is how near the tile's nearest point is to the car (m). */
-  private queue: { far: boolean; ix: number; iz: number; key: string; d: number; dn: number }[] = [];
+  private queue: Queued[] = [];
+  /**
+   * The tile being built: building goes a row of ground or one decorator at a time (a generator), so a
+   * frame never waits on a whole tile (tens of ms on a phone): it builds within its budget and stops.
+   */
+  private job: Job | null = null;
   readonly water: THREE.Mesh;
   private decorators: TileDecorator[] = [];
   /** Keep the far tiles all round (the view from outside the car), not only those ahead and beside. */
@@ -212,6 +261,7 @@ export class Land {
   private farDecorators: TileDecorator[] = [];
 
   /** Keep tiles around world (x, z); build a few per call, nearest (and ahead) first. */
+  /** (`budgetMs`: how long it may build this frame; main.ts gives the frame governor's figure, quality.ts.) */
   update(dt: number, t: number, car: CarView, budgetMs = 6): void {
     this.water.position.x = car.x;
     this.water.position.z = car.z;
@@ -264,7 +314,7 @@ export class Land {
           const key = `${ix},${iz}`;
           if (along < -back && (!map.has(key) || behind(mx, mz) < -back - FAR_SLACK)) continue;
           keep.add(key);
-          if (!map.has(key) && !this.queue.some((q) => q.far === far && q.key === key)) {
+          if (!map.has(key) && !(this.job && this.job.q.far === far && this.job.q.key === key) && !this.queue.some((q) => q.far === far && q.key === key)) {
             // Ahead of the car (and the side the child looks at) first.
             const ahead = (mx * fx + mz * fz) / (d || 1);
             // Far tiles by their nearest point (they carry the roadside beyond the near tiles' reach),
@@ -280,19 +330,83 @@ export class Land {
           map.delete(key);
         }
       this.queue = this.queue.filter((q) => q.far !== far || keep.has(q.key));
+      // (A tile half built that's no longer wanted is dropped; its pieces were never added.)
+      if (this.job && this.job.q.far === far && !keep.has(this.job.q.key)) {
+        dropBuilt(this.job.group);
+        this.job = null;
+      }
     };
-    want(false);
-    want(true);
-    this.queue.sort((a, b) => a.d - b.d);
+    // (Which tiles are wanted changes only as the car moves on some metres: worked out again then, or
+    // every half second, or straight away after a jump; not every frame.)
+    const moved = Math.hypot(car.x - this.wantX, car.z - this.wantZ);
+    if (moved > 6 || t - this.wantT > 0.5 || t < this.wantT || this.wide !== this.wantWide || !this.near.size) {
+      this.wantX = car.x;
+      this.wantZ = car.z;
+      this.wantT = t;
+      this.wantWide = this.wide;
+      want(false);
+      want(true);
+      this.queue.sort((a, b) => a.d - b.d);
+    }
     // (Stepping outside, the tiles behind are wanted again: built a little faster while they're due.)
     if (this.wide && this.queue.some((q) => q.far)) budgetMs = Math.max(budgetMs, 10);
     const t0 = performance.now();
-    while (this.queue.length && performance.now() - t0 < budgetMs) {
-      const q = this.queue.shift()!;
-      q.far ? this.buildFar(q.ix, q.iz, q.key) : this.buildNear(q.ix, q.iz, q.key);
+    // (A tile wanted nearer than the one being built, a near one say, goes first: the other waits, half built.)
+    if (this.job && this.queue.length && this.queue[0].d < this.job.q.d - 30) {
+      this.queue.push(this.job.q);
+      this.queue.sort((a, b) => a.d - b.d);
+      this.paused.push(this.job);
+      this.job = null;
     }
+    while (performance.now() - t0 < budgetMs) {
+      if (!this.job) {
+        const q = this.queue.shift();
+        if (!q) break;
+        const held = this.paused.findIndex((j) => j.q.far === q.far && j.q.key === q.key);
+        if (held >= 0) this.job = this.paused.splice(held, 1)[0];
+        else {
+          const group = new THREE.Group();
+          this.job = { q, group, it: q.far ? this.buildFar(q.ix, q.iz, q.key, group) : this.buildNear(q.ix, q.iz, q.key, group), ms: 0 };
+        }
+      }
+      const j = this.job;
+      const b0 = performance.now();
+      const r = j.it.next();
+      const took = performance.now() - b0;
+      j.ms += took;
+      perfStep(took);
+      if (r.done) {
+        const tile = r.value;
+        (j.q.far ? this.far : this.near).set(j.q.key, tile);
+        this.root.add(tile.group);
+        perfTile(j.ms);
+        this.job = null;
+      }
+    }
+    // (Paused tiles no longer queued were let go.)
+    if (this.paused.length)
+      this.paused = this.paused.filter((p) => {
+        const still = this.queue.some((q) => q.far === p.q.far && q.key === p.q.key);
+        if (!still) dropBuilt(p.group);
+        return still;
+      });
+    perfLap('tiles', t0);
     for (const tile of this.near.values()) for (const f of tile.ticks) f(dt, t, car);
   }
+
+  /**
+   * Hide the tiles out of view (`proj`: the camera's projection, as drawn; `camWorld`: its place), so the
+   * renderer doesn't walk through everything on them to find nothing to draw. (Nothing on a tile casts a
+   * sun shadow, so one out of view takes nothing from the picture.)
+   */
+  cull(proj: THREE.Matrix4, camWorld: THREE.Matrix4): void {
+    const m = this.cullM.copy(camWorld).invert().premultiply(proj).multiply(this.root.matrixWorld);
+    this.frustum.setFromProjectionMatrix(m);
+    for (const t of this.near.values()) t.group.visible = this.frustum.intersectsBox(t.box);
+    for (const t of this.far.values()) t.group.visible = this.frustum.intersectsBox(t.box);
+  }
+  private cullM = new THREE.Matrix4();
+  private frustum = new THREE.Frustum();
 
   /**
    * Is everything near the car built? (for the opening frame, and a jump to a new landscape):
@@ -301,48 +415,71 @@ export class Land {
    */
   /** Tiles built now, near and far (testing). */
   get counts(): { near: number; far: number; queued: number } {
-    return { near: this.near.size, far: this.far.size, queued: this.queue.length };
+    return { near: this.near.size, far: this.far.size, queued: this.queue.length + (this.job ? 1 : 0) };
   }
 
   get settled(): boolean {
-    return !this.queue.some((q) => !q.far || q.dn < SETTLE_FAR);
+    const due = (q: Queued) => !q.far || q.dn < SETTLE_FAR;
+    return !(this.job && due(this.job.q)) && !this.queue.some(due);
   }
+  /** Near tiles still to build (the car would otherwise reach bare ground: the governor gives the land more time). */
+  get behind(): number {
+    let n = this.job && !this.job.q.far ? 1 : 0;
+    for (const q of this.queue) if (!q.far) n++;
+    return n;
+  }
+  private paused: Job[] = [];
+  private wantX = NaN;
+  private wantZ = NaN;
+  private wantT = -1e9;
+  private wantWide = false;
 
-  private buildNear(ix: number, iz: number, key: string): void {
+  /** A near tile, a step at a time (see `job`): the ground a few rows at a time, then each decorator. */
+  private *buildNear(ix: number, iz: number, key: string, group: THREE.Group): Generator<void, Tile> {
     const S = NEAR_TILE;
-    const group = new THREE.Group();
-    const tile: Tile = { key, group, ticks: [] };
-    group.add(this.groundMesh(ix * S, iz * S, S, NEAR_RES, GROUND_MAT));
+    const ground = yield* this.groundMesh(ix * S, iz * S, S, NEAR_RES, GROUND_MAT);
+    const tile: Tile = { key, group, ticks: [], box: tileBox(ground) };
+    group.add(ground);
     const ctx: TileCtx = { route: this.route, x0: ix * S, z0: iz * S, size: S, group, rng: new RNG(hash3(this.seed, ix * 7919 + 17, iz)), tick: (f) => tile.ticks.push(f) };
-    for (const d of this.decorators) d(ctx);
-    this.near.set(key, tile);
-    this.root.add(group);
+    for (const d of this.decorators) {
+      yield;
+      d(ctx);
+    }
+    return tile;
   }
 
-  private buildFar(ix: number, iz: number, key: string): void {
+  private *buildFar(ix: number, iz: number, key: string, group: THREE.Group): Generator<void, Tile> {
     const S = FAR_TILE;
-    const group = new THREE.Group();
-    const m = this.groundMesh(ix * S, iz * S, S, FAR_RES, FAR_MAT, true);
+    const m = yield* this.groundMesh(ix * S, iz * S, S, FAR_RES, FAR_MAT, true);
     m.castShadow = false;
     group.add(m);
-    const tile: Tile = { key, group, ticks: [] };
+    const tile: Tile = { key, group, ticks: [], box: tileBox(m) };
     const ctx: TileCtx = { route: this.route, x0: ix * S, z0: iz * S, size: S, group, rng: new RNG(hash3(this.seed, ix * 104729 + 5, iz * 3 + 1)), tick: (f) => tile.ticks.push(f) };
-    for (const d of this.farDecorators) d(ctx);
-    this.far.set(key, tile);
-    this.root.add(group);
+    for (const d of this.farDecorators) {
+      yield;
+      d(ctx);
+    }
+    return tile;
   }
 
-  private groundMesh(x0: number, z0: number, size: number, res: number, mat: THREE.Material, far = false): THREE.Mesh {
+  /** The ground's mesh, yielding every few rows (see `job`). */
+  private *groundMesh(x0: number, z0: number, size: number, res: number, mat: THREE.Material, far = false): Generator<void, THREE.Mesh> {
     const n = Math.round(size / res);
     // Heights on the grid with a border of one, so slopes and normals match across tiles.
     const W = n + 3;
     const H = new Float32Array(W * W);
-    for (let j = 0; j < W; j++)
+    // (Each vertex's whole sample is kept from this pass, so the vertices below don't sample the land again.)
+    const keep = this.samples(n + 1);
+    for (let j = 0; j < W; j++) {
+      if (j % 3 === 2) yield;
       for (let i = 0; i < W; i++) {
         const x = x0 + (i - 1) * res;
         const z = z0 + (j - 1) * res;
-        H[j * W + i] = this.route.ground(x, z);
+        const T = this.route.terrain(x, z);
+        H[j * W + i] = T.h;
+        if (i >= 1 && j >= 1 && i <= n + 1 && j <= n + 1) copySample(keep[(j - 1) * (n + 1) + (i - 1)], T);
       }
+    }
     const N = (n + 1) * (n + 1);
     const pos = new Float32Array(N * 3);
     const nor = new Float32Array(N * 3);
@@ -354,7 +491,8 @@ export class Land {
     // The country's rock (rocks.ts): sandstone, basalt, limestone, slate (granite is what's left).
     const geoW = new Float32Array(N * 4);
     let v = 0;
-    for (let j = 0; j <= n; j++)
+    for (let j = 0; j <= n; j++) {
+      if (j % 8 === 7) yield;
       for (let i = 0; i <= n; i++, v++) {
         const x = x0 + i * res;
         const z = z0 + j * res;
@@ -362,7 +500,7 @@ export class Land {
         let h = H[c];
         const gx = (H[c + 1] - H[c - 1]) / (2 * res);
         const gz = (H[c + W] - H[c - W]) / (2 * res);
-        const T = this.route.terrain(x, z);
+        const T = keep[v];
         if (far) {
           // Coarse land would ride over the road between its corners: sink it along any road,
           // so the road (drawn on top) never vanishes into a hillside in the distance.
@@ -394,6 +532,8 @@ export class Land {
         geoW.set(gw, v * 4);
         geoW[v * 4 + 3] = 1 - gw[3];
       }
+    }
+    this.pools.push(keep);
     const idx: number[] = [];
     for (let j = 0; j < n; j++)
       for (let i = 0; i < n; i++) {
@@ -421,6 +561,14 @@ export class Land {
     m.castShadow = false;
     return m;
   }
+
+  /** Samples kept for a tile's vertices (n × n of them): a set per tile being built, handed back when it's done (`give`), reused tile after tile. */
+  private samples(n: number): TerrainSample[] {
+    const a = this.pools.pop() ?? [];
+    while (a.length < n * n) a.push({ h: 0, bed: 0, low: 0, base: 0, dist: 0, d: 0, s: 0, w: new Float32Array(BIOMES.length), wet: 0, fill: NaN, fillCore: false });
+    return a;
+  }
+  private pools: TerrainSample[][] = [];
 
   // ---- Colour ---------------------------------------------------------------------
 

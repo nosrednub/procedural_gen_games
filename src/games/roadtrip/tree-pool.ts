@@ -58,6 +58,15 @@ export const MAX_3D = 800;
 /** The same for shrubs, hedges and rocks. */
 export const LOD_SHRUB = 55;
 export const MAX_SHRUB = 700;
+/** How many may be 3D right now (the frame governor lowers them on a slow device: quality.ts). */
+export const treeCaps = { trees: MAX_3D, shrubs: MAX_SHRUB, version: 0 };
+/** Set how many trees and shrubs may be whole 3D ones; the rest are painted cards. */
+export function setTreeCaps(trees: number, shrubs: number): void {
+  if (trees === treeCaps.trees && shrubs === treeCaps.shrubs) return;
+  treeCaps.trees = trees;
+  treeCaps.shrubs = shrubs;
+  treeCaps.version++;
+}
 
 /** Trees nearer than this (m) get the full detail; beyond, the far prototype. */
 export const HI_RANGE = 48;
@@ -86,6 +95,7 @@ export class TreePool {
   private v = new THREE.Vector3();
   private sc = new THREE.Vector3();
   private up = new THREE.Vector3(0, 1, 0);
+  private capsSeen = 0;
   /** Trees drawn in 3D after the last refill (for checking the cost). */
   drawn = 0;
 
@@ -103,6 +113,10 @@ export class TreePool {
     });
     this.owners.set(owner, { list, slot, live: false });
     this.dirty = true;
+    // (A tile let go before it was finished never joins the scene: land.ts tells its group so.)
+    (owner as unknown as THREE.Object3D<THREE.Object3DEventMap & { dropped: object }>).addEventListener('dropped', () => {
+      if (this.owners.delete(owner)) this.dirty = true;
+    });
   }
 
   /** Build these species' prototypes now (under the title card), so the first one in view doesn't hitch. */
@@ -170,8 +184,11 @@ export class TreePool {
    */
   update(car: { x: number; z: number; h: number }, camera?: THREE.Camera | null): void {
     for (const [o, e] of this.owners) {
-      if (o.parent) e.live = true;
-      else if (e.live) {
+      // (Trees are drawn only once their tile or strip is in the scene: a tile is built over a few frames.)
+      if (o.parent) {
+        if (!e.live) this.dirty = true;
+        e.live = true;
+      } else if (e.live) {
         this.owners.delete(o);
         this.dirty = true;
       }
@@ -188,6 +205,7 @@ export class TreePool {
       this.camP.set(car.x, 0, car.z);
       this.camF.set(Math.cos(car.h), 0, Math.sin(car.h));
     }
+    if (treeCaps.version !== this.capsSeen) (this.capsSeen = treeCaps.version), (this.dirty = true);
     const moved = Math.hypot(this.camP.x - this.lastX, this.camP.z - this.lastZ);
     const turned = 1 - this.camF.dot(this.lastF);
     if (!this.dirty && moved < 5 && turned < 0.002 && cam === this.lastCam) return;
@@ -221,7 +239,7 @@ export class TreePool {
       const R0 = far + jit * 0.5 + band;
       for (const e of this.owners.values())
         for (const t of e.list) {
-          if (t.kind !== kind) continue;
+          if (t.kind !== kind || !e.live) continue;
           const dx = t.x - cx;
           const dz = t.z - cz;
           const d2 = dx * dx + dz * dz;
@@ -231,8 +249,8 @@ export class TreePool {
       ds.sort((a, b) => a - b);
       return Math.max(30, Math.sqrt(ds[max]) - jit * 0.25);
     };
-    floraU.uLodNear.value = cap(1, LOD_FAR, MAX_3D);
-    floraU.uLodShrub.value = cap(2, LOD_SHRUB, MAX_SHRUB);
+    floraU.uLodNear.value = cap(1, LOD_FAR, treeCaps.trees);
+    floraU.uLodShrub.value = cap(2, LOD_SHRUB, treeCaps.shrubs);
     const Rt = floraU.uLodNear.value + jit * 0.5 + band + 4;
     const Rs = floraU.uLodShrub.value + jit * 0.25 + band + 4;
     /** -1: not drawn in 3D; 0 near detail; 1 far detail. */
@@ -249,7 +267,7 @@ export class TreePool {
     for (const e of this.owners.values()) {
       const L = new Int8Array(e.list.length);
       e.list.forEach((t, i) => {
-        const l = (L[i] = levelOf(t));
+        const l = (L[i] = e.live ? levelOf(t) : -1);
         if (l < 0) return;
         const w = want.get(e.slot[i]) ?? [0, 0];
         w[l as 0 | 1]++;
