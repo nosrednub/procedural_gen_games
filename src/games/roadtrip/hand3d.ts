@@ -51,7 +51,7 @@ import { WINDOW_Z } from './cabin-geom';
 import { EYE } from './car';
 import { env } from './env';
 import { CRUISE } from './drive';
-import { Body3D, hypot2, type BodyInput } from './body3d';
+import { Body3D, basisInto, hypot2, type BodyInput } from './body3d';
 import { CabinLower } from './cabin-lower';
 import { loadBakedArm, compareGeometry } from './arm-bake';
 import { CHILD } from './child-body';
@@ -260,14 +260,6 @@ function reachAlong(want: number, disc: number, qu: number): number {
 /** A value eased toward `to` over a frame of rdt seconds, faster up (rate `up`) than down. */
 function easeTo(v: number, to: number, up: number, down: number, rdt: number): number {
   return v + (to - v) * Math.min(1, rdt * (to > v ? up : down));
-}
-/** Along a segment (t 0..1) the depth into a slab is the least of three lines in t: its value at t, 0 outside the segment. */
-function boxAt(t: number, f0: number, g0: number, f1: number, g1: number, f2: number, g2: number): number {
-  return t < 0 || t > 1 ? 0 : Math.min(f0 + g0 * t, f1 + g1 * t, f2 + g2 * t);
-}
-/** Where two of those lines cross (t), or -1 where they are parallel. */
-function boxCross(fa: number, ga: number, fb: number, gb: number): number {
-  return Math.abs(ga - gb) < 1e-9 ? -1 : (fb - fa) / (ga - gb);
 }
 
 /**
@@ -1464,7 +1456,9 @@ export class Hand3D {
       this.solveArm(false);
       this.qPrev.copy(this.handQ);
       this.orientHand();
-      const moved = this.qPrev.angleTo(this.handQ);
+      // (Quaternion.angleTo, written out)
+      const qp = this.qPrev, qh = this.handQ;
+      const moved = 2 * Math.acos(Math.abs(Math.max(-1, Math.min(1, qp.x * qh.x + qp.y * qh.y + qp.z * qh.z + qp.w * qh.w))));
       // (Turning further each round than the last: see-sawing. Smaller steps.)
       if (moved > last * 0.9) rx = Math.max(0.12, rx * 0.5);
       last = moved;
@@ -1536,16 +1530,26 @@ export class Hand3D {
   private inBoxAcc(a: THREE.Vector3, b: THREE.Vector3, r: number, rv: number, z0: number, z1: number, drop: number): void {
     // Along the segment (t 0..1) the depth past each of the three faces is linear in t, and the
     // depth into the slab is the least of them: its deepest is at an end or where two cross.
+    // (All written out here, with no calls that hand back a number: this runs several hundred times a frame.)
+    const w = this.win;
     const f0 = a.z + r - z0, g0 = b.z - a.z;
-    const f1 = this.sillY(a.x) - drop - LIP_GIVE - (a.y - rv), g1 = this.win.sd * (b.x - a.x) - (b.y - a.y);
+    const f1 = w.sc + w.sd * a.x - drop - LIP_GIVE - (a.y - rv), g1 = w.sd * (b.x - a.x) - (b.y - a.y);
     const f2 = z1 - (a.z - r), g2 = -(b.z - a.z);
-    let m = Math.max(this.acc, boxAt(0, f0, g0, f1, g1, f2, g2));
-    m = Math.max(m, boxAt(1, f0, g0, f1, g1, f2, g2));
-    m = Math.max(m, boxAt(boxCross(f0, g0, f1, g1), f0, g0, f1, g1, f2, g2));
-    m = Math.max(m, boxAt(boxCross(f0, g0, f2, g2), f0, g0, f1, g1, f2, g2));
-    m = Math.max(m, boxAt(boxCross(f1, g1, f2, g2), f0, g0, f1, g1, f2, g2));
+    const ts = this.boxT;
+    ts[0] = 0;
+    ts[1] = 1;
+    ts[2] = Math.abs(g0 - g1) < 1e-9 ? -1 : (f1 - f0) / (g0 - g1);
+    ts[3] = Math.abs(g0 - g2) < 1e-9 ? -1 : (f2 - f0) / (g0 - g2);
+    ts[4] = Math.abs(g1 - g2) < 1e-9 ? -1 : (f2 - f1) / (g1 - g2);
+    let m = this.acc;
+    for (let k = 0; k < 5; k++) {
+      const t = ts[k];
+      if (t < 0 || t > 1) continue;
+      m = Math.max(m, Math.min(Math.min(f0 + g0 * t, f1 + g1 * t), f2 + g2 * t));
+    }
     this.acc = m;
   }
+  private boxT = new Float64Array(5);
   private anchorC = V();
 
   /**
@@ -1682,9 +1686,15 @@ export class Hand3D {
       this.lphi = sw;
       return;
     }
-    const off = Math.acos(clamp((zMax - C.z) / R, -1, 1));
-    const p1 = this.nearPhi(base + off);
-    const p2 = this.nearPhi(base - off);
+    let oc = (zMax - C.z) / R;
+    oc = oc < -1 ? -1 : oc > 1 ? 1 : oc;
+    const off = Math.acos(oc);
+    // (nearPhi, written out: the swivel x nearest where the elbow was, going round the circle)
+    const ph = this.phiS;
+    const x1p = base + off;
+    const x2p = base - off;
+    const p1 = ph + Math.atan2(Math.sin(x1p - ph), Math.cos(x1p - ph));
+    const p2 = ph + Math.atan2(Math.sin(x2p - ph), Math.cos(x2p - ph));
     // (The one nearer the swivel asked; where the two are nearly as near, the one nearer where
     // it was, so it never flips side to side.)
     const d1 = Math.abs(Math.atan2(Math.sin(p1 - sw), Math.cos(p1 - sw)));
@@ -1807,7 +1817,12 @@ export class Hand3D {
         const c = this.cost;
         if (c < best) (best = c), (bp = p);
       }
-      const pc = mid + clamp(Math.atan2(Math.sin(phi - mid), Math.cos(phi - mid)), lo - mid, hi - mid);
+      // (clamp(wrapped angle, lo - mid, hi - mid) written out, as at the two places below: the helper is
+      // a call with computed numbers, and these make garbage each time.)
+      let cw = Math.atan2(Math.sin(phi - mid), Math.cos(phi - mid));
+      const c0 = lo - mid, c1 = hi - mid;
+      cw = cw < c0 ? c0 : cw > c1 ? c1 : cw;
+      const pc = mid + cw;
       this.costAt(pc);
       if (this.cost <= best + 1e-6) bp = pc;
       phi = bp;
@@ -1817,9 +1832,19 @@ export class Hand3D {
     // (Only for the pose drawn: the trial placements, which decide how far out the hand can go,
     // see the swivel the arm would take there, not where it is on its way.)
     const turn = this.turning ? PHI_RATE * this.dtC : Math.PI;
-    phi = this.phiS + clamp(Math.atan2(Math.sin(phi - this.phiS), Math.cos(phi - this.phiS)), -turn, turn);
+    {
+      let tw = Math.atan2(Math.sin(phi - this.phiS), Math.cos(phi - this.phiS));
+      const nt = -turn;
+      tw = tw < nt ? nt : tw > turn ? turn : tw;
+      phi = this.phiS + tw;
+    }
     // ...and always below the shoulder-to-wrist line: a hard limit, last.
-    phi = mid + clamp(Math.atan2(Math.sin(phi - mid), Math.cos(phi - mid)), lo - mid, hi - mid);
+    {
+      let rw = Math.atan2(Math.sin(phi - mid), Math.cos(phi - mid));
+      const r0 = lo - mid, r1 = hi - mid;
+      rw = rw < r0 ? r0 : rw > r1 ? r1 : rw;
+      phi = mid + rw;
+    }
     this.elbowAt(phi, E);
     this.intoAcc();
     let worst = this.acc;
@@ -1923,10 +1948,31 @@ export class Hand3D {
   }
   /** The elbow's circle for a shoulder S, a unit direction n to the wrist and the elbow's angle there (cos, sin). */
   private frame(S: THREE.Vector3, n: THREE.Vector3, ca: number, sa: number): void {
+    // (The pole across the line, its normal and the circle's middle, with the vector arithmetic written out: the
+    // engine's calls with computed numbers make garbage, and this is asked for on every trial.)
     const P = this.poleV;
-    const pole = this.pC.copy(P).addScaledVector(n, -n.dot(P)).normalize();
+    const pole = this.pC;
+    const nd = -(n.x * P.x + n.y * P.y + n.z * P.z);
+    pole.x = P.x;
+    pole.y = P.y;
+    pole.z = P.z;
+    pole.x += n.x * nd;
+    pole.y += n.y * nd;
+    pole.z += n.z * nd;
+    const pl = Math.sqrt(pole.x * pole.x + pole.y * pole.y + pole.z * pole.z) || 1;
+    const pinv = 1 / pl;
+    pole.x *= pinv;
+    pole.y *= pinv;
+    pole.z *= pinv;
     this.sideC.crossVectors(n, pole);
-    this.cC.copy(S).addScaledVector(n, UPPER * ca);
+    const cu = UPPER * ca;
+    const C = this.cC;
+    C.x = S.x;
+    C.y = S.y;
+    C.z = S.z;
+    C.x += n.x * cu;
+    C.y += n.y * cu;
+    C.z += n.z * cu;
     this.rrC = UPPER * sa;
   }
   private rrC = 0;
@@ -2100,7 +2146,7 @@ export class Hand3D {
       Y.y += Zn.y * sn;
       Y.z += Zn.z * sn;
     }
-    this.fa3.makeBasis(a, Y, this.zbC.crossVectors(a, Y));
+    basisInto(this.fa3, a, Y, this.zbC.crossVectors(a, Y));
     this.q2.setFromRotationMatrix(this.fa3);
     // H = forearm · Ry(-dev) · Rz(ext)  (the two turns are worked out once a frame, in wrist)
     this.handQ.copy(this.q2).multiply(this.qdW).multiply(this.qeW);
@@ -2258,7 +2304,7 @@ export class Hand3D {
     // (The frame's top is above the picture: nothing reachable crosses it.)
     let m = Math.max(this.acc, xr + r - x);
     m = Math.max(m, x - (xf - r));
-    this.acc = Math.max(m, this.sillY(x) - LIP_GIVE + rv - y);
+    this.acc = Math.max(m, w.sc + w.sd * x - LIP_GIVE + rv - y);
   }
 
   private fa3 = new THREE.Matrix4();
@@ -2428,21 +2474,30 @@ export class Hand3D {
     // the hand about it, the flexion leaves the hand's z where it is).
     const Y = this.wgY.crossVectors(hz, a);
     if (Y.lengthSq() < 1e-8) Y.copy(this.wgX.set(0, 1, 0).applyQuaternion(this.handQ)).addScaledVector(a, -this.wgX.dot(a));
-    Y.normalize();
+    {
+      const yl = Math.sqrt(Y.x * Y.x + Y.y * Y.y + Y.z * Y.z) || 1;
+      const yinv = 1 / yl;
+      Y.x *= yinv;
+      Y.y *= yinv;
+      Y.z *= yinv;
+    }
     hx.set(1, 0, 0).applyQuaternion(this.handQ);
-    let tw = Math.atan2(this.wgT.crossVectors(Ye, Y).dot(a), Ye.dot(Y));
+    const wt = this.wgT.crossVectors(Ye, Y);
+    let tw = Math.atan2(wt.x * a.x + wt.y * a.y + wt.z * a.z, Ye.x * Y.x + Ye.y * Y.y + Ye.z * Y.z);
     // (Of the turns that give the same hand, the one nearest the twist last drawn.)
     tw = this.twC + Math.atan2(Math.sin(tw - this.twC), Math.cos(tw - this.twC));
     const twK = clamp(tw, TW_MIN - 4 * DEG, TW_MAX + 4 * DEG);
     const Yt = this.wgY.copy(Ye).applyAxisAngle(a, twK);
     const Zt = this.wgT.crossVectors(a, Yt);
-    const dev = Math.atan2(-hz.dot(a), hz.dot(Zt));
-    const ext = Math.asin(clamp(hx.dot(Yt), -1, 1));
+    const dev = Math.atan2(-(hz.x * a.x + hz.y * a.y + hz.z * a.z), hz.x * Zt.x + hz.y * Zt.y + hz.z * Zt.z);
+    let es = hx.x * Yt.x + hx.y * Yt.y + hx.z * Yt.z;
+    es = es < -1 ? -1 : es > 1 ? 1 : es;
+    const ext = Math.asin(es);
     const devK = clamp(dev, -WG_DEV, WG_DEV);
     const extK = clamp(ext, WG_FLEX, WG_EXT);
     this.twC = twK;
     if (twK === tw && devK === dev && extK === ext) return;
-    this.fa3.makeBasis(a, Yt, Zt);
+    basisInto(this.fa3, a, Yt, Zt);
     this.handQ.setFromRotationMatrix(this.fa3).multiply(this.qd.setFromAxisAngle(this.Yax, -devK)).multiply(this.qe.setFromAxisAngle(this.Zax, extK));
     this.wristHeld++;
   }
@@ -2489,9 +2544,9 @@ export class Hand3D {
     const ua = this.pUa.subVectors(E, S).normalize();
     const hinge = this.pHinge.crossVectors(a, Ye).normalize();
     const uy = this.pUy.crossVectors(hinge, ua).normalize();
-    this.setBone(B_UPPER, S, this.q.setFromRotationMatrix(this.m4.makeBasis(ua, uy, hinge)));
+    this.setBone(B_UPPER, S, this.q.setFromRotationMatrix(basisInto(this.m4, ua, uy, hinge)));
     // The forearm's four bones, all in the hinge's frame (the twist is the shader's).
-    this.q.setFromRotationMatrix(this.m4.makeBasis(a, Ye, this.pZ.crossVectors(a, Ye)));
+    this.q.setFromRotationMatrix(basisInto(this.m4, a, Ye, this.pZ.crossVectors(a, Ye)));
     for (let i = 0; i < 4; i++) this.setBone(B_FA + i, this.pAt.copy(E).addScaledVector(a, (FORE * i) / 3), this.q);
     this.setBone(B_HAND, W, this.handQ);
     const Hm = this.Hm.compose(W, this.handQ, ONE);

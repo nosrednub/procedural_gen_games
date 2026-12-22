@@ -693,6 +693,30 @@ export function hypot3(x: number, y: number, z: number): number {
   sum = prelim;
   return Math.sqrt(sum) * max;
 }
+/**
+ * m.makeBasis(x, y, z), the same numbers: written straight into the matrix, since the engine's version passes sixteen
+ * numbers to `set`, and each call of that made a good deal of garbage.
+ */
+export function basisInto(m: THREE.Matrix4, x: THREE.Vector3, y: THREE.Vector3, z: THREE.Vector3): THREE.Matrix4 {
+  const te = m.elements;
+  te[0] = x.x;
+  te[4] = y.x;
+  te[8] = z.x;
+  te[12] = 0;
+  te[1] = x.y;
+  te[5] = y.y;
+  te[9] = z.y;
+  te[13] = 0;
+  te[2] = x.z;
+  te[6] = y.z;
+  te[10] = z.z;
+  te[14] = 0;
+  te[3] = 0;
+  te[7] = 0;
+  te[11] = 0;
+  te[15] = 1;
+  return m;
+}
 const BELT_ANCHOR = new THREE.Vector3(-0.98, 1.22, 0.79);
 const NB = 7; // bones: 0-2 right leg, 3-5 left leg, 6 torso
 const BELT_N = 26;
@@ -865,7 +889,7 @@ export class Body3D {
   /** A bone's frame: x along it, y its front, from (origin, x, y). */
   private frame(m: THREE.Matrix4, o: THREE.Vector3, x: THREE.Vector3, y: THREE.Vector3, sx = 1): void {
     const z = this.Z.crossVectors(x, y).normalize();
-    m.makeBasis(this.v.copy(x).multiplyScalar(sx), y, z).setPosition(o);
+    basisInto(m, this.v.copy(x).multiplyScalar(sx), y, z).setPosition(o);
   }
 
   update(o: BodyInput): void {
@@ -1139,7 +1163,7 @@ export class Body3D {
     const d = this.bD.copy(pts[HALF + 1]).sub(pts[HALF]).normalize();
     const up = this.bUp.set(0.45, 1, 0).normalize();
     const side = this.bSide.crossVectors(up, d).normalize();
-    const m = this.bM.makeBasis(d, side, up).setPosition(this.bQ.copy(buckle).addScaledVector(d, -0.01));
+    const m = basisInto(this.bM, d, side, up).setPosition(this.bQ.copy(buckle).addScaledVector(d, -0.01));
     const bPos = this.bPos;
     const bNrm = this.bNrm;
     for (let i = 0; i < this.buckleN; i++) {
