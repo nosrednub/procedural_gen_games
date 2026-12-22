@@ -8,6 +8,7 @@ import { paintWildlife, Cell } from './wildlife-paint';
 import { floraU } from './flora-mat';
 import { BeastMesh } from './beast-mesh';
 import { Birds } from './bird-mesh';
+import { ripples } from './wildlife-ripple';
 
 /** Sprites at most (only butterflies now). */
 const MAX = 240;
@@ -116,7 +117,7 @@ export class WildGL {
     this.glow = new THREE.Points(g, gm);
     this.glow.frustumCulled = false;
     this.glow.renderOrder = 6;
-    parent.add(this.mesh, this.glow, this.birds.group);
+    parent.add(this.mesh, this.glow, this.birds.group, ripples().mesh);
     for (const [sp, n] of BEASTS) {
       const b = new BeastMesh(sp, n);
       this.beasts.set(sp, b);

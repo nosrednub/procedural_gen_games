@@ -104,6 +104,8 @@ export class Beast {
   swish = 0;
   /** Sitting up on the hind legs (a rabbit, a marmot), 0..1. */
   sit = 0;
+  /** After `solve`: how far the tail is above the ground at its lowest (metres at scale 1; testing). */
+  tailClear = 0;
   // ---- Its own state ----
   /** Its last pose (beast-mesh.ts), the frame it was posed, and its turn among the far ones. */
   cache: Float32Array | null = null;
@@ -315,8 +317,11 @@ export class Beast {
       rot.makeRotationZ(pitch + extra + sitP).multiply(tmp.makeRotationX(-roll));
       out.makeTranslation(piv.x, py, piv.z).multiply(rot).multiply(tmp.makeTranslation(-piv.x, -piv.y, -piv.z));
     };
-    torso(-flex * mv, M[HIPS], Rt[HIPS]);
-    torso(flex * mv - S.graze * 0.1, M[CHEST], Rt[CHEST]);
+    // (Sat right up, the haunches stay a little back and the chest comes upright over them: a
+    // round belly, not a post.)
+    const upright = clamp(S.sit - 1, 0, 1);
+    torso(-flex * mv - upright * 0.5, M[HIPS], Rt[HIPS]);
+    torso(flex * mv - S.graze * 0.1 + upright * 0.12, M[CHEST], Rt[CHEST]);
 
     // ---- Neck and head ----
     const nk = sp.neck;
@@ -339,7 +344,7 @@ export class Beast {
     const walkNod = Math.sin(ph * TAU * 2) * 0.05 * mv * (this.gait === 'walk' ? 1 : 0.4);
     let neckA = alertN + (grazeN - alertN) * S.graze;
     neckA += (sleepN - neckA) * S.sleep + walkNod + (this.gait === 'bound' || this.gait === 'gallop' ? -0.25 * mv : 0);
-    const chestPitch = pitch + flex * mv - S.graze * 0.1 + sitP;
+    const chestPitch = pitch + flex * mv - S.graze * 0.1 + sitP + upright * 0.12;
     const dN = neckA - restN - chestPitch;
     Rt[NECK].copy(Rt[CHEST]).multiply(tmp.makeRotationY(-yawN)).multiply(tmp2.makeRotationZ(dN));
     child(NECK, CHEST, RS.neck);
@@ -364,15 +369,62 @@ export class Beast {
       Rt[bone].copy(Rt[HEAD]).multiply(tmp.makeRotationZ(-back + flick)).multiply(tmp2.makeRotationX(sd * out2));
       child(bone, HEAD, RS.ear[e]);
     }
-    // Tail: hanging, swishing, or up (a deer's flag, a running fox's brush level).
+    // Tail: hanging, swishing, or up (a deer's flag, a running fox's brush level). Lying or sat
+    // down it rests on the ground, curled round toward the flank, and never goes into it.
     {
       const swish = Math.sin(this.t * 3.1 + this.seed * 9) * 0.45 * this.swish * (0.6 + 0.4 * Math.sin(this.t * 0.7));
       const runLift = (this.gait === 'gallop' || this.gait === 'bound' ? 0.35 : this.gait === 'trot' ? 0.15 : 0) * mv;
+      const down = Math.max(S.lie, Math.min(1, S.sit));
+      const curl = down * (this.seed > 0.5 ? 0.75 : -0.75);
       const up = S.flag * 1.9 + runLift + Math.sin(ph * TAU * 2) * 0.05 * mv;
-      Rt[TAIL1].copy(Rt[HIPS]).multiply(tmp.makeRotationZ(-up)).multiply(tmp2.makeRotationY(swish));
-      child(TAIL1, HIPS, w.set(sp.tail.x, sp.tail.y, 0));
-      Rt[TAIL2].copy(Rt[TAIL1]).multiply(tmp.makeRotationY(swish * 0.8)).multiply(tmp2.makeRotationZ(-S.flag * 0.3 + Math.sin(this.t * 2 + this.seed) * 0.04));
-      child(TAIL2, TAIL1, RS.tail2);
+      const bend = -S.flag * 0.3 + Math.sin(this.t * 2 + this.seed) * 0.04 * (1 - down);
+      const tl = sp.tail;
+      const root = tailRoot.set(tl.x, tl.y, 0);
+      const pose = (u: number, b: number) => {
+        Rt[TAIL1].copy(Rt[HIPS]).multiply(tmp.makeRotationZ(-u)).multiply(tmp2.makeRotationY(swish + curl));
+        child(TAIL1, HIPS, root);
+        Rt[TAIL2].copy(Rt[TAIL1]).multiply(tmp.makeRotationY(swish * 0.8 + curl * 0.6)).multiply(tmp2.makeRotationZ(b));
+        child(TAIL2, TAIL1, RS.tail2);
+      };
+      // How far each part of the tail is above the ground (- below), its thickness allowed for.
+      const rr = tl.r * (tl.hair ? 1.6 : tl.bush ? 1.4 : 1) + 0.006;
+      const clear1 = () => {
+        const p = w.copy(RS.tail2).applyMatrix4(M[TAIL1]);
+        return p.y - groundAt(p.x, p.z) - rr;
+      };
+      const clear2 = () => {
+        const p = w.copy(tailTip(sp, w2)).applyMatrix4(M[TAIL2]);
+        return p.y - groundAt(p.x, p.z) - rr * 0.8;
+      };
+      let u = up;
+      let b = bend;
+      pose(u, b);
+      // (Lifting the first half lifts the second with it: find the least lift that clears, then the second's.)
+      if (clear1() < 0) {
+        let lo = u;
+        let hi = u + 2.6;
+        for (let k = 0; k < 10; k++) {
+          const mid = (lo + hi) / 2;
+          pose(mid, b);
+          if (clear1() < 0) lo = mid;
+          else hi = mid;
+        }
+        u = hi;
+        pose(u, b);
+      }
+      if (clear2() < 0) {
+        let lo = b;
+        let hi = b - 2.6;
+        for (let k = 0; k < 10; k++) {
+          const mid = (lo + hi) / 2;
+          pose(u, mid);
+          if (clear2() < 0) lo = mid;
+          else hi = mid;
+        }
+        b = hi;
+        pose(u, b);
+      }
+      this.tailClear = Math.min(clear1(), clear2());
     }
 
     // ---- Legs ----
@@ -422,6 +474,13 @@ export class Beast {
         tx += (sx - tx) * k;
         ty += (sy - ty) * k;
         ta += ((fore ? 1.2 * up : -1.45) - ta) * k;
+        // Right up (a marmot on watch): the front paws held together in front of the chest, hanging from the wrists.
+        if (fore && up > 0) {
+          const reach = L.len[0] + L.len[1];
+          tx += (hx + reach * 0.5 - tx) * up;
+          ty += (hy - reach * 0.75 - L.len[2] - ty) * up;
+          ta += (0.25 - ta) * up;
+        }
       }
       // Lying: legs folded under the body.
       if (S.lie > 0) {
@@ -487,6 +546,14 @@ export class Beast {
       out[k + 11] = e[14];
     }
   }
+}
+
+const tailRoot = new THREE.Vector3();
+const w2 = new THREE.Vector3();
+/** The tip of a species' tail, in the rest pose. */
+function tailTip(sp: BeastSpec, out: THREE.Vector3): THREE.Vector3 {
+  const tl = sp.tail;
+  return out.set(tl.x - Math.cos(tl.hang) * tl.len, tl.y - Math.sin(tl.hang) * tl.len, 0);
 }
 
 /** A child bone: its rotation is in Rt[b]; its joint (rest `j`) goes where the parent carries it. */

@@ -8,6 +8,9 @@
 // stretches out on its neck (a heron's strike), the tail cocks, the legs swing as it walks and
 // tuck back (or trail, a heron's) in flight. Where it is and which way it faces, pitches and
 // banks is its instance matrix; its colours are a palette row (a drake and a duck share a shape).
+// A heron folds its neck into an S to fly (or hunched at rest), its legs and toes trailing; a
+// bird standing keeps its legs upright however its body leans. Each shape has a light mesh too,
+// for birds only a few pixels long on screen (a far flock), drawn in a second instanced mesh.
 //
 // Model space as the animals: x forward, y up, z to the bird's right; the origin in the middle
 // of the body. Feet `stand` metres below it (perching, the caller's point is the feet: see `y`).
@@ -56,6 +59,11 @@ interface BirdSpec {
   ring?: boolean;
   /** Its neck held drawn in at rest, out when stretched (a heron's S). */
   neckOut?: number;
+  /**
+   * The neck folded into an S (a heron's in flight, hunched on the bank): the curve from the neck's
+   * base as a cubic's three other points (x, y in neck lengths, from the base) and the head's turn (radians).
+   */
+  tuck?: [number, number, number, number, number, number, number];
 }
 
 const SHAPES: Record<string, BirdSpec> = {
@@ -67,7 +75,7 @@ const SHAPES: Record<string, BirdSpec> = {
   hawk: { L: 0.32, D: 0.17, W: 0.16, head: 0.055, neck: [0.02, 1.0, 0.055], bill: [0.035, 0.03, 0.7], tail: [0.2, 0.09, 0, 0.05], wing: [0.6, 0.24, 2], leg: [0.12, 0.014] },
   owl: { L: 0.24, D: 0.2, W: 0.2, head: 0.1, neck: [0.01, 1.2, 0.08], bill: [0.025, 0.02, 0.9], tail: [0.12, 0.08, 0, 0.05], wing: [0.5, 0.22, 2], leg: [0.09, 0.016] },
   duck: { L: 0.38, D: 0.2, W: 0.22, head: 0.055, neck: [0.13, 1.3, 0.042], bill: [0.06, 0.018, 0.05, 1.6], tail: [0.08, 0.06, 0, -0.35], wing: [0.42, 0.15, 1], leg: [0.06, 0.01], ring: true },
-  heron: { L: 0.42, D: 0.2, W: 0.17, head: 0.048, neck: [0.5, 1.15, 0.035], bill: [0.15, 0.026, 0.05], tail: [0.1, 0.07, 0, 0.3], wing: [0.85, 0.3, 2], leg: [0.55, 0.012], crest: 0.07, neckOut: 0.3 },
+  heron: { L: 0.42, D: 0.2, W: 0.17, head: 0.048, neck: [0.5, 1.15, 0.035], bill: [0.15, 0.026, 0.05], tail: [0.1, 0.07, 0, 0.3], wing: [0.85, 0.3, 2], leg: [0.55, 0.012], crest: 0.07, neckOut: 0.3, tuck: [0.5, -0.12, 0.5, -0.62, 0.14, 0.06, -0.1] },
   roadrunner: { L: 0.26, D: 0.12, W: 0.1, head: 0.05, neck: [0.08, 0.9, 0.035], bill: [0.055, 0.016, 0.12], tail: [0.3, 0.05, 0, -0.25], wing: [0.24, 0.1, 0], leg: [0.2, 0.008], crest: 0.045 },
   bat: { L: 0.07, D: 0.045, W: 0.045, head: 0.022, neck: [0.005, 1, 0.02], bill: [0.008, 0.012, 0], tail: [0.0, 0.0, 0, 0], wing: [0.15, 0.08, 3], leg: [0.01, 0.003] },
 };
@@ -132,10 +140,16 @@ interface Joints {
   stand: number;
   /** Length nose to tail (for keeping far birds legible). */
   length: number;
+  /** The neck's axis as built (base x, y; angle up; length), and its S when tucked (the cubic's points, metres from the base; the head's turn). */
+  neckAx: THREE.Vector4;
+  tuck1: THREE.Vector4;
+  tuck2: THREE.Vector4;
+  /** Leg length. */
+  leg: number;
 }
 
-function buildShape(sp: BirdSpec): { geo: THREE.BufferGeometry; j: Joints } {
-  const g = new Builder();
+function buildShape(sp: BirdSpec, lod = 0): { geo: THREE.BufferGeometry; j: Joints } {
+  const g = new Builder(lod);
   const { L, D, W } = sp;
   const ring = (p: THREE.Vector3, up: THREE.Vector3, rh: number, rw: number, part: number, w: number, reg: number, belly = 0, bot?: number): Ring => ({ p, up, rh, rw, bot, b0: part, b1: part, w, reg, belly });
 
@@ -259,22 +273,41 @@ function buildShape(sp: BirdSpec): { geo: THREE.BufferGeometry; j: Joints } {
       );
       // Toes forward.
       const f = h.clone().add(v3(0, -ll, 0));
-      g.loft([0, 1].map((t) => ring(f.clone().add(v3(t * ll * 0.35 + 0.002, 0, 0)), Y, lr * 0.7, lr * (1.4 - t), part, 1, G.LEG)), 4);
+      // (Weight 2 marks the toes, for the shader to fold them back in flight.)
+      g.loft([0, 1].map((t) => ring(f.clone().add(v3(t * ll * 0.35 + 0.002, 0, 0)), Y, lr * 0.7, lr * (1.4 - t), part, 2, G.LEG)), 4);
     }
   }
   const geo = g.geometry();
   geo.userData.shared = true;
   const neckExt = v3(Math.cos(0.5), Math.sin(0.5), 0).multiplyScalar(sp.neckOut ?? 0);
+  const tk = sp.tuck ?? [0, 0, 0, 0, 0, 0, 0];
   return {
     geo,
-    j: { shoulder: sh, elbow: span * 0.5, foldZ: W * 0.42, foldK: Math.min(0.75, (L * 0.68) / span), neckBase: nb.clone().addScaledVector(nd, -nl * 0.1), neckExt, tail: tr, hip, stand, length: L + tl * 0.6 + sp.bill[0] },
+    j: {
+      shoulder: sh,
+      elbow: span * 0.5,
+      foldZ: W * 0.42,
+      foldK: Math.min(0.75, (L * 0.68) / span),
+      neckBase: nb.clone().addScaledVector(nd, -nl * 0.1),
+      neckExt,
+      tail: tr,
+      hip,
+      stand,
+      length: L + tl * 0.6 + sp.bill[0],
+      neckAx: new THREE.Vector4(nb.x, nb.y, nup, nl),
+      tuck1: new THREE.Vector4(tk[0] * nl, tk[1] * nl, tk[2] * nl, tk[3] * nl),
+      tuck2: new THREE.Vector4(tk[4] * nl, tk[5] * nl, tk[6], 0),
+      leg: ll,
+    },
   };
 }
 
 const shapes = new Map<string, { geo: THREE.BufferGeometry; j: Joints }>();
-function shapeOf(name: string) {
-  let s = shapes.get(name);
-  if (!s) shapes.set(name, (s = buildShape(SHAPES[name])));
+/** A shape's mesh, built once: `lod` 1 the light one for far away. */
+function shapeOf(name: string, lod = 0) {
+  const key = lod ? name + ':far' : name;
+  let s = shapes.get(key);
+  if (!s) shapes.set(key, (s = buildShape(SHAPES[name], lod)));
   return s;
 }
 
@@ -292,6 +325,12 @@ const VS = /* glsl */ `
   uniform vec3 uNeckExt;
   uniform vec3 uTail;
   uniform vec3 uHip;
+  uniform vec4 uNeckAx;
+  uniform vec4 uTuck1;
+  uniform vec4 uTuck2;
+  // The tucked neck's curve (from its base) at u, and its direction.
+  vec2 sBez(float u) { float v = 1.0 - u; return 3.0 * v * v * u * uTuck1.xy + 3.0 * v * u * u * uTuck1.zw + u * u * u * uTuck2.xy; }
+  vec2 sBezD(float u) { float v = 1.0 - u; return 3.0 * v * v * uTuck1.xy + 6.0 * v * u * (uTuck1.zw - uTuck1.xy) + 3.0 * u * u * (uTuck2.xy - uTuck1.zw); }
   flat varying float vReg;
   flat varying float vRow;
   varying float vBelly;
@@ -326,13 +365,28 @@ const VS = /* glsl */ `
       n = normalize(mix(sn, fn, k));
     } else if (part == 1 || part == 9) {
       float k = part == 1 ? 1.0 : w;
+      // Tucked: each ring of the neck moved onto the S (turned with it), the head carried on its end.
+      float tk = aP3.z;
+      if (tk > 0.0) {
+        float u = clamp(k, 0.0, 1.0);
+        vec2 a = uNeckAx.xy + vec2(cos(uNeckAx.z), sin(uNeckAx.z)) * uNeckAx.w * u;
+        vec2 d = sBezD(max(u, 0.02));
+        float ang = part == 1 ? uTuck2.z : atan(d.y, d.x) - uNeckAx.z;
+        mat3 T = rZ(ang);
+        vec3 q = vec3(uNeckAx.xy + sBez(u), 0.0) + T * (p - vec3(a, 0.0));
+        p = mix(p, q, tk);
+        n = normalize(mix(n, T * n, tk));
+      }
       p += uNeckExt * aP3.x * k;
       turn(p, n, vec3(uNeck.xy, 0.0), rY(-aP2.y * k) * rZ(-aP2.x * k));
     } else if (part == 6) {
       turn(p, n, uTail, rZ(-aP1.w));
     } else if (part == 7 || part == 8) {
       float sd = part == 7 ? 1.0 : -1.0;
-      float a = mix(-1.45, aP2.w * sd, aP2.z);
+      // Tucked back in flight, the toes trail too (folded down at the ankle first).
+      if (w > 1.5) turn(p, n, vec3(uHip.x, uHip.y - uHip.z, 0.0), rZ(-1.5 * (1.0 - aP2.z)));
+      // (Standing, the legs stay upright however the body leans: aP3.w undoes its pitch.)
+      float a = mix(-1.45, aP2.w * sd - aP3.w, aP2.z);
       turn(p, n, vec3(uHip.x, uHip.y, 0.0), rZ(a));
     }
   }`;
@@ -374,7 +428,10 @@ function birdMaterial(j: Joints): THREE.MeshLambertMaterial {
     sh.uniforms.uNeck = { value: new THREE.Vector4(j.neckBase.x, j.neckBase.y, j.foldK, j.foldZ) };
     sh.uniforms.uNeckExt = { value: j.neckExt };
     sh.uniforms.uTail = { value: j.tail };
-    sh.uniforms.uHip = { value: j.hip };
+    sh.uniforms.uHip = { value: new THREE.Vector3(j.hip.x, j.hip.y, j.leg) };
+    sh.uniforms.uNeckAx = { value: j.neckAx };
+    sh.uniforms.uTuck1 = { value: j.tuck1 };
+    sh.uniforms.uTuck2 = { value: j.tuck2 };
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', `#include <common>\n${VS}`)
       .replace(
@@ -385,15 +442,15 @@ function birdMaterial(j: Joints): THREE.MeshLambertMaterial {
         objectNormal = bN;
         vReg = aReg.x;
         vBelly = aReg.y;
-        vRow = aP3.y;
-        vGlow = aP3.w;
+        vRow = floor(aP3.y);
+        vGlow = fract(aP3.y) * 2.0;
         vRest = position;`,
       )
       .replace('#include <begin_vertex>', 'vec3 transformed = bP;')
       .replace('#include <defaultnormal_vertex>', '#include <defaultnormal_vertex>\nvUpW = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * objectNormal).y;');
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>\n${FS_PARS}`).replace('#include <color_fragment>', `#include <color_fragment>\n${FS_COLOR}`);
   };
-  m.customProgramCacheKey = () => 'bird-v1';
+  m.customProgramCacheKey = () => 'bird-v2';
   return m;
 }
 
@@ -413,13 +470,14 @@ export interface BirdPose {
   /** Legs down (1) or tucked back (0), and their swing (radians: the left forward). */
   legs: number;
   swing: number;
-  /** A heron's neck stretched out (0..1). */
+  /** A heron's neck stretched out (0..1), or folded into its S (`tuck`, 0..1). */
   neck: number;
+  tuck: number;
 }
-const P: BirdPose = { flap: 0, fold: 1, bend: 0, tail: 0, pitch: 0, yaw: 0, legs: 1, swing: 0, neck: 0 };
+const P: BirdPose = { flap: 0, fold: 1, bend: 0, tail: 0, pitch: 0, yaw: 0, legs: 1, swing: 0, neck: 0, tuck: 0 };
 /** Sitting or standing: wings folded, legs down. */
 export function rest(): BirdPose {
-  Object.assign(P, { flap: 0, fold: 1, bend: 0, tail: 0, pitch: 0, yaw: 0, legs: 1, swing: 0, neck: 0 });
+  Object.assign(P, { flap: 0, fold: 1, bend: 0, tail: 0, pitch: 0, yaw: 0, legs: 1, swing: 0, neck: 0, tuck: 0 });
   return P;
 }
 /**
@@ -429,7 +487,7 @@ export function rest(): BirdPose {
 export function flying(ph: number, amp = 0.9, glide = 0): BirdPose {
   const a = ph * Math.PI * 2;
   const beat = Math.sin(a) * amp;
-  Object.assign(P, { flap: beat * (1 - glide) + 0.1 * glide, fold: 0, bend: (-Math.cos(a) * 0.45 - 0.05) * (1 - glide) + 0.06 * glide, tail: 0, pitch: 0, yaw: 0, legs: 0, swing: 0, neck: 0 });
+  Object.assign(P, { flap: beat * (1 - glide) + 0.1 * glide, fold: 0, bend: (-Math.cos(a) * 0.45 - 0.05) * (1 - glide) + 0.06 * glide, tail: 0, pitch: 0, yaw: 0, legs: 0, swing: 0, neck: 0, tuck: 0 });
   return P;
 }
 
@@ -445,12 +503,13 @@ const sv = new THREE.Vector3();
 class BirdMesh {
   readonly mesh: THREE.InstancedMesh;
   readonly j: Joints;
-  private a1: THREE.InstancedBufferAttribute;
-  private a2: THREE.InstancedBufferAttribute;
-  private a3: THREE.InstancedBufferAttribute;
+  private a1: Float32Array;
+  private a2: Float32Array;
+  private a3: Float32Array;
+  private attrs: THREE.InstancedBufferAttribute[];
   n = 0;
-  constructor(shape: string, readonly cap: number) {
-    const s = shapeOf(shape);
+  constructor(shape: string, readonly cap: number, lod = 0) {
+    const s = shapeOf(shape, lod);
     this.j = s.j;
     const geo = new THREE.BufferGeometry();
     for (const k of Object.keys(s.geo.attributes)) geo.setAttribute(k, s.geo.attributes[k]);
@@ -461,18 +520,18 @@ class BirdMesh {
       a.setUsage(THREE.DynamicDrawUsage);
       return a;
     };
-    this.a1 = mk();
-    this.a2 = mk();
-    this.a3 = mk();
-    geo.setAttribute('aP1', this.a1);
-    geo.setAttribute('aP2', this.a2);
-    geo.setAttribute('aP3', this.a3);
-    this.mesh = new THREE.InstancedMesh(geo, birdMaterial(s.j), cap);
+    this.attrs = [mk(), mk(), mk()];
+    [this.a1, this.a2, this.a3] = this.attrs.map((a) => a.array as Float32Array);
+    geo.setAttribute('aP1', this.attrs[0]);
+    geo.setAttribute('aP2', this.attrs[1]);
+    geo.setAttribute('aP3', this.attrs[2]);
+    // (The far mesh shares the near one's material: the same program, the same joints.)
+    this.mesh = new THREE.InstancedMesh(geo, lod ? birdMaterial(shapeOf(shape).j) : birdMaterial(s.j), cap);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.frustumCulled = false;
     this.mesh.count = 0;
     this.mesh.visible = false;
-    this.mesh.name = 'birds:' + shape;
+    this.mesh.name = 'birds:' + shape + (lod ? ':far' : '');
     this.mesh.userData.dynamic = true;
   }
 
@@ -482,15 +541,35 @@ class BirdMesh {
     eu.set(roll, -yaw, pitch, 'YZX');
     qv.setFromEuler(eu);
     // (y is the feet when it stands, the body's middle in the air: the legs coming down lift it.
-    // Pitched (a hawk sat up on a post), the body turns about its feet, which stay where they are.)
-    fv.set(0, -this.j.stand * scale * Math.min(1, p.legs), 0).applyQuaternion(qv);
+    // Standing, the legs stay upright however the body is pitched (a hawk sat up on a post), so
+    // the feet are below the hips; the body is placed so that they are where they're asked.)
+    const legs = Math.min(1, p.legs);
+    const j = this.j;
+    fv.set(j.hip.x * scale, j.hip.y * scale, 0).applyQuaternion(qv);
+    fv.y -= j.leg * scale;
+    sv.set(0, -j.stand * scale, 0).applyQuaternion(qv);
+    fv.lerp(sv, 1 - legs).multiplyScalar(legs);
     pv.set(x - fv.x, y - fv.y, z - fv.z);
     sv.set(scale, scale, scale);
     m4.compose(pv, qv, sv);
     this.mesh.setMatrixAt(i, m4);
-    (this.a1.array as Float32Array).set([p.flap, p.fold, p.bend, p.tail], i * 4);
-    (this.a2.array as Float32Array).set([p.pitch, p.yaw, p.legs, p.swing], i * 4);
-    (this.a3.array as Float32Array).set([p.neck, row, 0, glow], i * 4);
+    const o = i * 4;
+    const A1 = this.a1;
+    const A2 = this.a2;
+    const A3 = this.a3;
+    A1[o] = p.flap;
+    A1[o + 1] = p.fold;
+    A1[o + 2] = p.bend;
+    A1[o + 3] = p.tail;
+    A2[o] = p.pitch;
+    A2[o + 1] = p.yaw;
+    A2[o + 2] = p.legs;
+    A2[o + 3] = p.swing;
+    A3[o] = p.neck;
+    // (The palette row, with the glow in its fraction.)
+    A3[o + 1] = row + Math.min(0.99, Math.max(0, glow)) * 0.5;
+    A3[o + 2] = p.tuck;
+    A3[o + 3] = pitch;
   }
 
   end(): void {
@@ -498,30 +577,34 @@ class BirdMesh {
     this.mesh.visible = this.n > 0;
     if (!this.n) return;
     this.mesh.instanceMatrix.needsUpdate = true;
-    this.a1.needsUpdate = this.a2.needsUpdate = this.a3.needsUpdate = true;
+    for (const a of this.attrs) a.needsUpdate = true;
   }
 }
 
 /** Screen pixels a metre at a metre's distance (as wildlife-gl.ts). */
 const FOCAL = 564;
 
-/** Every bird, one instanced mesh per shape: begin a frame, add each bird, end. */
+/** Drawn smaller than this on screen (pixels nose to tail), a bird is drawn with its light mesh. */
+const FAR_PX = 16;
+
+/** Every bird, two instanced meshes per shape (near, and a light one for far away): begin a frame, add each bird, end. */
 export class Birds {
   readonly group = new THREE.Group();
-  private meshes = new Map<string, BirdMesh>();
+  private meshes = new Map<string, [BirdMesh, BirdMesh]>();
   /** The eye (world), for keeping far birds legible. */
   readonly eye = new THREE.Vector3();
 
   constructor(caps: Record<string, number> = {}) {
     for (const shape of Object.keys(SHAPES)) {
-      const m = new BirdMesh(shape, caps[shape] ?? (shape === 'small' ? 260 : 60));
-      this.meshes.set(shape, m);
-      this.group.add(m.mesh);
+      const cap = caps[shape] ?? (shape === 'small' ? 260 : 60);
+      const pair: [BirdMesh, BirdMesh] = [new BirdMesh(shape, cap), new BirdMesh(shape, cap, 1)];
+      this.meshes.set(shape, pair);
+      this.group.add(pair[0].mesh, pair[1].mesh);
     }
   }
 
   begin(): void {
-    for (const m of this.meshes.values()) m.n = 0;
+    for (const [a, b] of this.meshes.values()) a.n = b.n = 0;
   }
 
   /**
@@ -547,10 +630,29 @@ export class Birds {
     // (Kept at least `px` pixels long, as the painted birds were, so small birds read from the
     // car; but never more than three times its size, so a far flock doesn't dwarf its wire.)
     const k = px > 0 ? Math.min(3, this.keep(look, x, y, z, px)) : 1;
-    this.meshes.get(l.shape)?.add(LOOK_ROW[look], x, y, z, yaw, pitch, roll, size * l.scale * k, p, glow);
+    const pair = this.meshes.get(l.shape);
+    if (!pair) return;
+    const scale = size * l.scale * k;
+    // Small on screen: the light mesh (the same pose, fewer sides).
+    const d = Math.hypot(x - this.eye.x, y - this.eye.y, z - this.eye.z);
+    const onScreen = (pair[0].j.length * scale * FOCAL) / Math.max(d, 0.1);
+    pair[onScreen < FAR_PX ? 1 : 0].add(LOOK_ROW[look], x, y, z, yaw, pitch, roll, scale, p, glow);
   }
 
   end(): void {
-    for (const m of this.meshes.values()) m.end();
+    for (const [a, b] of this.meshes.values()) {
+      a.end();
+      b.end();
+    }
+  }
+
+  /** How many birds of each mesh this frame (testing). */
+  counts(): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const [a, b] of this.meshes.values()) {
+      if (a.n) out[a.mesh.name] = a.n;
+      if (b.n) out[b.mesh.name] = b.n;
+    }
+    return out;
   }
 }
