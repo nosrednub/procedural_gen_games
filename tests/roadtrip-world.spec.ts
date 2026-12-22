@@ -49,7 +49,7 @@ test('the same seed makes the same world, and a different seed a different one',
   expect(c.hash).not.toBe(a.hash);
 });
 
-test('offline cache: the second load of Road Trip is run by the service worker', async ({ page }, info) => {
+test('offline cache: the second load of Road Trip is run by the service worker', { tag: '@webkit' }, async ({ page }, info) => {
   await openRoadTrip(page);
   await page.waitForFunction(() => navigator.serviceWorker?.ready.then(() => true), null, { timeout: 30_000 });
   await page.reload();

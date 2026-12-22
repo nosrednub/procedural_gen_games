@@ -1,7 +1,7 @@
 // Road Trip's title card and the way into (and out of) a trip.
 import { test, expect, watchErrors, openRoadTrip, worldReady, start, tap, isTouchProject } from './helpers';
 
-test('road trip loads with no errors; its card answers within 1.5 s and the ride moves the world', async ({ page }) => {
+test('road trip loads with no errors; its card answers within 1.5 s and the ride moves the world', { tag: '@webkit' }, async ({ page }) => {
   const w = watchErrors(page);
   await openRoadTrip(page);
   await expect(page.locator('#card')).toBeVisible();
@@ -23,7 +23,7 @@ test('road trip loads with no errors; its card answers within 1.5 s and the ride
   w.check();
 });
 
-test('a tap before the world is ready shows "getting the car ready" and the ride then starts by itself', async ({ page }) => {
+test('a tap before the world is ready shows "getting the car ready" and the ride then starts by itself', { tag: '@webkit' }, async ({ page }) => {
   // Hold back the arm's ready-made shape (the world waits for it), so the card is certainly up before the world is.
   await page.route('**/roadtrip-arm-*.bin', async (route) => {
     await new Promise((r) => setTimeout(r, 4000));
@@ -40,7 +40,7 @@ test('a tap before the world is ready shows "getting the car ready" and the ride
   w.check();
 });
 
-test('Ride along starts a ride, Escape returns to the card, Ride again works', async ({ trip }) => {
+test('Ride along starts a ride, Escape returns to the card, Ride again works', { tag: '@webkit' }, async ({ trip }) => {
   await expect(trip.locator('#card')).not.toHaveClass(/gone/);
   await start(trip, 'ride');
   await expect(trip.locator('#card')).toHaveClass(/gone/);
@@ -59,7 +59,7 @@ test('Play starts play, and Escape returns to the card', async ({ trip }) => {
   await expect(trip.locator('#play')).toBeVisible();
 });
 
-test('card buttons work on the first tap under a finger', async ({ trip }, info) => {
+test('card buttons work on the first tap under a finger', { tag: '@webkit' }, async ({ trip }, info) => {
   test.skip(!isTouchProject(info), 'touch projects only');
   await trip.locator('#play').tap();
   await trip.waitForFunction(() => (window as any).__rt?.hand.mode === 'play');

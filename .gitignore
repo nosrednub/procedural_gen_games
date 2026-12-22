@@ -12,3 +12,4 @@ ref/
 .test-site/
 test-results/
 playwright-report/
+blob-report/

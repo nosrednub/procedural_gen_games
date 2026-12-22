@@ -13,7 +13,7 @@ async function animates(page: Page, sel = '#view') {
 }
 
 for (const scene of ['winter', 'fall', 'village', 'workshop', 'seafloor']) {
-  test(`scenes page: ${scene} loads, begins on a tap and animates`, async ({ page }) => {
+  test(`scenes page: ${scene} loads, begins on a tap and animates`, { tag: scene === 'winter' ? '@webkit' : [] }, async ({ page }) => {
     const w = watchErrors(page);
     await page.goto(`/?scene=${scene}&silent`);
     await expect(page.locator('#start')).toBeVisible();
@@ -24,7 +24,7 @@ for (const scene of ['winter', 'fall', 'village', 'workshop', 'seafloor']) {
   });
 }
 
-test('gallery: tap to begin, a box opens', async ({ page }) => {
+test('gallery: tap to begin, a box opens', { tag: '@webkit' }, async ({ page }) => {
   const w = watchErrors(page);
   await page.goto('/gallery.html?silent');
   await page.locator('#start').click();
@@ -39,7 +39,7 @@ test('gallery: tap to begin, a box opens', async ({ page }) => {
   w.check();
 });
 
-test('screens page loads and offers to fill the screens', async ({ page }) => {
+test('screens page loads and offers to fill the screens', { tag: '@webkit' }, async ({ page }) => {
   const w = watchErrors(page);
   await page.goto('/screens.html?silent');
   await expect(page.locator('#note h1')).toHaveText('All Screens');

@@ -1,7 +1,7 @@
 // Powder Run.
 import { test, expect, watchErrors, isTouchProject, tap } from './helpers';
 
-test('ski: loads without errors, begins on a tap and steers when the left side is held', async ({ page }, info) => {
+test('ski: loads without errors, begins on a tap and steers when the left side is held', { tag: '@webkit' }, async ({ page }, info) => {
   const w = watchErrors(page);
   await page.goto('/ski.html?silent');
   await page.waitForFunction(() => !!(window as any).__ski);

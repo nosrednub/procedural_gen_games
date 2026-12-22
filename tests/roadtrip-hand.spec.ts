@@ -100,7 +100,7 @@ for (const mode of ['play', 'ride'] as const) {
   });
 }
 
-test('touch: a one-finger drag on the picture moves the hand', async ({ trip: page }, info) => {
+test('touch: a one-finger drag on the picture moves the hand', { tag: '@webkit' }, async ({ trip: page }, info) => {
   await ready(page, 'ride');
   // Synthesised touch pointer events on the canvas (the same events a finger makes, in any engine).
   const drag = (toRef: [number, number]) =>
