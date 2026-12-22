@@ -141,7 +141,8 @@ function part(x0: number, x1: number, y0: number, y1: number, z0: number, z1: nu
   const h = y1 - y0;
   const d = z1 - z0;
   const rr = Math.min(r, w / 2 - 1e-4, h / 2 - 1e-4, d / 2 - 1e-4);
-  const g = new RoundedBoxGeometry(w, h, d, 2, Math.max(1e-4, rr)).toNonIndexed();
+  const rb = new RoundedBoxGeometry(w, h, d, 2, Math.max(1e-4, rr));
+  const g = rb.index ? rb.toNonIndexed() : rb; // (three's RoundedBoxGeometry comes non-indexed already)
   g.translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
   const P = g.getAttribute('position');
   const N = g.getAttribute('normal');

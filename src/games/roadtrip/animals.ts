@@ -97,7 +97,7 @@ function trough(): THREE.Mesh {
       c.set(col);
       for (let i = 0; i < n; i++) cols.set([c.r, c.g, c.b], i * 3);
       g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-      return g.toNonIndexed();
+      return g.index ? g.toNonIndexed() : g;
     });
     const pos: number[] = [];
     const nrm: number[] = [];
