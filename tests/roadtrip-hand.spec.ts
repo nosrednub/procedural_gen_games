@@ -151,6 +151,18 @@ test('arm limits: no joint bends past its limit (when the arm has a stress test)
   expect(r.eyeFlips, 'elbow seen crossing the arm from the eye').toBe(0);
 });
 
+test('window down: the arm stays out of the door and the frame, and the elbow out of the chest', async ({ trip: page }) => {
+  await ready(page, 'ride');
+  // 4000 random frames (hand3d-check.ts stress), counted with the window down and the hand where the
+  // game lets it go: the arm more than 15 mm into the door or the frame (124 before the arm learned to
+  // keep out; about 20 now), and the point of the elbow forward and in across the child (355 before,
+  // about 300 now).
+  const r = await page.evaluate(() => (window as any).__hand.stress(4000, 7));
+  expect(r.penDownBig, 'frames with the arm in the door or the frame').toBeLessThanOrEqual(45);
+  expect(r.fwdIn, 'frames with the elbow forward and in').toBeLessThanOrEqual(340);
+  expect(r.eyeFlips).toBe(0);
+});
+
 // ---- The hand in the air (hand3d.ts aero): lift from the tilt, drag with the speed squared ----
 
 /** Hold the car at `v` m/s for n steps of 1/30 s, the arm posed every step (drawn once at the end). */
@@ -186,18 +198,32 @@ test('wind: at speed, E tilts the hand up and it climbs; Q tilts it down and it 
   await page.evaluate(() => (window as any).__hand.env({ window: 0 }));
   await drive(page, 30, 17);
   try {
+    // (Out in the air first, in the middle of the window: the arrows take it there from wherever the
+    // last test left it.)
+    for (let i = 0; i < 40; i++) {
+      const [x, y] = await tip(page);
+      const k = y > 320 ? 'ArrowUp' : y < 250 ? 'ArrowDown' : x > 860 ? 'ArrowLeft' : x < 760 ? 'ArrowRight' : '';
+      if (!k) break;
+      await page.keyboard.down(k);
+      await drive(page, 2, 17);
+      await page.keyboard.up(k);
+    }
+    await drive(page, 6, 17);
     const a = await tip(page);
     await page.keyboard.down('e');
     await drive(page, 20, 17);
     await page.keyboard.up('e');
     const b = await tip(page);
-    expect(b[1], 'climbed (screen y falls)').toBeLessThan(a[1] - 40);
+    const out = await page.evaluate(() => (window as any).__hand.state().outside);
+    expect(b[1], `climbed (screen y falls; from ${a}, out ${out})`).toBeLessThan(a[1] - 40);
+    // (Turning the hand over from climbing to diving takes a moment: the air on it has to turn too.)
     await page.keyboard.down('q');
-    await drive(page, 20, 17);
+    await drive(page, 30, 17);
     await page.keyboard.up('q');
     const c = await tip(page);
     expect(c[1], 'dived').toBeGreaterThan(b[1] + 30);
   } finally {
+    for (const k of ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']) await page.keyboard.up(k);
     await page.keyboard.up('e');
     await page.keyboard.up('q');
   }

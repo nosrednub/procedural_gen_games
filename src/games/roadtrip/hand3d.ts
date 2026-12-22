@@ -175,7 +175,7 @@ const IN = { flex: 140 * DEG, rise: 65 * DEG, lean: 0, hideShoulder: false, touc
  * belt holds the hips, so the shoulders go forward a good way, back hardly at all). The head hardly
  * follows with the window down (head.ts maxDown): the lean is the shoulder's and the chest's.
  */
-const OUT = { near: 0.33, far: 0.42, stoop: 0.7, bodyMin: new THREE.Vector3(-0.05, -0.14, -0.12), bodyMax: new THREE.Vector3(0.24, 0.04, 0.08) };
+const OUT = { near: 0.33, far: 0.42, stoop: 0.7, bodyMin: new THREE.Vector3(-0.05, -0.14, -0.12), bodyMax: new THREE.Vector3(0.24, 0.04, 0.08), rearFrom: 0.45, rearTo: 0.15, rearBack: -0.05, rearIn: -0.12 };
 /** How much of the torso's lean the head takes (head.ts moves the eye by it), and the most it takes (m). */
 const SWING_FREE = false;
 /** With the window down, the most the head goes with a long forward lean (m: eyeReachOf). */
@@ -407,8 +407,8 @@ if (typeof window !== 'undefined') {
       if (o.bodyMax) IN.bodyMax.set(...o.bodyMax);
       return { ...IN, flex: IN.flex / DEG, rise: IN.rise / DEG, pole: IN.pole.toArray() };
     },
-    /** Tune the window-down body reach (OUT): near, far, stoop. */
-    outPose(o: Partial<Record<'near' | 'far' | 'stoop', number>>) {
+    /** Tune the window-down body reach (OUT): near, far, stoop, and the turn toward the rear (rearFrom, rearTo, rearBack, rearIn). */
+    outPose(o: Partial<Record<'near' | 'far' | 'stoop' | 'rearFrom' | 'rearTo' | 'rearBack' | 'rearIn', number>>) {
       Object.assign(OUT, o);
       return { ...OUT };
     },
@@ -655,6 +655,8 @@ export class Hand3D {
   private rayO = V();
   /** The eye's move from rest that the rig aims from (car space, m): the head's, with the window down (none as it comes up). */
   private eyeOff = V();
+  /** The depth the arm was held long at last frame (m along the ray): where the next search starts. */
+  private dLongPrev = -1;
   private eyeV = V();
   private eyeTo = V();
   private eyeD = V();
@@ -831,14 +833,34 @@ export class Hand3D {
       let hi = Math.max(dZ, (WIN_Z + OUT_MAX + OUT_FAR * ro - r.o.z) / uz);
       this.place(r, hi, anchor, null, false);
       if (this.W.distanceTo(this.S) < rc) lo = hi;
-      else
-        for (let i = 0; i < 7; i++) {
+      else {
+        // (Warm-started from last frame's answer, which the hand seldom moves far from: bracketed
+        // within 2 cm of it in two trials, then halved to 2 mm; from scratch only when it has moved.)
+        let n = 0;
+        const prev = this.dLongPrev;
+        if (prev > lo && prev < hi) {
+          const test = (d: number) => (n++, this.place(r, d, anchor, null, false), this.W.distanceTo(this.S) < rc);
+          if (test(prev)) {
+            lo = prev;
+            const b = Math.min(hi, prev + 0.02);
+            if (test(b)) lo = b;
+            else hi = b;
+          } else {
+            hi = prev;
+            const a = Math.max(lo, prev - 0.02);
+            if (test(a)) lo = a;
+            else hi = a;
+          }
+        }
+        for (; n < 7 && hi - lo > 0.002; n++) {
           const mid = (lo + hi) / 2;
           this.place(r, mid, anchor, null, false);
           if (this.W.distanceTo(this.S) < rc) lo = mid;
           else hi = mid;
         }
+      }
       dLong = lo;
+      this.dLongPrev = lo;
       this.handQ.copy(this.qKeep);
     }
     const dOut = Math.max(dZ, dZ + (dLong - dZ) * (1 - inK));
@@ -938,6 +960,26 @@ export class Hand3D {
     }
     this.pushK += (pf - this.pushK) * Math.min(1, dt * 6);
     push.z = pz * this.pushK;
+    // (With the window down the hand never rests in the door or the frame, whatever got it there (the
+    // spring still on its way in, a gesture's new grip, the air): where the pose as placed would go
+    // through, back along the ray as far as it must, never past the hand's breadth in from the glass.)
+    if (this.glassG < 0.5) {
+      this.qKeep.copy(this.handQ);
+      this.place(r, this.depth, anchor, push, false);
+      if (this.pen > 0.004 && this.depth > dIn + 1e-3) {
+        let lo = dIn;
+        let hi = this.depth;
+        for (let i = 0; i < 4; i++) {
+          const mid = (lo + hi) / 2;
+          this.place(r, mid, anchor, push, false);
+          if (this.pen > 0.002) hi = mid;
+          else lo = mid;
+        }
+        this.depth = lo;
+        this.depthV = Math.min(0, this.depthV);
+      }
+      this.handQ.copy(this.qKeep);
+    }
     this.place(r, this.depth, anchor, push, true);
     // (The window up, nothing of the hand past the glass either, whatever the anchor: as a pointing
     // finger curls into a fist, say, the knuckles come forward. Back along the ray by as much.)
@@ -957,6 +999,9 @@ export class Hand3D {
     // Out in the air: how far past the window plane the hand is (the palm's middle).
     const palmMid = V().set(0.05, 0, 0).applyQuaternion(this.handQ).add(this.W);
     this.outK = smooth(WIN_Z - 0.01, WIN_Z + 0.07, palmMid.z);
+    // (Resting over the lip, just inside the glass's plane, the hand is in the edge of the air coming
+    // past the window: some of it, so tilted up it can rise out into it.)
+    this.lipK = smooth(WIN_Z - 0.06, WIN_Z - 0.01, palmMid.z);
     this.outside = this.outK;
     // Where the anchor really landed.
     this.tipAt = this.toScreen(aw.copy(anchor).applyQuaternion(this.handQ).add(this.W), cam);
@@ -1041,7 +1086,14 @@ export class Hand3D {
     // The window down: toward where the fingertip is asked for, out past the glass (the arm reaching
     // out of the window to the front of it, or back by the post; the view hardly moves, head.ts).
     if (g < 1) {
-      want(this.btC.copy(r.o).addScaledVector(r.u, (zDown - r.o.z) / uz), OUT, to);
+      const tp = this.btC.copy(r.o).addScaledVector(r.u, (zDown - r.o.z) / uz);
+      // (Reaching toward the back of the window, which is only a little ahead of the shoulder, the
+      // child turns toward the rear: the right shoulder goes back and in from the door, so the arm has
+      // room to reach out and the elbow sits low by the door below the hand, not forward across the
+      // chest. Eased in as the spot comes back toward the shoulder.)
+      const rearK = smooth(OUT.rearFrom, OUT.rearTo, tp.x - SHOULDER.x);
+      want(tp, OUT, to);
+      if (rearK > 0) (to.x += OUT.rearBack * rearK), (to.z += OUT.rearIn * rearK), to.clamp(OUT.bodyMin, OUT.bodyMax);
       // (The air pushing the hand back and lifting it: the shoulder gives a little with it.)
       to.x += this.airX * this.airFit * 0.3;
       to.y += this.airY * this.airFit * 0.15;
@@ -1183,7 +1235,7 @@ export class Hand3D {
     const air = o.air;
     const tun = clamp(air?.tunnel ?? 0, 0, 1);
     const wind = clamp(E.wind, 0, 1) * (1 + 0.8 * clamp(air?.bridge ?? 0, 0, 1)) * (1 - 0.7 * tun);
-    const k = this.outK;
+    const k = Math.max(this.outK, 0.6 * this.lipK);
     // The player's tilt and the palm, as the wrist turns them: quick, eased, never a snap.
     {
       const to = clamp(o.tilt ?? 0, -1, 1);
@@ -1215,7 +1267,9 @@ export class Hand3D {
     const lift = q * A * cl * k;
     // (How hard the air lifts the hand against what it does at the car's cruising speed held flat:
     // main.ts carries the hand up or down the window with it while the player tilts it.)
-    this.climb = clamp(lift / (0.6 * CRUISE * CRUISE * A * 0.75), -1.5, 1.5);
+    // (At half the rate where the hand is held in by the frame or the lip: tilted, it still makes its
+    // way back out into the air rather than sticking where it is.)
+    this.climb = clamp((q * A * cl * Math.max(k, 0.5)) / (0.6 * CRUISE * CRUISE * A * 0.75), -1.5, 1.5);
     // (The bow wave of a passing vehicle: back along the car, and a jolt up or down with it.)
     const bw = (air?.buffet ?? 0) * k;
     const drag = q * A * cd * k + Math.max(0, bw);
@@ -1259,6 +1313,7 @@ export class Hand3D {
     this.wind = [this.airX, this.airY, this.th];
   }
   /** Where the air has carried the hand (m: along the car, up), within what the arm gives. */
+  private lipK = 0;
   private airX = 0;
   private airY = 0;
   /** 0..1 how much of the air's push the arm takes (less where it would go through the frame or the door). */

@@ -383,7 +383,7 @@ function moveHand(dt: number, t: number) {
     tiltTo = clamp(-fingerVY / 320, -1, 1);
   } else (fingerY = -1), (fingerVY = 0);
   if (!airKeys.size && !touch.target && mode === 'ride' && idle >= 5) tiltTo = 0.3 * Math.sin(t * 0.55) + 0.12 * Math.sin(t * 1.43 + 1.1);
-  handTilt += (tiltTo - handTilt) * Math.min(1, dt * 5);
+  handTilt += (tiltTo - handTilt) * Math.min(1, dt * 9);
   handPalm += ((airKeys.has('f') ? 1 : 0) - handPalm) * Math.min(1, dt * 6);
 }
 

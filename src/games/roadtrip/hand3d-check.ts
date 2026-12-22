@@ -220,6 +220,8 @@ export function stress(h: Hand3D, n: number, seed: number, o: { tilt?: boolean }
   let lastSide = 0;
   /** Each frame's rig time (ms), for the 99th percentile; and where each view-side flip happened. */
   const times: number[] = [];
+  /** Where the elbow pointed forward and in (window down): the spot, the pose, the palm's roll, the bend. */
+  const fwdAt: (number | string)[][] = [];
   const work = { place: 0, solve: 0, cost: 0, maxSolve: 0 };
   const slow = { ms: 0, frame: -1, place: 0, solve: 0, cost: 0 };
   const flips: { frame: number; win: number; glass: number; at: Pt; pose: string; roll: number | null; bend: number; side: number }[] = [];
@@ -279,7 +281,10 @@ export function stress(h: Hand3D, n: number, seed: number, o: { tilt?: boolean }
       w.downFrames++;
       if (pen > 0.006) w.penDown++;
       if (pen > 0.015) w.penDownBig++;
-      if (j.bend > 30 && j.point.x > 0.3 && j.point.z < -0.1) w.fwdIn++;
+      if (j.bend > 30 && j.point.x > 0.3 && j.point.z < -0.1) {
+        w.fwdIn++;
+        if (fwdAt.length < 400) fwdAt.push([Math.round(at[0]), Math.round(at[1]), pose, roll === null ? -1 : +roll.toFixed(1), Math.round(j.bend)]);
+      }
     }
     if (j.elbow < worst.elbow) worst = { elbow: +j.elbow.toFixed(1), frame: i, win, at: [Math.round(at[0]), Math.round(at[1])] };
     const wb = Math.max(Math.abs(j.dev) - 15, j.ext - 35, -20 - j.ext);
@@ -324,7 +329,7 @@ export function stress(h: Hand3D, n: number, seed: number, o: { tilt?: boolean }
   const p99 = rd(times[Math.min(times.length - 1, Math.floor(times.length * 0.99))] ?? 0);
   const over1 = times.filter((x) => x > 1).length;
   const perFrame = { place: rd(work.place / n), solve: rd(work.solve / n), cost: rd(work.cost / n), maxSolve: work.maxSolve };
-  return { ...Object.fromEntries(Object.entries(w).map(([k, v]) => [k, rd(k === 'ms' ? v / n : v)])), p99, over1, perFrame, slow, worst, wrist, flips };
+  return { ...Object.fromEntries(Object.entries(w).map(([k, v]) => [k, rd(k === 'ms' ? v / n : v)])), p99, over1, perFrame, slow, worst, wrist, flips, fwdAt };
 }
 
 function inPoly(poly: readonly Pt[], x: number, y: number) {
