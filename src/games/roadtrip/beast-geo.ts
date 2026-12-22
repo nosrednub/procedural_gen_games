@@ -70,7 +70,12 @@ export interface BeastSpec {
   /** Neck: base (in the chest), length, rest angle up from forward, radii (depth, width) at the base and the top; a mane's height. */
   neck: { x: number; y: number; len: number; up: number; r0: [number, number]; r1: [number, number]; mane?: number; arch?: number; crest?: number; dew?: number };
   /** Head: length, rest angle (from forward; - is nose down), skull height and width, muzzle height and width. */
-  head: { len: number; up: number; h: number; w: number; mh: number; mw: number; jaw?: number; sq?: number; poll?: number };
+  /**
+   * Head: length, rest angle (from forward; - is nose down), skull height and width, muzzle height and width.
+   * `round`: a short rounded snout closing to a small nose (a rodent's), not a flat muzzle's end.
+   * `eye`: the eyes' size (x the skull's height), how far along the head, how high on it, how far out (x its width).
+   */
+  head: { len: number; up: number; h: number; w: number; mh: number; mw: number; jaw?: number; sq?: number; poll?: number; round?: boolean; eye?: [number, number, number, number] };
   /** Ears: length, width, where along the head (0..1) and how high; up from the head, out to the side, back. */
   ear: { len: number; w: number; at: number; y: number; out: number; back: number; tip?: boolean };
   /** Tail: root, length, radius; hanging angle (from straight back, down); bushy (fox), flat (deer), white tip. */
@@ -308,21 +313,23 @@ export const SPECS: Record<string, BeastSpec> = {
   // A cottontail: an egg of a body, long hind feet lying flat, long ears, a white puff of a tail.
   rabbit: {
     name: 'rabbit',
+    // (Crouched low: the haunches down by the ground, the long hind feet flat under them, short
+    // forelegs; it stands up tall only when it sits up to look.)
     trunk: [
-      [-0.15, 0.13, 0.04, 0.04],
-      [-0.13, 0.135, 0.085, 0.075],
-      [-0.07, 0.14, 0.105, 0.09],
-      [0.02, 0.15, 0.1, 0.085],
-      [0.09, 0.17, 0.08, 0.07],
-      [0.13, 0.19, 0.04, 0.04],
+      [-0.15, 0.095, 0.04, 0.04],
+      [-0.13, 0.1, 0.085, 0.078],
+      [-0.07, 0.105, 0.1, 0.09],
+      [0.02, 0.115, 0.095, 0.082],
+      [0.09, 0.135, 0.075, 0.066],
+      [0.13, 0.155, 0.04, 0.04],
     ],
     spine: -0.02,
-    fore: leg(0.08, 0.13, 0.04, [0.05, 0.06, 0.05], [[0.03, 0.025], [0.014, 0.012], [0.011, 0.01], [0.01, 0.01]], 0.013, 0.1, 1.2, true),
-    hind: leg(-0.09, 0.13, 0.055, [0.07, 0.07, 0.1], [[0.06, 0.045], [0.03, 0.02], [0.016, 0.014], [0.014, 0.014]], 0.016, -1.3, -0.4, true),
-    neck: { x: 0.1, y: 0.2, len: 0.05, up: 1.0, r0: [0.065, 0.06], r1: [0.055, 0.05] },
-    head: { len: 0.11, up: -0.35, h: 0.05, w: 0.048, mh: 0.028, mw: 0.026 },
-    ear: { len: 0.1, w: 0.03, at: 0.25, y: 0.03, out: 0.2, back: 0.45 },
-    tail: { x: -0.15, y: 0.17, len: 0.05, r: 0.028, hang: -0.3, tip: 1 },
+    fore: leg(0.085, 0.1, 0.04, [0.04, 0.045, 0.035], [[0.028, 0.024], [0.013, 0.011], [0.01, 0.009], [0.009, 0.009]], 0.012, 0.15, 1.2, true),
+    hind: leg(-0.085, 0.095, 0.058, [0.065, 0.06, 0.1], [[0.065, 0.05], [0.03, 0.02], [0.016, 0.014], [0.014, 0.014]], 0.016, -1.35, -0.4, true),
+    neck: { x: 0.1, y: 0.165, len: 0.05, up: 1.0, r0: [0.062, 0.058], r1: [0.052, 0.048] },
+    head: { len: 0.11, up: -0.35, h: 0.05, w: 0.048, mh: 0.028, mw: 0.026, round: true, eye: [0.22, 0.3, 0.35, 0.82] },
+    ear: { len: 0.1, w: 0.032, at: 0.25, y: 0.02, out: 0.2, back: 0.55 },
+    tail: { x: -0.15, y: 0.135, len: 0.05, r: 0.028, hang: -0.3, tip: 1 },
     stride: [0.5, 0.8, 1.4],
     run: 'hop',
     gaits: [0.01, 0.02],
@@ -334,19 +341,20 @@ export const SPECS: Record<string, BeastSpec> = {
     trunk: [
       [-0.26, 0.17, 0.04, 0.04],
       [-0.23, 0.17, 0.1, 0.09],
-      [-0.14, 0.17, 0.13, 0.12],
-      [0.0, 0.17, 0.135, 0.125],
-      [0.12, 0.18, 0.12, 0.11],
-      [0.2, 0.2, 0.08, 0.075],
+      [-0.14, 0.17, 0.13, 0.135],
+      [-0.02, 0.17, 0.135, 0.132],
+      [0.12, 0.18, 0.115, 0.1],
+      [0.2, 0.2, 0.075, 0.068],
       [0.23, 0.21, 0.03, 0.03],
     ],
     spine: -0.02,
     fore: leg(0.13, 0.14, 0.07, [0.05, 0.06, 0.04], [[0.04, 0.035], [0.022, 0.02], [0.018, 0.016], [0.017, 0.016]], 0.02, 0, 1.0, true),
     hind: leg(-0.14, 0.15, 0.07, [0.06, 0.06, 0.06], [[0.06, 0.05], [0.026, 0.022], [0.018, 0.016], [0.017, 0.016]], 0.02, -0.7, 0.5, true),
     neck: { x: 0.18, y: 0.24, len: 0.06, up: 0.6, r0: [0.095, 0.09], r1: [0.08, 0.075] },
-    // (A broad flat-topped head, a short blunt muzzle; small round ears low on the sides of it.)
-    head: { len: 0.13, up: -0.25, h: 0.068, w: 0.074, mh: 0.042, mw: 0.042, jaw: 0.25, sq: 2.4 },
-    ear: { len: 0.03, w: 0.034, at: 0.18, y: -0.022, out: 1.35, back: 0.45 },
+    // (A broad flat-topped head, a short rounded snout, dark eyes set high; small round ears on
+    // the sides of it.)
+    head: { len: 0.145, up: -0.2, h: 0.072, w: 0.088, mh: 0.044, mw: 0.046, jaw: 0.2, sq: 2.5, round: true, eye: [0.22, 0.42, 0.42, 0.7] },
+    ear: { len: 0.026, w: 0.042, at: 0.1, y: -0.016, out: 1.25, back: 0.5 },
     tail: { x: -0.25, y: 0.2, len: 0.16, r: 0.03, hang: 0.4, bush: 0.4 },
     stride: [0.4, 0.6, 0.9],
     run: 'gallop',
@@ -824,6 +832,20 @@ export function buildBeast(sp: BeastSpec, lod = 0): THREE.BufferGeometry {
     [0.93, -0.96, -0.94, R.MUZZLE],
     [1.0, -0.72, -0.72, R.NOSE],
   ];
+  if (hd.round)
+    prof.splice(
+      0,
+      prof.length,
+      [-0.14, 0.5, 0.55, R.FACE],
+      [-0.02, 0.9, 0.92, R.FACE],
+      [0.16, 1.0, 1.0, R.FACE],
+      [0.38, 0.9, 0.92, R.FACE],
+      [0.58, 0.0, 0.0, R.FACE],
+      [0.74, -1, -1, R.MUZZLE],
+      [0.87, -0.92, -0.92, R.MUZZLE],
+      [0.95, -0.66, -0.68, R.MUZZLE],
+      [1.0, -0.26, -0.3, R.NOSE],
+    );
   const jaw = hd.jaw ?? 0;
   for (const [t, a, b, reg] of prof) {
     // Positive: fraction of the skull; 0: halfway to the muzzle; negative: fraction of the muzzle.
@@ -842,8 +864,9 @@ export function buildBeast(sp: BeastSpec, lod = 0): THREE.BufferGeometry {
   }
   // Eyes.
   for (const sd of [-1, 1]) {
-    const c = rest.head.clone().addScaledVector(hax, hd.len * 0.24).addScaledVector(hup, hd.h * 0.3).add(v3(0, 0, sd * hd.w * 0.86));
-    const er = Math.max(0.008, hd.h * 0.16);
+    const [ek, ea, eu, es] = hd.eye ?? [0.16, 0.24, 0.3, 0.86];
+    const c = rest.head.clone().addScaledVector(hax, hd.len * ea).addScaledVector(hup, hd.h * eu).add(v3(0, 0, sd * hd.w * es));
+    const er = Math.max(0.008, hd.h * ek);
     g.loft(
       [-0.8, -0.3, 0.3, 0.8].map((t) => ({ p: c.clone().add(v3(0, 0, sd * er * t)), up: hax, rh: er * Math.sqrt(1 - t * t) * 1.1, rw: er * Math.sqrt(1 - t * t), b0: HEAD, b1: HEAD, w: 0, reg: R.EYE })),
       6,

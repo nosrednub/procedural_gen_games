@@ -185,3 +185,25 @@ test('far birds are drawn with their light meshes, near ones with the full', asy
   expect(counts['birds:crow']).toBe(1);
   expect(counts['birds:crow:far']).toBe(1);
 });
+
+test("a marmot's face: a small nose at the end of a rounded snout, and eyes big enough to see", async ({ trip: page }) => {
+  const f = await page.evaluate(() => (window as any).__wild.face('marmot'));
+  // (Not a flat disc on the front of the face: the nose is a small part of the muzzle's end.)
+  expect(f.nose / f.muzzle, 'nose against muzzle').toBeLessThan(0.4);
+  expect(f.eye / f.head, 'eye against skull').toBeGreaterThan(0.18);
+});
+
+test("a heron's folded neck stays compact: a shallow bulge, the head back on its shoulders", async ({ trip: page }) => {
+  const n = await page.evaluate(() => (window as any).__wild.neckFold('heron'));
+  expect(n.drop, 'how far the bulge hangs below the neck base (m)').toBeGreaterThan(-0.07);
+  expect(n.reach, 'how far forward it reaches (m)').toBeLessThan(0.13);
+  expect(n.end[1], 'the head sits up above the base').toBeGreaterThan(0);
+  expect(n.end[0], 'and back from the bulge').toBeLessThan(n.reach);
+});
+
+test('a rabbit crouches low: its hips near the ground, not up on stilts', async ({ trip: page }) => {
+  const r = await page.evaluate(() => (window as any).__wild.pose('rabbit', {}));
+  expect(r.hipY).toBeLessThan(0.11);
+  expect(r.hipY).toBeGreaterThan(0.05);
+  expect(r.shoulderY).toBeLessThan(0.115);
+});

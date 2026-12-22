@@ -10,7 +10,7 @@
 import { RNG, clamp } from '../../engine/rng';
 import type { WildGL } from './wildlife-gl';
 import { flying } from './bird-mesh';
-import { Group, Wild, Creature, flat, TAU } from './wildlife-lib';
+import { Group, Wild, Creature, flat, TAU, dayParts } from './wildlife-lib';
 import { env } from './env';
 
 interface Flyer {
@@ -140,7 +140,7 @@ export class Crossing implements Group {
     for (const f of this.f) {
       const p = flying(w.t * this.rate * 3 + f.ph, this.kind === 'goose' ? 0.7 : 0.85, gliding(f, w.t, this.glide));
       if (this.kind === 'goose') p.pitch = 0.95;
-      gl.birds.add(this.kind, L.x + (f.x - L.x) * k, L.y + (f.y - L.y) * k, L.z + (f.z - L.z) * k, yaw, 0, Math.sin(w.t * 0.7 + f.ph) * 0.05, f.size * k, p, this.kind === 'owl' ? 0.42 : 0);
+      gl.birds.add(this.kind, L.x + (f.x - L.x) * k, L.y + (f.y - L.y) * k, L.z + (f.z - L.z) * k, yaw, 0, Math.sin(w.t * 0.7 + f.ph) * 0.05, f.size * k, p, this.kind === 'owl' ? 0.42 + 0.3 * dayParts().night : 0);
     }
   }
   each(fn: (c: Creature) => void): void {
@@ -263,7 +263,8 @@ export class Darters implements Group {
       this.p[o + 1] = rng.range(8, 20); // radius z
       this.p[o + 2] = rng.range(0.25, 0.5) * (rng.chance(0.5) ? 1 : -1); // rate
       this.p[o + 3] = rng.next() * TAU;
-      this.p[o + 4] = kind === 'bat' ? rng.range(3, 8) : rng.range(1.2, 4); // height
+      // (Bats higher, where they're seen against the evening sky, not lost against the land.)
+      this.p[o + 4] = kind === 'bat' ? rng.range(5, 12) : rng.range(1.2, 4); // height
       this.p[o + 5] = rng.range(0.6, 1.4);
       this.p[o + 6] = rng.range(-6, 6);
       this.p[o + 7] = rng.range(-6, 6);
@@ -283,8 +284,9 @@ export class Darters implements Group {
       const P = this.p;
       const a = P[o + 3] + t * P[o + 2] * (bat ? 3.2 : 2.2);
       // Figure-of-eights and swoops; bats add a nervous jitter.
-      const jx = bat ? Math.sin(t * 7.3 + i) * 1.2 + Math.sin(t * 3.1 + i * 2) * 2 : 0;
-      const jy = bat ? Math.sin(t * 5.7 + i * 3) * 0.8 : 0;
+      // (A bat's flight: quick jinks this way and that, and sudden dips.)
+      const jx = bat ? Math.sin(t * 9.1 + i) * 1.4 + Math.sin(t * 3.1 + i * 2) * 2 + Math.sin(t * 17.3 + i * 5) * 0.5 : 0;
+      const jy = bat ? Math.sin(t * 5.7 + i * 3) * 0.8 + Math.sin(t * 13.7 + i) * 0.4 : 0;
       const nx = this.ax + P[o + 6] + Math.sin(a) * P[o] + jx;
       const nz = this.az + P[o + 7] + Math.sin(a * 2 * P[o + 5]) * P[o + 1] * 0.6 + jx * 0.5;
       const ny = this.gy + P[o + 4] + Math.sin(a * 1.7 + i) * (bat ? 1.5 : 1.0) + jy + go * go * 0.6;
@@ -303,9 +305,10 @@ export class Darters implements Group {
   draw(gl: WildGL, w: Wild): void {
     const bat = this.kind === 'bat';
     for (const f of this.f) {
-      const p = bat ? flying(w.t * 9 + f.ph, 1.0) : flying(w.t * 5 + f.ph, 0.95, gliding(f, w.t, 0.45));
+      const p = bat ? flying(w.t * 12 + f.ph, 1.1) : flying(w.t * 5 + f.ph, 0.95, gliding(f, w.t, 0.45));
       const sp = Math.hypot(f.vx, f.vz);
-      gl.birds.add(this.kind, f.x, f.y, f.z, f.yaw === f.yaw ? f.yaw : 0, clamp(Math.atan2(f.vy, sp) * 0.8, -0.6, 0.6), f.roll, f.size, p, 0, 9);
+      // (A bat is mostly wing: kept bigger on screen than its little body would make it, so it shows.)
+      gl.birds.add(this.kind, f.x, f.y, f.z, f.yaw === f.yaw ? f.yaw : 0, clamp(Math.atan2(f.vy, sp) * 0.8, -0.6, 0.6), f.roll, f.size, p, 0, bat ? 14 : 9, bat ? 4 : 3);
     }
   }
   each(fn: (c: Creature) => void): void {

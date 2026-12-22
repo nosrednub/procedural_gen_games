@@ -59,6 +59,8 @@ interface BirdSpec {
   ring?: boolean;
   /** Its neck held drawn in at rest, out when stretched (a heron's S). */
   neckOut?: number;
+  /** Dark flight feathers from this far out along the wing (a heron's): else only the tips. */
+  hand?: number;
   /**
    * The neck folded into an S (a heron's in flight, hunched on the bank): the curve from the neck's
    * base as a cubic's three other points (x, y in neck lengths, from the base) and the head's turn (radians).
@@ -75,7 +77,7 @@ const SHAPES: Record<string, BirdSpec> = {
   hawk: { L: 0.32, D: 0.17, W: 0.16, head: 0.055, neck: [0.02, 1.0, 0.055], bill: [0.035, 0.03, 0.7], tail: [0.2, 0.09, 0, 0.05], wing: [0.6, 0.24, 2], leg: [0.12, 0.014] },
   owl: { L: 0.24, D: 0.2, W: 0.2, head: 0.1, neck: [0.01, 1.2, 0.08], bill: [0.025, 0.02, 0.9], tail: [0.12, 0.08, 0, 0.05], wing: [0.5, 0.22, 2], leg: [0.09, 0.016] },
   duck: { L: 0.38, D: 0.2, W: 0.22, head: 0.055, neck: [0.13, 1.3, 0.042], bill: [0.06, 0.018, 0.05, 1.6], tail: [0.08, 0.06, 0, -0.35], wing: [0.42, 0.15, 1], leg: [0.06, 0.01], ring: true },
-  heron: { L: 0.42, D: 0.2, W: 0.17, head: 0.048, neck: [0.5, 1.15, 0.035], bill: [0.15, 0.026, 0.05], tail: [0.1, 0.07, 0, 0.3], wing: [0.85, 0.3, 2], leg: [0.55, 0.012], crest: 0.07, neckOut: 0.3, tuck: [0.5, -0.12, 0.5, -0.62, 0.14, 0.06, -0.1] },
+  heron: { L: 0.46, D: 0.15, W: 0.13, head: 0.046, neck: [0.5, 1.15, 0.032], bill: [0.15, 0.024, 0.05], tail: [0.1, 0.06, 0, 0.2], wing: [0.88, 0.3, 2], leg: [0.55, 0.011], crest: 0.07, neckOut: 0.3, tuck: [0.26, -0.05, 0.22, -0.2, 0.06, 0.12, -0.05], hand: 0.5 },
   roadrunner: { L: 0.26, D: 0.12, W: 0.1, head: 0.05, neck: [0.08, 0.9, 0.035], bill: [0.055, 0.016, 0.12], tail: [0.3, 0.05, 0, -0.25], wing: [0.24, 0.1, 0], leg: [0.2, 0.008], crest: 0.045 },
   bat: { L: 0.07, D: 0.045, W: 0.045, head: 0.022, neck: [0.005, 1, 0.02], bill: [0.008, 0.012, 0], tail: [0.0, 0.0, 0, 0], wing: [0.15, 0.08, 3], leg: [0.01, 0.003] },
 };
@@ -93,7 +95,7 @@ const LOOKS: Record<string, { shape: string; scale: number; pal: Partial<Record<
   owl: { shape: 'owl', scale: 1, pal: { BACK: '#c8a878', BELLY: '#f0e8dc', HEAD: '#d0b088', WING: '#bc9a6c', TIP: '#8a6a48', TAIL: '#a88a60', BILL: '#d8c8b0', LEG: '#f0e8dc', CHEST: '#f8f4ec', MARK: '#f8f4ec' } },
   mallard: { shape: 'duck', scale: 1, pal: { BACK: '#8e8c86', BELLY: '#c8c6c0', HEAD: '#24603a', WING: '#6a6862', TIP: '#3a3a3a', TAIL: '#1a1a1e', BILL: '#e0c040', LEG: '#e08a30', CHEST: '#7a4a32', MARK: '#f4f4f0' } },
   hen: { shape: 'duck', scale: 0.95, pal: { BACK: '#8a6a48', BELLY: '#b89a74', HEAD: '#8a6c4c', WING: '#6a5038', TIP: '#3e3024', TAIL: '#5a4430', BILL: '#c87a30', LEG: '#e08a30', CHEST: '#9a7a58', MARK: '#8a6c4c' } },
-  heron: { shape: 'heron', scale: 1, pal: { BACK: '#8a929c', BELLY: '#d4d8dc', HEAD: '#e8e8ec', WING: '#727a84', TIP: '#2e3238', TAIL: '#5a6068', BILL: '#d8b850', LEG: '#8a7a5a', CHEST: '#d4d8dc', MARK: '#1e2024' } },
+  heron: { shape: 'heron', scale: 1, pal: { BACK: '#8a929c', BELLY: '#d4d8dc', HEAD: '#e8e8ec', WING: '#8c949e', TIP: '#2a2e34', TAIL: '#5a6068', BILL: '#d8b850', LEG: '#8a7a5a', CHEST: '#d4d8dc', MARK: '#1e2024' } },
   egret: { shape: 'heron', scale: 0.82, pal: { BACK: '#f6f6f2', BELLY: '#fafaf8', HEAD: '#f8f8f4', WING: '#f0eee8', TIP: '#e4e2dc', TAIL: '#eeece6', BILL: '#e8c030', LEG: '#2a2a2a', CHEST: '#fafaf8', MARK: '#f8f8f4' } },
   roadrunner: { shape: 'roadrunner', scale: 1, pal: { BACK: '#6a5a40', BELLY: '#d8ccb0', HEAD: '#5a4a36', WING: '#5a4a34', TIP: '#3a3024', TAIL: '#3a3024', BILL: '#2a2420', LEG: '#7a8090', CHEST: '#c8b898', MARK: '#2a2420' } },
   bat: { shape: 'bat', scale: 1, pal: { BACK: '#3a2e28', BELLY: '#4a3c32', HEAD: '#3a2e28', WING: '#2a2220', TIP: '#221c1a', TAIL: '#2a2220', BILL: '#2a2220', LEG: '#2a2220', CHEST: '#4a3c32', MARK: '#2a2220' } },
@@ -253,7 +255,7 @@ function buildShape(sp: BirdSpec, lod = 0): { geo: THREE.BufferGeometry; j: Join
       const outer = t > 0.5;
       const part = sd < 0 ? (outer ? WING_LO : WING_LI) : outer ? WING_RO : WING_RI;
       const thick = Math.max(0.003, chord * 0.09 * (1 - t * 0.7)) * (shape === 3 ? 0.4 : 1);
-      rings.push(ring(p, Y, thick, Math.max(0.004, c / 2), part, t, t > 0.72 ? G.TIP : G.WING, 0));
+      rings.push(ring(p, Y, thick, Math.max(0.004, c / 2), part, t, t > (sp.hand ?? 0.72) ? G.TIP : G.WING, 0));
     }
     // (The loft runs out along z: rings face along it; their width lies along x.)
     g.loft(rings, 6);
@@ -300,6 +302,27 @@ function buildShape(sp: BirdSpec, lod = 0): { geo: THREE.BufferGeometry; j: Join
       leg: ll,
     },
   };
+}
+
+/**
+ * Testing: a shape's folded neck, sampled along its S (metres from the neck's base: x forward, y up):
+ * how far below the base it hangs, how far forward it reaches, and where its end (the head's) is.
+ */
+export function neckFold(shape: string): { drop: number; reach: number; end: [number, number] } {
+  const j = shapeOf(shape).j;
+  const [p1x, p1y, p2x, p2y] = j.tuck1.toArray();
+  const [p3x, p3y] = [j.tuck2.x, j.tuck2.y];
+  let drop = 0;
+  let reach = 0;
+  for (let i = 0; i <= 40; i++) {
+    const u = i / 40;
+    const v = 1 - u;
+    const x = 3 * v * v * u * p1x + 3 * v * u * u * p2x + u * u * u * p3x;
+    const y = 3 * v * v * u * p1y + 3 * v * u * u * p2y + u * u * u * p3y;
+    drop = Math.min(drop, y);
+    reach = Math.max(reach, x);
+  }
+  return { drop, reach, end: [p3x, p3y] };
 }
 
 const shapes = new Map<string, { geo: THREE.BufferGeometry; j: Joints }>();
@@ -373,7 +396,8 @@ const VS = /* glsl */ `
         vec2 d = sBezD(max(u, 0.02));
         float ang = part == 1 ? uTuck2.z : atan(d.y, d.x) - uNeckAx.z;
         mat3 T = rZ(ang);
-        vec3 q = vec3(uNeckAx.xy + sBez(u), 0.0) + T * (p - vec3(a, 0.0));
+        // (Folded, the neck's rings slide into each other: drawn a little thinner, so the S stays slim.)
+        vec3 q = vec3(uNeckAx.xy + sBez(u), 0.0) + T * (p - vec3(a, 0.0)) * (part == 1 ? 1.0 : 1.0 - 0.22 * smoothstep(0.0, 0.25, u));
         p = mix(p, q, tk);
         n = normalize(mix(n, T * n, tk));
       }
@@ -624,12 +648,12 @@ export class Birds {
    * `pitch`, banked `roll` (+ right wing down), `size` against its usual size, posed `p`; a
    * floor under the light (`glow`: a pale owl at night); drawn at least `px` pixels long.
    */
-  add(look: string, x: number, y: number, z: number, yaw: number, pitch: number, roll: number, size: number, p: BirdPose, glow = 0, px = 0): void {
+  add(look: string, x: number, y: number, z: number, yaw: number, pitch: number, roll: number, size: number, p: BirdPose, glow = 0, px = 0, most = 3): void {
     const l = LOOKS[look];
     if (!l) return;
     // (Kept at least `px` pixels long, as the painted birds were, so small birds read from the
-    // car; but never more than three times its size, so a far flock doesn't dwarf its wire.)
-    const k = px > 0 ? Math.min(3, this.keep(look, x, y, z, px)) : 1;
+    // car; but never more than `most` times its size, so a far flock doesn't dwarf its wire.)
+    const k = px > 0 ? Math.min(most, this.keep(look, x, y, z, px)) : 1;
     const pair = this.meshes.get(l.shape);
     if (!pair) return;
     const scale = size * l.scale * k;
