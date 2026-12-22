@@ -143,6 +143,40 @@ export class ViewWarp {
     this.scene.add(this.mesh);
   }
 
+  private cvO = new THREE.Vector3();
+  private cvU = new THREE.Vector3();
+  private cvX = new THREE.Vector3();
+  private cvInv = new THREE.Matrix4();
+  /**
+   * Whether the painting covers the whole of `view`'s picture, so nothing below or beside it (the lower
+   * cabin, cabin-lower.ts) can show: the painting's edge (its wide canvas PAD past the sides and the top,
+   * and `bottom`, reference px, below) carried onto the car as the warp does and seen through `view`
+   * lies all the way round outside the picture, by a margin. (The painting's edge is one closed line
+   * round the picture's middle: if none of it is in the picture, the painting covers the picture.)
+   * Called with the crop's view offset on `view`, as the frame is drawn.
+   */
+  covers(rest: THREE.PerspectiveCamera, view: THREE.PerspectiveCamera, body: THREE.Object3D, bottom: number): boolean {
+    rest.updateMatrix();
+    const inv = this.cvInv.copy(rest.projectionMatrix).invert();
+    const o = this.cvO.copy(rest.position);
+    const x0 = -PAD.x, x1 = 1344 + PAD.x, y0 = -PAD.top, y1 = bottom;
+    const N = 32;
+    const M = 1.03;
+    for (let e = 0; e < 4; e++)
+      for (let i = 0; i <= N; i++) {
+        const f = i / N;
+        const x = e === 0 ? x0 + (x1 - x0) * f : e === 1 ? x1 : e === 2 ? x1 - (x1 - x0) * f : x0;
+        const y = e === 0 ? y1 : e === 1 ? y1 - (y1 - y0) * f : e === 2 ? y0 : y0 + (y1 - y0) * f;
+        const X = paintedAt(o, restRay(rest, inv, x, y, this.cvU), this.cvX).applyMatrix4(body.matrixWorld);
+        // (Behind the eye: can't be told this way, so not covered.)
+        X.applyMatrix4(view.matrixWorldInverse);
+        if (X.z > -view.near) return false;
+        X.applyMatrix4(view.projectionMatrix);
+        if (Math.abs(X.x) < M && Math.abs(X.y) < M) return false;
+      }
+    return true;
+  }
+
   setSize(w: number, h: number): void {
     this.target.setSize(w, h);
   }

@@ -20,6 +20,11 @@ import { SEAT, WINDOW_Z, DASH } from './cabin-geom';
 import { PAD } from './paint';
 import { BODY_NOW } from './head';
 
+/** How far (reference px) the painting's bottom rows fade into the lower cabin: while looking down or slumped. */
+export function lowerFeather(): number {
+  return 90 * Math.max(BODY_NOW.look, smooth01((-BODY_NOW.offset.y - 0.012) / 0.035));
+}
+
 const smooth01 = (x: number) => {
   const t = Math.min(1, Math.max(0, x));
   return t * t * (3 - 2 * t);
@@ -282,8 +287,7 @@ export class CabinLower {
     U.uRes.value.set(w, h);
     U.uPx.value = artPx;
     // (How far the painting's bottom rows fade into the lower cabin: while looking down or slumped.)
-    const k = Math.max(BODY_NOW.look, smooth01((-BODY_NOW.offset.y - 0.012) / 0.035));
-    U.uFeather.value = 90 * k;
+    U.uFeather.value = lowerFeather();
     this.mesh.visible = !!warp;
   }
 }

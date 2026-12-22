@@ -23,6 +23,8 @@ export interface Picture {
   msaa: number;
   /** ...and for the child's arm (its three layers: a phone's GPU feels these). */
   armMsaa: number;
+  /** ...and its lower cabin's layer in half floats (else 8 bits: a dither step off here and there, less memory). */
+  lowerFloat: boolean;
   /** The sun's shadow map (px a side). */
   shadow: number;
   /** Grass: the share of clumps drawn, and where the blades fade (m). */
@@ -40,11 +42,11 @@ export interface Work {
 }
 
 export const PICTURE: Picture[] = [
-  { scale: 0.5, msaa: 0, armMsaa: 2, shadow: 1024, grass: 0.45, grassFade: [22, 36] },
-  { scale: 0.62, msaa: 0, armMsaa: 2, shadow: 1024, grass: 0.6, grassFade: [28, 44] },
-  { scale: 0.75, msaa: 2, armMsaa: 4, shadow: 1024, grass: 0.75, grassFade: [32, 52] },
-  { scale: 0.87, msaa: 4, armMsaa: 4, shadow: 2048, grass: 0.9, grassFade: [38, 60] },
-  { scale: 1, msaa: 4, armMsaa: 4, shadow: 2048, grass: 1, grassFade: [42, 68] },
+  { scale: 0.5, msaa: 0, armMsaa: 2, lowerFloat: false, shadow: 1024, grass: 0.45, grassFade: [22, 36] },
+  { scale: 0.62, msaa: 0, armMsaa: 2, lowerFloat: false, shadow: 1024, grass: 0.6, grassFade: [28, 44] },
+  { scale: 0.75, msaa: 2, armMsaa: 4, lowerFloat: false, shadow: 1024, grass: 0.75, grassFade: [32, 52] },
+  { scale: 0.87, msaa: 4, armMsaa: 4, lowerFloat: true, shadow: 2048, grass: 0.9, grassFade: [38, 60] },
+  { scale: 1, msaa: 4, armMsaa: 4, lowerFloat: true, shadow: 2048, grass: 1, grassFade: [42, 68] },
 ];
 export const WORK: Work[] = [
   { trees: 200, shrubs: 160, build: 2 },

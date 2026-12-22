@@ -13,6 +13,7 @@ import { clock } from './weather';
 import { GRADE, GRADE_GLSL } from './grade';
 import { Glass, WIPE_BINS } from './glass';
 import { ViewWarp } from './view-warp';
+import { lowerFeather } from './cabin-lower';
 import { lap, now, passDrew, gpuBegin, gpuEnd } from './perf';
 
 const MAXP = 10;
@@ -401,11 +402,12 @@ export class Compose {
    * size the world is drawn smooth into the frame (not in blocks); the painted cabin and the arm keep the
    * screen's own pixels.
    */
-  setQuality(scale: number, samples: number, armSamples = this.armSamples): void {
+  setQuality(scale: number, samples: number, armSamples = this.armSamples, lowerFloat = this.lowerFloat): void {
     this.armSamples = armSamples;
     const hs = this.pixel ? 0 : armSamples;
-    if (hs !== this.handSamples) {
+    if (hs !== this.handSamples || lowerFloat !== this.lowerFloat) {
       this.handSamples = hs;
+      this.lowerFloat = lowerFloat;
       this.handT.dispose();
       this.handT = this.makeHandTarget();
     }
@@ -433,6 +435,8 @@ export class Compose {
   private pixel = false;
   /** The arm's antialiasing samples in the full-resolution look (quality.ts). */
   private armSamples = 4;
+  /** The lower cabin's layer in half floats (the top rungs: exactly as painted) or 8 bits (lower rungs: within a shade, less memory). */
+  private lowerFloat = true;
   readonly overlay = document.createElement('canvas');
   readonly octx: CanvasRenderingContext2D;
   /** The cabin's own lights (see paintGlow): repaint it, then call glowChanged(). */
@@ -556,10 +560,10 @@ export class Compose {
       depthBuffer: true,
     });
     for (const x of t.textures) (x.colorSpace = THREE.NoColorSpace), (x.generateMipmaps = false);
-    // The lower cabin's layer holds the painting's own colours (0..1, the painting is 8 bits a channel
-    // too): 8 bits suffice there. The arm's two keep half floats: linear light, bright sun past 1, and
-    // at night values a hundredth of that, which 8 bits would band.
-    t.textures[2].type = THREE.UnsignedByteType;
+    // The lower cabin's layer holds the painting's own colours (0..1): on the lower rungs 8 bits, which
+    // moves its shades by a dither step here and there. The arm's two always keep half floats: linear
+    // light, bright sun past 1, and at night values a hundredth of that, which 8 bits would band.
+    if (!this.lowerFloat) t.textures[2].type = THREE.UnsignedByteType;
     // (Only the colours are read: the depth isn't copied out after each frame.)
     t.resolveDepthBuffer = false;
     this.u.handA.value = t.textures[0];
@@ -651,6 +655,8 @@ export class Compose {
     return out;
   }
 
+  /** The lower cabin was drawn this frame (the painting didn't cover the whole picture). */
+  lowerShown = false;
   private discard: number[] = [];
   /**
    * After an antialiased target is resolved into its textures, its samples are never read again
@@ -795,7 +801,9 @@ export class Compose {
     r.setClearColor(0x000000, 0);
     r.clear(true, true, false);
     r.autoClear = false;
-    if (this.hand && !this.outside) this.hand.render(r, camera, warp ? this.warp.target.texture : undefined, this.u.tunC.value);
+    // (The lower cabin only where the painting can end in the picture: most of the time it covers it all.)
+    this.lowerShown = warp && !this.warp.covers(rest.camera, cam, rest.body, 756 - lowerFeather());
+    if (this.hand && !this.outside) this.hand.render(r, camera, this.lowerShown ? this.warp.target.texture : undefined, this.u.tunC.value);
     r.autoClear = auto;
     r.setClearColor(this.keepC, ca);
     this.discardSamples(this.handT, 3);

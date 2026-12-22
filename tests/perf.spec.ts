@@ -223,7 +223,6 @@ test('no shader compiles mid-ride: the arm, the legs, the lower cabin and the gl
   await page.waitForFunction(() => (window as any).__rt?.hand.mode === 'ride', null, { timeout: limit(90_000) });
   const steps = (n: number) => page.evaluate((n) => (window as any).__rt.step(n, 1 / 30), n);
   await steps(60);
-  // Not looking down, the legs and the chest are left out of the arm's pass (the view grid, the lower cabin, the arm).
   const riding = await drawnArm();
   // The first look down at the legs (it was 120 to 190 ms of compiling on a desktop, several times that on a phone).
   await page.evaluate(() => (window as any).__head.look(30, 55));
@@ -244,10 +243,20 @@ test('no shader compiles mid-ride: the arm, the legs, the lower cabin and the gl
   const after = await programs();
   console.log(`${info.project.name}: programs at the title card ${JSON.stringify(ready)}, after the ride ${JSON.stringify(after)}; arm pass riding ${JSON.stringify(riding)}, looking down ${JSON.stringify(looking)}`);
   expect(after, 'none of their shaders compiled mid-ride').toEqual(ready);
-  expect(riding.calls, 'the arm pass draws the view grid, the lower cabin and the arm, not the legs').toBe(3);
-  expect(looking.calls, '...and the legs and chest when looking down').toBe(4);
-  // The arm's layers: the lower cabin's in 8 bits (the painting's own depth), the arm's two in half floats, 4 samples
-  // each at the top rung: 120 bytes a pixel with the depth, where it was 140.
-  const arm = await page.evaluate(() => (window as any).__rt.pass.rendererInfo().arm);
-  expect(arm.mb, `the arm's layers, MB (${JSON.stringify(arm)})`).toBeLessThanOrEqual(+((arm.w * arm.h * 120) / 1048576).toFixed(1));
+  // Riding along the painting covers the whole picture: the lower cabin is left out too (only the view grid and the arm).
+  expect(riding.calls, 'the arm pass riding along: the view grid and the arm, not the legs or the lower cabin').toBe(2);
+  expect(looking.calls, '...and the lower cabin, the legs and chest when looking down').toBe(4);
+  // The arm's layers: on the top rungs all half floats (exactly as before); a rung lower the lower cabin's is 8 bits,
+  // 120 bytes a pixel with the depth where it was 140.
+  const arm = (p: number) =>
+    page.evaluate((p) => {
+      const rt = (window as any).__rt;
+      rt.quality.set(p, 3);
+      rt.step(1, 1 / 30);
+      return rt.pass.rendererInfo().arm;
+    }, p);
+  const top = await arm(4);
+  expect(top.mb, `the arm's layers at the top rung, MB (${JSON.stringify(top)})`).toBeLessThanOrEqual(+((top.w * top.h * 140) / 1048576).toFixed(1));
+  const mid = await arm(2);
+  expect(mid.mb, `the arm's layers a rung lower, MB (${JSON.stringify(mid)})`).toBeLessThanOrEqual(+((mid.w * mid.h * 120) / 1048576).toFixed(1));
 });

@@ -209,7 +209,7 @@ const quality = new Quality({ level: params.get('quality'), coarse: coarse(), ma
 /** ms of each frame the land may build in (the work's rung; more when the ground near the car is behind). */
 let buildMs = 6;
 function applyQuality(p: Picture, w: Work) {
-  pass.setQuality(p.scale, p.msaa, p.armMsaa);
+  pass.setQuality(p.scale, p.msaa, p.armMsaa, p.lowerFloat);
   const sh = sky.light.sun.shadow;
   if (sh.mapSize.x !== p.shadow) {
     sh.mapSize.set(p.shadow, p.shadow);
