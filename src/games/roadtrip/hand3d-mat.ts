@@ -230,14 +230,23 @@ const FRAG = /* glsl */ `
     float back = max(vSkin.y, 0.0);
     float front = max(-vSkin.y, 0.0);
     // Over the knuckles a few soft wrinkles across the finger; on the pad side one clean line a joint.
-    float wrinkle = cos(jd * 6.2832 / 0.0019) * exp(-(jd * jd) / (0.0032 * 0.0032)) * back;
-    float crease = exp(-(jd * jd) / (0.0007 * 0.0007)) * front;
+    // (Each line at least a pixel and a half wide, fainter as it widens: a line finer than a pixel is caught
+    // by some pixels and missed by the next, a dotted seam along the joint. The wrinkles, 1.9 mm apart,
+    // fade before a pixel is a third of that.)
+    float cw = max(0.0007, px * 1.5);
+    // (Halfway between two joints the distance to the nearer one jumps from one joint to the other, and the
+    // triangles across the jump blend through 0: a false joint line, broken up along their edges. There the
+    // distance changes many times faster than the skin itself: no lines there.)
+    float jumpK = 1.0 - smoothstep(2.5, 5.0, fwidth(jd) / max(px, 1e-6));
+    float wrinkle = cos(jd * 6.2832 / 0.0019) * exp(-(jd * jd) / (0.0032 * 0.0032)) * back * (1.0 - smoothstep(0.0003, 0.0007, px)) * jumpK;
+    float crease = exp(-(jd * jd) / (cw * cw)) * front * (0.0007 / cw) * jumpK;
     // The palm's own lines (in the hand's rest shape: across under the fingers, and round the thumb's heel).
     float pl = 0.0;
     if (palm > 0.01) {
       float l1 = abs(vBind.x - (0.054 - 0.12 * (vBind.z - 0.01) * (vBind.z - 0.01) * 10.0));
       float l2 = abs(length(vBind.xz - vec2(0.012, -0.03)) - 0.034);
-      pl = (exp(-l1 * l1 / (0.0009 * 0.0009)) * step(-0.018, vBind.z) + exp(-l2 * l2 / (0.0008 * 0.0008)) * step(vBind.x, 0.05)) * palm;
+      float w1 = max(0.0009, px * 1.5), w2 = max(0.0008, px * 1.5);
+      pl = (exp(-l1 * l1 / (w1 * w1)) * (0.0009 / w1) * step(-0.018, vBind.z) + exp(-l2 * l2 / (w2 * w2)) * (0.0008 / w2) * step(vBind.x, 0.05)) * palm;
     }
     float pores = (vnoise(vBind * 1500.0) - 0.5) * fine + (vnoise(vBind * vec3(380.0, 1700.0, 1700.0)) - 0.5) * 0.6 * fine;
     // (A child's skin is smooth: the pores barely break the light, the creases do.)
