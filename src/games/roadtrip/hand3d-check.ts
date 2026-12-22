@@ -200,7 +200,7 @@ export function stress(h: Hand3D, n: number, seed: number) {
   const w = {
     elbowMin: 1e9, elbowMax: -1e9, hingeOff: 0, elbowRoll: 0, bendMin: 1e9, bendMax: -1e9,
     extMin: 1e9, extMax: -1e9, devMax: 0, wristRoll: 0, fingerOff: 0, fingerBelow: 0, fingerAbove: 0,
-    pointUp: -1e9, pointFlip: 0, elbowJump: 0, ms: 0, msMax: 0, frames: n, eyeFlips: 0, eyeNeg: 0,
+    pointUp: -1e9, pointFlip: 0, elbowJump: 0, ms: 0, msMax: 0, frames: n, eyeFlips: 0, eyeNeg: 0, penMax: 0, penFrames: 0, fwdIn: 0, penDown: 0, downFrames: 0,
   };
   let seg = 0;
   let to: Pt = [700, 380];
@@ -209,8 +209,12 @@ export function stress(h: Hand3D, n: number, seed: number) {
   let win = 0;
   let outK = 0;
   let dtK = 1 / 60;
+  let raw = false;
   let prevPoint: THREE.Vector3 | null = null;
   let lastSide = 0;
+  /** Each frame's rig time (ms), for the 99th percentile; and where each view-side flip happened. */
+  const times: number[] = [];
+  const flips: { frame: number; win: number; glass: number; at: Pt; pose: string; roll: number | null; bend: number; side: number }[] = [];
   const prevE = new THREE.Vector3();
   let worst = { elbow: 1e9, frame: -1, win: 0, at: [0, 0] as Pt };
   let wrist = { dev: 0, ext: 0, frame: -1, win: 0, pose: '', roll: null as number | null, glass: 0 };
@@ -223,7 +227,8 @@ export function stress(h: Hand3D, n: number, seed: number) {
       speed = r() < 0.15 ? 200 : 2 + r() * 30;
       if (r() < 0.15) win = [0, 0, 1, 1, 0.5, 0.2, 0.8][Math.floor(r() * 7)];
       D.env({ window: win });
-      D.raw(r() < 0.5);
+      raw = r() < 0.5;
+      D.raw(raw);
       pose = r() < 0.15 ? 'game' : r() < 0.2 ? 'fist' : POSES[Math.floor(r() * POSES.length)];
       D.force(pose === 'game' ? null : { pose: pose as HandPose, strength: 0.5 + r() * 0.5 });
       roll = r() < 0.6 ? null : r() < 0.5 ? Math.round(r()) : r();
@@ -240,7 +245,20 @@ export function stress(h: Hand3D, n: number, seed: number) {
     step(h, t, { outsideK: outK, speed: 25 * r() });
     w.ms += R.ms;
     w.msMax = Math.max(w.msMax, R.ms);
+    times.push(R.ms);
+    // (How far the arm, as drawn, goes into the door or through the frame: it may rest on the lip by a few mm.)
+    const pen = R.clearance();
+    w.penMax = Math.max(w.penMax, pen * 1000);
+    if (pen > 0.006) w.penFrames++;
     const j = readJoints(h);
+    // (The window down, the hand where the game would let it go, seen from the back seat: the arm out of
+    // the door and the frame, and the point of the elbow never forward and in across the child.)
+    const glass = (h as unknown as { glassG: number }).glassG;
+    if (win === 0 && glass === 0 && !raw && outK === 0) {
+      w.downFrames++;
+      if (pen > 0.006) w.penDown++;
+      if (j.bend > 30 && j.point.x > 0.3 && j.point.z < -0.1) w.fwdIn++;
+    }
     if (j.elbow < worst.elbow) worst = { elbow: +j.elbow.toFixed(1), frame: i, win, at: [Math.round(at[0]), Math.round(at[1])] };
     const wb = Math.max(Math.abs(j.dev) - 15, j.ext - 35, -20 - j.ext);
     if (wb > Math.max(Math.abs(wrist.dev) - 15, wrist.ext - 35, -20 - wrist.ext)) wrist = { dev: +j.dev.toFixed(1), ext: +j.ext.toFixed(1), frame: i, win, pose, roll, glass: +(h as unknown as { glassG: number }).glassG.toFixed(2) };
@@ -265,7 +283,10 @@ export function stress(h: Hand3D, n: number, seed: number) {
     w.pointUp = Math.max(w.pointUp, j.point.y);
     // (Seen from the eye: the elbow crossing to the other side of the line while bent 30° or more.)
     if (j.bend > 30 && Math.abs(j.eyeSide) > 0.02) {
-      if (lastSide !== 0 && Math.sign(j.eyeSide) !== lastSide) w.eyeFlips++;
+      if (lastSide !== 0 && Math.sign(j.eyeSide) !== lastSide) {
+        w.eyeFlips++;
+        if (flips.length < 60) flips.push({ frame: i, win, glass: +(h as unknown as { glassG: number }).glassG.toFixed(2), at: [Math.round(at[0]), Math.round(at[1])], pose, roll, bend: +j.bend.toFixed(0), side: +j.eyeSide.toFixed(3) });
+      }
       lastSide = Math.sign(j.eyeSide);
       if (j.eyeSide < 0) w.eyeNeg++;
     }
@@ -277,7 +298,10 @@ export function stress(h: Hand3D, n: number, seed: number) {
   D.release();
   D.env(null);
   const rd = (v: number) => +v.toFixed(2);
-  return { ...Object.fromEntries(Object.entries(w).map(([k, v]) => [k, rd(k === 'ms' ? v / n : v)])), worst, wrist };
+  times.sort((a, b) => a - b);
+  const p99 = rd(times[Math.min(times.length - 1, Math.floor(times.length * 0.99))] ?? 0);
+  const over1 = times.filter((x) => x > 1).length;
+  return { ...Object.fromEntries(Object.entries(w).map(([k, v]) => [k, rd(k === 'ms' ? v / n : v)])), p99, over1, worst, wrist, flips };
 }
 
 function inPoly(poly: readonly Pt[], x: number, y: number) {

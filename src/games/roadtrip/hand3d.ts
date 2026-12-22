@@ -8,7 +8,9 @@
 //   shoulder out of the picture. The shoulder also slides a few centimetres toward a far hand;
 // - the elbow found in closed form by two-bone IK with a fixed pole, swivelled only as
 //   the palm turns or the door demands (the side kept, never flipping), and always held
-//   below the shoulder-to-wrist line: a hard limit, so it can't choose "up";
+//   below the shoulder-to-wrist line: a hard limit, so it can't choose "up"; and seen from the eye
+//   below that line too (allowedRange), so from the back seat the elbow never crosses to the far side
+//   of the arm, which reads as the elbow bending the wrong way;
 // - never a broken frame: whatever the solve asks, the elbow moves at most 16.5 mm a
 //   frame (the guard), and the target is kept inside the window (REACH);
 // - joint limits: the elbow bent between 15° and 110° (140° drawing on the glass), about one
@@ -121,6 +123,8 @@ const AIM_SLEW = 12;
 const PHI_RATE = 12;
 /** The elbow at least this far below the shoulder-to-wrist line (m). */
 const BELOW_MIN = 0.008;
+/** ...and seen from the eye below that line by at least this (the side's measure, hand3d-check.ts eyeSide). */
+const SEEN_MIN = 0.03;
 /** The upper arm at most this far above horizontal. */
 const RISE_MAX = 60 * DEG;
 /** How far the shoulder leans toward the hand when it reaches past the arm (m): the child leaning over. */
@@ -374,6 +378,11 @@ if (typeof window !== 'undefined') {
       if (o.bodyMin) IN.bodyMin.set(...o.bodyMin);
       if (o.bodyMax) IN.bodyMax.set(...o.bodyMax);
       return { ...IN, flex: IN.flex / DEG, rise: IN.rise / DEG, pole: IN.pole.toArray() };
+    },
+    /** Tune the window-down body reach (OUT): near, far, stoop. */
+    outPose(o: Partial<Record<'near' | 'far' | 'stoop', number>>) {
+      Object.assign(OUT, o);
+      return { ...OUT };
     },
     /** Override the weather the hand sees, e.g. `{ window: 1 }`; null to stop. */
     env(o: Partial<typeof env> | null) {
@@ -1278,7 +1287,7 @@ export class Hand3D {
       const zL = zIn + (zOut - zIn) * over;
       let phi = limit(zL);
       let swingTo: number | null = null;
-      const [lo, hi] = this.belowRange();
+      const [lo, hi] = this.allowedRange(S, W);
       const mid = (lo + hi) / 2;
       // Where the upper arm or the forearm would still lie in the door's top or cross the frame
       // there (the elbow in the car, the hand out over a low lip), the swivel that clears them
@@ -1432,7 +1441,7 @@ export class Hand3D {
     W.copy(S).addScaledVector(n, dist);
     const ca = clamp((UPPER * UPPER + dist * dist - FORE * FORE) / (2 * UPPER * dist), -1, 1);
     this.frame(S, n, ca, Math.sqrt(1 - ca * ca));
-    const [lo, hi] = this.belowRange();
+    const [lo, hi] = this.allowedRange(S, W);
     const mid = (lo + hi) / 2;
     const d = this.gPhi + Math.atan2(Math.sin(nPhi - this.gPhi), Math.cos(nPhi - this.gPhi)) * k - mid;
     const phi = mid + clamp(Math.atan2(Math.sin(d), Math.cos(d)), lo - mid, hi - mid);
@@ -1468,6 +1477,55 @@ export class Hand3D {
    * below as a nearly straight arm allows): an arc about straight down. The elbow's height off the
    * line is rr (cos φ pole.y + sin φ side.y) = rr R cos(φ − β).
    */
+  /**
+   * The swivels the elbow may take: below the shoulder-to-wrist line (belowRange) and, of those, the
+   * ones where the eye sees it below that line too (seenRange): from the child's eye the elbow never
+   * crosses to the far side of the arm, which reads as the elbow bending the wrong way. (Where the two
+   * don't meet, as a nearly straight arm's tiny circle may not, below the line alone.)
+   */
+  private allowedRange(S: THREE.Vector3, W: THREE.Vector3): [number, number] {
+    const [lo, hi] = this.belowRange();
+    const v = this.seenRange(S, W);
+    if (!v) return [lo, hi];
+    const mid = (lo + hi) / 2;
+    const h1 = (hi - lo) / 2;
+    const d = Math.atan2(Math.sin(v[0] - mid), Math.cos(v[0] - mid));
+    const a = Math.max(-h1, d - v[1]);
+    const b = Math.min(h1, d + v[1]);
+    if (a > b) return [lo, hi];
+    return [mid + a, mid + b];
+  }
+  /**
+   * The swivels (middle, half-width) where the elbow is seen from the eye below the shoulder-to-wrist
+   * line by a margin: the side of the plane through the eye, the shoulder and the wrist the elbow lies
+   * on is a sinusoid in the swivel, Rv cos(φ − βv), wanted ≤ −m. Null when it can't be told (the eye on
+   * the line, or no eye yet).
+   */
+  private seenRange(S: THREE.Vector3, W: THREE.Vector3): [number, number] | null {
+    const cam = this.camC;
+    if (!cam || this.rrC < 1e-5) return null;
+    const e = cam.position;
+    const s3 = this.srA.subVectors(S, e);
+    const w3 = this.srB.subVectors(W, e);
+    const nv = this.srC.crossVectors(s3, w3);
+    const nl = nv.length();
+    if (nl < 1e-8) return null;
+    nv.divideScalar(nl);
+    const A = this.rrC * this.pC.dot(nv);
+    const B = this.rrC * this.sideC.dot(nv);
+    const Rv = Math.hypot(A, B);
+    if (Rv < 1e-5) return null;
+    // (The margin, as the side's measure has it (hand3d-check.ts eyeSide: normalised by the distances
+    // from the eye), about the elbow's distance: a little past the line, or as far as a nearly
+    // straight arm's small circle goes.)
+    const m = Math.min(SEEN_MIN * this.cC.distanceTo(e), 0.5 * Rv);
+    const half = Math.PI - Math.acos(clamp(-m / Rv, -1, 1));
+    const beta = Math.atan2(B, A);
+    return [beta + Math.PI, half];
+  }
+  private srA = V();
+  private srB = V();
+  private srC = V();
   private belowRange(): [number, number] {
     const p = this.pC, s = this.sideC;
     const R = Math.hypot(p.y, s.y);

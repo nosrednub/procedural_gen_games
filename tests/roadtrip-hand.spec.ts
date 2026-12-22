@@ -147,4 +147,6 @@ test('arm limits: no joint bends past its limit (when the arm has a stress test)
   expect(r.wristRoll, 'hand rolled against the forearm (deg)').toBeLessThan(1);
   // The fingers: on their hinges, within their ranges.
   expect(r.fingerOff + r.fingerBelow + r.fingerAbove, 'finger joints off hinge or out of range').toBe(0);
+  // Seen from the eye the elbow never crosses to the far side of the arm (it would look bent the wrong way).
+  expect(r.eyeFlips, 'elbow seen crossing the arm from the eye').toBe(0);
 });
