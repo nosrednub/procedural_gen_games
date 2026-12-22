@@ -40,6 +40,24 @@ The scene menu is at the [main page](https://nosrednub.com/procedural_gen_games/
 
 This one is full 3D at full resolution, with a pixel look you can switch on (K).
 
+Controls (keyboard; on a phone, drag a finger to move the hand and use the corner button for the rest):
+
+| Key | What it does |
+| --- | --- |
+| Arrow keys | Move the hand (in Ride along, take it over from the autopilot) |
+| Q / E | Tilt the hand down / up into the wind (it dives or climbs; drag up or down on a phone) |
+| F | Turn the palm to the wind |
+| Z / X / C / V | Point / turn the hand over / make a fist / wave |
+| Space | Pinch, or grip a rail |
+| L | Look down at your feet |
+| O | Step outside the car |
+| N | Next landscape |
+| R | Radio: music or stories |
+| K | Pixel-art look on or off |
+| Esc | Back to the title card |
+
+On a phone it can be added to the home screen, and once visited it works offline.
+
 ### Powder Run
 
 **[Powder Run](https://nosrednub.com/procedural_gen_games/ski.html)**: an endless downhill ski run with an avalanche at your heels and, if you get too good, a yeti. The mountain, skiers on the hill and secrets to find are all generated.
@@ -66,6 +84,7 @@ Other commands:
 - `npm run typecheck`: type-checks the TypeScript.
 - `npm run package`: builds the last commit into `artifact/site`, the same build the website uses.
 - `npm run play`: builds the last commit and serves it on port 5200.
+- `npm test`: the automated checks (Playwright, in a hidden browser): every page loads without errors; Road Trip's title card, Ride along and Play; the hand's gestures, arrow keys, touch drag and the wind; the arm's joint limits; the animals; same seed, same world; the offline cache. `PW_PORT=5201 npm test` runs them on another port.
 
 Useful URL options: `seed`, `scene`, `time` (0 to 1, frozen time of day), `silent` (no sound), `still` (no idle drift).
 
@@ -87,4 +106,4 @@ To add a scene, make `src/scenes/<id>/index.ts` and add it to `src/scenes/index.
 
 ## Publishing
 
-Every push to `main` builds the site and publishes it to GitHub Pages (`.github/workflows/pages.yml`). It's live about a minute later.
+Every push to `main` builds the site, runs the automated checks on several GitHub machines at once (desktop Chrome, Chrome as a phone, and Safari's engine as an iPhone), and only if they all pass publishes it to GitHub Pages (`.github/workflows/pages.yml`). It's live about 10 to 15 minutes after the push. Pull requests run the same checks without publishing.
