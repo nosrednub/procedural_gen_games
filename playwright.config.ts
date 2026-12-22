@@ -3,7 +3,7 @@
 // Chromium on a desktop-sized window, and WebKit as an iPhone 13 (touch).
 import { defineConfig, devices } from '@playwright/test';
 
-const PORT = 5190;
+const PORT = Number(process.env.PW_PORT ?? 5190); // (PW_PORT: a port of its own for each copy of the repo running tests at once)
 /** GitHub's runners draw WebGL in software, several times slower than a desktop: every time limit is three times as long there. */
 const SLOW = process.env.CI ? 3 : 1;
 
