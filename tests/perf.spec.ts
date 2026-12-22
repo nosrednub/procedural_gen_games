@@ -11,7 +11,7 @@ async function settleAt(page: Page, s: number) {
     const rt = (window as any).__rt;
     rt.goTo(s);
     rt.buildAll();
-    rt.step(30, 1 / 30);
+    rt.run(30, 1 / 30);
     rt.buildAll();
     rt.step(1, 1 / 30);
   }, s);
@@ -53,18 +53,18 @@ test('a frame stays within its draw calls and triangles, and the script within i
   const r = await page.evaluate(() => {
     const rt = (window as any).__rt;
     rt.perf.reset();
-    // (Forty frames of a tenth of a second each: four seconds of road, a hundred metres, tiles to build.)
-    for (let i = 0; i < 40; i++) rt.step(3, 1 / 30);
+    // (Five seconds of road at 30 frames a second, a hundred metres and more, tiles to build: run, not drawn.)
+    rt.run(150, 1 / 30);
     return { rep: rt.perf.report(), counts: rt.land.counts };
   });
   console.log(`${info.project.name}: tiles ${JSON.stringify(r.rep.tiles)}, max ms ${JSON.stringify(r.rep.max)}`);
   expect(r.rep.tiles.built, 'tiles built while driving').toBeGreaterThan(0);
   // (A step is a few ms on a desktop: the slowest decorator, or a few rows of ground.)
   expect(r.rep.tiles.step, 'the longest single step of building').toBeLessThan(limit(30));
-  // The script's parts other than building and drawing, in the slowest of these frames (three steps each).
+  // The script's parts other than building and drawing, in the slowest of these frames.
   const parts = ['drive', 'strips', 'scenery', 'animals', 'crossings', 'skylife', 'traffic', 'wildlife', 'soundscape', 'sky', 'matrices', 'lines', 'play'];
   const worst = Math.max(...parts.map((k) => r.rep.max[k] ?? 0));
-  expect(worst, `the slowest part of the frame (${JSON.stringify(r.rep.max)})`).toBeLessThan(limit(60));
+  expect(worst, `the slowest part of the frame (${JSON.stringify(r.rep.max)})`).toBeLessThan(limit(40));
   // The child's arm and head, posed (hand3d.ts, head.ts): the rig's share of a frame.
   expect(r.rep.avg.rig, 'posing the arm and head (ms a frame)').toBeLessThan(limit(25));
 });
@@ -114,6 +114,15 @@ test('the frame governor steps down when frames are late, back up when there is 
   // (Over the last five minutes it held its level nearly all the time.)
   const tail = levels.slice(-60);
   expect(tail.filter((l) => l === 2).length).toBeGreaterThan(54);
+  // A 120 Hz screen on a machine managing 80 to 110 frames a second: frames of 8.3 and 16.7 ms are all on
+  // time (the beat is 60 a second, never faster), so nothing steps down.
+  await q('set', 4, 3);
+  s = await page.evaluate(() => {
+    const Q = (window as any).__rt.quality;
+    for (let i = 0; i < 3000; i++) Q.feed(i % 3 ? 8.3 : 16.7, 4);
+    return Q.state;
+  });
+  expect([s.picture, s.work], 'a fast screen is no reason to step down').toEqual([4, 3]);
   // CPU-bound: the frames late with the script's own work filling them: the work's ladder goes down, not the picture.
   await q('set', 4, 3);
   s = await q('feed', 33.4, 30, 300);

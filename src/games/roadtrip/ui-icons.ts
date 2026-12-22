@@ -18,7 +18,9 @@ export function icon(name: Icon, px = 24, grey = false): string {
   if (url) return url;
   const c = document.createElement('canvas');
   c.width = c.height = px;
-  const g = c.getContext('2d')!;
+  // (Painted on the CPU: reading an icon back from a GPU canvas waits on everything the GPU has queued,
+  // the frames of the drive included, and the first objective of a kind would stall the picture.)
+  const g = c.getContext('2d', { willReadFrequently: true })!;
   g.scale(px / 24, px / 24);
   g.lineCap = 'round';
   g.lineJoin = 'round';

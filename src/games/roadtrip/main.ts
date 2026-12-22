@@ -50,7 +50,7 @@ import { warmShaders, warmSights } from './warm';
 import { paintFloraAside } from './flora-load';
 import * as perf from './perf';
 import { Quality, type Picture, type Work } from './quality';
-import { setGrass } from './grass-blades';
+import { setGrass, easeGrass } from './grass-blades';
 import { setTreeCaps } from './tree-pool';
 import { coarse } from '../../engine/mobile';
 
@@ -214,12 +214,15 @@ function applyQuality(p: Picture, w: Work) {
     sh.map?.dispose();
     sh.map = null;
   }
-  setGrass(p.grass, p.grassFade);
+  setGrass(p.grass, p.grassFade, !started);
   setTreeCaps(w.trees, w.shrubs);
   buildMs = w.build;
 }
+/** (Before the drive, settings go in at once; after, the grass eases into a change.) */
+let started = false;
 quality.onChange = applyQuality;
 applyQuality(...quality.settings);
+started = true;
 // (On battery and running low, where the browser tells (Chromium's Battery API): the middle rungs, no higher.)
 (navigator as Navigator & { getBattery?: () => Promise<EventTarget & { charging: boolean; level: number }> })
   .getBattery?.()
@@ -523,6 +526,7 @@ function step(dt: number) {
   strips.update(dt, t, view);
   pt = perf.lap('strips', pt);
   extra.update(dt, t, view);
+  easeGrass(dt);
   pt = perf.now();
   // Light: the day goes on, and the shadow box sits where the child is looking.
   const day = fixedTime ?? (START + t / cycle) % 1;
@@ -816,7 +820,7 @@ await breathe();
 let warmed: { ms: number; programs: number } | null = null;
 scene.updateMatrixWorld();
 // (The throwaways are built first, with a breath before they are drawn.)
-const warmSets = [...(await extra.warm(breathe)), warmSights(decorCtx, drive.s + 4000)];
+const warmSets = [...(await extra.warm(breathe)), warmSights(decorCtx, drive.s + 4000), strips.warm()];
 await breathe();
 const warmMs = await warmShaders({ renderer, scene, camera: car.camera, target: pass.target, sets: warmSets });
 warmed = { ms: Math.round(warmMs), programs: renderer.info.programs?.length ?? 0 };
@@ -892,6 +896,19 @@ Object.assign(window, {
       for (let k = 0; k < n; k++) (step(dt), k < n - 1 && pose());
       draw();
       perf.endFrame();
+    },
+    /**
+     * Run n frames of the drive without drawing them (each its own frame in __rt.perf, the arm and head
+     * posed as 'rig'): the script's own costs, quick even where WebGL is drawn in software.
+     */
+    run(n: number, dt = 1 / 60) {
+      for (let k = 0; k < n; k++) {
+        step(dt);
+        const p0 = perf.now();
+        pose();
+        perf.lap('rig', p0);
+        perf.endFrame();
+      }
     },
     jump(s: number) {
       drive.s = s;

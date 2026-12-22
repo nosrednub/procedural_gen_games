@@ -423,7 +423,9 @@ export class Compose {
   }
   private sizeWorld(): void {
     const [vw, vh] = this.vis;
-    this.target.setSize(Math.max(1, Math.round(vw * this.worldScale)), Math.max(1, Math.round(vh * this.worldScale)));
+    // (The pixel-art look keeps whole pixels: its world is never drawn smaller.)
+    const k = this.pixel ? 1 : this.worldScale;
+    this.target.setSize(Math.max(1, Math.round(vw * k)), Math.max(1, Math.round(vh * k)));
   }
   private pixel = false;
   /** The arm's antialiasing samples in the full-resolution look (quality.ts). */

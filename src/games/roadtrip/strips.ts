@@ -356,6 +356,23 @@ export class Strips {
     this.decorators.push(fn);
   }
 
+  /**
+   * One of each wire (fence wire, power line), so their programs compile under the title card
+   * (warm.ts): the first fence down the road otherwise stops the picture for a moment to compile.
+   */
+  warm(): { roots: THREE.Object3D[]; done(): void } {
+    const g = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(1, 0, 0)]);
+    g.setAttribute('aU', new THREE.Float32BufferAttribute([0, 1], 1));
+    const roots: THREE.Object3D[] = [new THREE.LineSegments(g, WIRE), new THREE.LineSegments(g, POWER)];
+    return {
+      roots,
+      done: () => {
+        for (const r of roots) r.removeFromParent();
+        g.dispose();
+      },
+    };
+  }
+
   update(dt: number, t: number, car: CarView, budgetMs = 4): void {
     roadWeather();
     const a = Math.floor((car.s - BEHIND) / STRIP);

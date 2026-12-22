@@ -12,6 +12,7 @@
 //   --uncapped  no vsync: the frame time is then the real cost (a desktop is otherwise pinned at 60)
 //   --long      60 s windows, with a trace of the GC pauses
 //   --alloc     where the allocations come from (sampled)     --profile  where the main thread's time goes
+//   --gpu       GPU timer queries per pass too (unreliable on ANGLE/Metal; can stall a frame)
 //   --pre=js    run in the page before measuring (an experiment: switch a part off, see what it cost)
 // (Serve the site first, e.g. `npx vite --port 5188 --strictPort`.)
 import { chromium } from '@playwright/test';
@@ -28,6 +29,8 @@ const STEADY = args.includes('--steady');
 const UNCAPPED = args.includes('--uncapped');
 const ALLOC = args.includes('--alloc');
 const PROFILE = args.includes('--profile');
+/** GPU timer queries per pass (EXT_disjoint_timer_query_webgl2). Off by default: on ANGLE/Metal they don't add up, and reading them back can stall a frame. */
+const GPU = args.includes('--gpu');
 const shots = opt('shots', '');
 const out = opt('out', '');
 const extra = opt('q', '');
@@ -125,16 +128,18 @@ async function run(devName, sc) {
 
 /** One window of driving: frame times, the parts' costs, long tasks, allocations. */
 async function measure(page, cdp, label) {
-  await page.evaluate(() => {
+  await page.evaluate((gpu) => {
     const w = window;
     w.__rt.perf.reset();
-    w.__rt.perf.gpu?.(true);
+    w.__rt.perf.gpu?.(gpu);
     w.__lt.length = 0;
     w.__ft = [];
     w.__heap = [];
+    // (A window of its own: a loop left from the last window stops at once.)
+    const gen = (w.__gen = (w.__gen ?? 0) + 1);
     let last = performance.now();
     const loop = (t) => {
-      if (!w.__ft) return;
+      if (!w.__ft || w.__gen !== gen) return;
       w.__ft.push(t - last);
       last = t;
       const m = performance.memory;
@@ -142,7 +147,7 @@ async function measure(page, cdp, label) {
       requestAnimationFrame(loop);
     };
     requestAnimationFrame(loop);
-  });
+  }, GPU);
   const secs = LONG ? 60 : SECS;
   const tracing = LONG && label === 'start';
   if (tracing) await browser.startTracing(page, { categories: ['v8', 'disabled-by-default-v8.gc', 'devtools.timeline'] });

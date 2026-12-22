@@ -90,10 +90,20 @@ const bladeU = {
  * thins it and draws it in on a slow device (quality.ts). Never further than BLADE_FADE, which the
  * tiles plant out to.
  */
-export function setGrass(density: number, fade: [number, number]): void {
-  bladeU.uDensity.value = density;
-  bladeU.uFadeA.value = Math.min(fade[0], BLADE_FADE[0]);
-  bladeU.uFadeB.value = Math.min(fade[1], BLADE_FADE[1]);
+export function setGrass(density: number, fade: [number, number], now = false): void {
+  grassWant[0] = density;
+  grassWant[1] = Math.min(fade[0], BLADE_FADE[0]);
+  grassWant[2] = Math.min(fade[1], BLADE_FADE[1]);
+  if (now) easeGrass(1e9);
+}
+const grassWant = [1, BLADE_FADE[0], BLADE_FADE[1]];
+/** Each frame: the grass eases to what setGrass asked for over about a second (a change never pops). */
+export function easeGrass(dt: number): void {
+  const k = Math.min(1, dt * 2.5);
+  const u = bladeU;
+  u.uDensity.value += (grassWant[0] - u.uDensity.value) * k;
+  u.uFadeA.value += (grassWant[1] - u.uFadeA.value) * k;
+  u.uFadeB.value += (grassWant[2] - u.uFadeB.value) * k;
 }
 
 function bladeMaterial(): THREE.MeshLambertMaterial {

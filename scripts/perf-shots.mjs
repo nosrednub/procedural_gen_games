@@ -18,7 +18,13 @@ const SCENES = [
   { name: 'lake-night', q: 'biome=lake&weather=clear&time=0.65' },
   { name: 'farm-rain-up', q: 'biome=farm&weather=rain&time=0.15', window: 1 },
   { name: 'mountain-tunnel', q: 'biome=mountain&weather=clear&time=0.15&tunnel', tunnel: true },
+  // (From outside the car; looking down at the legs; the window up with the head turned.)
+  { name: 'outside', q: 'biome=farm&weather=clear&time=0.15', key: 'o' },
+  { name: 'look-down', q: 'biome=forest&weather=clear&time=0.15', key: 'l' },
+  { name: 'window-up-head', q: 'biome=farm&weather=clear&time=0.35', window: 1, key: 'l', keyAt: 0.4 },
 ];
+/** --hideui: only the picture (no toasts, notes or buttons, which run on the wall clock and differ run to run). */
+const HIDE = process.argv.includes('--hideui');
 const DEVICES = {
   desktop: { viewport: { width: 1336, height: 1027 }, deviceScaleFactor: 1 },
   phone: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true },
@@ -52,6 +58,11 @@ for (const [dn, dev] of Object.entries(DEVICES))
       for (let i = 0; i < 3000 && window.__rt.land.counts.queued > 0; i++) window.__rt.step(1, 0);
       for (let i = 0; i < 10; i++) window.__rt.step(1, 1 / 30);
     });
+    if (sc.key) {
+      // (A key, then the head or the view settles: a little over a second.)
+      await page.keyboard.press(sc.key);
+      await page.evaluate((n) => { for (let i = 0; i < n; i++) window.__rt.step(1, 1 / 30); }, Math.round((sc.keyAt ?? 1.2) * 30));
+    }
     // A fingerprint of each tile's ground (by where it lies), to compare the tiles two builds both have.
     const sum = await page.evaluate(() => {
       const tiles = {};
@@ -74,6 +85,7 @@ for (const [dn, dev] of Object.entries(DEVICES))
     writeFileSync(`${out}/${dn}-${sc.name}.tiles.json`, JSON.stringify(sum.tiles));
     // (The title card fades out on the clock.)
     await page.waitForTimeout(1200);
+    if (HIDE) await page.addStyleTag({ content: 'body > *:not(#view) { visibility: hidden !important; }' });
     await page.evaluate(() => window.__rt.step(1, 0));
     await page.screenshot({ path: `${out}/${dn}-${sc.name}.png` });
     console.log(`${dn}/${sc.name}: ${sum.n} tiles at s ${sum.s}`);

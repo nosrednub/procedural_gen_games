@@ -191,9 +191,10 @@ export class Quality {
   }
 
   private decide(): void {
-    // The display's beat: the quick frames' interval (a 120 Hz screen beats at 8.3 ms), held to at
-    // least 57 frames a second whatever the screen.
-    this.beat = Math.min(17.5, Math.max(6, this.pct(this.iv, N, 0.1)));
+    // The beat the frames are held to: 60 a second (a little either side, as the display's own runs).
+    // Never faster: on a 120 Hz screen a frame of 16.7 ms is on time, not late; and never slower: a
+    // device that only ever manages 30 is behind.
+    this.beat = Math.min(17.5, Math.max(15.5, this.pct(this.iv, N, 0.1)));
     const recent = Math.min(this.n, Math.round(2000 / this.beat));
     if (recent < 20) return;
     let late = 0;
