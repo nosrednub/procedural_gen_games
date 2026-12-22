@@ -53,7 +53,7 @@ import { env } from './env';
 import { CRUISE } from './drive';
 import { Body3D } from './body3d';
 import { CabinLower } from './cabin-lower';
-import { loadBakedArm, sameGeometry } from './arm-bake';
+import { loadBakedArm, compareGeometry } from './arm-bake';
 import { CHILD } from './child-body';
 import type { AirNow } from './hand-air';
 import { HEAD } from './head';
@@ -346,11 +346,17 @@ const dbg: { intent?: HandIntent | null; tip?: Pt | null; roll?: number; raw?: b
 let current: Hand3D | null = null;
 if (typeof window !== 'undefined') {
   (window as unknown as { __hand: unknown }).__hand = {
-    /** Compare the baked arm with one sculpted now, bit for bit: [] when they match (arm-bake.ts). */
+    /** Compare the baked arm with one sculpted now: [] when it is within the bake's tolerance (arm-bake.ts). */
     async checkBake() {
       const baked = await loadBakedArm();
       if (!baked) return ['no bake'];
-      return sameGeometry(baked, buildArmGeometry().geometry);
+      return compareGeometry(baked, buildArmGeometry().geometry).diffs;
+    },
+    /** The same comparison with the largest error of each attribute (positions in m, normals in degrees). */
+    async bakeErrors() {
+      const baked = await loadBakedArm();
+      if (!baked) return null;
+      return compareGeometry(baked, buildArmGeometry().geometry);
     },
     /** Force an intent (null forces none); `release()` hands control back to the game. */
     force(i: HandIntent | null) {

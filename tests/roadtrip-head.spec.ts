@@ -25,7 +25,8 @@ test('a bored child still does not look at his feet by himself in the first 100 
   await openRoadTrip(page, QUERY);
   await worldReady(page);
   await start(page, 'ride');
-  await page.evaluate(() => (window as any).__head.mood({ bored: 1 }));
+  // (The car held still: the look-down timing is the head's own, and 100 s of driving builds a lot of landscape, slow on GitHub.)
+  await page.evaluate(() => ((window as any).__rt.stop(), (window as any).__head.mood({ bored: 1 })));
   const r = await page.evaluate(async () => {
     const w = window as any;
     const head = w.__head.head;

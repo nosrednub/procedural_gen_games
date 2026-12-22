@@ -1,23 +1,35 @@
-# Builds every page (the scenes, Road Trip, Powder Run, the gallery) and publishes
-# them to GitHub Pages on each push to main. Uses the same packaging script as
-# `npm run package`, so the site matches what gets shared elsewhere.
+# Tests the site, then publishes it to GitHub Pages (deploy only from main).
+#
+#   build ──┬── test (parallel: Chromium shards, Chromium-as-phone shards, a WebKit iPhone subset) ──┬── deploy (main only)
+#   package ┘                                                                                      └── report (merged HTML report, never blocks)
+#
+# The slow part is WebGL drawn in software on GitHub's runners, so the tests are spread over several
+# runners at once with Playwright's --shard, and the site is built once and shared with all of them.
+# Locally, `npm test` is unchanged (see playwright.config.ts).
 name: Pages
 
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
+# A newer commit to main waits for the run in progress (a run is never cut off halfway, so a deploy is
+# never left half-done; only the newest waiting run is kept). Other branches and pull requests do cancel
+# their own older runs.
 concurrency:
-  group: pages
-  cancel-in-progress: true
+  group: pages-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CI: true
 
 jobs:
+  # The site as the tests see it (a plain `vite build`), built once for every test runner.
   build:
     runs-on: ubuntu-latest
     steps:
@@ -27,17 +39,124 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      # The regression tests run first: a failing check stops the job here, so nothing is deployed.
-      - run: npx playwright install --with-deps chromium webkit
-      - run: npm test
+      - run: npx vite build --outDir .test-site --emptyOutDir
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-site
+          path: .test-site
+          retention-days: 1
+          if-no-files-found: error
+          include-hidden-files: true # (.test-site starts with a dot: hidden files are skipped unless asked for)
+
+  # The shareable package that gets deployed (built from the commit itself, in parallel with the tests).
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
       - run: npm run package
       - uses: actions/upload-pages-artifact@v3
         with:
           path: artifact/site
 
-  deploy:
+  test:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: chromium 1/4, project: chromium, shard: 1/4, browser: chromium }
+          - { name: chromium 2/4, project: chromium, shard: 2/4, browser: chromium }
+          - { name: chromium 3/4, project: chromium, shard: 3/4, browser: chromium }
+          - { name: chromium 4/4, project: chromium, shard: 4/4, browser: chromium }
+          - { name: chromium-mobile 1/2, project: chromium-mobile, shard: 1/2, browser: chromium }
+          - { name: chromium-mobile 2/2, project: chromium-mobile, shard: 2/2, browser: chromium }
+          # The iPhone (real Safari engine) runs the tests tagged @webkit: loads, Road Trip card and ride, touch drag, offline cache, Ski touch.
+          - { name: webkit iPhone (@webkit), project: webkit, shard: 1/1, browser: webkit, grep: '@webkit' }
+    name: test (${{ matrix.name }})
+    env:
+      PW_PREBUILT: '1'
+      # (A different name for each shard's blob report, so the merge job finds them all.)
+      PWTEST_BLOB_REPORT_NAME: ${{ matrix.project }}-${{ strategy.job-index }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-site
+          path: .test-site
+      - id: pw
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}-${{ matrix.browser }}
+      # (Cached browsers are skipped by the first command; the system libraries are not part of the cache, so the second always runs.)
+      - run: npx playwright install ${{ matrix.browser }}
+      - run: npx playwright install-deps ${{ matrix.browser }}
+      - name: Run the tests
+        run: >
+          npx playwright test --project=${{ matrix.project }} --shard=${{ matrix.shard }}
+          ${{ matrix.grep && format('--grep "{0}"', matrix.grep) || '' }}
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: blob-${{ matrix.project }}-${{ strategy.job-index }}
+          path: blob-report
+          retention-days: 7
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: ${{ failure() }}
+        with:
+          name: failures-${{ matrix.project }}-${{ strategy.job-index }}
+          path: test-results
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # One HTML report from all the shards (a download from the run's page); informational only.
+  report:
+    needs: test
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: blob-*
+          path: all-blobs
+          merge-multiple: true
+      - run: npx playwright merge-reports --reporter html ./all-blobs
+        continue-on-error: true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report
+          retention-days: 14
+          if-no-files-found: ignore
+
+  # Only from main, only when every test shard passed (needs: test).
+  deploy:
+    needs: [test, package]
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

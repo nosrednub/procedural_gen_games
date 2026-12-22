@@ -70,7 +70,12 @@ export interface BeastSpec {
   /** Neck: base (in the chest), length, rest angle up from forward, radii (depth, width) at the base and the top; a mane's height. */
   neck: { x: number; y: number; len: number; up: number; r0: [number, number]; r1: [number, number]; mane?: number; arch?: number; crest?: number; dew?: number };
   /** Head: length, rest angle (from forward; - is nose down), skull height and width, muzzle height and width. */
-  head: { len: number; up: number; h: number; w: number; mh: number; mw: number; jaw?: number; sq?: number; poll?: number };
+  /**
+   * Head: length, rest angle (from forward; - is nose down), skull height and width, muzzle height and width.
+   * `round`: a short rounded snout closing to a small nose (a rodent's), not a flat muzzle's end.
+   * `eye`: the eyes' size (x the skull's height), how far along the head, how high on it, how far out (x its width).
+   */
+  head: { len: number; up: number; h: number; w: number; mh: number; mw: number; jaw?: number; sq?: number; poll?: number; round?: boolean; eye?: [number, number, number, number] };
   /** Ears: length, width, where along the head (0..1) and how high; up from the head, out to the side, back. */
   ear: { len: number; w: number; at: number; y: number; out: number; back: number; tip?: boolean };
   /** Tail: root, length, radius; hanging angle (from straight back, down); bushy (fox), flat (deer), white tip. */
@@ -308,21 +313,23 @@ export const SPECS: Record<string, BeastSpec> = {
   // A cottontail: an egg of a body, long hind feet lying flat, long ears, a white puff of a tail.
   rabbit: {
     name: 'rabbit',
+    // (Crouched low: the haunches down by the ground, the long hind feet flat under them, short
+    // forelegs; it stands up tall only when it sits up to look.)
     trunk: [
-      [-0.15, 0.13, 0.04, 0.04],
-      [-0.13, 0.135, 0.085, 0.075],
-      [-0.07, 0.14, 0.105, 0.09],
-      [0.02, 0.15, 0.1, 0.085],
-      [0.09, 0.17, 0.08, 0.07],
-      [0.13, 0.19, 0.04, 0.04],
+      [-0.15, 0.095, 0.04, 0.04],
+      [-0.13, 0.1, 0.085, 0.078],
+      [-0.07, 0.105, 0.1, 0.09],
+      [0.02, 0.115, 0.095, 0.082],
+      [0.09, 0.135, 0.075, 0.066],
+      [0.13, 0.155, 0.04, 0.04],
     ],
     spine: -0.02,
-    fore: leg(0.08, 0.13, 0.04, [0.05, 0.06, 0.05], [[0.03, 0.025], [0.014, 0.012], [0.011, 0.01], [0.01, 0.01]], 0.013, 0.1, 1.2, true),
-    hind: leg(-0.09, 0.13, 0.055, [0.07, 0.07, 0.1], [[0.06, 0.045], [0.03, 0.02], [0.016, 0.014], [0.014, 0.014]], 0.016, -1.3, -0.4, true),
-    neck: { x: 0.1, y: 0.2, len: 0.05, up: 1.0, r0: [0.065, 0.06], r1: [0.055, 0.05] },
-    head: { len: 0.11, up: -0.35, h: 0.05, w: 0.048, mh: 0.028, mw: 0.026 },
-    ear: { len: 0.1, w: 0.03, at: 0.25, y: 0.03, out: 0.2, back: 0.45 },
-    tail: { x: -0.15, y: 0.17, len: 0.05, r: 0.028, hang: -0.3, tip: 1 },
+    fore: leg(0.085, 0.1, 0.04, [0.04, 0.045, 0.035], [[0.028, 0.024], [0.013, 0.011], [0.01, 0.009], [0.009, 0.009]], 0.012, 0.15, 1.2, true),
+    hind: leg(-0.085, 0.095, 0.058, [0.065, 0.06, 0.1], [[0.065, 0.05], [0.03, 0.02], [0.016, 0.014], [0.014, 0.014]], 0.016, -1.35, -0.4, true),
+    neck: { x: 0.1, y: 0.165, len: 0.05, up: 1.0, r0: [0.062, 0.058], r1: [0.052, 0.048] },
+    head: { len: 0.11, up: -0.35, h: 0.05, w: 0.048, mh: 0.028, mw: 0.026, round: true, eye: [0.22, 0.3, 0.35, 0.82] },
+    ear: { len: 0.1, w: 0.032, at: 0.25, y: 0.02, out: 0.2, back: 0.55 },
+    tail: { x: -0.15, y: 0.135, len: 0.05, r: 0.028, hang: -0.3, tip: 1 },
     stride: [0.5, 0.8, 1.4],
     run: 'hop',
     gaits: [0.01, 0.02],
@@ -334,18 +341,20 @@ export const SPECS: Record<string, BeastSpec> = {
     trunk: [
       [-0.26, 0.17, 0.04, 0.04],
       [-0.23, 0.17, 0.1, 0.09],
-      [-0.14, 0.17, 0.13, 0.12],
-      [0.0, 0.17, 0.135, 0.125],
-      [0.12, 0.18, 0.12, 0.11],
-      [0.2, 0.2, 0.08, 0.075],
+      [-0.14, 0.17, 0.13, 0.135],
+      [-0.02, 0.17, 0.135, 0.132],
+      [0.12, 0.18, 0.115, 0.1],
+      [0.2, 0.2, 0.075, 0.068],
       [0.23, 0.21, 0.03, 0.03],
     ],
     spine: -0.02,
     fore: leg(0.13, 0.14, 0.07, [0.05, 0.06, 0.04], [[0.04, 0.035], [0.022, 0.02], [0.018, 0.016], [0.017, 0.016]], 0.02, 0, 1.0, true),
     hind: leg(-0.14, 0.15, 0.07, [0.06, 0.06, 0.06], [[0.06, 0.05], [0.026, 0.022], [0.018, 0.016], [0.017, 0.016]], 0.02, -0.7, 0.5, true),
-    neck: { x: 0.18, y: 0.24, len: 0.06, up: 0.6, r0: [0.09, 0.085], r1: [0.075, 0.07] },
-    head: { len: 0.12, up: -0.2, h: 0.06, w: 0.06, mh: 0.035, mw: 0.035 },
-    ear: { len: 0.025, w: 0.025, at: 0.2, y: 0.04, out: 1.2, back: 0.3 },
+    neck: { x: 0.18, y: 0.24, len: 0.06, up: 0.6, r0: [0.095, 0.09], r1: [0.08, 0.075] },
+    // (A broad flat-topped head, a short rounded snout, dark eyes set high; small round ears on
+    // the sides of it.)
+    head: { len: 0.145, up: -0.2, h: 0.072, w: 0.088, mh: 0.044, mw: 0.046, jaw: 0.2, sq: 2.5, round: true, eye: [0.22, 0.42, 0.42, 0.7] },
+    ear: { len: 0.026, w: 0.042, at: 0.1, y: -0.016, out: 1.25, back: 0.5 },
     tail: { x: -0.25, y: 0.2, len: 0.16, r: 0.03, hang: 0.4, bush: 0.4 },
     stride: [0.4, 0.6, 0.9],
     run: 'gallop',
@@ -457,6 +466,9 @@ function subdivide(rings: Ring[], sub: number): Ring[] {
       const top = [...wts.entries()].sort((x, y) => y[1] - x[1]);
       const [B0, W0] = top[0];
       const [B1, W1] = top[1] ?? [B0, 0];
+      // (Two rings on one and the same bone carry their weight as a place along the part (a bird's
+      // neck: how far up it a ring is): it runs on smoothly between them, not back to 0.)
+      const one = b.b0 === b.b1 && c.b0 === c.b1 && b.b0 === c.b0;
       out.push({
         p,
         up: b.up.clone().lerp(c.up, t).normalize(),
@@ -466,7 +478,7 @@ function subdivide(rings: Ring[], sub: number): Ring[] {
         sq: (b.sq ?? 2) + ((c.sq ?? 2) - (b.sq ?? 2)) * t,
         b0: B0,
         b1: B1,
-        w: W1 / Math.max(1e-6, W0 + W1),
+        w: one ? b.w + (c.w - b.w) * t : W1 / Math.max(1e-6, W0 + W1),
         reg: b.reg,
         belly: (b.belly ?? 0) + ((c.belly ?? 0) - (b.belly ?? 0)) * t,
         lump: (b.lump ?? 0) + ((c.lump ?? 0) - (b.lump ?? 0)) * t,
@@ -479,6 +491,8 @@ function subdivide(rings: Ring[], sub: number): Ring[] {
 
 /** Lofted tubes into one mesh: a vertex is a place, two bones and a weight, a region and how pale beneath (also the birds', bird-mesh.ts). */
 export class Builder {
+  /** 0 the full mesh; 1 a light one for far away (half the sides round each tube, no rings between). */
+  constructor(readonly lod = 0) {}
   pos: number[] = [];
   bone: number[] = [];
   wt: number[] = [];
@@ -499,7 +513,8 @@ export class Builder {
    * reads the region flat, from the band's first ring), so regions change in clean bands.
    */
   loft(rings0: Ring[], seg = 10, o: LoftOpts = {}): void {
-    const rings = subdivide(rings0, o.sub ?? 0);
+    const rings = subdivide(rings0, this.lod ? 0 : (o.sub ?? 0));
+    if (this.lod) seg = Math.max(4, Math.round(seg * 0.55));
     const caps = o.caps ?? true;
     const n = rings.length;
     const base: number[] = [];
@@ -659,9 +674,46 @@ function prong(g: Builder, base: V3, ax: V3, up: V3, side: V3, pts: [number, num
   g.loft(rings, 6, { sub: 1 });
 }
 
-/** Build a species' mesh (rest pose). */
-export function buildBeast(sp: BeastSpec): THREE.BufferGeometry {
-  const g = new Builder();
+/**
+ * Where a leg goes into the body there'd be a crease: two surfaces meeting at an angle, lit
+ * differently. The top rings of each leg take the normal of the body's hide nearest them, fading
+ * down the leg, so the light runs on across the join.
+ */
+function smoothJoins(geo: THREE.BufferGeometry, t0: number, t1: number, legAt: number[], seg: number): void {
+  const P = geo.attributes.position.array as Float32Array;
+  const N = geo.attributes.normal.array as Float32Array;
+  // (Ring 0 is inside the body, ring 1 where the leg comes out of it, ring 2 below.)
+  const K = [1, 0.85, 0.45];
+  for (const start of legAt) {
+    for (let r = 0; r < K.length; r++)
+      for (let k = 0; k < seg; k++) {
+        const i = start + r * seg + k;
+        let best = 1e9;
+        let bi = -1;
+        for (let j = t0; j < t1; j++) {
+          const d = (P[i * 3] - P[j * 3]) ** 2 + (P[i * 3 + 1] - P[j * 3 + 1]) ** 2 + (P[i * 3 + 2] - P[j * 3 + 2]) ** 2;
+          if (d < best) {
+            best = d;
+            bi = j;
+          }
+        }
+        if (bi < 0) continue;
+        const w = K[r];
+        const nx = N[i * 3] * (1 - w) + N[bi * 3] * w;
+        const ny = N[i * 3 + 1] * (1 - w) + N[bi * 3 + 1] * w;
+        const nz = N[i * 3 + 2] * (1 - w) + N[bi * 3 + 2] * w;
+        const l = Math.hypot(nx, ny, nz) || 1;
+        N[i * 3] = nx / l;
+        N[i * 3 + 1] = ny / l;
+        N[i * 3 + 2] = nz / l;
+      }
+  }
+  geo.attributes.normal.needsUpdate = true;
+}
+
+/** Build a species' mesh (rest pose): `lod` 1 a light one for far away. */
+export function buildBeast(sp: BeastSpec, lod = 0): THREE.BufferGeometry {
+  const g = new Builder(lod);
   const rest = restOf(sp);
   const X = v3(1, 0, 0);
   const Y = v3(0, 1, 0);
@@ -705,7 +757,11 @@ export function buildBeast(sp: BeastSpec): THREE.BufferGeometry {
     if (best < 0.06) return [b0, b1, w];
     return [torso, bone, Math.min(0.5, best * 0.55)];
   };
+  const trunk0 = g.pos.length / 3;
   g.loft(rings, 16, { sub: 1, bump, skin: legSkin });
+  const trunk1 = g.pos.length / 3;
+  /** Where each leg's tube starts (its vertices), for smoothing its join into the body below. */
+  const legAt: number[] = [];
   // The udder, between the hind legs.
   if (sp.udder) {
     const u = sp.udder;
@@ -776,6 +832,20 @@ export function buildBeast(sp: BeastSpec): THREE.BufferGeometry {
     [0.93, -0.96, -0.94, R.MUZZLE],
     [1.0, -0.72, -0.72, R.NOSE],
   ];
+  if (hd.round)
+    prof.splice(
+      0,
+      prof.length,
+      [-0.14, 0.5, 0.55, R.FACE],
+      [-0.02, 0.9, 0.92, R.FACE],
+      [0.16, 1.0, 1.0, R.FACE],
+      [0.38, 0.9, 0.92, R.FACE],
+      [0.58, 0.0, 0.0, R.FACE],
+      [0.74, -1, -1, R.MUZZLE],
+      [0.87, -0.92, -0.92, R.MUZZLE],
+      [0.95, -0.66, -0.68, R.MUZZLE],
+      [1.0, -0.26, -0.3, R.NOSE],
+    );
   const jaw = hd.jaw ?? 0;
   for (const [t, a, b, reg] of prof) {
     // Positive: fraction of the skull; 0: halfway to the muzzle; negative: fraction of the muzzle.
@@ -794,8 +864,9 @@ export function buildBeast(sp: BeastSpec): THREE.BufferGeometry {
   }
   // Eyes.
   for (const sd of [-1, 1]) {
-    const c = rest.head.clone().addScaledVector(hax, hd.len * 0.24).addScaledVector(hup, hd.h * 0.3).add(v3(0, 0, sd * hd.w * 0.86));
-    const er = Math.max(0.008, hd.h * 0.16);
+    const [ek, ea, eu, es] = hd.eye ?? [0.16, 0.24, 0.3, 0.86];
+    const c = rest.head.clone().addScaledVector(hax, hd.len * ea).addScaledVector(hup, hd.h * eu).add(v3(0, 0, sd * hd.w * es));
+    const er = Math.max(0.008, hd.h * ek);
     g.loft(
       [-0.8, -0.3, 0.3, 0.8].map((t) => ({ p: c.clone().add(v3(0, 0, sd * er * t)), up: hax, rh: er * Math.sqrt(1 - t * t) * 1.1, rw: er * Math.sqrt(1 - t * t), b0: HEAD, b1: HEAD, w: 0, reg: R.EYE })),
       6,
@@ -891,15 +962,19 @@ export function buildBeast(sp: BeastSpec): THREE.BufferGeometry {
     const r1 = L.r[1];
     const r2 = L.r[2];
     const r3 = L.r[3];
-    // (A fleece comes down over the top of a sheep's legs.)
+    // (A fleece comes down over the top of a sheep's legs; the top of any leg is the body's coat,
+    // so there's no line of colour where it joins.)
     const upper = wool ? R.COAT : R.LEG;
+    const joinReg = R.COAT;
     // (Inward a little at the top, so the leg's top stays inside the body.)
     const inz = v3(0, 0, -Math.sign(a.z) * L.z * 0.25);
     // (A foreleg's top sits back under the shoulder, not out in front of the chest.)
     const fb = fore ? 0.7 : 1;
     const back = v3(fore ? -top[0] * 0.25 : 0, 0, 0);
-    add(a.clone().add(v3(0, top[0] * 0.8, 0)).add(inz).add(back), k2(top, 0.6 * fb, 0.55), torso, u, 0.1, upper);
-    add(a.clone().add(inz.clone().multiplyScalar(0.5)).add(back), k2(top, fb, 0.85), torso, u, 0.6, upper);
+    // (Narrow across, so the top of the leg stays inside the body's side and comes out underneath:
+    // no corner of it shows through the flank.)
+    add(a.clone().add(v3(0, top[0] * 0.8, 0)).add(inz).add(back), k2(top, 0.6 * fb, 0.45), torso, u, 0.1, joinReg);
+    add(a.clone().add(inz.clone().multiplyScalar(0.5)).add(back), k2(top, fb, 0.62), torso, u, 0.6, joinReg);
     add(a.clone().lerp(b, 0.55), lerp2(top, r1, 0.5), u, u, 0, upper);
     add(b.clone(), r1, u, u + 1, 0.5, wool ? (L.paw ? R.LEG : R.LEG) : R.LEG);
     // The forearm or gaskin: muscle at the top, tapering to the joint.
@@ -922,9 +997,11 @@ export function buildBeast(sp: BeastSpec): THREE.BufferGeometry {
       add(d.clone().addScaledVector(fdir, -L.hoof * 0.95).add(v3(L.hoof * 0.18, 0, 0)), [L.hoof * 0.82, L.hoof * 0.76], u + 2, u + 2, 0, R.HOOF);
       add(d.clone().add(v3(L.hoof * 0.22, 0, 0)), [L.hoof * 1.08, L.hoof * 0.94], u + 2, u + 2, 0, R.HOOF);
     }
+    legAt.push(g.pos.length / 3);
     g.loft(lr, 8);
   }
   const geo = g.geometry();
+  smoothJoins(geo, trunk0, trunk1, legAt, g.lod ? Math.max(4, Math.round(8 * 0.55)) : 8);
   geo.userData.shared = true;
   return geo;
 }

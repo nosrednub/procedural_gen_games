@@ -6,10 +6,12 @@
 // and a grey's dapples painted by noise on the body's rest shape, so they move with it.
 // Lambert, so the sun, the sky, the shadows and the haze light them like the trees; snow
 // dusts their backs; and each has a soft shadow on the ground under it, tilted with the slope.
+// While a mesh's animals are all small on screen (a herd far over the fields) it swaps in the
+// species' light mesh (fewer sides to every tube), and far herds' bones go up only when posed.
 import * as THREE from 'three';
 import { buildBeast, restOf, SPECS, BeastSpec, NBONES, NREG, R } from './beast-geo';
 import { env } from './env';
-import { Beast, beastEvery, beastFrameNo } from './beast-pose';
+import { Beast, beastEvery, beastFrameNo, beastEye } from './beast-pose';
 import { floraU } from './flora-mat';
 
 // ---- Breeds: a palette row each ------------------------------------------------------------
@@ -50,7 +52,7 @@ const BREEDS: Record<string, Pal> = {
   pied: { COAT: '#e6dccb', BELLY: '#e6dccb', POINTS: '#e0d6c4', FACE: '#e6dccb', MUZZLE: '#5a4a40', NOSE: '#2a2220', HOOF: '#3a3028', EARIN: '#5a3e2a', HORN: '#8a7a66', MANE: '#5a3e2a', patch: ['#5a3e2a', 0.46, 3.2], fluff: 0.015 },
   fox: { COAT: '#c4622a', WINTER: '#c8683a', BELLY: '#f0e6d8', POINTS: '#2a201c', FACE: '#c86830', MUZZLE: '#f0e6d8', NOSE: '#1a1414', HOOF: '#2a201c', EARIN: '#b85a26', TIP: '#f4efe6', LEG: '#b45a28', fluff: 0.012 },
   rabbit: { COAT: '#8a7458', WINTER: '#8a7c68', BELLY: '#e8e0d0', POINTS: '#86704e', FACE: '#86704e', MUZZLE: '#a8927a', NOSE: '#5a4038', HOOF: '#8a7458', EARIN: '#7a6448', TIP: '#f4f0ea', LEG: '#8a7458', fluff: 0.006 },
-  marmot: { COAT: '#8a6a48', BELLY: '#b89870', POINTS: '#4a3a2c', FACE: '#5e4c3a', MUZZLE: '#c8b8a0', NOSE: '#2a201a', HOOF: '#3a2e24', EARIN: '#5e4c3a', LEG: '#7a5c3e' },
+  marmot: { COAT: '#7a5a3c', BELLY: '#d2b07e', POINTS: '#40322a', FACE: '#5a4634', MUZZLE: '#b29a7c', NOSE: '#2a201a', HOOF: '#3a2e24', EARIN: '#5e4c3a', LEG: '#6e5238' },
 };
 export const BREED_ROW: Record<string, number> = Object.fromEntries(Object.keys(BREEDS).map((b, i) => [b, i]));
 const NBREED = Object.keys(BREEDS).length;
@@ -97,6 +99,13 @@ function palette(): THREE.DataTexture {
 }
 
 // ---- The season and the night ------------------------------------------------------------------
+
+/**
+ * Testing aid (read by __wild.perf): milliseconds of the main thread spent on the farm animals
+ * (`herds`) and the wild ones (`wild`) since the last reset, and over how many frames; `off`
+ * hides every animal and bird (to measure what they cost to draw).
+ */
+export const animalPerf = { herds: 0, wild: 0, frames: 0, off: false };
 
 /** Shared by every animal: how much winter coat (0..1) and how much night (0..1). */
 export const beastU = { uWinter: { value: 0 }, uNight: { value: 0 } };
@@ -280,12 +289,18 @@ function shadowKit(): [THREE.BufferGeometry, THREE.MeshBasicMaterial] {
 // ---- The mesh ---------------------------------------------------------------------------------
 
 const geos = new Map<string, THREE.BufferGeometry>();
-/** A species' mesh (built once, shared). */
-export function beastGeometry(name: string): THREE.BufferGeometry {
-  let g = geos.get(name);
-  if (!g) geos.set(name, (g = buildBeast(SPECS[name])));
+/** A species' mesh (built once, shared): `lod` 1 the light one for far away. */
+export function beastGeometry(name: string, lod = 0): THREE.BufferGeometry {
+  const key = lod ? name + ':far' : name;
+  let g = geos.get(key);
+  if (!g) geos.set(key, (g = buildBeast(SPECS[name], lod)));
   return g;
 }
+
+/** Screen pixels a metre at a metre's distance (reference pixels, as wildlife-gl.ts). */
+const FOCAL = 564;
+/** The nearest of a mesh's animals drawn smaller than this (reference pixels, nose to tail): all of them drawn with the light mesh. */
+const FAR_PX = 26;
 
 const ROW = NBONES * 12;
 const m4 = new THREE.Matrix4();
@@ -312,16 +327,24 @@ export class BeastMesh {
     this.data = new Float32Array(cap * ROW);
     this.bones = new THREE.DataTexture(this.data, NBONES * 3, cap, THREE.RGBAFormat, THREE.FloatType);
     this.bones.needsUpdate = true;
-    // (Only the per-instance attribute is this mesh's own; the rest is shared with the species.)
-    const src = beastGeometry(species);
-    const geo = new THREE.BufferGeometry();
-    for (const k of Object.keys(src.attributes)) geo.setAttribute(k, src.attributes[k]);
-    geo.setIndex(src.index);
-    geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 3);
-    geo.userData.shared = true;
+    // (Only the per-instance attribute is this mesh's own; the rest is shared with the species.
+    // Two of them: the full mesh, and a light one swapped in while they're all far away.)
     this.kind = new THREE.InstancedBufferAttribute(new Float32Array(cap * 2), 2);
     this.kind.setUsage(THREE.DynamicDrawUsage);
-    geo.setAttribute('aKind', this.kind);
+    const [geo, far] = [0, 1].map((lod) => {
+      const src = beastGeometry(species, lod);
+      const g = new THREE.BufferGeometry();
+      for (const k of Object.keys(src.attributes)) g.setAttribute(k, src.attributes[k]);
+      g.setIndex(src.index);
+      g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 3);
+      g.userData.shared = true;
+      g.setAttribute('aKind', this.kind);
+      return g;
+    });
+    this.near = geo;
+    this.far = far;
+    const T = this.spec.trunk;
+    this.len = T[T.length - 1][0] - T[0][0] + this.spec.head.len * 0.6;
     this.mesh = new THREE.InstancedMesh(geo, beastMaterial(this.bones, this.spec), cap);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.name = 'beast:' + species;
@@ -343,29 +366,54 @@ export class BeastMesh {
       // (Not the material: every animal shares its program, and a disposed one lets it go.)
       this.bones.dispose();
       // (Only its own attribute: the species' buffers stay for the other meshes.)
-      for (const k of Object.keys(src.attributes)) geo.deleteAttribute(k);
-      geo.setIndex(null);
-      geo.dispose();
+      for (const g of [geo, far]) {
+        for (const k of Object.keys(g.attributes)) if (k !== 'aKind') g.deleteAttribute(k);
+        g.setIndex(null);
+        g.dispose();
+      }
     });
+  }
+
+  private near: THREE.BufferGeometry;
+  private far: THREE.BufferGeometry;
+  /** Nose to tail (metres at scale 1), and the nearest of this frame's animals (metres from the eye). */
+  private len: number;
+  private nearest = Infinity;
+  /** Which animal each row of bones holds, and whether any row changed this frame. */
+  private slots: (Beast | null)[] = [];
+  private dirty = false;
+  /** Drawn with the light mesh this frame (testing). */
+  get isFar(): boolean {
+    return this.mesh.geometry === this.far;
   }
 
   begin(): void {
     this.n = 0;
+    this.nearest = Infinity;
   }
 
   /** Add an animal (posed now), with its breed (a palette row) and a number of its own (0..1) for its patches. */
   add(b: Beast, breed: number, seed: number): void {
     if (this.n >= this.cap) return;
     const i = this.n++;
+    const de = Math.hypot(b.x - beastEye.x, b.z - beastEye.z) / Math.max(0.2, b.scale);
+    if (de < this.nearest) this.nearest = de;
     // Far away a pose changes too little to see each frame: posed in turns (beast-pose.ts beastEvery).
     const every = beastEvery(b.x, b.z);
     const f = beastFrameNo();
     const cache = b.cache ?? (b.cache = new Float32Array(ROW));
+    let fresh = false;
     if (every === 1 || b.posed < 0 || (f + b.lod) % every === 0 || f - b.posed >= every) {
       b.solve(cache, 0);
       b.posed = f;
+      fresh = true;
     }
-    this.data.set(cache, i * ROW);
+    // (The bones go up to the GPU only when one of them has changed: far herds are posed in turns.)
+    if (fresh || this.slots[i] !== b) {
+      this.data.set(cache, i * ROW);
+      this.slots[i] = b;
+      this.dirty = true;
+    }
     this.mesh.setMatrixAt(i, b.matrix(m4));
     const k = this.kind.array as Float32Array;
     k[i * 2] = breed;
@@ -408,14 +456,19 @@ export class BeastMesh {
 
   end(): void {
     const n = this.n;
+    // All of them small on screen: the light mesh (a little slack either way, so it doesn't flicker between).
+    const px = (this.len * FOCAL) / Math.max(this.nearest, 0.1);
+    const g = px < FAR_PX * (this.isFar ? 1.1 : 1) ? this.far : this.near;
+    if (this.mesh.geometry !== g) this.mesh.geometry = g;
     this.mesh.count = n;
     this.shadow.count = n;
-    this.mesh.visible = this.shadow.visible = n > 0;
+    this.mesh.visible = this.shadow.visible = n > 0 && !animalPerf.off;
     if (!n) return;
     this.mesh.instanceMatrix.needsUpdate = true;
     this.shadow.instanceMatrix.needsUpdate = true;
     this.kind.needsUpdate = true;
-    this.bones.needsUpdate = true;
+    if (this.dirty) this.bones.needsUpdate = true;
+    this.dirty = false;
   }
 
   dispose(): void {

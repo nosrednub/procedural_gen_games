@@ -14,6 +14,7 @@
 // The first time each creature is seen on screen it goes in the journal. The
 // game can ask what is near a point with `wildlifeNear` (read-only).
 import type { DecorCtx, Decor, Warm } from './decor';
+import type { CarView } from './land';
 import type { Biome } from './route';
 import { WATER } from './route';
 import { RNG, clamp } from '../../engine/rng';
@@ -23,12 +24,17 @@ import { Group, Wild, Creature, dayParts, seasonW, fair, cellRng, biomes, onScre
 import { wireFlocks } from './wildlife-wire';
 import { fenceSitter, SitterKind } from './wildlife-perch';
 import { Crossing, Murmuration, Darters, Hawk, Gulls } from './wildlife-sky';
+import { GroundFlock, FlockKind, FlockSpot } from './wildlife-flock';
 import { Critters, Flutter, deerBrain, rabbitBrain, foxBrain, roadrunnerBrain, marmotBrain, crowBrain, duckBrain, heronBrain } from './wildlife-ground';
 import { progress } from './progress';
 import { env } from './env';
 import { LOOK } from './car';
-import { beastLight } from './beast-mesh';
-import { Birds, BIRD_LOOKS, rest } from './bird-mesh';
+import { beastLight, animalPerf, beastGeometry } from './beast-mesh';
+import { Birds, BIRD_LOOKS, rest, neckFold } from './bird-mesh';
+import { ripples } from './wildlife-ripple';
+import { Beast } from './beast-pose';
+import { SPECS, R as REG } from './beast-geo';
+import * as THREE from 'three';
 
 /** Road ahead rolled for life: ground cells, and the sky's. */
 const CELL = 50;
@@ -82,7 +88,7 @@ export default function wildlife(c: DecorCtx): Decor {
   const seed = (parseInt(q.get('seed') ?? '1', 10) || 1) ^ 0x3b1d;
   const gl = new WildGL(c.world);
   const R = c.route;
-  const w: Wild = { c, seed, t: 0, car: { x: 0, z: 0, s: 0, h: 0, speed: 0, night: 0 }, origin: c.world.position, tip: null };
+  const w: Wild = { c, seed, t: 0, dt: 0, car: { x: 0, z: 0, s: 0, h: 0, speed: 0, night: 0 }, origin: c.world.position, tip: null };
   let groundNext = -1;
   let skyNext = -1;
   let lastS = NaN;
@@ -329,6 +335,19 @@ export default function wildlife(c: DecorCtx): Decor {
         live.push(new Flutter(gl, 'firefly', rng, pts, [], s + 20));
       }
     }
+    // Small birds feeding on the ground where the grass is short enough to see them: sparrows
+    // all year, starlings out on the autumn and winter fields.
+    {
+      const rng = roll(14);
+      const open = biomes(w, s0, [...OPEN, 'desert', 'canyon', 'mountain']) + amt(s0, 'lake') * 0.4 + amt(s0, 'coast') * 0.3;
+      const p = open * 0.11 * dp.day * (1 - dp.night) * (env.storm > 0.3 || env.rain > 0.5 ? 0.2 : 1);
+      if (want('ground-birds', p, rng) || force === 'sparrow' || force === 'starling') {
+        const fields = biomes(w, s0, ['farm', 'pasture', 'prairie']);
+        const kind: FlockKind = force === 'sparrow' || force === 'starling' ? force : rng.chance(fields * (au + wi) * 0.7) ? 'starling' : 'sparrow';
+        const spot = flockSpot(rng, s0);
+        if (spot) live.push(new GroundFlock(w, kind, spot, kind === 'starling' ? rng.int(6, 14) : rng.int(3, 9), rng.fork()));
+      }
+    }
     // Something sitting on the fence on the child's side: a hawk on a post by day, a crow on the
     // rail (more in autumn and winter), a fox sat at a post's foot at dawn and dusk.
     {
@@ -352,6 +371,40 @@ export default function wildlife(c: DecorCtx): Decor {
         fenceSitter(w, gl, s0, s0 + CELL, rng, kind, live);
       }
     }
+  }
+
+  /**
+   * Where small birds can feed and be seen (not lost in the long grass of the verge): the gravel
+   * shoulder, or a bare or stubble field over the fence (some of them up on its rail), or the
+   * short desert and prairie grass. Null if there's nowhere here.
+   */
+  function flockSpot(rng: RNG, s0: number): FlockSpot | null {
+    for (let k = 0; k < 8; k++) {
+      const s = s0 + rng.range(2, CELL - 2);
+      const fence = R.fences.find((f) => f.d > 0 && f.d < 16 && s > f.s0 + 3 && s < f.s1 - 3);
+      const farm = amt(s, 'farm') > 0.5;
+      const short = biomes(w, s, ['desert', 'canyon', 'prairie']) > 0.5;
+      const pick = rng.next();
+      let d: number;
+      let r = rng.range(1.2, 2.2);
+      if (farm && pick < 0.55) {
+        // Out on a field that's bare, ploughed or cut short, just over the fence.
+        d = (fence ? fence.d : 9) + rng.range(1.5, 10);
+        const q = at(s, d);
+        const crop = c.land.field(q.x, q.z).kind % 7;
+        if (crop === 0 || crop === 4) continue;
+        r = rng.range(1.8, 3.5);
+      } else if (short && pick < 0.6) d = rng.range(5, 16);
+      // Along a fence, some up on its rail (seen over the grass), the rest just beyond it.
+      else if (fence && pick < 0.4) d = fence.d + rng.range(0.8, 3);
+      // The gravel shoulder (the cars pass by: they'll be up and away as the car comes).
+      else d = rng.range(3.0, 3.9);
+      const q = at(s, d);
+      const g = R.ground(q.x, q.z);
+      if (g < WATER + 0.3 || Math.abs(g - R.roadY(s)) > 2.5) continue;
+      return { x: q.x, z: q.z, s, d, r, rail: fence && d > fence.d ? fence : undefined };
+    }
+    return null;
   }
 
   /** Somewhere on the passenger side whose bottom is between lo and hi below the water's surface. */
@@ -418,7 +471,7 @@ export default function wildlife(c: DecorCtx): Decor {
     }
     {
       const rng = roll(3);
-      if (want('owl', (env.day > 0.42 && env.day < 0.88 ? 1 : 0) * 0.05 * biomes(w, s0, [...WOODS, 'farm', 'meadow', 'pasture']), rng)) {
+      if (want('owl', (env.day > 0.42 && env.day < 0.88 ? 1 : 0) * 0.08 * biomes(w, s0, [...WOODS, 'farm', 'meadow', 'pasture']), rng)) {
         const qs = s0 + rng.range(60, 110);
         const qp = at(qs, rng.range(15, 40));
         const v = rng.range(7, 9);
@@ -448,7 +501,7 @@ export default function wildlife(c: DecorCtx): Decor {
       const p = (1 - wi) * (dp.dusk + dp.night * 0.25) * 0.14 * (biomes(w, s0, [...WOODS, ...WET]) + biomes(w, s0, ['farm', 'meadow']) * 0.5) * (env.rain < 0.3 ? 1 : 0);
       if (want('bat', p, rng)) {
         const s = s0 + rng.range(120, 220);
-        const qp = at(s, rng.range(10, 30));
+        const qp = at(s, rng.range(6, 20));
         live.push(new Darters(w, gl, 'bat', rng, rng.int(3, 6), qp.x, qp.z, s));
       }
     }
@@ -503,12 +556,20 @@ export default function wildlife(c: DecorCtx): Decor {
        * Testing the 3D animals: one `kind` (doe, stag, fox, rabbit, marmot; crow, mallard, hen, heron, egret, roadrunner) at road position car.s + ahead,
        * d metres to the right, in a state (idle, walk, flee, alert...), walking to (ahead2, d2) if given.
        */
-      place(kind: string, ahead: number, d: number, st = 'idle', to?: [number, number], v = 1.3) {
+      place(kind: string, ahead: number, d: number, st = 'idle', to?: [number, number], v = 1.3, seed?: number) {
+        const rng = new RNG(seed ?? Math.floor(Math.random() * 1e6));
+        if (kind === 'sparrow' || kind === 'starling') {
+          // A small flock (one bird unless `st` is a number) feeding just there.
+          const p = at(w.car.s + ahead, d);
+          const f = new GroundFlock(w, kind, { x: p.x, z: p.z, s: w.car.s + ahead, d, r: 1 }, Math.max(1, parseInt(st, 10) || 1), rng);
+          live.push(f);
+          return f;
+        }
         const brain = { doe: deerBrain, stag: deerBrain, fox: foxBrain, rabbit: rabbitBrain, marmot: marmotBrain, crow: crowBrain, mallard: duckBrain, hen: duckBrain, heron: heronBrain, egret: heronBrain, roadrunner: roadrunnerBrain } as Record<string, typeof deerBrain>;
         const g = new Critters(w, kind, brain[kind] ?? deerBrain);
         const p = at(w.car.s + ahead, d);
         const wet = ['mallard', 'hen', 'heron', 'egret'].includes(kind);
-        const m = g.add(gl, kind, p.x, p.z, new RNG(Math.floor(Math.random() * 1e6)), 1, wet ? WATER - 0.3 : -Infinity);
+        const m = g.add(gl, kind, p.x, p.z, rng, 1, wet ? WATER - 0.3 : -Infinity);
         if (kind === 'mallard' || kind === 'hen') m.y = WATER;
         (m as { st: string }).st = st;
         if (to) {
@@ -522,7 +583,68 @@ export default function wildlife(c: DecorCtx): Decor {
         live.push(g);
         return g;
       },
-      clear: () => (live = []),
+      /**
+       * The animals' cost: main-thread ms per frame on the farm animals and the wild ones since the
+       * last `perf(true)` (which starts again); `hide` draws no animal or bird at all (to time the drawing).
+       */
+      perf(reset = false, hide?: boolean) {
+        const f = Math.max(1, animalPerf.frames);
+        const out = { herds: animalPerf.herds / f, wild: animalPerf.wild / f, frames: animalPerf.frames };
+        if (reset) Object.assign(animalPerf, { herds: 0, wild: 0, frames: 0 });
+        if (hide !== undefined) animalPerf.off = hide;
+        return out;
+      },
+      clear: () => {
+        live = [];
+        ripples().clear();
+      },
+      /**
+       * Testing the 3D animals' poses: one of a species (cow, horse, sheep, goat, deer, marmot...) lying
+       * (`lie` 1) or sitting up (`sit`), on ground sloping `slope` (rise per metre forward) and `side`
+       * (to its right), settled for `secs`: how far its tail is above the ground at its lowest (metres).
+       */
+      pose(species: string, o: { lie?: number; sit?: number; slope?: number; side?: number; secs?: number; seed?: number } = {}) {
+        const b = new Beast(SPECS[species], o.seed ?? 0.3);
+        b.place(0, 0, 0, 0);
+        b.lie = o.lie ?? 0;
+        b.sit = o.sit ?? 0;
+        const gr = (x: number, z: number) => x * (o.slope ?? 0) + z * (o.side ?? 0);
+        const out = new Float32Array(20 * 12);
+        for (let k = 0; k < (o.secs ?? 4) * 30; k++) b.update(1 / 30, gr, 0.1);
+        b.solve(out, 0);
+        // The hip joint's height off the ground (metres): the hips' bone carries the hind legs' top.
+        const h = b.rest.legs[2][0];
+        const hipY = out[4] * h.x + out[5] * h.y + out[6] * h.z + out[7];
+        // And the shoulder's (the chest's bone carries the forelegs' top).
+        const f = b.rest.legs[0][0];
+        const shoulderY = out[16] * f.x + out[17] * f.y + out[18] * f.z + out[19];
+        return { tailClear: b.tailClear, lying: b.lying, hipY, shoulderY };
+      },
+      /** A bird shape's folded neck (bird-mesh.ts neckFold). */
+      neckFold,
+      /**
+       * Testing a species' face: how wide its nose, muzzle and one eye are (metres across, from its
+       * mesh), and its skull's height.
+       */
+      face(species: string) {
+        const g = beastGeometry(species);
+        const P = g.attributes.position.array as ArrayLike<number>;
+        const RG = g.attributes.aReg.array as ArrayLike<number>;
+        const span = (reg: number, oneSide = false) => {
+          let lo = Infinity;
+          let hi = -Infinity;
+          for (let i = 0; i < RG.length / 2; i++) {
+            if (Math.round(RG[i * 2]) !== reg || (oneSide && P[i * 3 + 2] < 0)) continue;
+            lo = Math.min(lo, P[i * 3 + 1]);
+            hi = Math.max(hi, P[i * 3 + 1]);
+          }
+          return hi - lo;
+        };
+        return { nose: span(REG.NOSE), muzzle: span(REG.MUZZLE), eye: span(REG.EYE, true), head: SPECS[species].head.h * 2 };
+      },
+      /** How many rings are on the water now; and how many birds in each bird mesh this frame. */
+      ripples: () => ripples().count,
+      birdCounts: () => gl.birds.counts(),
       live: () => live,
       atlas: () => gl.canvas.toDataURL(),
       cells: () => gl.cells,
@@ -546,19 +668,47 @@ export default function wildlife(c: DecorCtx): Decor {
     warm(): Warm {
       const b = new Birds();
       b.begin();
-      for (const l of BIRD_LOOKS) b.add(l, 0, 0, 0, 0, 0, 0, 1, rest());
+      // (Near and far: both meshes of each shape.)
+      for (const l of BIRD_LOOKS) {
+        b.add(l, 0, 0, 0, 0, 0, 0, 1, rest());
+        b.add(l, 0, 0, -300, 0, 0, 0, 1, rest());
+      }
       b.end();
-      return { roots: [b.group], done: () => b.group.removeFromParent() };
+      // A ring on the water (its own throwaway instance: the real mesh stays in the world).
+      const pool = ripples().mesh;
+      const ring = new THREE.InstancedMesh(pool.geometry, pool.material, 1);
+      ring.frustumCulled = false;
+      return {
+        roots: [b.group, ring],
+        done: () => {
+          b.group.removeFromParent();
+          ring.removeFromParent();
+        },
+      };
     },
     update(dt, _t, car) {
+      const t0 = performance.now();
+      try {
+        tick(dt, car);
+      } finally {
+        animalPerf.wild += performance.now() - t0;
+        animalPerf.frames++;
+      }
+    },
+  };
+
+  function tick(dt: number, car: CarView): void {
+    {
       // Our own clock (the drive's starts below zero while the land settles).
       w.t += Math.max(0, dt);
+      w.dt = Math.max(0, dt);
       Object.assign(w.car, car);
       beastLight(car.night);
       frame++;
       gl.mesh.visible = gl.glow.visible = !dbg.off;
       for (const b of gl.beasts.values()) b.group.visible = !dbg.off;
-      gl.birds.group.visible = !dbg.off;
+      gl.birds.group.visible = !dbg.off && !animalPerf.off;
+      ripples().mesh.visible = false;
       if (dbg.off) return;
       // A jump along the road (testing, or a new trip): start afresh here.
       if (!(Math.abs(car.s - lastS) < 150)) {
@@ -577,10 +727,13 @@ export default function wildlife(c: DecorCtx): Decor {
         const hand = rt?.hand;
         w.tip = hand && hand.mode !== 'title' && hand.tip ? hand.tip : null;
       }
+      ripples().t = w.t;
       live = live.filter((g) => g.update(dt, w));
       gl.begin(c.car.camera, c.world.position);
       for (const g of live) g.draw(gl, w);
       gl.end();
+      ripples().update();
+      if (animalPerf.off) ripples().mesh.visible = false;
       // The journal: the first time each one is seen on screen.
       if (frame % 12 === 0 && progress.mode !== 'title') {
         for (const g of live)
@@ -595,6 +748,6 @@ export default function wildlife(c: DecorCtx): Decor {
             progress.emit({ kind: 'seen', id: `animal:${cr.kind}`, title: TITLES[cr.kind] ?? cr.kind });
           });
       }
-    },
-  };
+    }
+  }
 }
