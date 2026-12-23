@@ -9,6 +9,7 @@
 // night, headlights and markers glowing.
 import * as THREE from 'three';
 import { PGeo, lamp } from './traffic-geo';
+import { lettering as worded } from './side';
 
 export type CarKind = 'loco' | 'coach' | 'boxcar' | 'tank' | 'hopper' | 'gondola' | 'logs' | 'container' | 'caboose';
 export const LEN: Record<CarKind, number> = { loco: 19.5, coach: 22, boxcar: 15, tank: 13.5, hopper: 12.5, gondola: 14, logs: 16, container: 16, caboose: 10 };
@@ -66,32 +67,33 @@ function letterTex(): THREE.CanvasTexture {
   const cv = document.createElement('canvas');
   cv.width = 1024;
   cv.height = 128 * ROWS;
-  const x = cv.getContext('2d')!;
-  x.fillStyle = '#fff';
-  x.textAlign = 'center';
-  x.textBaseline = 'middle';
-  NAMES.forEach((n, i) => {
-    let size = 104;
-    x.font = `bold ${size}px "Arial Black", Impact, "Helvetica Neue", Arial, sans-serif`;
-    while (x.measureText(n).width > 980 && size > 40) x.font = `bold ${(size -= 4)}px "Arial Black", Impact, "Helvetica Neue", Arial, sans-serif`;
-    x.fillText(n, 512, i * 128 + 66);
-  });
-  // Row 10: a herald (a ring round a winged wheel); row 11: stencilled car data.
-  const cy = 10 * 128 + 64;
-  x.lineWidth = 12;
-  x.strokeStyle = '#fff';
-  x.beginPath();
-  x.arc(512, cy, 50, 0, Math.PI * 2);
-  x.stroke();
-  x.fillRect(330, cy - 8, 140, 16);
-  x.fillRect(554, cy - 8, 140, 16);
-  x.beginPath();
-  x.arc(512, cy, 22, 0, Math.PI * 2);
-  x.fill();
-  x.font = 'bold 30px Arial, sans-serif';
-  x.textAlign = 'left';
-  ['CAPY 100000  LD LMT 129800', 'LT WT 63200  BLT 1978', 'EXW 10-8  EXH 15-1'].forEach((l, i) => x.fillText(l, 40, 11 * 128 + 22 + i * 40));
   letters = new THREE.CanvasTexture(cv);
+  worded(letters, (x) => {
+    x.fillStyle = '#fff';
+    x.textAlign = 'center';
+    x.textBaseline = 'middle';
+    NAMES.forEach((n, i) => {
+      let size = 104;
+      x.font = `bold ${size}px "Arial Black", Impact, "Helvetica Neue", Arial, sans-serif`;
+      while (x.measureText(n).width > 980 && size > 40) x.font = `bold ${(size -= 4)}px "Arial Black", Impact, "Helvetica Neue", Arial, sans-serif`;
+      x.fillText(n, 512, i * 128 + 66);
+    });
+    // Row 10: a herald (a ring round a winged wheel); row 11: stencilled car data.
+    const cy = 10 * 128 + 64;
+    x.lineWidth = 12;
+    x.strokeStyle = '#fff';
+    x.beginPath();
+    x.arc(512, cy, 50, 0, Math.PI * 2);
+    x.stroke();
+    x.fillRect(330, cy - 8, 140, 16);
+    x.fillRect(554, cy - 8, 140, 16);
+    x.beginPath();
+    x.arc(512, cy, 22, 0, Math.PI * 2);
+    x.fill();
+    x.font = 'bold 30px Arial, sans-serif';
+    x.textAlign = 'left';
+    ['CAPY 100000  LD LMT 129800', 'LT WT 63200  BLT 1978', 'EXW 10-8  EXH 15-1'].forEach((l, i) => x.fillText(l, 40, 11 * 128 + 22 + i * 40));
+  });
   letters.anisotropy = 4;
   return letters;
 }

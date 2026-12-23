@@ -4,6 +4,7 @@
 
 import type { Route, Biome } from './route';
 import { stretchName, placeColor } from './trips';
+import { side as seat } from './side';
 
 const INK = '#4b3a2a';
 const COLORS: Record<Biome, string> = {
@@ -70,7 +71,8 @@ export function drawMap(cv: HTMLCanvasElement, d: MapData, u: number): void {
   const rot = (W >= H ? -axis : Math.PI / 2 - axis);
   const cr = Math.cos(rot);
   const sr = Math.sin(rot);
-  const rx = (x: number, z: number) => (x - mx) * cr - (z - mz) * sr;
+  // (Sitting on the left the world is seen turned over: the map too, so a bend goes the way it is seen to; its words don't.)
+  const rx = (x: number, z: number) => seat.dir((x - mx) * cr - (z - mz) * sr);
   const rz = (x: number, z: number) => (x - mx) * sr + (z - mz) * cr;
   let x0 = Infinity,
     x1 = -Infinity,

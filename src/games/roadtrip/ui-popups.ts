@@ -4,6 +4,7 @@
 // moment and fades; at most three cards show at once, the oldest giving way.
 
 import { iconEl, type Icon } from './ui-icons';
+import { side } from './side';
 
 type Card = 'obj' | 'combo' | 'prompt' | 'ach' | 'place';
 
@@ -309,9 +310,9 @@ export class Popups {
     if ((this.noteT -= dt) > 0 || !this.notes.length || this.noteEls.length + this.shown.size >= MAX_CARDS) return;
     const n = this.notes.shift()!;
     this.noteT = 1.6;
-    // Over the inside of the car, rising from the notebook at bottom left (out of the hand's way).
+    // Over the inside of the car, rising from the notebook at bottom left (bottom right from the left seat; out of the hand's way).
     const y = f.h * 0.72 - this.noteEls.length * 46 * f.u;
-    this.toast(n.text, n.sub, [Math.max(f.w * 0.15, 150 * f.u), y], n.icon);
+    this.toast(n.text, n.sub, [side.x(Math.max(f.w * 0.15, 150 * f.u), f.w), y], n.icon);
     this.noteEls.push(this.toasts[this.toasts.length - 1]);
   }
 
@@ -337,7 +338,8 @@ export class Popups {
     if (this.shown.has('prompt')) {
       const tip = hand(); // layer px
       // Below and right of the fingertips, over the back of the hand (as in the reference); kept on screen.
-      const want: [number, number] = tip ? [tip[0] + 70 * f.u, tip[1] + 150 * f.u] : [f.w * 0.7, f.h * 0.76];
+      // (Worked out as from the right seat, turned over at the end: from the left it goes the other way from the hand.)
+      const want: [number, number] = tip ? [side.x(tip[0], f.w) + 70 * f.u, tip[1] + 150 * f.u] : [f.w * 0.7, f.h * 0.76];
       want[0] = Math.max(80 * f.u, Math.min(f.w - 190 * f.u, want[0]));
       want[1] = Math.max(60 * f.u, Math.min(f.h - 60 * f.u, want[1]));
       const p = this.promptXY ?? want;
@@ -345,7 +347,7 @@ export class Popups {
       p[0] += (want[0] - p[0]) * k;
       p[1] += (want[1] - p[1]) * k;
       this.promptXY = p;
-      this.prompt.style.transform = `translate(${p[0].toFixed(1)}px, ${p[1].toFixed(1)}px)`;
+      this.prompt.style.transform = `translate(${side.x(p[0], f.w).toFixed(1)}px, ${p[1].toFixed(1)}px) translateX(var(--from, 0px))`;
     }
   }
 

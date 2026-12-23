@@ -31,7 +31,7 @@ Where Seeded Pixel Worlds stood when work paused (2026-12-01), and what to pick 
 
 ## Road Trip
 
-The back seat of a family car on an endless drive, looking out of the right side window, a child's hand riding the lines going by. `roadtrip.html` plus `src/games/roadtrip/`.
+The back seat of a family car on an endless drive, looking out of the right side window (or the left), a child's hand riding the lines going by. `roadtrip.html` plus `src/games/roadtrip/`.
 
 **Run it:** `npm run dev`, then `http://localhost:5180/roadtrip.html`. Add `&sound` for sound in the dev build (it's quiet otherwise).
 
@@ -44,6 +44,7 @@ The back seat of a family car on an endless drive, looking out of the right side
 - `?time=0..1`: freeze the hour (0.15 day, 0.36 sunset, 0.6 night, 0.92 sunrise). `?cycle=` seconds per day (1800 by default).
 - `?s=`: start further along the road (metres).
 - `?bridge=through-truss`: every bridge one style (stone-arch, slab, trestle, culvert, pony-truss, through-truss, concrete-arch, girder, suspension, viaduct, cable-stayed).
+- `?side=left`: sit on the left, the left hand out of the window (the title card's "Sit on"; remembered on the device, but the address wins). The game underneath is the same: the finished picture is turned over by CSS, and `side.ts` turns over what comes in from the player, the words placed on the picture and the lettering out in the world. New lettering in the world goes through `lettering()` there.
 - `?autoplay`: skip the title card and start playing. `?px=1`: one screen pixel per art pixel (the default is 2 on screens 900 px tall or more). `?silent`: no sound.
 
 **Controls:** arrow keys or WASD move the hand anywhere in the window. In play: space pinches or grips, Z points, X turns the palm over, C makes a fist, V waves. N skips on to the next landscape. O steps out of the car to a camera following it (arrows or a mouse drag look round, the wheel zooms; O or Esc gets back in), the child's arm out of the open window. P (or Tab) brings up the tablet with the score, map and badges (the trip pauses); M opens it on the map. Esc goes back to the title.

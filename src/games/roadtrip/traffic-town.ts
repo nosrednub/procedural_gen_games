@@ -31,6 +31,7 @@ import { Mailbox } from './sight-mailbox';
 import { moment } from './moments';
 import { limitSpeed } from './drive';
 import { zoneOf } from './traffic-veh';
+import { lettering } from './side';
 
 const WALLS = [0xe8e2d0, 0xe0d4a8, 0xa8bccc, 0xc4d4b4, 0xe2bca4, 0xc0b0a0, 0xf0ece4, 0xb8c8d8];
 const ROOFS = [0x3a3a40, 0x5a3a30, 0x4a5058, 0x6a4a3a, 0x3e4a44];
@@ -74,20 +75,21 @@ function signTexture(lines: string[], bg: string, fg: string): THREE.CanvasTextu
   const cv = document.createElement('canvas');
   cv.width = 256;
   cv.height = 128;
-  const g = cv.getContext('2d')!;
-  g.fillStyle = bg;
-  g.fillRect(0, 0, 256, 128);
-  g.strokeStyle = fg;
-  g.lineWidth = 5;
-  g.strokeRect(7, 7, 242, 114);
-  g.fillStyle = fg;
-  g.textAlign = 'center';
-  g.textBaseline = 'middle';
-  lines.forEach((l, i) => {
-    g.font = i === lines.length - 1 ? 'bold 40px Georgia, serif' : '22px Georgia, serif';
-    g.fillText(l, 128, lines.length === 1 ? 64 : 40 + i * 48);
-  });
   const t = new THREE.CanvasTexture(cv);
+  lettering(t, (g) => {
+    g.fillStyle = bg;
+    g.fillRect(0, 0, 256, 128);
+    g.strokeStyle = fg;
+    g.lineWidth = 5;
+    g.strokeRect(7, 7, 242, 114);
+    g.fillStyle = fg;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    lines.forEach((l, i) => {
+      g.font = i === lines.length - 1 ? 'bold 40px Georgia, serif' : '22px Georgia, serif';
+      g.fillText(l, 128, lines.length === 1 ? 64 : 40 + i * 48);
+    });
+  });
   t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = 4;
   return t;

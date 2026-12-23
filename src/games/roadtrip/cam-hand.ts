@@ -9,6 +9,7 @@
 import { N, PITCH, ROLL, YAW, TFAN, TH, FAN, FLEX, PINCH, KNUCKLE, TUCK } from './hand-motion';
 import type { HandReading } from './cam-input';
 import type { HandPose } from './hand-intent';
+import { side } from './side';
 
 export interface Pt3 {
   x: number;
@@ -296,7 +297,7 @@ export class HandReader {
     // The box is put about where the hand came up, so it starts well inside it.
     const w = this.halfW();
     const hh = this.halfH();
-    if (Number.isNaN(this.cx)) (this.cx = TUNE.home[0]), (this.cy = NaN);
+    if (Number.isNaN(this.cx)) (this.cx = side.x(TUNE.home[0], 1)), (this.cy = NaN);
     this.cx = h.px - clamp(h.px - this.cx, -w * 0.6, w * 0.6);
     this.cy = Number.isNaN(this.cy) ? h.py : h.py - clamp(h.py - this.cy, -hh * 0.6, hh * 0.6);
   }
@@ -377,7 +378,8 @@ export class HandReader {
 
   /** The hand swung side to side, open: three turns in a second and a half make a wave. */
   private wave(swing: number, s: Shape, t: number): void {
-    const d = swing + this.px / Math.max(0.05, this.size * 4);
+    // (The swing is the hand's own, the same for a left hand; the way it goes across is turned over with the seat.)
+    const d = swing + side.x(this.px, 1) / Math.max(0.05, this.size * 4);
     if (this.swingDir === 0 || s.curl[1] > 0.45) {
       this.swingAt = d;
       this.swingDir = 1;

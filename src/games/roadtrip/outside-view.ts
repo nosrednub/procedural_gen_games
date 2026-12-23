@@ -14,6 +14,7 @@ import * as THREE from 'three';
 import { buildCarBody, type CarBody } from './car-body';
 import { HAND_LAYER } from './hand3d';
 import { env } from './env';
+import { side } from './side';
 
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 const smooth = (k: number) => k * k * (3 - 2 * k);
@@ -55,6 +56,8 @@ const CSS = `
   background: rgba(22,18,26,.42); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); color: #fff; font: 600 10px/1.1 ui-sans-serif, system-ui, sans-serif;
   display: none; align-items: center; justify-content: center; flex-direction: column; gap: 2px; cursor: pointer; touch-action: manipulation; box-shadow: 0 2px 8px rgba(0,0,0,.2); }
 #rt-out-btn.show { display: flex; }
+body.rt-left #rt-out-hint { right: auto; left: 18px; }
+body.rt-left #rt-out-btn { right: auto; left: max(18px, env(safe-area-inset-left)); }
 #rt-out-btn svg { width: 22px; height: 22px; }
 body.rt-touch #rt-out-hint { bottom: 82px; }
 `;
@@ -157,7 +160,7 @@ export class OutsideView {
       const dx = e.clientX - p.x;
       const dy = e.clientY - p.y;
       if (Math.abs(dx) + Math.abs(dy) > 6) this.tap.moved = true;
-      this.yaw += dx * 0.006;
+      this.yaw += side.dir(dx) * 0.006;
       this.pitch = clamp(this.pitch + dy * 0.004, PITCH[0], PITCH[1]);
       p.x = e.clientX;
       p.y = e.clientY;
@@ -271,7 +274,7 @@ export class OutsideView {
 
     // ---- The orbit: keys, a glide to a set angle ----
     const has = (a: string, b: string) => this.keys.has(a) || this.keys.has(b);
-    this.yaw += ((has('arrowleft', 'a') ? 1 : 0) - (has('arrowright', 'd') ? 1 : 0)) * dt * 1.1;
+    this.yaw += side.dir((has('arrowleft', 'a') ? 1 : 0) - (has('arrowright', 'd') ? 1 : 0)) * dt * 1.1;
     this.pitch = clamp(this.pitch + ((has('arrowup', 'w') ? 1 : 0) - (has('arrowdown', 's') ? 1 : 0)) * dt * 0.7, PITCH[0], PITCH[1]);
     if (this.goal) {
       const f = 1 - Math.exp(-dt * 2.6);
