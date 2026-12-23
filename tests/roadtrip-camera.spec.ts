@@ -80,6 +80,32 @@ async function fakeCamera(page: Page, deny = false) {
       }
       return log;
     };
+    let seed = 7;
+      const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+      const g = () => Math.sqrt(-2 * Math.log(rnd() + 1e-9)) * Math.cos(6.2831853 * rnd());
+      // A webcam as they are: pictures `fps` a second, unevenly, each answered `lat` ms late, the points shaking.
+      w.__real = (hand: any, secs: number, { fps = 30, lat = 60, noise = 1 } = {}) => {
+        const log: any[] = [];
+        const n = Math.round(secs * 60);
+        const t0 = w.__now;
+        let next = w.__now;
+        const fly: any[] = [];
+        for (let i = 0; i < n; i++) {
+          w.__now += 1000 / 60;
+          while (next <= w.__now) {
+            const T = (next - t0) / 1000;
+            const r = w.__mkHand(hand(T));
+            for (const p of r.landmarks[0]) (p.x += g() * 0.0022 * noise), (p.y += g() * 0.003 * noise);
+            for (const p of r.worldLandmarks[0]) (p.x += g() * 0.0015 * noise), (p.y += g() * 0.0015 * noise), (p.z += g() * 0.0025 * noise);
+            fly.push({ r, t: next, at: next + lat * (0.75 + 0.5 * rnd()) });
+            next += (1000 / fps) * (0.7 + 0.6 * rnd());
+          }
+          while (fly.length && fly[0].at <= w.__now) { const f = fly.shift(); det.onresult?.(f.r, { t: f.t }, 12); }
+          w.__rt.run(1, 1 / 60);
+            log.push({ drawn: [...w.__rt.hand.drawn], ch: Array.from(w.__rt.arm.motion.draw) });
+        }
+        return log;
+      };
   }, deny);
 }
 
@@ -262,6 +288,36 @@ test('a half-closed hand at rest is not a pinch', async ({ trip: page }) => {
   expect(h.ch[PINCH]).toBeLessThan(0.3);
   expect(await page.evaluate(() => (window as any).__rt.hand.pose)).toBe('flat');
 });
+
+for (const [name, o] of Object.entries({ quick: { fps: 30, lat: 50 }, usual: { fps: 22, lat: 80 }, slow: { fps: 12, lat: 130 } }))
+  test(`a real webcam's shaky, uneven pictures still move the hand smoothly: a ${name} one`, async ({ trip: page }) => {
+    await follow(page, 'ride');
+    const r = await page.evaluate((o) => {
+      const w = window as any;
+      const rms = (a: number[]) => Math.sqrt(a.reduce((s, v) => s + v * v, 0) / a.length);
+      const steps = (l: any[]) => l.slice(1).map((q, i) => [q.drawn[0] - l[i].drawn[0], q.drawn[1] - l[i].drawn[1]]);
+      /** How much a step differs from the one before (px): what the eye sees as jerks. */
+      const shake = (l: any[]) => steps(l).slice(1).map((s, i, _, p = steps(l)) => Math.hypot(s[0] - p[i][0], s[1] - p[i][1]));
+      const still = () => ({ x: 0.42, y: 0.55 });
+      const sweep = (T: number) => ({ x: 0.42 + 0.07 * Math.sin(T * 2.2), y: 0.55 + 0.05 * Math.sin(T * 1.5) });
+      w.__real(still, 2.5, o);
+      const a = w.__real(still, 2, o);
+      const b = w.__real(sweep, 5, o).slice(60);
+      const x = b.map((q: any) => q.drawn[0]);
+      return {
+        still: rms(steps(a).map((s) => Math.hypot(s[0], s[1]))),
+        fingers: rms(a.slice(2).flatMap((q: any, i: number) => q.ch.map((v: number, c: number) => v - 2 * a[i + 1].ch[c] + a[i].ch[c]))),
+        shake: rms(shake(b)),
+        worst: Math.max(...shake(b)),
+        wide: Math.max(...x) - Math.min(...x),
+      };
+    }, o);
+    expect(r.still, 'a hand held still, px a frame').toBeLessThan(0.45);
+    expect(r.fingers, 'its fingers').toBeLessThan(0.003);
+    expect(r.shake, 'a slow sweep').toBeLessThan(0.3);
+    expect(r.worst, 'its worst jerk').toBeLessThan(1);
+    expect(r.wide, 'it goes all the way').toBeGreaterThan(140);
+  });
 
 test('a left hand works too: same way round, its palm the right way', async ({ trip: page }) => {
   await follow(page, 'play');

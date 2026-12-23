@@ -222,9 +222,9 @@ export class HandReader {
   private cx = NaN;
   private cy = NaN;
   private f0: V = [0, 1, 0];
-  private fx = new Euro(1.6, 9);
-  private fy = new Euro(1.6, 9);
-  private joints = Array.from({ length: N }, () => new Euro(1.6, 1.1));
+  private fx = new Euro(1.1, 9);
+  private fy = new Euro(1.1, 9);
+  private joints = Array.from({ length: N }, () => new Euro(0.9, 0.8));
   private pose: HandPose | 'space' | null = null;
   private next: HandPose | 'space' | null = null;
   private nextT = 0;
@@ -297,7 +297,7 @@ export class HandReader {
     const fresh = this.born === t;
     this.t = t;
     // (The size: quickly nearer, slowly further, so turning the hand doesn't stretch the box.)
-    this.size += (h.size - this.size) * Math.min(1, dt * (h.size > this.size ? 3 : 0.4));
+    this.size += (h.size - this.size) * Math.min(1, dt * (h.size > this.size ? 1.2 : 0.4));
     const px = this.fx.next(h.px, t);
     const py = this.fy.next(h.py, t);
     this.vx = this.fx.v;

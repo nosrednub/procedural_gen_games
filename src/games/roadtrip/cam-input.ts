@@ -118,9 +118,16 @@ function menuStep(dt: number, r: HandReading, busy: boolean): void {
 const HOLD_MS = 300;
 /** No answer from the tracker at all for this long (ms): let go too. (Longer: a slow computer may take a while over each picture.) */
 const SILENT_MS = 1500;
-/** At most this far ahead of the camera's picture (ms) the hand's place is carried on at its speed, and how much of it. */
-const AHEAD_MS = 70;
-const AHEAD_K = 0.8;
+/**
+ * Pictures come unevenly, some way behind the hand, and only 10 to 30 a second. Between them the hand is taken
+ * to carry on at its speed, less and less so (this time constant, seconds), and what is shown is pulled after
+ * that by a spring that keeps its own speed: a new picture bends its path, it never makes it step.
+ */
+const CARRY = 0.16;
+/** The springs' stiffness (1/s): as stiff as the pictures come often enough for (this over the time between two), within these. */
+const STIFF = 1.0;
+const PLACE = [11, 24];
+const JOINT = [8, 17];
 /** The part of the picture the box covers: the window's opening, and the whole pane when the glass is up (main.ts clamps to the exact reach). */
 const OPEN = [585, 36, 1115, 545];
 const SHUT = [600, 40, 1312, 690];
@@ -134,6 +141,11 @@ let newest = 0;
 let heard = 0;
 /** The joints shown now have taken a first reading (then they ease from one to the next). */
 let shown = false;
+const jointV = new Float32Array(N);
+/** The hand's place as shown (0..1 of the box) and its speed; and whether there is one to go on from. */
+const place = { u: 0, v: 0, du: 0, dv: 0, on: false };
+/** The usual time between two pictures (s). */
+let every = 1 / 30;
 const subs = new Set<() => void>();
 /** Called when the status changes (ui-cam.ts). */
 export const onCam = (f: () => void): void => void subs.add(f);
@@ -148,6 +160,7 @@ export function setCam(status: CamStatus, error = ''): void {
 /** From the tracker (cam-track.ts): a reading of the hand in the picture taken at t, or null for one without a hand. */
 export function camRead(r: HandReading | null, t: number): void {
   if (!cam.on) return;
+  if (newest && t > newest) every += (Math.min(0.25, (t - newest) / 1000) - every) * 0.12;
   newest = t;
   heard = camClock.now();
   if (r) last = r;
@@ -205,6 +218,14 @@ export function toggleCam(on = !cam.on): void {
   );
 }
 
+/** One step of a critically damped spring (stiffness w) after a goal that itself moves: exact, so steady at any frame rate. Returns the place and its speed. */
+function spring(x: number, v: number, goal: number, goalV: number, w: number, dt: number): [number, number] {
+  const e = x - (goal - goalV * dt);
+  const n = (v - goalV + w * e) * dt;
+  const k = Math.exp(-w * dt);
+  return [goal + (e + n) * k, goalV + (v - goalV - w * n) * k];
+}
+
 /**
  * Each step of the game. `up`: 0..1 the window's glass is up (the box then covers the whole pane).
  * `keys`: a gesture key is held: the key's pose shows, not the camera's.
@@ -221,23 +242,33 @@ export function camStep(dt: number, up: number, keys: boolean, busy = false): vo
   const mine = seen && !camMenu.open;
   if (mine && last) {
     // Where the hand is now, not where it was when the picture was taken.
-    const a = Math.min(Math.max(0, age), AHEAD_MS) / 1000 * AHEAD_K;
-    const at = (p: number, v: number) => Math.min(1, Math.max(0, p + v * a));
-    const x = at(last.u, last.du);
-    const y = at(last.v, last.dv);
+    const left = Math.exp(-Math.max(0, age) / 1000 / CARRY);
+    const a = CARRY * (1 - left);
+    const u = last.u + last.du * a;
+    const v = last.v + last.dv * a;
+    if (!place.on) Object.assign(place, { u, v, du: 0, dv: 0, on: true });
+    const w = Math.min(PLACE[1], Math.max(PLACE[0], STIFF / every));
+    [place.u, place.du] = spring(place.u, place.du, u, last.du * left, w, dt);
+    [place.v, place.dv] = spring(place.v, place.dv, v, last.dv * left, w, dt);
+    const x = Math.min(1, Math.max(0, place.u));
+    const y = Math.min(1, Math.max(0, place.v));
     const e = (i: number) => OPEN[i] + (SHUT[i] - OPEN[i]) * up;
     (cam.target ??= [REF_W / 2, 0])[0] = e(0) + (e(2) - e(0)) * x;
     cam.target[1] = e(1) + (e(3) - e(1)) * y;
     cam.pose = spent ? null : last.pose;
     cam.confidence = last.confidence;
     // The joints: from one picture's to the next smoothly (the game draws more often than the camera looks).
-    const k = shown ? 1 - Math.exp(-dt * 30) : 1;
-    for (let c = 0; c < N; c++) L.ch[c] += (last.ch[c] - L.ch[c]) * k;
+    const wj = Math.min(JOINT[1], Math.max(JOINT[0], STIFF / every));
+    for (let c = 0; c < N; c++) {
+      if (shown) [L.ch[c], jointV[c]] = spring(L.ch[c], jointV[c], last.ch[c], 0, wj, dt);
+      else (L.ch[c] = last.ch[c]), (jointV[c] = 0);
+    }
     shown = true;
   } else {
     cam.target = null;
     cam.pose = null;
     cam.confidence = 0;
+    place.on = false;
   }
   cam.grip = mine ? Math.min(1, cam.grip + dt * 1.8) : 0;
   // In over a third of a second, out over two thirds.
