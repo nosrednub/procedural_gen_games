@@ -16,11 +16,11 @@
 import * as THREE from 'three';
 import { RNG, hash3, smoothstep, clamp } from '../../engine/rng';
 import type { DecorCtx, Decor } from './decor';
-import type { TileCtx } from './land';
+import { NEAR_TILE, LONG_AGO, type TileCtx } from './land';
 import type { StripCtx } from './strips';
 import { WATER, Biome, Route, ROAD } from './route';
 import { env } from './env';
-import { floraAtlases, grassAtlas, flowerAtlas, CELL, FCOLS, FLORA, FLORA_SIZE, FLORA_BANDS, GRASS_KINDS, FLOWER_KINDS, isTreeCell, floraName, ROCK_CELLS, ONLY3D_CELLS, EXTRAS } from './flora-paint';
+import { floraAtlases, grassAtlas, flowerAtlas, CELL, FCOLS, FLORA, FLORA_SIZE, FLORA_BANDS, GRASS_KINDS, FLOWER_KINDS, isTreeCell, floraName, ROCK_CELLS, EXTRAS } from './flora-paint';
 import { geologyAlong, walledFields, climateOf, Geo } from './rocks';
 import { floraMaterial, tuftMaterial, smoothTexture, floraU } from './flora-mat';
 import { groundU } from './ground-shade';
@@ -29,7 +29,8 @@ import { pointsOfInterest } from './scenery-poi';
 import { fallingLeaves, Crown } from './scenery-leaves';
 import { bladeClumps, BLADE_FADE, BLADE_FAR, Clump } from './grass-blades';
 import { GRASS_FAMILY } from './grass-colors';
-import { TreePool, Tree3, getFloraCamera } from './tree-pool';
+import { TreePool, Tree3, getFloraCamera, laneOf, LOD_FAR, LOD_SHRUB } from './tree-pool';
+import { TreeCards, useCards, CARD0, CARD_COLS, CARD_ROWS, CARD_PX } from './tree-cards';
 import { sights, HedgeSpot } from './sights';
 import { plansFor } from './sights-plan';
 import { warmTrainKit } from './train';
@@ -135,6 +136,8 @@ const LEAF_COL = new Map<number, number>([
 ].map(([n, k]) => [FLORA[n as string], k as number]));
 /** How far (metres from the road) near tiles plant trees; far tiles plant beyond. */
 const SPLIT = 150;
+/** Near tiles' plants at least this tall (m) are planted by the far tiles too, so they are there from afar (smaller ones are a few pixels where the near tiles begin). */
+const TALL = 2.4;
 
 // ---- Geometry ----------------------------------------------------------------------------
 
@@ -232,17 +235,7 @@ function meshHeights(t: TileCtx): ((x: number, z: number) => number) | null {
       const fj = Math.min(n - 1e-6, Math.max(0, (z - t.z0) / res));
       const i = Math.floor(fi);
       const j = Math.floor(fj);
-      const u = fi - i;
-      const w = fj - j;
-      // The same two triangles per cell as the mesh (land.ts groundMesh: split along the diagonal
-      // that changes height least).
-      const h00 = h(i, j), h10 = h(i + 1, j), h01 = h(i, j + 1), h11 = h(i + 1, j + 1);
-      if (Math.abs(h00 - h11) <= Math.abs(h10 - h01)) {
-        if (u >= w) return h00 + (h10 - h00) * u + (h11 - h10) * w;
-        return h00 + (h01 - h00) * w + (h11 - h01) * u;
-      }
-      if (u + w <= 1) return h00 + (h10 - h00) * u + (h01 - h00) * w;
-      return h11 + (h01 - h11) * (1 - u) + (h10 - h11) * (1 - w);
+      return onCell(h(i, j), h(i + 1, j), h(i, j + 1), h(i + 1, j + 1), fi - i, fj - j);
     };
   }
   return null;
@@ -270,6 +263,90 @@ function meshValue(t: TileCtx, attr: string, item = 0): ((x: number, z: number) 
   return null;
 }
 
+/** What the plants ask of the ground they may grow on. */
+interface Soil {
+  ground: At2;
+  /** The ground's normal's upward part (1 flat). */
+  up: At2 | null;
+  wet: At2 | null;
+  /** The whole of it is dry land well above the water (nothing need ask again for every tuft of grass). */
+  dry: boolean;
+}
+type At2 = (x: number, z: number) => number;
+
+/**
+ * The near tile's ground without its mesh: the very heights, normals and wetness land.ts would give its
+ * 2 m grid, worked out only where asked for. The far tiles plant with it, so what they show by the road
+ * from afar is exactly what the near tile plants there later.
+ */
+class SoilAt implements Soil {
+  private static N = 35;
+  private h = new Float32Array(SoilAt.N * SoilAt.N);
+  private w = new Float32Array(SoilAt.N * SoilAt.N);
+  private x0 = 0;
+  private z0 = 0;
+  dry = false;
+  constructor(private r: Route) {}
+  /** Move to the near tile with its corner at (x0, z0). */
+  at(x0: number, z0: number): this {
+    this.x0 = x0;
+    this.z0 = z0;
+    this.h.fill(NaN);
+    let low = Infinity;
+    let wet = 0;
+    for (let i = 0; i <= 32; i += 4)
+      for (let j = 0; j <= 32; j += 4) {
+        low = Math.min(low, this.hv(i, j));
+        wet = Math.max(wet, this.wv(i, j));
+      }
+    this.dry = low > WATER + 5 && wet === 0;
+    return this;
+  }
+  /** Height at grid corner (i, j), -1 .. 33 (one beyond the tile all round, for the slopes). */
+  private hv(i: number, j: number): number {
+    const k = (j + 1) * SoilAt.N + i + 1;
+    let h = this.h[k];
+    if (h !== h) {
+      const T = this.r.terrain(this.x0 + i * 2, this.z0 + j * 2);
+      h = this.h[k] = T.h;
+      this.w[k] = T.wet;
+    }
+    return h;
+  }
+  private wv(i: number, j: number): number {
+    this.hv(i, j);
+    return this.w[(j + 1) * SoilAt.N + i + 1];
+  }
+  private near(v: number, o: number): number {
+    return Math.min(32, Math.max(0, Math.round((v - o) / 2)));
+  }
+  ground = (x: number, z: number): number => {
+    const fi = Math.min(32 - 1e-6, Math.max(0, (x - this.x0) / 2));
+    const fj = Math.min(32 - 1e-6, Math.max(0, (z - this.z0) / 2));
+    const i = Math.floor(fi);
+    const j = Math.floor(fj);
+    return onCell(this.hv(i, j), this.hv(i + 1, j), this.hv(i, j + 1), this.hv(i + 1, j + 1), fi - i, fj - j);
+  };
+  up = (x: number, z: number): number => {
+    const i = this.near(x, this.x0);
+    const j = this.near(z, this.z0);
+    const gx = (this.hv(i + 1, j) - this.hv(i - 1, j)) / 4;
+    const gz = (this.hv(i, j + 1) - this.hv(i, j - 1)) / 4;
+    return Math.fround(1 / Math.sqrt(gx * gx + 1 + gz * gz));
+  };
+  wet = (x: number, z: number): number => this.wv(this.near(x, this.x0), this.near(z, this.z0));
+}
+
+/** Height within a ground cell, (u, w) across it: the same two triangles as the mesh (land.ts groundMesh: split along the diagonal that changes height least). */
+function onCell(h00: number, h10: number, h01: number, h11: number, u: number, w: number): number {
+  if (Math.abs(h00 - h11) <= Math.abs(h10 - h01)) {
+    if (u >= w) return h00 + (h10 - h00) * u + (h11 - h10) * w;
+    return h00 + (h01 - h00) * w + (h11 - h01) * u;
+  }
+  if (u + w <= 1) return h00 + (h10 - h00) * u + (h01 - h00) * w;
+  return h11 + (h01 - h11) * (1 - u) + (h10 - h11) * (1 - w);
+}
+
 interface Plant {
   x: number;
   y: number;
@@ -286,6 +363,11 @@ interface Plant {
   ring?: number;
   /** Metres it is bedded into a slope (a boulder, so its downhill side doesn't float). */
   sink?: number;
+  /** With a 3D self: its place along the road and how far out decides (tree-pool.ts laneOf). */
+  s?: number;
+  lane?: number;
+  /** A far tile's plant by the road: how far the coarse land there lies below the true ground (m). */
+  lift?: number;
 }
 
 /**
@@ -316,28 +398,30 @@ function crownTops(px: Uint8ClampedArray): number[] {
   return out;
 }
 
+/** The band of the painted atlas (flora-paint.ts) that holds every plant still seen as a painting. */
+const PAINTED = 1;
+
 export default function scenery(c: DecorCtx): Decor {
   const seed = c.route.seed;
   const r = c.route;
-  const { colour: floraCanvas, normal: floraNormals, pixels: floraPixels } = floraAtlases(seed);
+  // (Only the band with the plants that have no 3D self is kept as pictures: the rest are seen on their models' own cards.)
+  const { colour: floraCanvas, normal: floraNormals, pixels: floraPixels } = floraAtlases(seed, PAINTED);
   // (Read from the painted pixels, which aren't kept: crownTops.)
   const crownTop = crownTops(floraPixels);
   /** Billboards are sunk by 3% of their height (see billboards): a tree of height h tops out this far above its foot. */
   const topOf = (cell: number) => (crownTop[cell] ?? 0.95) - 0.03;
-  const floraMat = floraMaterial(smoothTexture(floraCanvas), smoothTexture(floraNormals, false), FCOLS, FLORA_BANDS, CELL);
   const grassCanvas = grassAtlas(seed);
   const flowerCanvas = flowerAtlas(seed);
   const grassMat = tuftMaterial(smoothTexture(grassCanvas), GRASS_KINDS, 'grass');
   const flowerMat = tuftMaterial(smoothTexture(flowerCanvas), FLOWER_KINDS, 'flower');
   /** Time spent dressing tiles (ms), for checking the cost: near, far, strips. */
   const cost = { near: 0, far: 0, strip: 0, nearTiles: 0, farTiles: 0, prewarm: 0 };
-  Object.assign(window, { __flora: { floraCanvas, grassCanvas, flowerCanvas, floraU, groundU, env, cost, get pool() { return pool; } } });
-  const timed = <T extends unknown[]>(k: 'near' | 'far' | 'strip', fn: (...a: T) => void) => (...a: T) => {
+  Object.assign(window, { __flora: { floraCanvas, grassCanvas, flowerCanvas, floraU, groundU, env, cost, get pool() { return pool; }, get cards() { return cards; } } });
+  const timed = <T extends unknown[]>(k: 'near' | 'strip', fn: (...a: T) => void) => (...a: T) => {
     const t0 = performance.now();
     fn(...a);
     cost[k] += performance.now() - t0;
     if (k === 'near') cost.nearTiles++;
-    if (k === 'far') cost.farTiles++;
   };
   const tuft = tuftGeometry();
   const card = new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0);
@@ -384,16 +468,39 @@ export default function scenery(c: DecorCtx): Decor {
   const SHRUB_TOP = 0.92;
   const pool = new TreePool((name) => (isTreeCell(FLORA[name]) ? topOf(FLORA[name]) : SHRUB_TOP));
   c.world.add(pool.group);
+  // Further off each is a card with its own model's picture on it (tree-cards.ts).
+  const cards = new TreeCards((name, v) => pool.proto(name, v), (name) => isTreeCell(FLORA[name]));
+  useCards(cards);
+  const floraMat = floraMaterial(smoothTexture(floraCanvas), smoothTexture(floraNormals, false), FCOLS, 1, CELL, { colour: cards.colour, facing: cards.facing, cols: CARD_COLS, rows: CARD_ROWS, first: CARD0, px: CARD_PX });
+  /** The 3D model a cell's plant has, or undefined (a painting only). */
+  const modelOf = (cell: number): string | undefined => (isTreeCell(cell) ? floraName(cell) : SHRUB3D.get(cell));
+  /** Where a plant with a 3D self stands by the road, and so how it changes as the car comes (tree-pool.ts laneOf). */
+  const beside = (p: Plant, kind: 1 | 2) => {
+    const n = r.near(p.x, p.z);
+    p.s = Math.max(0, n.s);
+    p.lane = n.dist < Infinity ? laneOf(kind, n.dist) : 0;
+  };
+  const eyeAt = { x: 0, z: 0 };
+  /**
+   * How a model is turned: so that where it takes over from its card (that much road before it) the eye
+   * sees the very side of it that is on the card.
+   */
+  const yawFor = (p: Plant, kind: 1 | 2, side: number) => {
+    const far = kind === 2 ? LOD_SHRUB + (p.r - 0.5) * floraU.uLodJit.value * 0.5 : LOD_FAR + (p.r - 0.5) * floraU.uLodJit.value;
+    r.worldOf(Math.max(0, p.s! - far), 0, eyeAt);
+    return side - Math.atan2(eyeAt.z - p.z, eyeAt.x - p.x);
+  };
   /** Hand a tile's (or strip's) trees to the 3D pool, marking their billboards as hand-overs. */
   const to3d = (owner: THREE.Object3D, list: Plant[]) => {
     const out: Tree3[] = [];
     for (const p of list) {
-      const tree = isTreeCell(p.cell);
-      const name = tree ? floraName(p.cell) : SHRUB3D.get(p.cell);
+      const name = modelOf(p.cell);
       if (!name) continue;
-      const kind = tree ? 1 : 2;
+      const kind = isTreeCell(p.cell) ? 1 : 2;
       p.lod = kind;
-      out.push({ name, x: p.x, y: p.y - (p.sink ?? 0), z: p.z, h: p.h, yaw: p.r * 6.283 * 7, r: p.r, kind });
+      beside(p, kind);
+      const look = cards.look(name, p.r);
+      out.push({ name, x: p.x, y: p.y - (p.sink ?? 0), z: p.z, h: p.h, yaw: yawFor(p, kind, look.side), r: p.r, kind, s: p.s!, lane: p.lane!, variant: look.variant });
     }
     pool.add(owner, out);
   };
@@ -435,34 +542,48 @@ export default function scenery(c: DecorCtx): Decor {
     group.add(im);
   };
 
-  /** One instanced mesh of billboards (trees, shrubs) for a tile. */
-  const billboards = (group: THREE.Group, all: Plant[]) => {
-    // (Small things seen only in 3D have no picture beyond the hand-over.)
-    const list = all.filter((p) => !ONLY3D_CELLS.has(p.cell));
+  /** One instanced mesh of billboards (trees, shrubs) for a tile; `t`: a far tile, whose plants fade in when it is shown. */
+  const billboards = (group: THREE.Group, list: Plant[], t?: TileCtx) => {
     if (!list.length) return;
     const im = new THREE.InstancedMesh(card, floraMat, list.length);
     const cells = new Float32Array(list.length);
     const rnd = new Float32Array(list.length);
     const lod = new Float32Array(list.length);
+    const hand = new Float32Array(list.length * 4);
     list.forEach((p, i) => {
       lod[i] = (p.lod ?? 0) + (p.ring ?? 0) * 4;
-      // Sunk a little, so the trunk's foot meets the ground on a slope.
-      // A shrub or rock that is 3D up close: its painting scaled so its top is where the 3D one's is (no jump at the hand-over).
-      const bh = SHRUB3D.has(p.cell) ? (p.h * SHRUB_TOP) / Math.max(0.2, topOf(p.cell)) : p.h;
-      m4.compose(v.set(p.x, p.y - bh * 0.03 - (p.sink ?? 0), p.z), q.identity(), sc.set(bh, bh, 1));
+      const name = modelOf(p.cell);
+      if (name) {
+        // Its model's picture, standing exactly where the model does (tree-pool.ts).
+        const L = cards.look(name, p.r);
+        m4.compose(v.set(p.x, p.y - 0.05 - (p.sink ?? 0) + L.y0 * p.h, p.z), q.identity(), sc.set(p.h * L.w, p.h * (L.y1 - L.y0), 1));
+        cells[i] = CARD0 + L.index;
+      } else {
+        // Sunk a little, so its foot meets the ground on a slope.
+        m4.compose(v.set(p.x, p.y - p.h * 0.03 - (p.sink ?? 0), p.z), q.identity(), sc.set(p.h, p.h, 1));
+        cells[i] = p.cell - PAINTED * FCOLS;
+      }
       im.setMatrixAt(i, m4);
-      cells[i] = p.cell;
       rnd[i] = p.r;
+      hand[i * 4] = p.s ?? 0;
+      hand[i * 4 + 1] = p.lane ?? 0;
+      hand[i * 4 + 2] = p.lift ?? 0;
+      hand[i * 4 + 3] = LONG_AGO;
     });
     const own = card.clone();
     own.setAttribute('aCell', new THREE.InstancedBufferAttribute(cells, 1));
     own.setAttribute('aRnd', new THREE.InstancedBufferAttribute(rnd, 1));
     own.setAttribute('aLod', new THREE.InstancedBufferAttribute(lod, 1));
+    own.setAttribute('aHand', new THREE.InstancedBufferAttribute(hand, 4));
     im.geometry = own;
     im.computeBoundingSphere();
     if (im.boundingSphere) im.boundingSphere.radius += 25;
     im.userData.dynamic = true;
     group.add(im);
+    // (Before it is first drawn, so nothing is sent to the GPU twice.)
+    t?.shown((at) => {
+      for (let i = 3; i < hand.length; i += 4) hand[i] = at;
+    });
   };
 
   /** One instanced mesh of crossed-card tufts. */
@@ -517,6 +638,7 @@ export default function scenery(c: DecorCtx): Decor {
   };
 
   /** The landscapes along the road, looked up once per 8 m of road (a fresh cache per tile). */
+  type BiomeAt = Map<number, Along>;
   type Along = { a: Biome; b: Biome; w: number; fa: Flora; fb: Flora; forest: number; mountain: number; eye: number; guide: number };
   const alongRoad = () => {
     const cache = new Map<number, Along>();
@@ -605,27 +727,29 @@ export default function scenery(c: DecorCtx): Decor {
       }
   };
 
-  // ---- Near tiles: grass, flowers, shrubs and trees up to SPLIT metres from the road ----
-  c.land.decorate(timed('near', (t: TileCtx) => {
-    const rng = t.rng;
+  /** What a near tile plants (the lists the far tiles have no use for are left out by them). */
+  interface Beds {
+    grass?: Plant[];
+    flowers?: Plant[];
+    plants: Plant[];
+    crowns?: Crown[];
+    hedges?: HedgeSpot[];
+  }
+  /**
+   * Everything that grows on a near tile's square of land, from its own random numbers. The far tiles run
+   * it too, for the squares along the road, and get the very same plants (they keep the tall ones).
+   */
+  const plantSquare = (t: { x0: number; z0: number; size: number }, rng: RNG, near: (x: number, z: number) => NearC, soil: Soil, fl: BiomeAt, beds: Beds) => {
     const tries = 4200;
-    const grass: Plant[] = [];
-    const flowers: Plant[] = [];
-    const plants: Plant[] = [];
-    const tileCrowns: Crown[] = [];
-    const tileHedges: HedgeSpot[] = [];
-    const near = nearSampler(r, t.x0, t.z0, t.size, 16, 10);
-    const hm = meshHeights(t);
-    const ground = hm ?? ((x: number, z: number) => r.ground(x, z));
+    const { grass, flowers, plants } = beds;
+    const tileCrowns = beds.crowns;
+    const tileHedges = beds.hedges;
+    const { ground, up: upN, wet: wetV } = soil;
     // Steep ground (cliffs, mesa walls) and standing water (flooded terraces, marsh) stay clear of plants.
-    const upN = meshValue(t, 'normal', 1);
-    const wetV = meshValue(t, 'aWet');
     const steep = (x: number, z: number) => (upN ? upN(x, z) < 0.72 : false);
     // (A sheer face, where no stone could lodge: rocks there would hang in the air.)
     const sheer = (x: number, z: number) => (upN ? upN(x, z) < 0.5 : false);
     const flooded = (x: number, z: number) => (wetV ? wetV(x, z) > 0.35 : false);
-    // Biome lookups are the same for metres at a time: remember them by 8 m of road.
-    const fl = new Map<number, { a: Biome; b: Biome; w: number; fa: Flora; fb: Flora; forest: number; mountain: number; eye: number; guide: number }>();
     for (let i = 0; i < tries; i++) {
       const x = t.x0 + rng.next() * t.size;
       const z = t.z0 + rng.next() * t.size;
@@ -658,12 +782,21 @@ export default function scenery(c: DecorCtx): Decor {
           if (crop === 2 || (crop !== 0 && crop !== 4 && rng.chance(0.7))) continue;
           dry = true;
         }
-        const y = ground(x, z);
-        if (y < WATER + 0.25 || flooded(x, z)) continue;
+        // (Every random number is drawn whether or not the tuft is kept: the plants after it depend on it.)
+        const y = grass || !soil.dry ? ground(x, z) : 0;
+        if (!soil.dry && (y < WATER + 0.25 || flooded(x, z))) continue;
         const k = dry ? (rng.chance(0.6) ? 4 : 5) : pickN(rng, f.grass);
         const big = dist < 8 ? rng.range(0.5, 0.95) : rng.range(0.4, 0.8);
-        grass.push({ x, y, z, h: big * (k === 3 ? 0.8 : 1), cell: k, r: rng.next(), w: 1.3 });
-        if (dist > 3 && rng.chance(f.flowers * 2.2)) flowers.push({ x: x + rng.range(-0.4, 0.4), y, z: z + rng.range(-0.4, 0.4), h: rng.range(0.35, 0.6), cell: rng.int(0, FLOWER_KINDS - 1), r: rng.next() });
+        const tr = rng.next();
+        grass?.push({ x, y, z, h: big * (k === 3 ? 0.8 : 1), cell: k, r: tr, w: 1.3 });
+        if (dist > 3 && rng.chance(f.flowers * 2.2)) {
+          const fx = x + rng.range(-0.4, 0.4);
+          const fz = z + rng.range(-0.4, 0.4);
+          const fh = rng.range(0.35, 0.6);
+          const cell = rng.int(0, FLOWER_KINDS - 1);
+          const fr = rng.next();
+          flowers?.push({ x: fx, y, z: fz, h: fh, cell, r: fr });
+        }
         continue;
       }
       if (dist > SPLIT || dist < 4) continue;
@@ -697,13 +830,13 @@ export default function scenery(c: DecorCtx): Decor {
         const h = size(cell, rng);
         if (!plans.clear(s, nd, x, z)) continue;
         plants.push({ x, y, z, h, cell, r: rng.next() });
-        if (hedge) tileHedges.push({ x, y, z, h, kind: 'hedge' });
+        if (hedge) tileHedges?.push({ x, y, z, h, kind: 'hedge' });
         // A hedgerow has the odd tree standing in it.
         if (hedge && rng.chance(0.08) && clearOfLines(s, nd)) {
           const tc = pickW(rng, f.trees);
           const h = size(tc, rng);
           plants.push({ x, y, z, h, cell: tc, r: rng.next() });
-          if (DECIDUOUS.has(tc)) tileCrowns.push({ x, y: y + h * 0.6, z, r: h * 0.35, col: LEAF_COL.get(tc) });
+          if (DECIDUOUS.has(tc)) tileCrowns?.push({ x, y: y + h * 0.6, z, r: h * 0.35, col: LEAF_COL.get(tc) });
         }
         continue;
       }
@@ -768,8 +901,26 @@ export default function scenery(c: DecorCtx): Decor {
           return Math.sqrt(Math.max(0, 1 - ny * ny)) / ny;
         }
       : () => 0;
-    roadsideTrees(t, near, ground, slopeN, flooded, alongRoad(), plants, tileCrowns);
+    roadsideTrees(t, near, ground, slopeN, flooded, alongRoad(), plants, tileCrowns ?? null);
     rows(t, plants, near, ground, steep, flooded);
+  };
+
+  // ---- Near tiles: grass, flowers, shrubs and trees up to SPLIT metres from the road ----
+  c.land.decorate(timed('near', (t: TileCtx) => {
+    const grass: Plant[] = [];
+    const flowers: Plant[] = [];
+    const plants: Plant[] = [];
+    const tileCrowns: Crown[] = [];
+    const tileHedges: HedgeSpot[] = [];
+    const near = nearSampler(r, t.x0, t.z0, t.size, 16, 10);
+    const ground = meshHeights(t) ?? ((x: number, z: number) => r.ground(x, z));
+    const upN = meshValue(t, 'normal', 1);
+    const wetV = meshValue(t, 'aWet');
+    const steep = (x: number, z: number) => (upN ? upN(x, z) < 0.72 : false);
+    const flooded = (x: number, z: number) => (wetV ? wetV(x, z) > 0.35 : false);
+    // Biome lookups are the same for metres at a time: remember them by 8 m of road.
+    const fl: BiomeAt = new Map();
+    plantSquare(t, t.rng, near, { ground, up: upN, wet: wetV, dry: false }, fl, { grass, flowers, plants, crowns: tileCrowns, hedges: tileHedges });
     // Crop rows near the road can be brushed too (vine leaves, lavender, tea, a sunflower nodding, an apple falling).
     for (const p of plants) {
       const kind = BRUSH.get(p.cell);
@@ -802,7 +953,6 @@ export default function scenery(c: DecorCtx): Decor {
   }));
 
   /** The blade clumps of a near tile: thick along the verge, thinning into the fields, gone by BLADE_FADE. */
-  type BiomeAt = Map<number, { a: Biome; b: Biome; w: number; fa: Flora; fb: Flora }>;
   const blades = (t: TileCtx, near: (x: number, z: number) => NearC, ground: (x: number, z: number) => number, steep: At, flooded: At, fl: BiomeAt) => {
     const reach = BLADE_FADE[1] + 4;
     // Skip tiles wholly beyond the blades' reach (cheap test at the corners and centre).
@@ -867,7 +1017,7 @@ export default function scenery(c: DecorCtx): Decor {
    * farm plots, tea on the hills by the paddies. Rows follow the plot's furrows.
    */
   type At = (x: number, z: number) => boolean;
-  const rows = (t: TileCtx, out: Plant[], near: (x: number, z: number) => NearC, ground: (x: number, z: number) => number, steep: At, flooded: At) => {
+  const rows = (t: { x0: number; z0: number; size: number }, out: Plant[], near: (x: number, z: number) => NearC, ground: (x: number, z: number) => number, steep: At, flooded: At) => {
     const cx = t.x0 + t.size / 2;
     const cz = t.z0 + t.size / 2;
     const n0 = r.near(cx, cz);
@@ -910,7 +1060,9 @@ export default function scenery(c: DecorCtx): Decor {
   };
 
   // ---- Far tiles: woods and copses out to the horizon, and the roadside beyond the near tiles ----
-  c.land.decorateFar(timed('far', (t: TileCtx) => {
+  const soilAt = new SoilAt(r);
+  c.land.decorateFar(function* (t: TileCtx) {
+    let t0 = performance.now();
     const rng = t.rng;
     const list: Plant[] = [];
     // (Exact road distances only right by the road: the verge and the line poles need them.)
@@ -948,20 +1100,36 @@ export default function scenery(c: DecorCtx): Decor {
         const cell = pickW(rng, f.trees);
         list.push({ x, y, z, h: size(cell, rng, 1.15), cell, r: rng.next() });
       }
-    // The roadside (within SPLIT of the road): the very trees the near tiles plant, shown only beyond
-    // the near tiles' reach (floraU.uRing), so the trees by the road ahead are there from afar
-    // instead of appearing when the near tiles are built, and nothing changes where they hand over.
-    const side: Plant[] = [];
-    roadsideTrees(t, near, ground, slopeAt, () => false, along, side, null);
-    for (const p of side) list.push({ ...p, ring: 2 });
-    billboards(t.group, list);
-  }));
+    // The roadside: the very plants the near tiles plant there (the tall ones), shown only beyond the near
+    // tiles' reach (floraU.uRing), so the trees, orchards and hedgerows by the road ahead are there from
+    // afar instead of appearing when the near tiles are built, and nothing changes where they hand over.
+    const S = NEAR_TILE;
+    const fl: BiomeAt = new Map();
+    for (let x0 = t.x0; x0 < t.x0 + t.size; x0 += S)
+      for (let z0 = t.z0; z0 < t.z0 + t.size; z0 += S) {
+        if (!(r.near(x0 + S / 2, z0 + S / 2).dist < SPLIT + 60 + S * 0.71)) continue;
+        cost.far += performance.now() - t0;
+        yield;
+        t0 = performance.now();
+        const side: Plant[] = [];
+        const soil = soilAt.at(x0, z0);
+        plantSquare({ x0, z0, size: S }, new RNG(c.land.tileSeed(x0 / S, z0 / S)), nearSampler(r, x0, z0, S, 16, 10), soil, fl, { plants: side });
+        for (const p of side) {
+          if (p.h < TALL) continue;
+          const y = ground(p.x, p.z);
+          list.push({ ...p, y, lift: p.y - y, ring: 2 });
+        }
+      }
+    billboards(t.group, list, t);
+    cost.far += performance.now() - t0;
+    cost.farTiles++;
+  });
 
   // ---- The tree line the hand can follow in a forest: trees at treeD, their tops on route.treeY ----
   c.strips.decorate(timed('strip', (sc2: StripCtx) => {
-    if (sc2.far) return;
     const list: Plant[] = [];
-    const rng = sc2.rng;
+    // (Its own random numbers: the strip far ahead and the detailed one that takes its place plant the same trees.)
+    const rng = new RNG(hash3(seed, Math.round(sc2.s0), 24));
     for (let s = sc2.s0; s < sc2.s1; s += rng.range(4.5, 7)) {
       const wd = r.woods(s);
       if (wd.amount <= 0.6 || r.crossingAt(s, 40)) continue;
@@ -976,8 +1144,10 @@ export default function scenery(c: DecorCtx): Decor {
       const h = clamp((r.treeY(s) - y) / topOf(cell), 6, 30);
       list.push({ x: p.x, y, z: p.z, h, cell, r: rng.next() });
     }
-    to3d(sc2.group, list);
-    blots(sc2.group, list);
+    if (!sc2.far) {
+      to3d(sc2.group, list);
+      blots(sc2.group, list);
+    }
     billboards(sc2.group, list);
   }));
 
@@ -1062,7 +1232,7 @@ export default function scenery(c: DecorCtx): Decor {
       poi.update(dt, t, car);
       sightsMod.update(dt, t, car);
       leaves.update(dt, t, car);
-      pool.update(car, floraCamera());
+      pool.update(car, floraCamera(), dt);
     },
   };
 }

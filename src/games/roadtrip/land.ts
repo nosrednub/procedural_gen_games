@@ -84,7 +84,10 @@ export interface TileCtx {
   rng: RNG;
   /** Ask to be called every frame while the tile exists (animals, birds...). */
   tick(fn: Tick): void;
+  /** Ask to be called once, just before the tile is first shown, with the time (s; LONG_AGO if it was built out of sight, before the drive or a jump). */
+  shown(fn: (at: number) => void): void;
 }
+export const LONG_AGO = -1e6;
 export type Tick = (dt: number, t: number, car: CarView) => void;
 /** Where the car is, for anything that reacts to it. */
 export interface CarView {
@@ -95,7 +98,8 @@ export interface CarView {
   speed: number;
   night: number;
 }
-export type TileDecorator = (c: TileCtx) => void;
+/** A decorator may be a generator, yielding between pieces of its work (see `job`). */
+export type TileDecorator = (c: TileCtx) => void | Generator<void, void>;
 
 /**
  * The terrain's own layer over the painted ground (ground-shade.ts): snow lying above
@@ -111,6 +115,7 @@ const terrainU = {
   uSnowLine: floraU.uSnowLine,
   uFlood: { value: 0.5 },
   uCar: { value: new THREE.Vector2() },
+  /** The far ground steps aside this near the car (m): inside the near tiles' plants' own reach (floraU.uRing). */
   uHole: { value: NEAR_R - 24 },
 };
 function terrainLayer(m: THREE.MeshLambertMaterial, far: boolean): THREE.MeshLambertMaterial {
@@ -173,7 +178,17 @@ const FAR_MAT = terrainLayer(paintedGround(new THREE.MeshLambertMaterial({ verte
 /** The snow line through the year (metres): high in summer, low in winter. */
 const SNOW_LINE = [480, 700, 560, 300];
 
-type Queued = { far: boolean; ix: number; iz: number; key: string; d: number; dn: number };
+/** `seen`: metres of road until it comes into view (0: it is in view now; Infinity: not in the next stretch). */
+type Queued = { far: boolean; ix: number; iz: number; key: string; d: number; dn: number; seen: number };
+/** How far along the road ahead (m) is looked for tiles about to come into view, and in what steps. */
+const LOOK_ON = 480;
+const LOOK_STEP = 60;
+/** The window's view, right of straight ahead (radians), with room for the head turning and the road's bends between steps. */
+const VIEW_L = -0.55;
+const VIEW_R = 1.9;
+/** Where the near tiles' plants give way to the far ones when all is built (floraU.uRing), and the nearest it may come in. */
+const RING = floraU.uRing.value;
+const RING_LEAST = 70;
 /** A tile being built: its group (not in the scene until it's done) and the steps left. */
 type Job = { q: Queued; group: THREE.Group; it: Iterator<void, Tile>; ms: number };
 /**
@@ -188,6 +203,7 @@ interface Tile {
   key: string;
   group: THREE.Group;
   ticks: Tick[];
+  shown: ((at: number) => void)[];
   /** Round everything on it (the ground, with room above for trees and buildings and a margin). */
   box: THREE.Box3;
 }
@@ -301,6 +317,19 @@ export class Land {
       const back = far && !this.wide ? FAR_BEHIND + S * 0.71 : Infinity;
       const cx = Math.floor(car.x / S);
       const cz = Math.floor(car.z / S);
+      const order = (q: Queued) => {
+        const mx = (q.ix + 0.5) * S - car.x;
+        const mz = (q.iz + 0.5) * S - car.z;
+        const d = Math.hypot(mx, mz);
+        // Ahead of the car (and the side the child looks at) first.
+        const ahead = (mx * fx + mz * fz) / (d || 1);
+        // Far tiles by their nearest point (they carry the roadside beyond the near tiles' reach),
+        // after the near tiles close by. What the window won't look out on for a while comes last.
+        q.dn = Math.max(0, d - S * 0.71);
+        q.seen = this.wide ? 0 : this.seenIn(q.ix * S, q.iz * S, S, car.s);
+        q.d = (far ? 80 + q.dn * (1.3 - ahead * 0.5) * 4 : d * (1.3 - ahead * 0.5)) + (q.seen < Infinity ? q.seen * 0.5 : 3000);
+      };
+      for (const q of this.queue) if (q.far === far) order(q);
       const n = Math.ceil(R / S);
       for (let a = -n; a <= n; a++)
         for (let b = -n; b <= n; b++) {
@@ -315,12 +344,9 @@ export class Land {
           if (along < -back && (!map.has(key) || behind(mx, mz) < -back - FAR_SLACK)) continue;
           keep.add(key);
           if (!map.has(key) && !(this.job && this.job.q.far === far && this.job.q.key === key) && !this.queue.some((q) => q.far === far && q.key === key)) {
-            // Ahead of the car (and the side the child looks at) first.
-            const ahead = (mx * fx + mz * fz) / (d || 1);
-            // Far tiles by their nearest point (they carry the roadside beyond the near tiles' reach),
-            // after the near tiles close by.
-            const dn = Math.max(0, d - S * 0.71);
-            this.queue.push({ far, ix, iz, key, d: far ? 80 + dn * (1.3 - ahead * 0.5) * 4 : d * (1.3 - ahead * 0.5), dn });
+            const q: Queued = { far, ix, iz, key, d: 0, dn: 0, seen: 0 };
+            order(q);
+            this.queue.push(q);
           }
         }
       for (const [key, tile] of map)
@@ -331,9 +357,11 @@ export class Land {
         }
       this.queue = this.queue.filter((q) => q.far !== far || keep.has(q.key));
       // (A tile half built that's no longer wanted is dropped; its pieces were never added.)
-      if (this.job && this.job.q.far === far && !keep.has(this.job.q.key)) {
-        dropBuilt(this.job.group);
-        this.job = null;
+      if (this.job && this.job.q.far === far) {
+        if (!keep.has(this.job.q.key)) {
+          dropBuilt(this.job.group);
+          this.job = null;
+        } else order(this.job.q);
       }
     };
     // (Which tiles are wanted changes only as the car moves on some metres: worked out again then, or
@@ -349,7 +377,7 @@ export class Land {
       this.queue.sort((a, b) => a.d - b.d);
     }
     // (Stepping outside, the tiles behind are wanted again: built a little faster while they're due.)
-    if (this.wide && this.queue.some((q) => q.far)) budgetMs = Math.max(budgetMs, 10);
+    if (this.wide && this.queue.length) budgetMs = Math.max(budgetMs, 10);
     const t0 = performance.now();
     // (A tile wanted nearer than the one being built, a near one say, goes first: the other waits, half built.)
     if (this.job && this.queue.length && this.queue[0].d < this.job.q.d - 30) {
@@ -378,6 +406,7 @@ export class Land {
       if (r.done) {
         const tile = r.value;
         (j.q.far ? this.far : this.near).set(j.q.key, tile);
+        for (const f of tile.shown) f(dt > 0 ? t : LONG_AGO);
         this.root.add(tile.group);
         perfTile(j.ms);
         this.job = null;
@@ -390,8 +419,47 @@ export class Land {
         if (!still) dropBuilt(p.group);
         return still;
       });
+    this.holdRing(dt, car);
     perfLap('tiles', t0);
     for (const tile of this.near.values()) for (const f of tile.ticks) f(dt, t, car);
+  }
+
+  /** Road (m) until the square with its corner at (x, z) comes into the window's view, by where the road goes: 0 now, Infinity not within LOOK_ON. */
+  private seenIn(x: number, z: number, S: number, s: number): number {
+    for (let a = 0; a <= LOOK_ON; a += LOOK_STEP) {
+      const p = this.route.at(s + a);
+      const mx = x + S / 2 - p.x;
+      const mz = z + S / 2 - p.z;
+      const d = Math.hypot(mx, mz);
+      if (d < S * 1.5) return a;
+      let turn = Math.atan2(mz, mx) - p.h;
+      turn -= Math.round(turn / (Math.PI * 2)) * Math.PI * 2;
+      // (Half the square's width as seen from there.)
+      const half = Math.asin(Math.min(1, (S * 0.71) / d));
+      if (turn > VIEW_L - half && turn < VIEW_R + half) return a;
+    }
+    return Infinity;
+  }
+
+  /**
+   * Nothing goes missing where a near tile isn't built yet (a slow device, or a jump in the work): the far
+   * ground and the far copies of what grows by the road stay until it is there, however near that is.
+   */
+  private holdRing(dt: number, car: CarView): void {
+    let ready = RING;
+    const by = (q: Queued) => {
+      if (q.far || q.seen > 0) return;
+      const x = clamp(car.x, q.ix * NEAR_TILE, (q.ix + 1) * NEAR_TILE);
+      const z = clamp(car.z, q.iz * NEAR_TILE, (q.iz + 1) * NEAR_TILE);
+      ready = Math.min(ready, Math.hypot(x - car.x, z - car.z) - 2);
+    };
+    for (const q of this.queue) by(q);
+    if (this.job) by(this.job.q);
+    const u = floraU.uRing;
+    const to = Math.max(RING_LEAST, ready);
+    // (In at once; out again no faster than the eye forgives.)
+    u.value = to < u.value || dt <= 0 ? to : Math.min(to, u.value + dt * 40);
+    terrainU.uHole.value = u.value - 2;
   }
 
   /**
@@ -424,8 +492,8 @@ export class Land {
   }
   /** Near tiles still to build (the car would otherwise reach bare ground: the governor gives the land more time). */
   get behind(): number {
-    let n = this.job && !this.job.q.far ? 1 : 0;
-    for (const q of this.queue) if (!q.far) n++;
+    let n = this.job && !this.job.q.far && this.job.q.seen < Infinity ? 1 : 0;
+    for (const q of this.queue) if (!q.far && q.seen < Infinity) n++;
     return n;
   }
   private paused: Job[] = [];
@@ -434,16 +502,22 @@ export class Land {
   private wantT = -1e9;
   private wantWide = false;
 
+  /** The random numbers a near tile is dressed from (scenery.ts plants the same things on the far tile over it). */
+  tileSeed(ix: number, iz: number): number {
+    return hash3(this.seed, ix * 7919 + 17, iz);
+  }
+
   /** A near tile, a step at a time (see `job`): the ground a few rows at a time, then each decorator. */
   private *buildNear(ix: number, iz: number, key: string, group: THREE.Group): Generator<void, Tile> {
     const S = NEAR_TILE;
     const ground = yield* this.groundMesh(ix * S, iz * S, S, NEAR_RES, GROUND_MAT);
-    const tile: Tile = { key, group, ticks: [], box: tileBox(ground) };
+    const tile: Tile = { key, group, ticks: [], shown: [], box: tileBox(ground) };
     group.add(ground);
-    const ctx: TileCtx = { route: this.route, x0: ix * S, z0: iz * S, size: S, group, rng: new RNG(hash3(this.seed, ix * 7919 + 17, iz)), tick: (f) => tile.ticks.push(f) };
+    const ctx: TileCtx = { route: this.route, x0: ix * S, z0: iz * S, size: S, group, rng: new RNG(this.tileSeed(ix, iz)), tick: (f) => tile.ticks.push(f), shown: (f) => tile.shown.push(f) };
     for (const d of this.decorators) {
       yield;
-      d(ctx);
+      const more = d(ctx);
+      if (more) yield* more;
     }
     return tile;
   }
@@ -453,11 +527,12 @@ export class Land {
     const m = yield* this.groundMesh(ix * S, iz * S, S, FAR_RES, FAR_MAT, true);
     m.castShadow = false;
     group.add(m);
-    const tile: Tile = { key, group, ticks: [], box: tileBox(m) };
-    const ctx: TileCtx = { route: this.route, x0: ix * S, z0: iz * S, size: S, group, rng: new RNG(hash3(this.seed, ix * 104729 + 5, iz * 3 + 1)), tick: (f) => tile.ticks.push(f) };
+    const tile: Tile = { key, group, ticks: [], shown: [], box: tileBox(m) };
+    const ctx: TileCtx = { route: this.route, x0: ix * S, z0: iz * S, size: S, group, rng: new RNG(hash3(this.seed, ix * 104729 + 5, iz * 3 + 1)), tick: (f) => tile.ticks.push(f), shown: (f) => tile.shown.push(f) };
     for (const d of this.farDecorators) {
       yield;
-      d(ctx);
+      const more = d(ctx);
+      if (more) yield* more;
     }
     return tile;
   }

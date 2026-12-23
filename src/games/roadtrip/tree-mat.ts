@@ -6,20 +6,24 @@
 //     colour (a few at a time, so trees turn leaf by leaf), blossom in spring on
 //     the fruit trees, cards fall away through autumn (bare branches in winter);
 //   - snow on whatever faces up;
-//   - a dithered hand-over to the billboards beyond uLodNear (flora-mat.ts).
+//   - dithered hand-overs, near version to far one to the card with its picture (flora-mat.ts).
+// The same materials also draw those pictures (`card`: tree-cards.ts): then nothing sways or fades, and
+// out come the bare colour, which way it faces, and how deep in the crown it is.
 import * as THREE from 'three';
-import { floraU, WIND_GLSL, DITHER_GLSL, MIPALPHA_GLSL, HANDOVER_GLSL } from './flora-mat';
+import { floraU, WIND_GLSL, DITHER_GLSL, MIPALPHA_GLSL, HANDOVER_GLSL, HI_BAND } from './flora-mat';
 import { treeLook } from './flora-paint';
 import { leafAtlas, barkMaps } from './tree-tex';
 import { TREE_SPECS } from './tree-geo';
 import { ROCK_LOOK } from './rocks';
 
-/** Shared GLSL: the instance's sway (world space), the LOD fade and the snow line. Needs aI (rnd, -). */
+/** Shared GLSL: the instance's sway (world space), the LOD fade and the snow line. aI: rnd; kind (1 tree, 2 shrub); place along the road; lane, + 4 for the far version. */
 const TREE_VS = /* glsl */ `
-  attribute vec2 aI;
-  uniform float uTime, uWind, uWindPhase, uSeason, uSnowLine, uLodNear, uLodBand, uLodShrub, uLodJit;
+  attribute vec4 aI;
+  uniform float uTime, uWind, uWindPhase, uSeason, uSnowLine, uLodNear, uLodBand, uLodShrub, uLodJit, uLodHi, uCarS;
   uniform vec2 uWindDir;
-  varying float vFade, vUpN, vAlt;
+  varying float vUpN, vAlt;
+  /** Drawn where the screen dither falls in [x, y). */
+  varying vec2 vFade;
   ${WIND_GLSL}
   ${HANDOVER_GLSL}
   float tAlH(vec2 p) { p = mod(p, 4096.0); p = fract(p * vec2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
@@ -40,25 +44,44 @@ const sway = (extra = '') => /* glsl */ `
   vec3 io = instanceMatrix[3].xyz;
   float sc = length(instanceMatrix[1].xyz);
   float hn = max(0.0, (wp.y - io.y) / sc);
+  #ifndef CARD
   {
     float gust = windWave(io.xz);
     float sw = (sin(uTime * 1.1 + aI.x * 6.28) * 0.5 + sin(uTime * 2.3 + aI.x * 17.0) * 0.2 + gust * 0.9) * (0.15 + uWind);
     wp.xz += uWindDir * sw * hn * hn * sc * 0.022;
     ${extra}
   }
+  #endif
   vec4 mvPosition = modelViewMatrix * wp;
   gl_Position = projectionMatrix * mvPosition;
-  float ho = handOver(aI.x, aI.y);
-  vFade = smoothstep(ho, ho + uLodBand, length((modelMatrix * vec4(io, 1.0)).xyz - cameraPosition));
+  {
+    float dEye = length((modelMatrix * vec4(io, 1.0)).xyz - cameraPosition);
+    float far = step(3.5, aI.w);
+    float lane = aI.w - far * 4.0;
+    float ho = handAt(aI.x, aI.y);
+    float hh = hiAt(aI.x, aI.y);
+    float hk = smoothstep(hh, hh + ${HI_BAND.toFixed(1)}, hiGap(aI.z, lane, dEye));
+    // The near version gives way to the far one, pixel for pixel, and that to the card.
+    vFade = far > 0.5 ? vec2(smoothstep(ho, ho + uLodBand, handGap(aI.z, lane, aI.y, dEye)), hk) : vec2(hk, 1.0);
+  }
   vUpN = normal.y;
   vAlt = tAbove(io);`;
 
 /** Fragment helpers: the snow and the dither. */
 const TREE_FS = /* glsl */ `
+  // (No snow in a card's picture: the card lays it on itself, by where the plant stands.)
+  #ifdef CARD
+  #define SNOWS 0.0
+  #else
+  #define SNOWS 1.0
+  #endif
   uniform float uSnow;
   uniform vec3 uSunV, uSunC;
-  varying float vFade, vUpN, vAlt;
+  varying float vUpN, vAlt;
+  varying vec2 vFade;
   ${DITHER_GLSL}
+  /** Is this pixel another version's? */
+  bool handedOver() { float d = lodDither(); return d < vFade.x || d >= vFade.y; }
   ${MIPALPHA_GLSL}`;
 
 /** Value noise in 3D for the snow on rocks. */
@@ -81,9 +104,19 @@ export interface TreeMats {
 
 const made = new Map<string, TreeMats>();
 
+/** For drawing the cards' pictures (tree-cards.ts): the second output, and what goes out in place of the lit colour. */
+const CARD_OUT = '#ifdef CARD\nlayout(location = 1) out highp vec4 cardN;\n#endif';
+/** (`code`: how deep in the crown a leaf is, 0.4 its heart .. 1 its edge; bark and rock 0.1. Colours as square roots, finer in the darks.) */
+const cardEnd = (code: string) => `#include <dithering_fragment>
+  #ifdef CARD
+  gl_FragColor = vec4(sqrt(max(diffuseColor.rgb, vec3(0.0))), 1.0);
+  cardN = vec4(normal * 0.5 + 0.5, ${code});
+  #endif`;
+
 /** The bark and leaf materials of a species. */
-export function treeMats(name: string): TreeMats {
-  const had = made.get(name);
+export function treeMats(name: string, card = false): TreeMats {
+  const id = card ? `${name}:card` : name;
+  const had = made.get(id);
   if (had) return had;
   const sp = TREE_SPECS[name];
   const look = treeLook(name);
@@ -112,8 +145,10 @@ export function treeMats(name: string): TreeMats {
       // Rocks: snow follows the stone's smooth shape (aUp), not its facets.
       .replace('#include <project_vertex>', `${sway()}\n#ifdef ROCK\nvUpN = aUp;\nvRockW = wp.xyz;\nvRockO = transformed * sc;\n#endif`);
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', `#include <common>\n${TREE_FS}\n#ifdef ROCK\nvarying vec3 vRockW;\nvarying vec3 vRockO;\nuniform vec3 uRockCol, uRockAlt;\nuniform float uRockAltK, uRockGrain, uRockMoss, uRockLichen, uRockVarnish;\nuniform vec4 uRockBand;\nuniform vec2 uRockPit;\n${ROCK_FS}\n#endif`)
-      .replace('#include <map_fragment>', `if (lodDither() < vFade) discard;\n#include <map_fragment>`)
+      .replace('#include <common>', `#include <common>\n${CARD_OUT}\n${TREE_FS}\n#ifdef ROCK\nvarying vec3 vRockW;\nvarying vec3 vRockO;\nuniform vec3 uRockCol, uRockAlt;\nuniform float uRockAltK, uRockGrain, uRockMoss, uRockLichen, uRockVarnish;\nuniform vec4 uRockBand;\nuniform vec2 uRockPit;\n${ROCK_FS}\n#endif`)
+      .replace('#include <map_fragment>', `#ifndef CARD
+          if (handedOver()) discard;
+          #endif\n#include <map_fragment>`)
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
@@ -148,18 +183,20 @@ export function treeMats(name: string): TreeMats {
           // Soft drifts: the smooth top of the stone, its edge broken by noise fixed on the stone
           // (deeper where more has fallen), a little bluer in the hollows.
           float rn = rockN(rq * 1.9) * 0.65 + rockN(rq * 6.1 + 7.0) * 0.35;
-          float cover = max(uSnow, vAlt);
+          float cover = max(uSnow, vAlt) * SNOWS;
           float sn = cover * smoothstep(0.62, 0.86, vUpN + (rn - 0.5) * 0.45 + cover * 0.25);
           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.9, 0.92, 0.96) * (0.94 + rn * 0.08), sn * 0.95);
           #else
           // Snow on the tops of limbs.
-          float sn = max(uSnow, vAlt) * smoothstep(0.25, 0.7, vUpN);
+          float sn = SNOWS * max(uSnow, vAlt) * smoothstep(0.25, 0.7, vUpN);
           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.9, 0.92, 0.96), sn * 0.9);
           #endif
         }`,
-      );
+      )
+      .replace('#include <dithering_fragment>', cardEnd('0.1'));
   };
   if (sp.bark === 'rock') bark.defines = { ROCK: '' };
+  if (card) bark.defines = { ...bark.defines, CARD: '' };
   bark.customProgramCacheKey = () => `tree-bark-${normal ? 'n' : 'p'}-${sp.bark === 'rock' ? 'r' : 'b'}`;
 
   // ---- Leaves ----
@@ -212,7 +249,8 @@ export function treeMats(name: string): TreeMats {
         vCol *= 0.9 + aI.x * 0.2;
         vAO = aLeaf.x;
       }`;
-    leaves = new THREE.MeshLambertMaterial({ map: leafAtlas(), alphaTest: 0.5, side: THREE.DoubleSide, alphaToCoverage: true });
+    leaves = new THREE.MeshLambertMaterial({ map: leafAtlas(), alphaTest: 0.5, side: THREE.DoubleSide, alphaToCoverage: !card });
+    if (card) leaves.defines = { CARD: '' };
     leaves.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, floraU, U);
       sh.vertexShader = sh.vertexShader
@@ -220,14 +258,20 @@ export function treeMats(name: string): TreeMats {
         .replace('#include <begin_vertex>', `#include <begin_vertex>\n${seasonBegin}`)
         .replace('#include <project_vertex>', sway(`wp.xyz += normalize(normal + vec3(0.3)) * sin(uTime * 5.3 + aLeaf.y * 40.0 + io.x) * (0.25 + uWind) * 0.035 * hn;`));
       sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', `#include <common>\n${TREE_FS}\nvarying vec3 vCol;\nvarying float vAO;`)
+        .replace('#include <common>', `#include <common>\n${CARD_OUT}\n${TREE_FS}\nvarying vec3 vCol;\nvarying float vAO;`)
         .replace(
           '#include <map_fragment>',
-          `if (lodDither() < vFade) discard;
+          `#ifndef CARD
+          if (handedOver()) discard;
+          #endif
           {
             vec4 tx = texture2D(map, vMapUv);
             diffuseColor = vec4(vCol * tx.rgb * 1.55, mipAlpha(tx.a, vMapUv, vec2(textureSize(map, 0))));
-            float sn = max(uSnow, vAlt) * smoothstep(0.1, 0.6, vUpN);
+            #ifdef CARD
+            // (The picture is bigger than the tree it stands for: a small tree's leaves thin out more.)
+            diffuseColor.a *= 0.6;
+            #endif
+            float sn = SNOWS * max(uSnow, vAlt) * smoothstep(0.1, 0.6, vUpN);
             diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.9, 0.92, 0.96) * (0.7 + tx.r * 0.4), sn * 0.85);
           }`,
         )
@@ -245,7 +289,8 @@ export function treeMats(name: string): TreeMats {
             float wrap = saturate(dot(-normal, L) * 0.6 + 0.4);
             reflectedLight.directDiffuse += uSunC * diffuseColor.rgb * RECIPROCAL_PI * (back * 2.2 * (0.4 + 0.6 * vAO) + wrap * 0.3 * ao);
           }`,
-        );
+        )
+        .replace('#include <dithering_fragment>', cardEnd('0.4 + 0.6 * clamp(vAO, 0.0, 1.0)'));
     };
     leaves.customProgramCacheKey = () => 'tree-leaves';
     // The shadow pass: the same cards (fallen ones cast nothing), cut out by the same alpha.
@@ -260,6 +305,6 @@ export function treeMats(name: string): TreeMats {
     leafDepth.customProgramCacheKey = () => 'tree-leaves-depth';
   }
   const out = { bark, leaves, leafDepth };
-  made.set(name, out);
+  made.set(id, out);
   return out;
 }

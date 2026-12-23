@@ -55,6 +55,8 @@ import * as perf from './perf';
 import { Quality, type Picture, type Work } from './quality';
 import { setGrass, easeGrass } from './grass-blades';
 import { setTreeCaps } from './tree-pool';
+import { drawTreeCards } from './tree-cards';
+import { floraU } from './flora-mat';
 import { coarse } from '../../engine/mobile';
 
 wireBack();
@@ -211,6 +213,7 @@ const quality = new Quality({ level: params.get('quality'), coarse: coarse(), ma
 let buildMs = 6;
 function applyQuality(p: Picture, w: Work) {
   pass.setQuality(p.scale, p.msaa, p.armMsaa, p.lowerFloat);
+  floraU.uMsaa.value = p.msaa ? 1 : 0;
   const sh = sky.light.sun.shadow;
   if (sh.mapSize.x !== p.shadow) {
     sh.mapSize.set(p.shadow, p.shadow);
@@ -852,6 +855,8 @@ function draw() {
   cam.updateMatrixWorld();
   land.cull(pass.projectionFor(cam, cullP), cam.matrixWorld);
   perf.lap('rig', pt);
+  // (The far trees' pictures, where one is missing or behind the season: tree-cards.ts.)
+  drawTreeCards(renderer);
   pass.render(scene, outside.active ? outside.camera : car.view, outside.active ? null : { camera: car.camera, body: car.body });
 }
 let tabWake = 0;
@@ -877,6 +882,8 @@ let warmed: { ms: number; programs: number } | null = null;
 scene.updateMatrixWorld();
 // (The throwaways are built first, with a breath before they are drawn.)
 const warmSets = [...(await extra.warm(breathe)), warmSights(decorCtx, drive.s + 4000), strips.warm()];
+await breathe();
+drawTreeCards(renderer);
 await breathe();
 const warmMs = await warmShaders({ renderer, scene, camera: car.camera, target: pass.target, sets: warmSets });
 // (And the arm's own pass: the legs and the lower cabin, hidden until the child looks down, and the glass's drops and finger.)

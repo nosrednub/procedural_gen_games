@@ -820,9 +820,11 @@ export function buildTree(name: string, variant: number, top: number): TreeProto
   const withCaps = (g: THREE.BufferGeometry) => (b.caps?.length ? mergeGeometries([g, capGeometry(b.caps, sp.barkM)]) : g);
   const bark = b.solid ?? withCaps(barkGeometry(b.limbs, sp.barkM));
   const leaves = leafGeometry(b.cards, rng);
-  const barkLo = b.solid ? (b.solidLo ?? b.solid.clone()) : withCaps(barkGeometry(b.limbs, sp.barkM, true));
+  let barkLo = b.solid ? (b.solidLo ?? b.solid.clone()) : withCaps(barkGeometry(b.limbs, sp.barkM, true));
   const loCards = b.cards.filter((c) => c.segs || rng.next() < 0.36).map((c) => (c.segs || c.hang ? c : { ...c, w: c.w * 1.6, h: c.h * 1.6 }));
   const leavesLo = leafGeometry(loCards, rng);
+  // (A tumbleweed is all fine twigs, which the far version leaves out: with nothing left it keeps the near one.)
+  if (!leavesLo && !barkLo.attributes.position?.count) barkLo = bark.clone();
   // Scale to put the top where the billboard's is.
   // (A card's painted leaves stop short of its corners: count it to 60% of the way out.)
   let maxY = 0;
