@@ -262,12 +262,12 @@ const PUSH_TRIES = [1, 0.65, 0.35, 0];
 const THUMB_LO = [-0.75, -0.1, -0.35, -0.1, -0.2];
 const THUMB_HI = [1.1, 1.5, 0.9, 1.1, 1.3];
 /** How much it turns about its own length as it swings under the palm (a thumb's saddle joint turns its pad to face the fingers): a share of that swing. */
-const THUMB_ROLL = 0.7;
+const THUMB_ROLL = 0.9;
 /** About where its angles are folded over a fist, and meeting the index finger: the solve starts from there, and is held toward it. */
 const FOLD_FROM = [-0.1, 0.75, 0.1, 0.7, 0.9];
 const PINCH_FROM = [0.15, 1.0, 0.1, 0.25, 0.25];
 /** How firmly its solve holds it to where it starts, and how much its steps are damped (m² a radian²). */
-const THUMB_HOLD = 4e-5;
+const THUMB_HOLD = 1e-5;
 const THUMB_DAMP = 1.5e-5;
 /** The most a joint of the thumb turns as drawn (radians a second). */
 const THUMB_RATE = 13;
@@ -2517,7 +2517,7 @@ export class Hand3D {
     g[8] = ny * n;
     g[9] = nz * n;
     g[6] = 0;
-    g[10] = 0.003;
+    g[10] = 0.005;
   }
 
   private tJ = new Float64Array(45);
