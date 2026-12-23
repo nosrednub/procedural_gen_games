@@ -48,6 +48,7 @@ export function edge(plan: CavernPlan, p: Place, s: number): 'cable' | 'rail' | 
   if (p.kind === 'crystal') return '';
   if (p.kind === 'garden') return u > 0.62 ? 'cable' : '';
   if (p.kind === 'hall') return u > 0.56 ? 'cable' : u > 0.3 ? 'rail' : '';
+  if (p.kind === 'lake') return u > 0.6 ? 'cable' : u > 0.42 ? 'rail' : '';
   return u > 0.42 ? 'cable' : 'rail';
 }
 

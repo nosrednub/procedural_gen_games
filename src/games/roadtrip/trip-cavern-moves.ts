@@ -19,6 +19,9 @@ const STONE = new THREE.Color(0x8d8084);
 const PLANK = new THREE.Color(0x86613f);
 const RED = new THREE.Color(0xa8483a);
 const TEAL = new THREE.Color(0x3f7f86);
+const PANE = new THREE.Color(0.42, 0.21, 0.055);
+const T = new THREE.Color();
+const BOARD = new THREE.Color(0x8a7260);
 const DARK = new THREE.Color(0x0d0f1c);
 
 /** Something that goes about: drawn from its own small meshes, placed each frame by `at` (piece coordinates). */
@@ -42,10 +45,11 @@ export function shuttle(t: number, n: number, go: number, rest: number): number 
 /** A cabin for a lift or a cable car: walls, a row of lit windows all round, a roof with an edge. Its floor is at 0. */
 function cabin(solid: Solid, glow: Glow, w: number, h: number, l: number, c: THREE.Color): void {
   solid.box(0, 0, 0, w, h * 0.42, l, 0, c);
-  solid.box(0, h * 0.42, 0, w * 0.96, h * 0.4, l * 0.96, 0, WINDOW, WINDOW, 1, 0.95);
+  solid.box(0, h * 0.42, 0, w * 0.96, h * 0.4, l * 0.96, 0, PANE, PANE, 1, 0.8);
+  solid.box(0, h * 0.64, 0, w * 1.01, h * 0.05, l * 1.01, 0, c);
   for (const a of [-1, 1]) for (const b of [-1, 0, 1]) {
-    solid.box((a * w) / 2, h * 0.4, (b * l) / 2, 0.12, h * 0.44, 0.12, 0, c);
-    solid.box((b * w) / 2, h * 0.4, (a * l) / 2, 0.12, h * 0.44, 0.12, 0, c);
+    solid.box((a * w) / 2, h * 0.4, (b * l) / 2, 0.16, h * 0.44, 0.16, 0, c);
+    solid.box((b * w) / 2, h * 0.4, (a * l) / 2, 0.16, h * 0.44, 0.16, 0, c);
   }
   solid.box(0, h * 0.82, 0, w * 1.1, h * 0.12, l * 1.1, 0, c, c, 0.8);
   glow.dot(0, h * 0.6, 0, w * 1.5, GOLD, 0.45);
@@ -68,6 +72,7 @@ function jetty(p: Piece, s: number, d0: number, d1: number, y: number): void {
 
 function* cityMoves(p: Piece, pl: Place): Generator<void, void, void> {
   const { plan, solid } = p;
+  const r = p.rng(301);
   const inside = (s: number) => s >= p.s0 && s < p.s1;
   const wy = pl.water - pl.level;
   const base = wy + QUAY_Y;
@@ -111,15 +116,23 @@ function* cityMoves(p: Piece, pl: Place): Generator<void, void, void> {
   if (inside(cs)) {
     const c = cityAt(plan, pl, cs + 24);
     const k = Math.min(4, Math.max(1, c.n - 3));
-    const A = { s: cs, d: 13, y: 7.4 }, B = { s: cs + 24, d: c.d + k * DEEP - 5.5, y: base + k * RISE + 9 };
+    const A = { s: cs, d: 17, y: 6.6 }, B = { s: cs + 24, d: c.d + k * DEEP - 5.5, y: base + k * RISE + 9 };
     // The near station: a stage on posts standing in the water, a mast, a little roof.
     const yaw = p.yaw(cs);
     for (const [a, b] of [[-2.2, -2.4], [2.2, -2.4], [-2.2, 2.4], [2.2, 2.4]]) solid.bar(p.at(cs + a, A.d + b, wy - 1), p.at(cs + a, A.d + b, 0.1), 0.2, PLANK, 6);
-    const st = p.at(cs, A.d, 0);
-    solid.box(st[0], st[1], st[2], 5.4, 0.3, 5.8, yaw, PLANK);
-    // (A gangway in from the road's edge, stopping where the ledge does.)
-    const gw = p.at(cs, 7.8, 0.02);
-    solid.box(gw[0], gw[1], gw[2], 1.7, 0.2, 4.8, yaw, PLANK);
+    // (Boards, laid across; and the gangway in to the road's edge, stopping where the ledge does.)
+    for (let i = 0; i < 9; i++) {
+      const q = p.at(cs, A.d - 2.6 + i * 0.65, r.range(0, 0.04));
+      solid.box(q[0], q[1], q[2], 5.2 + r.range(0, 0.4), 0.16, 0.6, yaw + r.range(-0.01, 0.01), T.copy(BOARD).multiplyScalar(r.range(0.6, 0.95)).clone());
+    }
+    for (let d = 5.7; d < A.d - 2.9; d += 0.5) {
+      const q = p.at(cs, d, r.range(-0.04, 0));
+      solid.box(q[0], q[1], q[2], 1.6 + r.range(0, 0.2), 0.12, 0.44, yaw, T.copy(BOARD).multiplyScalar(r.range(0.6, 0.95)).clone());
+    }
+    for (const e of [-0.85, 0.85]) for (const [a, b] of [[5.7, 9.8], [9.8, 14]]) {
+      solid.bar(p.at(cs + e, b, wy - 1), p.at(cs + e, b, 1), 0.07, PLANK, 5);
+      solid.bar(p.at(cs + e, a, 0.95), p.at(cs + e, b, 0.95), 0.05, PLANK, 5);
+    }
     for (const [at, y0] of [[A, 0.2], [B, B.y - 9]] as const) {
       for (const e of [-1.9, 1.9]) solid.bar(p.at(at.s + e, at.d, y0), p.at(at.s, at.d, at.y + 0.5), 0.16, IRON, 5);
       const q = p.at(at.s, at.d, at.y + 0.5);

@@ -12,7 +12,7 @@ import { roofAt } from './trip-cavern-rock';
 const CAPS = [0x4fd8c0, 0xf08a5a, 0x9a7cf0, 0xe8c860, 0x5fb8f0].map((h) => new THREE.Color(h));
 const STEM = new THREE.Color(0xd8d0c0);
 const GILL = new THREE.Color(0xffe2a8);
-const FERN = [0x4f9a6a, 0x3f8878, 0x6aa85a].map((h) => new THREE.Color(h));
+const FERN = [0x74c48a, 0x5cb8a0, 0x98d070].map((h) => new THREE.Color(h));
 const MOSS = [0x5f9a50, 0x4f8a60, 0x7fa850].map((h) => new THREE.Color(h));
 const FLY = new THREE.Color(0xe8ff9a);
 const BEAD = [0x8fffe0, 0xbfe8ff].map((h) => new THREE.Color(h));
@@ -59,7 +59,7 @@ export function fern(solid: Solid, r: RNG, x: number, y: number, z: number, size
       const o = L * Math.sin(f * 1.5) * 0.85, up = L * (0.95 * f - 0.72 * f * f * f);
       const w = size * 0.13 * (k === 5 ? 0.1 : Math.sin(0.5 + f * 2.5)) * (k % 2 ? 1.25 : 0.8);
       const a: V3 = [x + ct * o - st * w, y + up, z + st * o + ct * w], b: V3 = [x + ct * o + st * w, y + up, z + st * o - ct * w];
-      if (prev) solid.quad(prev[0], prev[1], b, a, C.copy(c).multiplyScalar(0.75 + 0.4 * f), 0.04, true);
+      if (prev) solid.quad(a, b, prev[1], prev[0], C.copy(c).multiplyScalar(0.7 + 0.5 * f), 0.05, true);
       prev = [a, b];
     }
   }
@@ -136,13 +136,13 @@ export const garden: Part = {
     }
     yield;
     // ---- Ferns and moss: thick by the road ----
-    for (let i = 0; i < 44; i++) {
+    for (let i = 0; i < 120; i++) {
       const s = r.range(s0, s1);
       if (!ok(s)) continue;
-      const d = i < 26 ? r.range(5.2, 9.5) : i < 32 ? -r.range(8.2, 14) : r.range(9, 34);
+      const d = i < 90 ? 4.75 + 5 * Math.pow(r.next(), 1.7) : i < 100 ? -r.range(8.2, 14) : r.range(9, 34);
       const q = p.at(s, d, plan.rel(p.section(s), d) - 0.04);
       if (i % 3 === 0) lump(solid, r, q[0], q[1], q[2], r.range(0.4, 0.9), r.range(0.25, 0.5), r.pick(MOSS));
-      else fern(solid, r, q[0], q[1], q[2], d < 6.2 && d > 0 ? r.range(0.5, 0.75) : r.range(0.8, 1.7), r.pick(FERN));
+      else fern(solid, r, q[0], q[1], q[2], d < 6.2 && d > 0 ? r.range(0.32, 0.7) : r.range(0.8, 1.7), r.pick(FERN));
       if (i % 12 === 11) yield;
     }
     // ---- Threads hanging from the roof, a bead of light at every hand's breadth ----

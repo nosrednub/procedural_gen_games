@@ -30,11 +30,12 @@ export const lake: Part = {
     const r = p.rng(71);
     const wy = pl.water - pl.level;
     // ---- The glow-worms: in drifts, thick here and thin there ----
-    for (let i = 0; i < 620; i++) {
+    for (let i = 0; i < 900; i++) {
       const s = r.range(s0, s1);
-      const d = lerp(-110, 210, r.next());
+      const far = i % 3 === 0;
+      const d = far ? r.range(110, 250) : lerp(-110, 170, r.next());
       if (plan.open(pl, s) < 0.98 || plan.noise(s / 26 + 9, d / 26) < 0.36 + r.next() * 0.3) continue;
-      const q = p.at(s, d, roofAt(p.section(s), d) - r.range(3, 9));
+      const q = p.at(s, d, roofAt(p.section(s), d) - (far ? 26 * Math.pow(r.next(), 1.4) : r.range(2, 7)));
       glow.dot(q[0], q[1], q[2], r.range(0.09, 0.2), WORM[r.int(0, 2)], r.range(0.6, 1), SPARK, r.next(), r.range(0.2, 0.7), 0, 0.55);
       if (i % 9 === 0) glow.dot(q[0], q[1], q[2], r.range(1.2, 2.4), WORM[1], 0.16, HALO);
     }
@@ -43,21 +44,21 @@ export const lake: Part = {
     for (let s = s0; s < s1; s += 3.2) {
       if (plan.open(pl, s) < 0.98) continue;
       const yaw = p.yaw(s);
-      for (const d of [5.05, -7.5]) {
+      for (const d of [4.95, -7.5]) {
         if (r.chance(0.12)) continue;
-        const q = p.at(s + r.range(-0.2, 0.2), d + r.range(-0.06, 0.06), -0.7);
+        const q = p.at(s + r.range(-0.2, 0.2), d + r.range(-0.06, 0.06), -0.78);
         solid.box(q[0], q[1], q[2], r.range(2.5, 3), 0.7 + r.range(0.12, 0.3), 0.8, yaw + r.range(-0.03, 0.03), STONE, STONE, 0.94);
       }
     }
     // ---- Fish, and the glow of things deep down ----
-    for (let i = 0; i < 9; i++) {
-      const s = r.range(s0, s1), d = r.chance(0.7) ? r.range(9, 26) : -r.range(12, 30);
+    for (let i = 0; i < 13; i++) {
+      const s = r.range(s0, s1), d = r.chance(0.8) ? r.range(11, 26) : -r.range(12, 30);
       if (plan.open(pl, s) < 0.98) continue;
       const q = p.at(s, d, wy + 0.02);
-      const R = r.range(1.5, 4.5);
-      const v = r.range(0.25, 0.6) / R * (r.chance(0.5) ? 1 : -1);
+      const R = r.range(3, 7);
+      const v = r.range(0.5, 1) / R * (r.chance(0.5) ? 1 : -1);
       const m = r.int(1, 4);
-      for (let k = 0; k < m; k++) glow.dot(q[0], q[1], q[2], r.range(0.35, 0.8), PALE, r.range(0.5, 0.85), FISH, r.next() * 0.2 + k * 0.05, v, R + k * 0.7, 0);
+      for (let k = 0; k < m; k++) glow.dot(q[0], q[1], q[2], r.range(0.9, 1.9), PALE, r.range(0.55, 0.9), FISH, r.next() * 0.2 + k * 0.07, v, R + k * 1.3, 0);
     }
     for (let i = 0; i < 12; i++) {
       const s = r.range(s0, s1), d = r.chance(0.75) ? r.range(8, 70) : -r.range(10, 60);

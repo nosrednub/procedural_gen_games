@@ -7,7 +7,7 @@ import type { RNG } from '../../engine/rng';
 import { HALO, SPARK, type Solid, type V3 } from './trip-geo';
 import type { CavernPlan, Place } from './trip-cavern-plan';
 import type { Part, RoadLamp } from './trip-cavern-piece';
-import { roofAt } from './trip-cavern-rock';
+import { boulder, roofAt, rockOf, spike, wallAt } from './trip-cavern-rock';
 
 const HUES = [0x5fe0e8, 0x8f7cf0, 0xe07ad8, 0x6fa8ff, 0x7af0c0].map((h) => new THREE.Color(h));
 /** Metres between the clusters by the road. */
@@ -39,8 +39,9 @@ export function crystal(solid: Solid, a: V3, v: V3, len: number, r: number, c: T
     solid.quad(neck[i], neck[j], e, tip, C, em);
   }
 }
-const FACETS = [0.5, 0.82, 1.1, 0.7, 0.42, 0.95];
+const FACETS = [0.38, 0.75, 1.0, 0.6, 0.3, 0.88];
 const C = new THREE.Color();
+const RK = rockOf('crystal')[0].clone().multiplyScalar(0.9);
 
 /** A cluster: one tall crystal and smaller ones leaning out round it. `up` 1 stands, -1 hangs. */
 export function cluster(solid: Solid, r: RNG, x: number, y: number, z: number, big: number, n: number, c: THREE.Color, up = 1): void {
@@ -77,7 +78,7 @@ export const crystals: Part = {
     if (p.kind !== 'crystal') return;
     for (let s = Math.ceil(s0 / 20) * 20; s < s1; s += 20) {
       const h = HUES[Math.floor(plan.noise(s * 0.012, 9.5 + (p.seed % 13)) * 4.99)];
-      out.push({ s, d: 24, y: 5, c: h, r: 22 }, { s: s + 9, d: 14, y: 18, c: HUES[(HUES.indexOf(h) + 1) % 5], r: 20 }, { s, d: -10, y: 5, c: h, r: 12 });
+      out.push({ s, d: 24, y: 5, c: h, r: 22 }, { s: s + 9, d: 14, y: 18, c: HUES[(HUES.indexOf(h) + 1) % 5], r: 20 }, { s, d: -10, y: 5, c: h, r: 12 }, { s: s + 10, d: plan.section(s + 10).dr - 9, y: 9, c: h, r: 21 });
     }
   },
   *build(p) {
@@ -95,19 +96,57 @@ export const crystals: Part = {
     }
     yield;
     // Across the gallery: groves of them, some taller than a house, and hanging from the roof.
-    for (let i = 0; i < 13; i++) {
+    for (let i = 0; i < 30; i++) {
       const s = r.range(s0, s1);
       const x = { ...p.section(s) };
       if (plan.open(pl, s) < 0.98) continue;
       const c = HUES[(Math.floor(plan.noise(s * 0.012, 9.5 + (pl.seed % 13)) * 4.99) + (r.chance(0.25) ? 1 : 0)) % 5];
-      const hang = i >= 8;
+      const hang = i >= 20;
       const d = hang ? r.range(-6, x.dr * 0.8) : r.range(11, x.dr * 0.92);
-      const big = hang ? r.range(3, 7) : lerp(3, 12, Math.pow(r.next(), 1.8));
-      const q = p.at(s, d, hang ? roofAt(x, d) + 1 : plan.rel(x, d) - 0.3);
+      const big = hang ? r.range(3, 7) : lerp(1.8, 13, Math.pow(r.next(), 2.1));
+      const q: [number, number, number] = [...p.at(s, d, hang ? roofAt(x, d) + 1 : plan.rel(x, d) - 0.3)];
       if (hang && roofAt(x, d) - big < 7) continue;
+      if (hang) {
+        const k = p.at(s, d, roofAt(x, d) + 5);
+        spike(solid, r, k[0], k[1], k[2], big * 0.75, -(big * 0.9 + 6), RK, 8);
+        q[1] -= big * 0.35;
+      }
       cluster(solid, r, q[0], q[1], q[2], big, 9, c, hang ? -1 : 1);
-      glow.dot(q[0], q[1] + big * (hang ? -0.5 : 0.45), q[2], big * 1.5, c, 0.2, HALO, r.next(), 0.4, 0, 0.3);
+      if (big > 3.5) glow.dot(q[0], q[1] + big * (hang ? -0.5 : 0.45), q[2], big * 1.1, c, 0.2, HALO, r.next(), 0.4, 0, 0.3);
+      if (!hang) glow.pool(q[0], q[1] + 0.4, q[2], big * 1.1, big * 1.1, 0, c, 0.22);
       if (i % 3 === 0) yield;
+    }
+    yield;
+    // Growing straight out of the far wall, high and low, so the gallery glitters all the way up.
+    for (let i = 0; i < 16; i++) {
+      const s = r.range(s0, s1);
+      if (plan.open(pl, s) < 0.98) continue;
+      const x = { ...p.section(s) };
+      const up = Math.pow(r.next(), 0.8);
+      const y = lerp(x.fr + 1, x.roof * 0.72, up);
+      // (Out of a knob of rock standing from the wall, so they are held.)
+      const wd = wallAt(x, y);
+      const q = p.at(s, wd - 2.4, y), to = p.at(s + r.range(-6, 6), 10, y + r.range(-3, 9));
+      const v: V3 = [to[0] - q[0], to[1] - q[1], to[2] - q[2]];
+      const l = Math.hypot(...v);
+      const c = HUES[(Math.floor(plan.noise(s * 0.012, 9.5 + (pl.seed % 13)) * 4.99) + (r.chance(0.3) ? 1 : 0)) % 5];
+      const n = r.int(4, 7), L = r.range(2.5, 6.5);
+      const k0 = p.at(s, wd - 0.6, y - 2.6);
+      boulder(solid, r, k0[0], k0[1], k0[2], 3.8, 4.6, RK);
+      for (let k = 0; k < n; k++) {
+        const w: V3 = [v[0] / l + r.range(-0.5, 0.5), v[1] / l + r.range(-0.5, 0.6), v[2] / l + r.range(-0.5, 0.5)];
+        const m = Math.hypot(...w);
+        crystal(solid, [q[0] + r.range(-1, 1), q[1] + r.range(-1, 1), q[2] + r.range(-1, 1)], [w[0] / m, w[1] / m, w[2] / m], L * r.range(0.5, 1), L * r.range(0.06, 0.1), c, r.range(0.5, 0.8), r.next());
+      }
+      glow.dot(q[0] + v[0] / l * 2, q[1], q[2] + v[2] / l * 2, L * 1.1, c, 0.2);
+    }
+    // Seams of little ones along the ledge, from rock to rock.
+    for (let s = s0; s < s1; s += 0.9) {
+      if (plan.noise(s / 9, 61) < 0.5 || plan.open(pl, s) < 0.98) continue;
+      const q = p.at(s + r.range(-0.3, 0.3), 5.3 + r.range(-0.25, 0.7), -0.05);
+      const v: V3 = [r.range(-0.5, 0.5), 1, r.range(-0.5, 0.5)];
+      const m = Math.hypot(...v);
+      crystal(solid, q, [v[0] / m, 1 / m, v[2] / m], r.range(0.14, 0.42), r.range(0.02, 0.045), HUES[Math.floor(plan.noise(s / STEP * 0.11, 9.5 + (pl.seed % 13)) * 4.99)], 0.6, 0);
     }
     // On the wall side, low.
     for (let i = 0; i < 6; i++) {

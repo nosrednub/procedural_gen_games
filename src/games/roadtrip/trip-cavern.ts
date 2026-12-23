@@ -313,10 +313,12 @@ export const trip: TripMaker = {
       light(sky, car, t) {
         if (sky.light.sun.castShadow) sky.light.sun.castShadow = false;
         TRIP.uPx.value = 560;
+        TRIP.uNear.value = land.wide ? 4.5 : 0;
         // (Where the water that mirrors is, for cutting off what of the mirrored world is over it.)
         const p = plan.placeAt(car.s);
         const wet = mirrored(p.kind) ? p : plan.places[p.i + 1];
         if (wet && !Number.isNaN(wet.water)) tripMats().uWater.value = wet.water - c.route.roadY(car.s);
+        TRIP.uCalm.value = p.kind === 'lake' ? 1 : 0;
         light.apply(sky, car, t);
       },
     };

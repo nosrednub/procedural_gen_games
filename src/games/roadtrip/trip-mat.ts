@@ -69,6 +69,10 @@ export const TRIP = {
   uCar: { value: new THREE.Vector3(1, 0, 1) },
   /** How tall the picture is in pixels over the height of the view one metre off: a size in metres to one in pixels. */
   uPx: { value: 560 },
+  /** How still the water is: 0 rippled, 1 a mirror. */
+  uCalm: { value: 0 },
+  /** Seen from outside the car: what comes nearer the camera than this (m) melts away, so a cable never bars the view. */
+  uNear: { value: 0 },
 };
 
 const SOLID_VERT = /* glsl */ `
@@ -84,6 +88,7 @@ const SOLID_VERT = /* glsl */ `
   varying vec3 vL;
   #ifdef MIRROR
     uniform float uTime;
+    uniform float uWater;
   #endif
   void main() {
     // (Square roots are what the bytes hold: the darks keep their steps.)
@@ -101,6 +106,10 @@ const SOLID_VERT = /* glsl */ `
     #endif
     gl_Position = projectionMatrix * mvPosition;
     #include <fog_vertex>
+    #ifdef MIRROR
+      // (The air is the air over the water: a reflection is no deeper in the mist than what it is of.)
+      vFogW.y = 2.0 * uWater - vFogW.y;
+    #endif
   }`;
 
 const SOLID_FRAG = /* glsl */ `
@@ -110,6 +119,7 @@ const SOLID_FRAG = /* glsl */ `
   uniform vec3 uUp, uDown, uKey, uKeyDir, uCar;
   uniform float uTime;
   uniform float uWater;
+  uniform float uNear;
   varying vec4 vCol;
   varying vec4 vLit;
   varying vec4 vFace;
@@ -125,12 +135,13 @@ const SOLID_FRAG = /* glsl */ `
   }
   void main() {
     #ifdef MIRROR
-      if (vFogW.y > uWater) discard;
+      if (vFogW.y < uWater) discard;
     #endif
     vec3 N = normalize(vN);
     vec3 V = cameraPosition - vFogW;
     float dist = length(V);
     V /= dist;
+    if (dist < uNear && seam(dist / uNear - 0.75, 0.12) < 0.5) discard;
     bool built = vFace.z > 0.0;
     // The rock's grain, laid on from the side it faces most.
     vec3 an = abs(N);
@@ -209,6 +220,8 @@ const GLOW_VERT = /* glsl */ `
   #include <fog_pars_vertex>
   uniform float uTime;
   uniform float uPx;
+  uniform float uWater;
+  uniform float uNear;
   attribute vec4 aCol;   // colour (square roots), and how strong
   attribute vec4 aTag;   // corner x, y (-1..1), size (m; 0: the corners are where they are), kind
   attribute vec4 aMove;  // phase, speed, how far it wanders (m), flicker
@@ -228,7 +241,7 @@ const GLOW_VERT = /* glsl */ `
       vec2 fw = vec2(-sin(a), cos(a)) * sign(aMove.y);
       float bend = aTag.x < 0.0 ? sin(uTime * 3.0 + aMove.x * 40.0) * 0.18 : 0.0;
       p = position + vec3(cos(a), 0.0, sin(a)) * aMove.z;
-      vec2 o = fw * aTag.x + vec2(-fw.y, fw.x) * (aTag.y * 0.42 + bend);
+      vec2 o = fw * aTag.x + vec2(-fw.y, fw.x) * (aTag.y * 0.85 + bend);
       p.xz += o * aTag.z;
     }
     vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
@@ -243,8 +256,12 @@ const GLOW_VERT = /* glsl */ `
       // (And drawn a little nearer than it is, so what it hangs from doesn't cut it in half.)
       mvPosition.z += min(r * 0.4, -mvPosition.z * 0.2);
     }
+    vCol.a *= smoothstep(0.0, 1.0, (-mvPosition.z - uNear * 0.6) / (0.5 + uNear * 0.6) + step(uNear, 0.01));
     gl_Position = projectionMatrix * mvPosition;
     #include <fog_vertex>
+    #ifdef MIRROR
+      vFogW.y = 2.0 * uWater - vFogW.y;
+    #endif
   }`;
 const GLOW_FRAG = /* glsl */ `
   #include <common>
@@ -255,7 +272,7 @@ const GLOW_FRAG = /* glsl */ `
   varying vec3 vQ;
   void main() {
     #ifdef MIRROR
-      if (vFogW.y > uWater) discard;
+      if (vFogW.y < uWater) discard;
     #endif
     float a;
     float r = length(vQ.xy);
@@ -293,7 +310,7 @@ const GLOW_FRAG = /* glsl */ `
     a *= vCol.a;
     if (a < 0.004) discard;
     #ifdef MIRROR
-      a *= 0.6;
+      a *= 0.95;
     #endif
     vec4 air = atmoAir(vFogW);
     gl_FragColor = vec4(vCol.rgb * a * (1.0 - air.a * 0.72), 1.0);
@@ -305,6 +322,7 @@ const WATER_FRAG = /* glsl */ `
   uniform sampler2D uNoise;
   uniform float uTime;
   uniform vec3 uDeep, uGleam;
+  uniform float uCalm;
   varying vec3 vL;
   void main() {
     vec3 V = cameraPosition - vFogW;
@@ -321,7 +339,8 @@ const WATER_FRAG = /* glsl */ `
     float dark = smoothstep(0.07, 0.07 + g, -h) * far;
     float fres = pow(1.0 - clamp(up, 0.0, 1.0), 4.0);
     vec3 c = mix(uDeep, uDeep * 0.5, dark) + uGleam * line * 0.8;
-    gl_FragColor = vec4(c, mix(0.72, 0.16, fres) + line * 0.5 + dark * 0.12);
+    c = mix(c, uDeep, uCalm * 0.75);
+    gl_FragColor = vec4(c, mix(0.72, 0.12, fres) + (line * 0.5 + dark * 0.12) * (1.0 - uCalm * 0.8));
     vec4 air = atmoAir(vFogW);
     gl_FragColor.rgb = mix(gl_FragColor.rgb, air.rgb, air.a);
   }`;

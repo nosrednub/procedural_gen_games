@@ -50,11 +50,11 @@ const HALLS: Record<Exclude<PlaceKind, 'down'>, { len: [number, number]; bend: [
   hall: { len: [1050, 1250], bend: [900, 1150], mouth: 16, sec: { dl: -13, el: -8, er: 4.9, dr: 330, fl: 0, fr: -80, roof: 150 } },
   city: { len: [1000, 1150], bend: [780, 950], mouth: 18, sec: { dl: -15, el: -8, er: 5.6, dr: 205, fl: 0, fr: -9, roof: 125 } },
   crystal: { len: [640, 800], bend: [500, 800], mouth: 14, sec: { dl: -12, el: -8.2, er: 5.4, dr: 46, fl: 0, fr: -2.5, roof: 27 } },
-  lake: { len: [850, 1050], bend: [1100, 1600], mouth: 16, sec: { dl: -150, el: -7.4, er: 5, dr: 270, fl: -5, fr: -5, roof: 48 } },
+  lake: { len: [850, 1050], bend: [1100, 1600], mouth: 16, sec: { dl: -150, el: -7.4, er: 4.75, dr: 270, fl: -5, fr: -5, roof: 36 } },
   garden: { len: [750, 900], bend: [700, 1000], mouth: 16, sec: { dl: -24, el: -8, er: 5.2, dr: 120, fl: 1.2, fr: -4, roof: 58 } },
 };
 /** How far the road stands over the water, in the places that have it. */
-const WATER_UNDER: Partial<Record<PlaceKind, number>> = { city: 7.5, lake: 2.1, hall: 78 };
+const WATER_UNDER: Partial<Record<PlaceKind, number>> = { city: 7.5, lake: 1.5, hall: 78 };
 /** How long the way down is: the great cavern opens about half a minute in. */
 const DOWN = 500;
 

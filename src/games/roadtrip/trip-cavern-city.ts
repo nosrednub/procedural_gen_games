@@ -59,6 +59,8 @@ export const city: Part = {
       const c = cityAt(plan, p, s);
       for (let k = 0; k < c.n; k += 2) out.push({ s: s + (k % 4 ? 5 : 0), d: c.d + k * DEEP + 1, y: base + k * RISE + 5, c: k % 4 ? GOLD : WARM, r: 21 });
     }
+    const b = bridgeAt(p);
+    if (b >= s0 && b < s1) out.push({ s: b - 5, d: 9, y: 3.2, c: GOLD, r: 13 }, { s: b - 5, d: 22, y: 3.4, c: GOLD, r: 15 });
     for (let k = Math.ceil(s0 / 11); k * 11 < s1; k++) if (nearHouse(plan, p, k)) out.push({ s: k * 11, d: -7.4, y: 3, c: GOLD, r: 9 });
   },
   *build(p) {

@@ -198,11 +198,35 @@ function* skin(p: Piece): Generator<void, void, void> {
     for (const [a, b] of seg)
       for (let j = a; j + 1 < b; j++) {
         const q = (i + 1) * NT + j;
-        if (hide[q] + hide[q + 1] + hide[q + NT] + hide[q + NT + 1] > 2) continue;
+        if (hide[q] + hide[q + 1] + hide[q + NT] + hide[q + NT + 1] > 1) continue;
         const v = base + i * NT + j;
         solid.tri(v, v + NT, v + NT + 1);
         solid.tri(v, v + NT + 1, v + 1);
       }
+}
+
+/** A boulder: broken flat faces, each its own tone and inked at its edges, sunk a little into the ground. */
+export function boulder(solid: Solid, r: RNG, x: number, y: number, z: number, rad: number, h: number, c: THREE.Color): void {
+  const n = rad < 0.2 ? 4 : r.int(5, 7);
+  const turn = r.range(0, 6.28);
+  const lx = r.range(-0.25, 0.25) * rad, lz = r.range(-0.25, 0.25) * rad;
+  const ring = (q: number, up: number, k: number) => Array.from({ length: n }, (_, i): [number, number, number] => {
+    const a = turn + ((i + r.range(-0.22, 0.22)) / n) * Math.PI * 2;
+    const e = rad * q * r.range(0.82, 1.14);
+    return [x + Math.cos(a) * e + lx * k, y + h * up * (k ? r.range(0.86, 1.1) : 1), z + Math.sin(a) * e + lz * k];
+  });
+  const A0 = ring(1, -0.15, 0), A1 = ring(0.96, 0.55, 0.5), A2 = ring(0.55, 1, 1);
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    A.copy(c).multiplyScalar(r.range(0.78, 1.12));
+    solid.quad(A0[j], A0[i], A1[i], A1[j], A);
+    A.copy(c).multiplyScalar(r.range(0.95, 1.3));
+    if (rad > 0.2) solid.quad(A1[j], A1[i], A2[i], A2[j], A);
+  }
+  const T = rad > 0.2 ? A2 : A1;
+  const m = T.reduce((p, q) => [p[0] + q[0] / n, p[1] + q[1] / n, p[2] + q[2] / n], [0, 0, 0]) as [number, number, number];
+  A.copy(c).multiplyScalar(1.3);
+  for (let i = 0; i < n; i++) solid.face3(T[(i + 1) % n], T[i], m, A);
 }
 
 /** A spike of dripstone: rings swelling and pinching from the root to the tip. `h` < 0 hangs down. */
@@ -238,7 +262,7 @@ export function column(solid: Solid, r: RNG, x: number, y0: number, z: number, y
 const GROWTH: Record<PlaceKind, [number, number, number]> = {
   down: [0, 0, 0],
   hall: [26, 16, 0.9],
-  city: [16, 5, 0.35],
+  city: [16, 0, 0.35],
   crystal: [16, 10, 0.5],
   lake: [30, 7, 0.5],
   garden: [16, 10, 0.55],
@@ -269,7 +293,7 @@ export function columnsIn(plan: CavernPlan, i: number): Column[] {
     // (Not in front of the city.)
     if (pl.kind === 'city' && s > pl.a + 190 && s < pl.b - 170) continue;
     const x = plan.section(s);
-    const d = pl.kind === 'lake' ? (u < 0.6 ? lerp(34, 170, v) : -lerp(30, 90, v)) : pl.kind === 'city' ? lerp(44, 60, v) : lerp(x.er + Math.max(12, Math.abs(x.fr) * 0.45), x.dr * 0.72, Math.pow(v, 1.5));
+    const d = pl.kind === 'lake' ? (u < 0.6 ? lerp(34, 170, v) : -lerp(30, 90, v)) : pl.kind === 'city' ? lerp(44, 60, v) : lerp(x.er + Math.max(pl.kind === 'garden' ? 27 : 12, Math.abs(x.fr) * 0.45), x.dr * 0.72, Math.pow(v, 1.5));
     const foot = Number.isNaN(pl.water) ? x.fr - 1 : pl.water - pl.level - 1;
     out.push({ s, d, foot, top: roofAt(x, d) + 4, r: (x.roof - x.fr) * g, pale, seed: hash3(plan.seed, i, 740 + k) });
   }
@@ -323,6 +347,11 @@ function* dripstone(p: Piece): Generator<void, void, void> {
 export function roofAt(x: { dl: number; dr: number; fr: number; roof: number }, d: number): number {
   const t = clamp((d - (x.dl + x.dr) / 2) / ((x.dr - x.dl) / 2), -1, 1);
   return x.fr + (x.roof - x.fr) * Math.pow(Math.sqrt(Math.max(0, 1 - t ** 4)), 0.78);
+}
+/** How far across the right wall stands at a height over the road (roofAt the other way round). */
+export function wallAt(x: { dl: number; dr: number; fr: number; roof: number }, y: number): number {
+  const u = clamp((y - x.fr) / (x.roof - x.fr), 0, 0.995);
+  return (x.dl + x.dr) / 2 + ((x.dr - x.dl) / 2) * Math.pow(1 - Math.pow(u, 2 / 0.78), 0.25);
 }
 /** A place's rock colours: wall, roof, ground. */
 export const rockOf = (k: PlaceKind) => ROCK[k];

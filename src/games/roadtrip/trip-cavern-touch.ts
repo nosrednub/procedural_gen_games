@@ -22,6 +22,7 @@ const LABEL = { crystal: 'crystal', mushroom: 'mushroom', fall: 'waterfall' } as
 export class CavernTouch {
   private tip: [number, number] | null = null;
   private handT = 0;
+  private quiet = 0;
   private touched = new Set<Thing>();
   private q = new THREE.Vector3();
   private w = { x: 0, z: 0 };
@@ -51,6 +52,7 @@ export class CavernTouch {
       rideWord.wire = 'lantern cable';
       rideWord.lamps = id.startsWith('cavern:rail') ? 'handrail' : id.startsWith('cavern:roofs') ? 'city rooftops' : 'rope';
     }
+    this.quiet -= dt;
     let best = Infinity;
     this.aimY = null;
     if (!this.tip) return;
@@ -72,6 +74,9 @@ export class CavernTouch {
         this.count[t.kind]++;
         const pan = (at[0] / REF_W) * 2 - 1;
         this.onTouch(t, pan);
+        // (Each one sounds; only now and then is it said, or a gallery would be a list of words.)
+        if (t.kind !== 'fall' && this.quiet > 0) continue;
+        this.quiet = 3.5;
         moment({ label: LABEL[t.kind], pts: t.kind === 'fall' ? 4 : 1.5, x: t.x, y: t.y, z: t.z, fx: t.kind === 'fall' ? 'splash' : t.kind === 'mushroom' ? 'smoke' : undefined, ease: t.kind === 'fall' ? 2.5 : 0 });
       }
     if (this.touched.size > 400) this.touched.clear();
