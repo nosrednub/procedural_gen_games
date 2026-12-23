@@ -164,11 +164,21 @@ test("the child's arm, head and body make little garbage a frame, driving and lo
   await page.waitForFunction(() => (window as any).__rt?.hand.mode === 'ride', null, { timeout: limit(90_000) });
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('HeapProfiler.enable');
-  /** Bytes the rig allocates a frame over n frames run (not drawn): every sample under a function of the arm, head or body (hand3d.ts, hand-motion.ts, head.ts, body3d.ts, cabin-lower.ts: one chunk in the built site). */
+  /** KB the rig allocates a frame, the median of ten stretches of n frames run (not drawn): every sample under a function of the arm, head or body (hand3d.ts, hand-motion.ts, head.ts, body3d.ts, cabin-lower.ts: one chunk in the built site). */
   const kbPerFrame = async (n: number) => {
     await cdp.send('HeapProfiler.startSampling', { samplingInterval: 512, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
-    await page.evaluate((n) => (window as any).__rt.run(n, 1 / 30), n);
-    const { profile } = await cdp.send('HeapProfiler.stopSampling');
+    // (In stretches, the middle one taken: switching the sampler on makes the engine tune the code up all over again,
+    // and now and then later on, and in those stretches every number is boxed whatever the code does.)
+    const at = [0];
+    for (let i = 0; i < 10; i++) {
+      await page.evaluate((n) => (window as any).__rt.run(n, 1 / 30), n);
+      at.push(armBytes((await cdp.send('HeapProfiler.getSamplingProfile')).profile));
+    }
+    await cdp.send('HeapProfiler.stopSampling');
+    const each = at.slice(1).map((b, i) => (b - at[i]) / 1024 / n).sort((a, b) => a - b);
+    return (each[4] + each[5]) / 2;
+  };
+  const armBytes = (profile: any) => {
     const ARM = /hand3d|hand-motion|head\.ts|body3d|cabin-lower/;
     let bytes = 0;
     const walk = (node: any, inArm: boolean) => {
@@ -177,16 +187,16 @@ test("the child's arm, head and body make little garbage a frame, driving and lo
       for (const c of node.children) walk(c, here);
     };
     walk(profile.head, false);
-    return bytes / 1024 / n;
+    return bytes;
   };
   // (Warmed first: the engine runs everything slowly, and boxes every number, until it has tuned the code up, and
   // that starts over when the heap sampler is switched on or off. Run, not drawn, a minute of driving at 30 frames a
   // second takes a second or two. The look down is warmed again: its legs are a new path.)
   await page.evaluate(() => (window as any).__rt.run(1800, 1 / 30));
-  const driving = await kbPerFrame(600);
+  const driving = await kbPerFrame(300);
   await page.evaluate(() => (window as any).__head.look(600, 55));
   await page.evaluate(() => (window as any).__rt.run(2400, 1 / 30));
-  const looking = await kbPerFrame(600);
+  const looking = await kbPerFrame(300);
   console.log(`${info.project.name}: the rig makes ${driving.toFixed(1)} KB a frame driving, ${looking.toFixed(1)} KB looking down`);
   // (Measured before: about 200 KB a frame driving and 1.2 MB looking down at the legs; now under 10. Garbage is what
   // makes a phone stop for a clean-up now and then, so the bound is well below the old and some above the new.)
