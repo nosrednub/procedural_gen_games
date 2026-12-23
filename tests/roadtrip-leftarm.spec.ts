@@ -20,9 +20,9 @@ async function calm(page: Page) {
 }
 
 /** Ride n frames in a mood, reading the left arm on each: its bends, its speeds, and (every tenth) how deep its skin is in anything. */
-async function ride(page: Page, mood: Record<string, number> | null, n: number) {
+async function ride(page: Page, mood: Record<string, number> | null, n: number, rest = 4) {
   return page.evaluate(
-    async ([mood, n]) => {
+    async ([mood, n, rest]) => {
       const w = window as any;
       const h = w.__hand.hand;
       const L = h.left;
@@ -35,8 +35,8 @@ async function ride(page: Page, mood: Record<string, number> | null, n: number) 
       const o = { flex: [999, -999], twist: [999, -999], dev: 0, ext: [999, -999], upper: 0, fore: 0, wrist: 0, jolt: 0, turn: 0, still: 0, moving: 0, places: [] as string[], habits: [] as string[], where: '' };
       const span = (r: number[], v: number) => ((r[0] = Math.min(r[0], v)), (r[1] = Math.max(r[1], v)));
       for (let i = 0; i < n; i++) {
-        // (No rest is longer than a few seconds: every place, and the ways between them, many times over.)
-        L.dwell = Math.min(L.dwell, 4);
+        // (No rest longer than `rest` seconds: with a few, every place and the ways between them, many times over.)
+        L.dwell = Math.min(L.dwell, rest);
         w.__rt.run(1);
         const ua = L.E.clone().sub(L.S);
         const fa = L.W.clone().sub(L.E);
@@ -69,7 +69,7 @@ async function ride(page: Page, mood: Record<string, number> | null, n: number) 
       }
       return o;
     },
-    [mood, n] as const,
+    [mood, n, rest] as const,
   );
 }
 
@@ -78,13 +78,16 @@ test('the left arm bends only as an arm does and goes through nothing, over a lo
   await calm(page);
   const places = new Set<string>();
   const habits = new Set<string>();
-  for (const [mood, n] of [
+  for (const [mood, n, rest] of [
     [null, 4200],
     [{ bored: 1, excite: 0, sleepy: 0 }, 2700],
     [{ sleepy: 1, excite: 0, bored: 0 }, 2700],
     [{ excite: 1 }, 1800],
-  ] as [Record<string, number> | null, number][]) {
-    const r = await ride(page, mood, n);
+    // (And left to lie as long as it likes, while the body leans, wakes and falls asleep over it.)
+    [null, 5400, 99],
+    [{ sleepy: 1, excite: 0, bored: 0 }, 5400, 99],
+  ] as [Record<string, number> | null, number, number?][]) {
+    const r = await ride(page, mood, n, rest);
     r.places.forEach((p) => places.add(p));
     r.habits.forEach((p) => habits.add(p));
     expect(r.upper, 'the upper arm keeps its length').toBeLessThan(1e-6);
