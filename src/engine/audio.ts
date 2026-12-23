@@ -1275,6 +1275,13 @@ export class Ambience {
   private duckA = 1;
   private radioBus: GainNode | null = null;
 
+  /** The music's beat now, counted (a whole number on each one), or below 0 with no music to hear: for whoever taps along. */
+  get beatNow(): number {
+    if (!this.ctx || this.ctx.state !== 'running' || this.vols.music * this.vols.master * this.duckM < 0.02) return -1;
+    // (stepTime is the last step scheduled, a little ahead of now; two steps a beat.)
+    return Math.max(0, (this.stepIdx - 1) / 2 + (this.ctx.currentTime - this.stepTime) / (2 * this.stepLen));
+  }
+
   /** A car radio: scale the music and the ambience (1 = as set by the sliders), eased over about a second. */
   setDuck(music: number, ambience: number): void {
     this.duckM = clamp(music, 0, 1);
