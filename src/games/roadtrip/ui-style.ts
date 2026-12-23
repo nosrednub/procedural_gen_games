@@ -219,7 +219,7 @@ body.touch #rtui .rtui-corner .rtui-ico { width: 26px; height: 26px; }
 }
 
 /* Camera control (ui-cam.ts): a small word in the bottom corner while it's on, a dot once it follows. */
-#rtui .rtui-cam { position: absolute; left: max(1.6%, env(safe-area-inset-left)); bottom: max(2.6%, env(safe-area-inset-bottom)); display: none; align-items: center; gap: 8px; max-width: min(460px, 70%);
+#rtui .rtui-cam { position: absolute; left: max(1.6%, env(safe-area-inset-left)); bottom: max(7%, env(safe-area-inset-bottom)); display: none; align-items: center; gap: 8px; max-width: min(460px, 70%);
   padding: 6px 12px 6px 10px; border-radius: 13px 15px 12px 16px; font-size: 13px; font-weight: 600; background: rgba(250,242,222,.86); box-shadow: 0 2px 10px rgba(70,46,22,.16); transition: background .6s, box-shadow .6s; z-index: 40; }
 #rtui .rtui-cam.on { display: flex; }
 #rtui .rtui-cam i { flex: none; width: 9px; height: 9px; border-radius: 50%; background: #e3a24f; }
