@@ -809,44 +809,56 @@ export class LapArm extends ArmRig {
       c[k * 2] = m > mostM ? Math.max(mostM, c[k * 2] - 4 * dt) : Math.max(-0.2, m);
       c[k * 2 + 1] = p > mostP ? Math.max(mostP, c[k * 2 + 1] - 4 * dt) : Math.max(0, p);
     }
-    // ---- The palm let down on what is under it, the thumb held clear ----
-    {
-      const pads = this.pads;
-      const n = pads.length / 3;
-      for (let j = 0; j < n + 3; j++) {
-        const b = j * 5;
-        P[b + 3] = 0;
-        P[b + 4] = 1;
-        if (j < n) {
-          const px = pads[j * 3], py = pads[j * 3 + 1], pz = pads[j * 3 + 2];
-          P[b] = W.x + X.x * px + Y.x * py + Z.x * pz;
-          P[b + 1] = W.y + X.y * px + Y.y * py + Z.y * pz;
-          P[b + 2] = -(W.z + X.z * px + Y.z * py + Z.z * pz);
-        } else {
-          // (The thumb's two joints and the ball of its tip, as last drawn, moved along with the hand.)
-          const e = this.bones[B_THUMB + Math.min(2, j - n + 1)].matrix.elements;
-          const l = j - n === 2 ? THUMB.len[2] * 0.7 : 0;
-          P[b] = e[12] + e[0] * l + W.x - this.drawnW.x;
-          P[b + 1] = e[13] + e[1] * l + W.y - this.drawnW.y;
-          P[b + 2] = -(e[14] + e[2] * l + W.z - this.drawnW.z);
-          P[b + 3] = THUMB.r[j - n + 1] + 0.0012;
-        }
-      }
-      let low = 9;
-      for (let k = 0; k < 4; k++) if (c[k * 2] < -0.13) for (let j = 0; j < 6; j++) low = Math.min(low, G[k * 6 + j]);
-      this.gapsAll(n + 3);
-      for (let j = 0; j < n; j++) low = Math.min(low, G[j]);
-      const th = this.drawnOnce ? Math.min(G[n], G[n + 1], G[n + 2]) : 0;
-      // (Something has come down on the hand, or it can't be got clear of what it is on: it won't stay long, mind.)
-      if (this.moveT < 0 && low < -0.006) this.strain += 3 * dt;
-      this.thumb = clamp(this.thumb + clamp(-(th - 0.001) * 14, -1.5 * dt, 8 * dt), 0, 1);
-      if (this.thumb >= 1) low = Math.min(low, th);
-      if (on > 0.4 && this.place !== 'point') this.bed = clamp(this.bed + clamp((0.0006 - low) * 0.5, -0.12 * dt, 0.4 * dt), -0.012, 0.035);
-      this.drawnW.copy(W);
-      this.drawnOnce = true;
-    }
+    this.palm(dt, on);
     this.tuck += ((point ? 1 : 0) - this.tuck) * (1 - Math.exp(-dt * 7));
-    // ---- Drumming, tapping: a finger lifts off and comes down again (only ever off: it lands where it lay) ----
+    this.drumming();
+  }
+  /** The palm let down on what is under it, the thumb held clear (after the fingers' own gaps, in `clear`; the hand's axes in vX, vY, vZ). */
+  private palm(dt: number, on: number): void {
+    const P = this.balls;
+    const c = this.curl;
+    const G = this.clear;
+    const X = this.vX;
+    const Y = this.vY;
+    const Z = this.vZ;
+    const W = this.W;
+    const pads = this.pads;
+    const n = pads.length / 3;
+    for (let j = 0; j < n + 3; j++) {
+      const b = j * 5;
+      P[b + 3] = 0;
+      P[b + 4] = 1;
+      if (j < n) {
+        const px = pads[j * 3], py = pads[j * 3 + 1], pz = pads[j * 3 + 2];
+        P[b] = W.x + X.x * px + Y.x * py + Z.x * pz;
+        P[b + 1] = W.y + X.y * px + Y.y * py + Z.y * pz;
+        P[b + 2] = -(W.z + X.z * px + Y.z * py + Z.z * pz);
+      } else {
+        // (The thumb's two joints and the ball of its tip, as last drawn, moved along with the hand.)
+        const e = this.bones[B_THUMB + Math.min(2, j - n + 1)].matrix.elements;
+        const l = j - n === 2 ? THUMB.len[2] * 0.7 : 0;
+        P[b] = e[12] + e[0] * l + W.x - this.drawnW.x;
+        P[b + 1] = e[13] + e[1] * l + W.y - this.drawnW.y;
+        P[b + 2] = -(e[14] + e[2] * l + W.z - this.drawnW.z);
+        P[b + 3] = THUMB.r[j - n + 1] + 0.0012;
+      }
+    }
+    let low = 9;
+    for (let k = 0; k < 4; k++) if (c[k * 2] < -0.13) for (let j = 0; j < 6; j++) low = Math.min(low, G[k * 6 + j]);
+    this.gapsAll(n + 3);
+    for (let j = 0; j < n; j++) low = Math.min(low, G[j]);
+    const th = this.drawnOnce ? Math.min(G[n], G[n + 1], G[n + 2]) : 0;
+    // (Something has come down on the hand, or it can't be got clear of what it is on: it won't stay long, mind.)
+    if (this.moveT < 0 && low < -0.006) this.strain += 3 * dt;
+    this.thumb = clamp(this.thumb + clamp(-(th - 0.001) * 14, -1.5 * dt, 8 * dt), 0, 1);
+    if (this.thumb >= 1) low = Math.min(low, th);
+    if (on > 0.4 && this.place !== 'point') this.bed = clamp(this.bed + clamp((0.0006 - low) * 0.5, -0.12 * dt, 0.4 * dt), -0.012, 0.035);
+    this.drawnW.copy(W);
+    this.drawnOnce = true;
+  }
+  /** Drumming, tapping: a finger lifts off and comes down again (only ever off: it lands where it lay). And the pose's channels, filled in. */
+  private drumming(): void {
+    const c = this.curl;
     const hk = this.habitK;
     const drum = this.habit === 'drum';
     const tap = this.habit === 'tap';
