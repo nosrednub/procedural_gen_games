@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import type { Hand3D, Hand3DInput } from './hand3d';
 import { HAND_LAYER, WIN_Z } from './hand3d';
-import { B_UPPER, B_FA, B_HAND, B_FINGER, B_THUMB } from './hand3d-mesh';
+import { B_UPPER, B_FA, B_HAND, B_FINGER, B_THUMB, FINGERS, THUMB } from './hand3d-mesh';
 import { POSES } from './hand-motion';
 import type { HandPose } from './hand-intent';
 import { LAYOUT } from './interior';
@@ -163,8 +163,8 @@ function padOf(h: Hand3D): THREE.Vector3 {
   const b = R.bones[B_FINGER + 2].matrix;
   const p0 = new THREE.Vector3().setFromMatrixPosition(b);
   const x = new THREE.Vector3().setFromMatrixColumn(b, 0).normalize();
-  const p1 = p0.clone().addScaledVector(x, 0.0145 - 0.0057 * 0.85);
-  return p0.z + 0.0066 > p1.z + 0.0057 ? p0.setZ(p0.z + 0.0066) : p1.setZ(p1.z + 0.0057);
+  const p1 = p0.clone().addScaledVector(x, FINGERS[0].len[2] - FINGERS[0].r[3] * 0.85);
+  return p0.z + FINGERS[0].r[2] > p1.z + FINGERS[0].r[3] ? p0.setZ(p0.z + FINGERS[0].r[2]) : p1.setZ(p1.z + FINGERS[0].r[3]);
 }
 
 /** Step the rig one frame with the game's last input, changed by `o`. */
@@ -772,4 +772,53 @@ export function elbowAt(h: Hand3D, o: { pose?: string; tip?: Pt; window?: number
   dbg().release();
   dbg().env(null);
   return out;
+}
+
+/**
+ * The thumb and the fingers as drawn, measured in the hand's own frame (mm and unit vectors): the gap between the
+ * thumb's skin and each finger's (negative: how far they go into each other; the thumb's last two bones, the only ones
+ * that come to a finger), the pads of the thumb and the index finger, and which way the nail faces.
+ */
+export function grasp(h: Hand3D) {
+  const bones = (h as unknown as { bones: THREE.Bone[] }).bones;
+  const inv = bones[B_HAND].matrix.clone().invert();
+  const at = (b: number, len: number, r: number[], j: number, end: number) => {
+    const m = inv.clone().multiply(bones[b].matrix);
+    const a = new THREE.Vector3().setFromMatrixPosition(m);
+    const x = new THREE.Vector3().setFromMatrixColumn(m, 0);
+    const y = new THREE.Vector3().setFromMatrixColumn(m, 1);
+    return { a, b: a.clone().addScaledVector(x, len - end), y, r0: r[j], r1: r[j + 1] };
+  };
+  const finger = (k: number) => [0, 1, 2].map((j) => at(B_FINGER + k * 3 + j, FINGERS[k].len[j], FINGERS[k].r, j, j === 2 ? FINGERS[k].r[3] * 0.85 : 0));
+  const thumb = [0, 1, 2].map((j) => at(B_THUMB + j, THUMB.len[j], THUMB.r, j, j === 2 ? THUMB.r[3] * 0.85 : 0));
+  type C = (typeof thumb)[0];
+  const gap = (p: C, q: C) => {
+    let g = 1;
+    for (let i = 0; i <= 12; i++)
+      for (let k = 0; k <= 12; k++) {
+        const u = p.a.clone().lerp(p.b, i / 12), v = q.a.clone().lerp(q.b, k / 12);
+        g = Math.min(g, u.distanceTo(v) - (p.r0 + ((p.r1 - p.r0) * i) / 12) - (q.r0 + ((q.r1 - q.r0) * k) / 12));
+      }
+    return g;
+  };
+  const mm = (v: number) => +(v * 1000).toFixed(1);
+  const pad = (c: C) => c.b.clone().addScaledVector(c.y, -c.r1);
+  const f = [0, 1, 2, 3].map(finger);
+  const vec = (v: THREE.Vector3, k = 1) => v.toArray().map((n) => +(n * k).toFixed(k === 1 ? 2 : 1));
+  return {
+    gaps: f.map((c) => mm(Math.min(...c.flatMap((q) => [gap(thumb[1], q), gap(thumb[2], q)])))),
+    pads: mm(pad(thumb[2]).distanceTo(pad(f[0][2]))),
+    facing: +thumb[2].y.dot(f[0][2].y).toFixed(2),
+    /** The skin of the thumb's tip to the index finger's, and how squarely each pad faces the other (1: right at it). */
+    touch: mm(thumb[2].b.distanceTo(f[0][2].b) - thumb[2].r1 - f[0][2].r1),
+    square: [thumb[2], f[0][2]].map((c, i) => +(c.y.dot((i ? f[0][2] : thumb[2]).b.clone().sub((i ? thumb[2] : f[0][2]).b).normalize())).toFixed(2)),
+    nail: vec(thumb[2].y),
+    tip: vec(thumb[2].b, 1000),
+    index: vec(f[0][2].b, 1000),
+    middle: { mid: vec(f[1][1].a.clone().lerp(f[1][1].b, 0.5), 1000), back: vec(f[1][1].y) },
+    angles: h.joints().thumb,
+    /** Wrist to the middle fingertip, and the middle finger from its knuckle, held straight (mm). */
+    length: mm(FINGERS[1].mcp[0] + FINGERS[1].len[0] + FINGERS[1].len[1] + FINGERS[1].len[2]),
+    finger: mm(FINGERS[1].len[0] + FINGERS[1].len[1] + FINGERS[1].len[2]),
+  };
 }

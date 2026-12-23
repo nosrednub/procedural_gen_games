@@ -125,7 +125,7 @@ const R_FORE_V = 0.025 * CHILD.armGirth;
 const R_HAND = 0.03;
 const R_HAND_V = 0.012;
 /** The hand, for clearing the car: a flat hand's length along the palm from the wrist (hand frame, m). */
-const HAND_PROXY = new THREE.Vector3(0.125, 0, 0);
+const HAND_PROXY = new THREE.Vector3(0.13, 0, 0);
 /** How quickly the hand turns to follow the forearm and the wrist asked of it (1/s). */
 const HAND_TURN = 18;
 /** How far the arm may settle into the door's top or the frame, resting there (m: a sleeve and a forearm give), before the hand is drawn in for it. */
@@ -258,9 +258,21 @@ const knee = (x: number, lim: number) => (Math.abs(x) <= lim * 0.6 ? x : Math.si
 /** How much of the wind's push the arm is tried with, in turn, where it might go through the frame or the door. */
 const FIT_TRIES = [1, 0.5, 0];
 const PUSH_TRIES = [1, 0.65, 0.35, 0];
-const THUMB_STEPS = [0.12, -0.12, 0.04, -0.04];
-const THUMB_LO = [-0.2, -0.1, -0.2, -0.1, -0.2];
-const THUMB_HI = [1.0, 1.4, 0.9, 1.2, 1.3];
+/** The thumb's angles (thumbAngles): their limits. */
+const THUMB_LO = [-0.75, -0.1, -0.35, -0.1, -0.2];
+const THUMB_HI = [1.1, 1.5, 0.9, 1.1, 1.3];
+/** How much it turns about its own length as it swings under the palm (a thumb's saddle joint turns its pad to face the fingers): a share of that swing. */
+const THUMB_ROLL = 0.7;
+/** About where its angles are folded over a fist, and meeting the index finger: the solve starts from there, and is held toward it. */
+const FOLD_FROM = [-0.1, 0.75, 0.1, 0.7, 0.9];
+const PINCH_FROM = [0.15, 1.0, 0.1, 0.25, 0.25];
+/** How firmly its solve holds it to where it starts, and how much its steps are damped (m² a radian²). */
+const THUMB_HOLD = 4e-5;
+const THUMB_DAMP = 1.5e-5;
+/** The most a joint of the thumb turns as drawn (radians a second). */
+const THUMB_RATE = 13;
+/** How far the thumb presses into the fingers it rests on (m): flesh gives. */
+const PRESS = 0.0012;
 /** The depth along the eye's ray (m) the shoulder can hold the wrist at, nearest `want`: disc and qu from the quadratic that update solves. */
 function reachAlong(want: number, disc: number, qu: number): number {
   const dMin = 0.2;
@@ -506,6 +518,10 @@ if (typeof window !== 'undefined') {
     },
     async shot(o: { pose?: string; view?: string; w?: number; h?: number; tip?: Pt; window?: number; roll?: number } = {}) {
       return current && (await import('./hand3d-check')).shot(current, o);
+    },
+    /** How the thumb and the fingers meet, as drawn (hand3d-check.ts). */
+    async grasp() {
+      return current && (await import('./hand3d-check')).grasp(current);
     },
     async elbowAt(o: { pose?: string; tip?: Pt; window?: number; roll?: number; frames?: number; raw?: boolean }) {
       return current && (await import('./hand3d-check')).elbowAt(current, o);
@@ -1073,7 +1089,7 @@ export class Hand3D {
     this.turnHand(dt);
     this.lean.subVectors(this.S, SHOULDER);
     // ---- Pose every bone ----
-    this.pose(D);
+    this.pose(D, dt);
     // Out in the air: how far past the window plane the hand is (the palm's middle).
     const palmMid = this.uPal.set(0.05, 0, 0).applyQuaternion(this.handQ).add(this.W);
     this.outK = smooth(WIN_Z - 0.01, WIN_Z + 0.07, palmMid.z);
@@ -2348,7 +2364,7 @@ export class Hand3D {
   /** How far past the glass's plane (m) the elbow, the wrist, the knuckles or the fingertip go, each by its thickness (≤ 0: in front of it). */
   private gpK = V();
   glassPen(): number {
-    const k = this.gpK.set(0.066, 0, 0).applyQuaternion(this.handQ).add(this.W);
+    const k = this.gpK.set(0.06, 0, 0).applyQuaternion(this.handQ).add(this.W);
     return Math.max(this.E.z + R_ELBOW, this.W.z + R_FORE, k.z + 0.012, this.T.z + this.padOff) - WIN_Z;
   }
   /** How far (m) the arm passes outside the window opening where it crosses the window's plane: 0 when clear. */
@@ -2383,11 +2399,13 @@ export class Hand3D {
     const out = this.fAng;
     out[0] = clamp(REST_FAN[k] + ch[FAN + k], -0.5, 0.5);
     const R = REST_FLEX[k];
-    const m = clamp(R[0] + ch[FLEX + k * 3], -0.35, 1.6);
-    const p = clamp(R[1] + ch[FLEX + k * 3 + 1], -0.05, 1.75);
+    // (Pinching, the index finger comes the last of the way round to the thumb's pad as well as the thumb to it.)
+    const pin = k === 0 ? clamp(ch[PINCH], 0, 1) : 0;
+    const m = clamp(R[0] + ch[FLEX + k * 3] + 0.12 * pin, -0.35, 1.6);
+    const p = clamp(R[1] + ch[FLEX + k * 3 + 1] + 0.5 * pin, -0.05, 1.75);
     // The last joint follows the middle one (they share a tendon).
     const d0 = R[2] + ch[FLEX + k * 3 + 2];
-    const dd = clamp(d0 * 0.6 + p * 0.7 * 0.4, -0.12, 1.35);
+    const dd = clamp(d0 * 0.6 + p * 0.7 * 0.4, -0.12, 1.35) * (1 - 0.55 * pin);
     out[1] = m;
     out[2] = p;
     out[3] = dd;
@@ -2397,67 +2415,217 @@ export class Hand3D {
   private tAng = new Float64Array(5);
   private tWork = new Float64Array(5);
   private tSolved = new Float64Array(5);
-  private taIdx = V();
-  private taPad = V();
-  private taFold = V();
+  private tcM = [0, 1, 2].map(() => new THREE.Matrix4());
+  /**
+   * What the thumb is asked to reach: 0..2 where its pad (the middle of the ball of its tip) goes; 3..5 where its last
+   * joint goes, 6 how much that counts; 7..9 which way its nail faces, 10 how much that counts.
+   */
+  private tGoal = new Float64Array(11);
+  private tPinch = new Float64Array(11);
+  private tSeed = new Float64Array(5);
   private thumbAngles(ch: Float32Array): void {
     const pinch = clamp(ch[PINCH], 0, 1);
     const tuck = clamp(ch[TUCK], 0, 1);
     const a = this.tWork;
-    a[0] = 0.32 + ch[TFAN] * 0.6;
+    // Left alone it lies loosely beside the index finger, its nail turned up and out.
+    a[0] = 0.41 + ch[TFAN] * 0.6;
     a[1] = 0.02 + ch[TFAN] * 0.5;
-    a[2] = 0.06 + ch[TH];
-    a[3] = 0.12 + ch[TH + 1];
-    a[4] = 0.1 + ch[TH + 2];
-    // Pinching, the thumb's tip finds the index finger's pad; in a fist it folds across the curled fingers.
-    const pull = Math.max(pinch, tuck);
+    a[2] = 0.02 + ch[TH];
+    a[3] = 0.06 + ch[TH + 1];
+    a[4] = 0.06 + ch[TH + 2];
+    // Folded, it goes over the fingers that are curled (foldGoal: only as far as they are, so it waits beside the
+    // hand while they close and is off them before they open); pinching, its pad finds the index finger's.
+    const fold = tuck > 0.01 ? tuck * this.foldGoal(ch) : 0;
+    const pull = Math.max(pinch, fold);
     if (pull > 0.01) {
-      const idx = this.fingerChain(ch, 0, null, this.taIdx);
-      const pad = this.taPad.set(idx.x - 0.002, idx.y - 0.0075, idx.z + 0.002);
-      const fold = this.taFold.set(0.066, -0.026, -0.006);
-      const target = fold.lerp(pad, pinch / (pinch + tuck));
-      const solved = this.reachThumb(a, target);
-      for (let i = 0; i < 5; i++) a[i] = a[i] + (solved[i] - a[i]) * pull;
+      const g = this.tGoal;
+      if (pinch > 0.01) {
+        const p = this.tPinch;
+        this.pinchGoal(ch, p);
+        const k = pinch / (pinch + fold);
+        for (let i = 0; i < 11; i++) g[i] = fold > 0 ? g[i] + (p[i] - g[i]) * k : p[i];
+      }
+      const k = pinch / (pinch + fold);
+      const from = this.tSeed;
+      for (let i = 0; i < 5; i++) from[i] = FOLD_FROM[i] + (PINCH_FROM[i] - FOLD_FROM[i]) * k;
+      this.reachThumb(from, g);
+      // (Its base swings under the hand first and its tip bends in last: round the fingers, not through them.)
+      const s = this.tSolved;
+      const early = pull * (2 - pull), late = pull * pull;
+      for (let i = 0; i < 5; i++) a[i] += (s[i] - a[i]) * (i < 2 ? early : late);
     }
     const out = this.tAng;
-    out[0] = clamp(a[0], -0.2, 1.0);
-    out[1] = clamp(a[1], -0.1, 1.4);
-    out[2] = clamp(a[2], -0.2, 0.9);
-    out[3] = clamp(a[3], -0.1, 1.2);
-    out[4] = clamp(a[4], -0.2, 1.3);
+    for (let i = 0; i < 5; i++) out[i] = clamp(a[i], THUMB_LO[i], THUMB_HI[i]);
+  }
+  /** On finger k as curled: the spot the folded thumb lies on, `rise` above its bone (m), in tOn (0..2), and the way its back faces there (3..5). */
+  private tOn = new Float64Array(6);
+  private onFinger(ch: Float32Array, k: number, rise: number): void {
+    const M = this.tcM, f = FINGERS[k], o = this.tOn;
+    this.fingerChain(ch, k, M);
+    // (Curled right up, the middle bone lies across the front of the fist; hooked round a rail, the last bone does.)
+    const w = smooth(2.0, 2.9, this.fAng[1] + this.fAng[2]);
+    const a = M[1].elements, b = M[2].elements;
+    const la = f.len[1] * 0.5, ha = (f.r[1] + f.r[2]) * 0.5 + rise;
+    const lb = f.len[2] * 0.35, hb = (f.r[2] + f.r[3]) * 0.5 + rise;
+    for (let i = 0; i < 3; i++) {
+      const pa = a[12 + i] + a[i] * la + a[4 + i] * ha;
+      const pb = b[12 + i] + b[i] * lb + b[4 + i] * hb;
+      o[i] = pb + (pa - pb) * w;
+      o[3 + i] = b[4 + i] + (a[4 + i] - b[4 + i]) * w;
+    }
+  }
+  /**
+   * Where the thumb folds to, in tGoal, and how far it may (0..1): across the backs of the curled fingers, its last
+   * joint over the index finger, its pad on the middle finger (or on the middle finger alone while the index points).
+   */
+  private foldGoal(ch: Float32Array): number {
+    const g = this.tGoal;
+    const o = this.tOn;
+    this.onFinger(ch, 0, THUMB.r[2] + 0.004);
+    const wi = smooth(1.6, 2.3, this.fAng[1] + this.fAng[2]);
+    g[3] = o[0];
+    g[4] = o[1];
+    g[5] = o[2];
+    this.onFinger(ch, 1, THUMB.r[3] - PRESS);
+    const cm = this.fAng[1] + this.fAng[2] + this.fAng[3];
+    for (let i = 0; i < 3; i++) {
+      // (Both fingers there: its pad comes down between them, nearer the middle one.)
+      g[i] = o[i] + (g[3 + i] - o[i]) * 0.2 * wi;
+      g[7 + i] = o[3 + i];
+    }
+    // (The index straight, pointing: only the middle finger is there to fold over.)
+    g[6] = 1.1 * wi;
+    g[10] = 0.0015;
+    return smooth(2.2, 3.1, cm);
+  }
+  /**
+   * Where the thumb's pad goes to meet the index finger's: the two balls of the fingertips touching, the thumb coming
+   * from behind and below, so each pad faces the other as nearly as a thumb can bring it.
+   */
+  private pinchGoal(ch: Float32Array, g: Float64Array): void {
+    const M = this.tcM;
+    const f = FINGERS[0];
+    this.fingerChain(ch, 0, M);
+    const e = M[2].elements;
+    const l = f.len[2] - f.r[3] * 0.85, h = f.r[3] + THUMB.r[3] - PRESS;
+    const nx = -0.8 * e[4], ny = -0.8 * e[5] - 0.45, nz = -0.8 * e[6];
+    const n = 1 / Math.sqrt(nx * nx + ny * ny + nz * nz);
+    g[0] = e[12] + e[0] * l + nx * n * h;
+    g[1] = e[13] + e[1] * l + ny * n * h;
+    g[2] = e[14] + e[2] * l + nz * n * h;
+    g[7] = nx * n;
+    g[8] = ny * n;
+    g[9] = nz * n;
+    g[6] = 0;
+    g[10] = 0.003;
   }
 
-  /** A few steps of descent on the thumb's angles so its tip reaches `target` (hand frame): the answer in tSolved. */
-  private reachThumb(a0: Float64Array, target: THREE.Vector3): Float64Array {
+  private tJ = new Float64Array(45);
+  private tR = new Float64Array(9);
+  private tH = new Float64Array(25);
+  private tG = new Float64Array(5);
+  private tP = new Float64Array(12);
+  private tY = V();
+  private tZ = V();
+  private tT = V();
+  /**
+   * The thumb's five angles that bring it nearest the goal `g` (hand frame), in tSolved: a few damped least-squares
+   * steps from `a0`, held toward it, so the answer moves smoothly as the fingers do.
+   * (It was a search in fixed steps of angle: it stopped short, and jumped from one step to the next.)
+   */
+  private reachThumb(a0: Float64Array, g: Float64Array): void {
     const a = this.tSolved;
     for (let i = 0; i < 5; i++) a[i] = a0[i];
-    let e = this.thumbTip(a).distanceToSquared(target);
-    for (let it = 0; it < 12; it++) {
+    const J = this.tJ, R = this.tR, H = this.tH, G = this.tG, P = this.tP, Y = this.tY, Z = this.tZ;
+    const q = this.ttQ, v = this.ttV;
+    const L = THUMB.len;
+    const wj = g[6], wn = g[10];
+    for (let it = 0; it < 9; it++) {
+      // The joints and the pad for these angles.
+      q.setFromAxisAngle(this.Xax, -a[1]).multiply(this.qY.setFromAxisAngle(this.Yax, -a[0])).multiply(this.thumbRot);
+      const ro = a[1] > 0 ? THUMB_ROLL : 0;
+      const T = this.tT.set(1, 0, 0).applyQuaternion(q);
+      q.multiply(this.qR.setFromAxisAngle(this.Xax, -ro * a[1]));
+      Z.set(0, 0, 1).applyQuaternion(q);
+      let px = THUMB.cmc[0], py = THUMB.cmc[1], pz = THUMB.cmc[2];
+      for (let j = 0; j < 3; j++) {
+        P[j * 3] = px;
+        P[j * 3 + 1] = py;
+        P[j * 3 + 2] = pz;
+        q.multiply(this.qZ.setFromAxisAngle(this.Zax, -a[2 + j]));
+        v.set(j < 2 ? L[j] : L[2] - THUMB.r[3] * 0.85, 0, 0).applyQuaternion(q);
+        px += v.x;
+        py += v.y;
+        pz += v.z;
+      }
+      P[9] = px;
+      P[10] = py;
+      P[11] = pz;
+      Y.set(0, 1, 0).applyQuaternion(q);
+      R[0] = g[0] - px;
+      R[1] = g[1] - py;
+      R[2] = g[2] - pz;
+      for (let i = 0; i < 3; i++) R[3 + i] = (g[3 + i] - P[6 + i]) * wj;
+      R[6] = (g[7] - Y.x) * wn;
+      R[7] = (g[8] - Y.y) * wn;
+      R[8] = (g[9] - Y.z) * wn;
+      // How each turns with each angle: about the hand's long axis, its up axis carried round by that, and the flexions' one hinge.
+      const ca = Math.cos(a[1]), sa = Math.sin(a[1]);
+      for (let c = 0; c < 5; c++) {
+        const ux = c === 1 ? -1 - ro * T.x : c === 0 ? 0 : -Z.x;
+        const uy = c === 1 ? -ro * T.y : c === 0 ? -ca : -Z.y;
+        const uz = c === 1 ? -ro * T.z : c === 0 ? sa : -Z.z;
+        const o = c < 3 ? 0 : (c - 2) * 3;
+        const bx = P[o], by = P[o + 1], bz = P[o + 2];
+        let dx = px - bx, dy = py - by, dz = pz - bz;
+        J[c] = uy * dz - uz * dy;
+        J[5 + c] = uz * dx - ux * dz;
+        J[10 + c] = ux * dy - uy * dx;
+        // (The last joint isn't moved by its own bend.)
+        const k = c < 4 ? wj : 0;
+        dx = P[6] - bx;
+        dy = P[7] - by;
+        dz = P[8] - bz;
+        J[15 + c] = (uy * dz - uz * dy) * k;
+        J[20 + c] = (uz * dx - ux * dz) * k;
+        J[25 + c] = (ux * dy - uy * dx) * k;
+        J[30 + c] = (uy * Y.z - uz * Y.y) * wn;
+        J[35 + c] = (uz * Y.x - ux * Y.z) * wn;
+        J[40 + c] = (ux * Y.y - uy * Y.x) * wn;
+      }
       for (let i = 0; i < 5; i++) {
-        for (let si = 0; si < THUMB_STEPS.length; si++) {
-          const step = THUMB_STEPS[si];
-          const v = a[i];
-          a[i] = clamp(v + step, THUMB_LO[i], THUMB_HI[i]);
-          const e2 = this.thumbTip(a).distanceToSquared(target);
-          if (e2 < e) e = e2;
-          else a[i] = v;
+        let s = THUMB_HOLD * (a0[i] - a[i]);
+        for (let r = 0; r < 9; r++) s += J[r * 5 + i] * R[r];
+        G[i] = s;
+        for (let k = 0; k <= i; k++) {
+          let hh = i === k ? THUMB_HOLD + THUMB_DAMP : 0;
+          for (let r = 0; r < 9; r++) hh += J[r * 5 + i] * J[r * 5 + k];
+          H[i * 5 + k] = hh;
         }
       }
+      // (Solved in place: H is symmetric and positive, so its square root in triangles, Cholesky.)
+      for (let i = 0; i < 5; i++) {
+        for (let k = 0; k <= i; k++) {
+          let s = H[i * 5 + k];
+          for (let m = 0; m < k; m++) s -= H[i * 5 + m] * H[k * 5 + m];
+          H[i * 5 + k] = i === k ? Math.sqrt(s) : s / H[k * 5 + k];
+        }
+      }
+      for (let i = 0; i < 5; i++) {
+        let s = G[i];
+        for (let k = 0; k < i; k++) s -= H[i * 5 + k] * G[k];
+        G[i] = s / H[i * 5 + i];
+      }
+      for (let i = 4; i >= 0; i--) {
+        let s = G[i];
+        for (let k = i + 1; k < 5; k++) s -= H[k * 5 + i] * G[k];
+        G[i] = s / H[i * 5 + i];
+      }
+      for (let i = 0; i < 5; i++) a[i] = clamp(a[i] + clamp(G[i], -0.6, 0.6), THUMB_LO[i], THUMB_HI[i]);
     }
-    return a;
   }
   private ttQ = new THREE.Quaternion();
-  private ttP = V();
   private ttV = V();
-  private thumbTip(a: Float64Array): THREE.Vector3 {
-    const q = this.ttQ.copy(this.qX.setFromAxisAngle(this.Xax, -a[1])).multiply(this.qY.setFromAxisAngle(this.Yax, -a[0])).multiply(this.thumbRot).multiply(this.qZ.setFromAxisAngle(this.Zax, -a[2]));
-    const p = this.ttP.set(THUMB.cmc[0], THUMB.cmc[1], THUMB.cmc[2]);
-    for (let j = 0; j < 3; j++) {
-      if (j > 0) q.multiply(this.qZ.setFromAxisAngle(this.Zax, -a[2 + j]));
-      p.add(this.ttV.set(THUMB.len[j], 0, 0).applyQuaternion(q));
-    }
-    return p;
-  }
 
   private qY = new THREE.Quaternion();
   private qZ = new THREE.Quaternion();
@@ -2482,14 +2650,24 @@ export class Hand3D {
   }
   private Xax = new THREE.Vector3(1, 0, 0);
   private qX = new THREE.Quaternion();
+  private qR = new THREE.Quaternion();
   private tcQ = new THREE.Quaternion();
   private tcV = V();
   private tcRes = V();
-  private thumbChain(ch: Float32Array, out: THREE.Matrix4[] | null, res: THREE.Vector3 = this.tcRes): THREE.Vector3 {
+  private tWas = new Float64Array(5);
+  private tSeen = false;
+  private thumbChain(ch: Float32Array, out: THREE.Matrix4[] | null, res: THREE.Vector3 = this.tcRes, dt = 0): THREE.Vector3 {
     this.thumbAngles(ch);
     const ang = this.tAng;
+    // (As drawn, no joint turns faster than a quick thumb can: fingers snapping open all at once can ask for it.)
+    if (out) {
+      const was = this.tWas;
+      const most = this.tSeen ? THUMB_RATE * dt : 9;
+      this.tSeen = true;
+      for (let i = 0; i < 5; i++) was[i] = ang[i] = was[i] + clamp(ang[i] - was[i], -most, most);
+    }
     const fwd = ang[0], opp = ang[1], f0 = ang[2];
-    const q = this.tcQ.copy(this.qX.setFromAxisAngle(this.Xax, -opp)).multiply(this.qY.setFromAxisAngle(this.Yax, -fwd)).multiply(this.thumbRot).multiply(this.qZ.setFromAxisAngle(this.Zax, -f0));
+    const q = this.tcQ.copy(this.qX.setFromAxisAngle(this.Xax, -opp)).multiply(this.qY.setFromAxisAngle(this.Yax, -fwd)).multiply(this.thumbRot).multiply(this.qR.setFromAxisAngle(this.Xax, -THUMB_ROLL * Math.max(0, opp))).multiply(this.qZ.setFromAxisAngle(this.Zax, -f0));
     const p = res.set(THUMB.cmc[0], THUMB.cmc[1], THUMB.cmc[2]);
     for (let j = 0; j < 3; j++) {
       if (j > 0) q.multiply(this.qZ.setFromAxisAngle(this.Zax, -ang[2 + j]));
@@ -2591,7 +2769,7 @@ export class Hand3D {
     this.bones[i].matrixWorldNeedsUpdate = true;
   }
   /** Every bone's matrix (car space) from the solved arm and the drawn channels. */
-  private pose(ch: Float32Array): void {
+  private pose(ch: Float32Array, dt: number): void {
     const S = this.S, E = this.E, W = this.W;
     const a = this.pA.subVectors(W, E).normalize();
     // At the elbow the forearm is fixed to the hinge (its back away from the point of the elbow, as in
@@ -2627,7 +2805,7 @@ export class Hand3D {
         this.setBone(B_FINGER + k * 3 + j, pos, rot);
       }
     }
-    this.thumbChain(ch, tmp);
+    this.thumbChain(ch, tmp, this.tcRes, dt);
     for (let j = 0; j < 3; j++) {
       tmp[j].premultiply(Hm).decompose(pos, rot, sc);
       this.setBone(B_THUMB + j, pos, rot);

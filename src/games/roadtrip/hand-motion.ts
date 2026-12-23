@@ -53,7 +53,7 @@ type Table = Partial<{ pitch: number; roll: number; tfan: number; th: number[]; 
 const TABLE: Record<HandPose, Table> = {
   flat: {},
   // Index out straight, the others curled tight into the palm, the thumb folded over them.
-  point: { roll: 0.1, tfan: 0.12, th: [0.12, 0.3, 0.25], tuck: 0.15, fan: [-0.05, 0.05, 0.08, 0.12], flex: [[-0.06, -0.02, 0], [1.45, 1.7, 1.15], [1.5, 1.7, 1.15], [1.55, 1.65, 1.1]], knuckle: 0.6 },
+  point: { roll: 0.1, tfan: 0.12, th: [0.12, 0.3, 0.25], tuck: 1, fan: [-0.05, 0.05, 0.08, 0.12], flex: [[-0.06, -0.02, 0], [1.45, 1.7, 1.15], [1.5, 1.7, 1.15], [1.55, 1.65, 1.1]], knuckle: 0.6 },
   // Thumb and index tips meeting; the other fingers loosely curled behind.
   pinch: { roll: 0.14, pitch: 0.06, tfan: -0.1, th: [0, 0.2, 0.2], fan: [0.04, 0.1, 0.18, 0.28], flex: [[0.5, 0.7, 0.45], [0.3, 0.45, 0.3], [0.4, 0.5, 0.32], [0.5, 0.55, 0.35]], pinch: 1, knuckle: 0.3 },
   // Clenched: every finger rolled into the palm, the thumb across the front.
@@ -61,7 +61,7 @@ const TABLE: Record<HandPose, Table> = {
   // Fingers spread wide and straight, the thumb out.
   open: { pitch: 0.08, tfan: -0.32, th: [-0.12, -0.08, -0.04], fan: [-0.48, -0.17, 0.14, 0.44], flex: [[-0.12, -0.08, -0.05], [-0.1, -0.08, -0.05], [-0.08, -0.06, -0.04], [-0.06, -0.05, -0.03]] },
   // Turned over, palm to the sky, the fingers softly cupped.
-  palmUp: { roll: 1, pitch: -0.4, tfan: 0.32, th: [0, 0.05, 0.05], fan: [-0.08, -0.02, 0.04, 0.1], flex: [[-0.16, -0.1, -0.04], [-0.14, -0.08, -0.03], [-0.12, -0.06, -0.02], [-0.1, -0.05, 0]] },
+  palmUp: { roll: 1, pitch: -0.4, tfan: 0.1, th: [0, 0.05, 0.05], fan: [-0.08, -0.02, 0.04, 0.1], flex: [[-0.16, -0.1, -0.04], [-0.14, -0.08, -0.03], [-0.12, -0.06, -0.02], [-0.1, -0.05, 0]] },
   // Raised, a little turned to show the palm, fingers apart (the swing is added on top).
   wave: { roll: 0.12, pitch: 0.3, tfan: 0.15, th: [-0.05, 0, 0], fan: [-0.18, -0.05, 0.08, 0.2], flex: [[-0.05, -0.03, 0], [-0.05, -0.03, 0], [-0.04, -0.02, 0], [-0.03, -0.02, 0]] },
   // Curled as if round a rail: a hook, the thumb opposite.

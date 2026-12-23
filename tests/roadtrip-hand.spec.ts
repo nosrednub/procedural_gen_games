@@ -366,3 +366,53 @@ test('window down: the fingertip reaches most of the opening, and the head goes 
   expect(front, '...gently').toBeLessThan(0.065);
   expect(middle, 'the head stays put for the middle').toBeLessThan(0.015);
 });
+
+// ---- The thumb and the fingers (hand3d.ts thumbAngles, hand3d-mesh.ts FINGERS and THUMB) ----
+
+test('the thumb lies beside the index, crosses a fist, folds over the curled fingers when pointing, and meets the index in a pinch', async ({ trip: page }) => {
+  // (In Play: riding along by itself the hand shows a flat hand instead of a fist or a pinch.)
+  await ready(page, 'play');
+  const r = await page.evaluate(async () => {
+    const w = window as any;
+    w.__hand.env({ window: 0 });
+    w.__hand.tip([760, 300]);
+    const out: Record<string, any> = {};
+    let turned = 0;
+    for (const p of ['flat', 'point', 'pinch', 'fist', 'point', 'flat', 'fist', 'flat']) {
+      w.__hand.force({ pose: p, strength: 1 });
+      let last: any = null;
+      for (let i = 0; i < 90; i++) {
+        w.__rt.run(1);
+        // How far the thumb's last bone turns in the hand's frame, one frame to the next.
+        const h = w.__hand.hand;
+        const q = h.handQ.clone().invert().multiply(h.handQ.clone().setFromRotationMatrix(h.bones[20].matrix));
+        if (last && i > 0) turned = Math.max(turned, last.angleTo(q) * 57.2958);
+        last = q;
+      }
+      out[p] = await w.__hand.grasp();
+    }
+    return { ...out, turned } as any;
+  });
+  // Flat: beside the index finger, close to it and not through it, no lower than a thumb's own thickness, its nail up and out.
+  expect(r.flat.gaps[0], 'flat: the thumb to the index finger (mm)').toBeGreaterThan(-1);
+  expect(r.flat.gaps[0]).toBeLessThan(6);
+  expect(r.flat.tip[1], 'flat: the thumb hangs below the hand (mm)').toBeGreaterThan(-26);
+  expect(r.flat.nail[1], 'flat: the nail faces up').toBeGreaterThan(0.5);
+  expect(r.flat.nail[2], 'flat: ...and out').toBeLessThan(-0.35);
+  // A fist, and pointing: over the outside of the middle finger, its skin resting on it (it was inside the fingers).
+  for (const p of ['fist', 'point']) {
+    const g = r[p];
+    const over = [0, 1, 2].reduce((s, i) => s + (g.tip[i] - g.middle.mid[i]) * g.middle.back[i], 0);
+    expect(over, `${p}: the thumb's tip out from the middle finger's bone (mm)`).toBeGreaterThan(9);
+    expect(Math.abs(g.gaps[1]), `${p}: the thumb's skin to the middle finger's (mm)`).toBeLessThan(4);
+  }
+  // A pinch: the two fingertips' skin touching, the pads turned to each other.
+  expect(Math.abs(r.pinch.touch), 'pinch: the thumb tip to the index tip (mm)').toBeLessThan(4);
+  expect(r.pinch.square[1], 'pinch: the index pad faces the thumb').toBeGreaterThan(0.5);
+  expect(r.pinch.facing, 'pinch: the nails face apart').toBeLessThan(0.5);
+  // A child's hand: from its knuckle the middle finger is over half the hand's length.
+  expect(r.flat.finger / r.flat.length).toBeGreaterThan(0.52);
+  expect(r.flat.finger / r.flat.length).toBeLessThan(0.6);
+  // Between poses the thumb swings, it never snaps.
+  expect(r.turned, 'the most the thumb turned in a frame (degrees)').toBeLessThan(35);
+});
