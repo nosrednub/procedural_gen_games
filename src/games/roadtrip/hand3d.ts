@@ -1391,7 +1391,9 @@ export class Hand3D extends ArmRig {
     i.t = o.t;
     i.dt = dt;
     i.free = !!o.free;
-    i.busy = o.steer || !o.auto || (o.live?.k ?? 0) > 0 || (!!intent && intent.pose !== 'flat' && (intent.strength ?? 1) > 0.15) || (o.outsideK ?? 0) > 0.01 || E.window > 0.02 || E.windowWant > 0.5 || wd > 0.02 || 'intent' in dbg || !!dbg.tip;
+    // (Looking down at the feet the child sits back, and the shoulder comes down with that: the arm is up first, or the
+    // elbow would be drawn into the door.)
+    i.busy = o.steer || !o.auto || BODY_NOW.look > 0.02 || (o.live?.k ?? 0) > 0 || (!!intent && intent.pose !== 'flat' && (intent.strength ?? 1) > 0.15) || (o.outsideK ?? 0) > 0.01 || E.window > 0.02 || E.windowWant > 0.5 || wd > 0.02 || 'intent' in dbg || !!dbg.tip;
     // (Snow and rain on the hand, and the wind's cold in winter.)
     i.harsh = clamp(Math.max(E.rain, E.snow, 0.6 * E.snowCover), 0, 1);
     R.update(i);

@@ -691,7 +691,6 @@ test('the body leads the hand riding along, and never when it is steered or on c
 
 test('walking and stroking along the door, the arm lies on it without a jerk and without rolling over', async ({ trip: page }) => {
   await ready(page, 'ride');
-  // (A calm child, as the tests round it. Not covered: half asleep, the forearm now and then goes nearly 3 cm into the door.)
   await evenHand(page);
   const r = await page.evaluate(() => {
     const w = window as any;
@@ -724,6 +723,38 @@ test('walking and stroking along the door, the arm lies on it without a jerk and
   });
   expect(r.moved, 'how far the hand goes along the door (m)').toBeGreaterThan(0.025);
   expect(r.most, 'change of step (m)').toBeLessThan(0.006);
+  expect(r.low, 'how deep the forearm goes in the door (m)').toBeGreaterThan(-0.012);
+});
+
+test('looking down at the feet with the arm on the door, the arm comes up and never goes into the door', async ({ trip: page }) => {
+  await ready(page, 'ride');
+  await evenHand(page, { sleepy: 1 });
+  const r = await page.evaluate(() => {
+    const w = window as any;
+    const h = w.__hand.hand;
+    w.__hand.env({ window: 0 });
+    // (Nothing to reach for, whatever the shared trip is passing: the arm is free to lie there.)
+    h.update = (o: object) => Object.getPrototypeOf(h).update.call(h, { ...o, auto: true, steer: false, onLine: 0, intent: undefined, live: undefined, free: true });
+    let low = 1;
+    let looks = 0;
+    for (const kind of ['top', 'hang', 'chin', 'top']) {
+      w.__hand.rest(kind);
+      w.__rt.run(300, 1 / 60);
+      const lay = h.rest.arm;
+      // (Let go again: from here it lies there of its own accord, and may come up.)
+      w.__hand.rest(null);
+      h.rest.len = 99;
+      w.__head.look(3, looks % 2 ? 72 : 42);
+      if (lay > 0.99) looks++;
+      for (let i = 0; i < 270; i++) {
+        w.__rt.run(1, 1 / 60);
+        if (h.rest.arm > 0.3) low = Math.min(low, h.foreGap());
+      }
+    }
+    delete h.update;
+    return { low, looks };
+  });
+  expect(r.looks, 'looks down from a rest').toBe(4);
   expect(r.low, 'how deep the forearm goes in the door (m)').toBeGreaterThan(-0.012);
 });
 
