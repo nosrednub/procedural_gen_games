@@ -29,6 +29,7 @@ async function fingerprint(page: Page, s: number) {
 }
 
 test('the start card: "Under the mountain" is chosen and put back, and the rows it has no use for go away', async ({ page }) => {
+  test.setTimeout(limit(240_000)); // (three whole loads)
   const asked: string[] = [];
   page.on('request', (r) => asked.push(r.url()));
   await openRoadTrip(page, 'seed=744106&manual');
@@ -171,6 +172,7 @@ test('riding along, the hand traces the rope, the rail and the cable, and meets 
 
 test('what moves has somewhere to go: the lift stops at its stations, the boats and the cable car go over and come back', async ({ page }, info) => {
   test.skip(isTouchProject(info), 'the same on every device');
+  test.setTimeout(limit(240_000));
   await openRoadTrip(page, TRIP);
   await worldReady(page);
   const r = await page.evaluate(() => {
@@ -230,10 +232,13 @@ test('a frame of the cavern draws less than one of the open road, from inside th
       const r = w.__rt.perf.report();
       let calls = 0, tris = 0;
       for (const q in r.draws) (calls += r.draws[q].calls), (tris += r.draws[q].tris);
-      return { calls, tris, outside: w.__rt.outside.want };
+      const from = Math.min(...[...w.__rtCavern.land.pieces].map((q: any) => q.s0));
+      return { calls, tris, outside: w.__rt.outside.want, behind: w.__rt.drive.s - from };
     }, [k, u, out] as const);
     console.log(`${info.project.name}: ${k}${out ? ' from outside' : ''}: ${d.calls} draw calls, ${Math.round(d.tris / 1000)}k triangles`);
     expect(!!d.outside).toBe(out);
+    expect(d.tris, 'there is a cavern to see').toBeGreaterThan(30_000);
+    if (out) expect(d.behind, 'and it is there behind the car too').toBeGreaterThan(400);
     // (Measured at up to 200 calls and 1M triangles.)
     expect(d.calls).toBeLessThan(300);
     expect(d.tris).toBeLessThan(1_600_000);
@@ -247,4 +252,30 @@ test('a frame of the cavern draws less than one of the open road, from inside th
   });
   expect(Math.max(max.scenery ?? 0, max.lines ?? 0, max.sky ?? 0), JSON.stringify(max)).toBeLessThan(limit(30));
   w.check();
+});
+
+test('driving on into the next place, its card names it; Escape goes back to the start card and the trip goes on from there', async ({ page }) => {
+  test.setTimeout(limit(240_000));
+  await openRoadTrip(page, TRIP);
+  await worldReady(page);
+  await start(page, 'ride');
+  // From a little before the city, over the line and on.
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__rt.route.ensure(4000);
+    const city = w.__rtCavern.plan.places.find((p: any) => p.kind === 'city');
+    w.__rt.goTo(city.s0 - 60);
+    w.__rt.run(200, 1 / 30);
+  });
+  await expect.poll(() => page.evaluate(() => ((window as any).__rt.step(1, 1 / 30), document.querySelector('.rtui-place')?.textContent)), { timeout: limit(20_000) }).toMatch(/Under the mountain.*The lamplit city/i);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => (window as any).__rt.hand.mode === 'title', null, { timeout: limit(30_000) });
+  await start(page, 'ride');
+  const moved = await page.evaluate(() => {
+    const w = window as any;
+    const s = w.__rt.drive.s;
+    w.__rt.run(60, 1 / 30);
+    return w.__rt.drive.s - s;
+  });
+  expect(moved).toBeGreaterThan(5);
 });

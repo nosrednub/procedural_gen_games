@@ -74,8 +74,11 @@ export class CavernTouch {
         this.count[t.kind]++;
         const pan = (at[0] / REF_W) * 2 - 1;
         this.onTouch(t, pan);
-        // (Each one sounds; only now and then is it said, or a gallery would be a list of words.)
-        if (t.kind !== 'fall' && this.quiet > 0) continue;
+        // (Each one sounds and glints or puffs; only now and then is it said and counted, or a gallery would be a list of words.)
+        if (t.kind !== 'fall' && this.quiet > 0) {
+          moment({ label: '', pts: 0, x: t.x, y: t.y, z: t.z, fx: t.kind === 'mushroom' ? 'smoke' : undefined });
+          continue;
+        }
         this.quiet = 3.5;
         moment({ label: LABEL[t.kind], pts: t.kind === 'fall' ? 4 : 1.5, x: t.x, y: t.y, z: t.z, fx: t.kind === 'fall' ? 'splash' : t.kind === 'mushroom' ? 'smoke' : undefined, ease: t.kind === 'fall' ? 2.5 : 0 });
       }
