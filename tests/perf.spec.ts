@@ -179,7 +179,7 @@ test("the child's arm, head and body make little garbage a frame, driving and lo
     return (each[4] + each[5]) / 2;
   };
   const armBytes = (profile: any) => {
-    const ARM = /hand3d|hand-motion|head\.ts|body3d|cabin-lower/;
+    const ARM = /hand3d|arm-rig|hand-motion|head\.ts|body3d|cabin-lower/;
     let bytes = 0;
     const walk = (node: any, inArm: boolean) => {
       const here = inArm || ARM.test(node.callFrame.url);
@@ -214,7 +214,7 @@ test('no shader compiles mid-ride: the arm, the legs, the lower cabin and the gl
       const rt = (window as any).__rt;
       const R = rt.pass.renderer;
       const g = rt.pass.glass;
-      const mats: Record<string, any> = { arm: rt.arm.mat, armInk: rt.arm.mesh.material[1], legs: rt.arm.body3d.mat, legsInk: rt.arm.body3d.inkMat, lowerCabin: rt.arm.lower.mat, drops: g.dropMat, finger: g.stampMat, fogBack: g.decayMat };
+      const mats: Record<string, any> = { arm: rt.arm.mat, armInk: rt.arm.mesh.material[1], leftArm: rt.arm.left.mat, leftInk: rt.arm.left.mesh.material[1], legs: rt.arm.body3d.mat, legsInk: rt.arm.body3d.inkMat, lowerCabin: rt.arm.lower.mat, drops: g.dropMat, finger: g.stampMat, fogBack: g.decayMat };
       const out: Record<string, string> = {};
       for (const k in mats) out[k] = [...(R.properties.get(mats[k]).programs?.values() ?? [])].map((p: any) => p.id).join(',');
       return out;
@@ -255,7 +255,7 @@ test('no shader compiles mid-ride: the arm, the legs, the lower cabin and the gl
   expect(after, 'none of their shaders compiled mid-ride').toEqual(ready);
   // Riding along the painting covers the whole picture: the lower cabin is left out too (only the view grid, the arm and its ink line).
   expect(riding.calls, 'the arm pass riding along: the view grid, the arm and its ink line, not the legs or the lower cabin').toBe(3);
-  expect(looking.calls, '...and the lower cabin, the legs and chest and their ink line when looking down').toBe(6);
+  expect(looking.calls, '...and the lower cabin, the legs and chest and their ink line, and the left arm and its ink line when looking down').toBe(8);
   // The arm's layers: on the top rungs all half floats (exactly as before); a rung lower the lower cabin's is 8 bits,
   // 120 bytes a pixel with the depth where it was 140.
   const arm = (p: number) =>

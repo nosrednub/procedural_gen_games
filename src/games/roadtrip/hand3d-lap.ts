@@ -67,6 +67,8 @@ const EDGE_Y = 0.036;
 const ALONG = [0.42, 0.7, 1, 0.3, 0.6, 0.9];
 const THICK = [0.041, 0.039, 0.031, 0.03, 0.028, 0.024];
 const UPPER_N = 3;
+/** The near thigh as steep as this (`up`), the knees are drawn up. */
+const KNEES_UP = 0.2;
 /** Elbow swivels tried each frame (radians from the pole). */
 const TRIES = 17;
 const SWEEP = 1.9;
@@ -192,6 +194,8 @@ export class LapArm extends ArmRig {
 
   // ---- What it does ----
   private mind(dt: number): void {
+    this.body.legSpot(1, 0.2, 0, this.spot);
+    this.up = this.spot[7];
     const o = this.o;
     const M = BODY_NOW;
     // How hard the car slows (m/s², over a few tenths of a second) or swings: a real tug takes hold of the seat, and
@@ -225,7 +229,7 @@ export class LapArm extends ArmRig {
         if (!on) this.go(this.dice() < 0.5 ? 'prop' : 'edge');
       }
       // (Drawing on the glass: the other hand steadies the child. The door itself is past its reach, the other shoulder in between.)
-      else if (why === 'glass') this.go('knee');
+      else if (why === 'glass') this.go(this.up > KNEES_UP ? 'edge' : 'knee');
       // (Over: it stays where it is a while.)
       else this.dwell = 3 + this.dice() * 8;
     } else if (o.event && this.greatIn <= 0 && !why && !o.other && !o.busy && M.sleepy < 0.3) {
@@ -236,6 +240,9 @@ export class LapArm extends ArmRig {
         this.go('point', 0.85);
         this.dwell = 2 + this.dice() * 0.8;
       }
+    } else if (this.moveT < 0 && ((this.place === 'across' && o.lean > 0.112) || ((this.place === 'across' || this.place === 'knee') && this.up > KNEES_UP + 0.04))) {
+      // (The child leans over, or draws the knees up: the hand comes out from under the chest before it is down on it.)
+      this.settle();
     } else if (this.moveT < 0 && this.strain > 0.35 && why !== 'tug') {
       // (It can't lie here as the body is now, too far off or something in the way: somewhere nearer, for a while.)
       this.settle();
@@ -257,10 +264,12 @@ export class LapArm extends ArmRig {
     const w = this.odds;
     w[0] = 5 + 2 * bo - 3 * sl; // thigh
     w[1] = 2.6 + 2.2 * bo + 3 * ex - 2.2 * sl; // knee
-    w[2] = this.o.lean > 0.12 || this.o.glass > 0.3 ? 0 : 2.4 + 1.5 * bo + 1.2 * sl; // across (the chest is over it when the child leans)
+    w[2] = this.up > KNEES_UP - 0.05 || this.o.lean > 0.095 || this.o.glass > 0.3 ? 0 : 2.4 + 1.5 * bo + 1.2 * sl; // across (the chest is over it when the child leans)
     w[3] = 0.6 + 1.4 * bo + 2 * ex - 0.5 * sl; // edge
     w[4] = 0.8 + 1.4 * bo - 0.7 * sl; // prop
     w[5] = 0.15 + 9 * sl; // slack
+    // (Knees drawn up, there is little room between them and the belly: beside them on the seat, or lying loose on the thigh.)
+    if (this.up > KNEES_UP) (w[0] = 1), (w[1] = 0), (w[3] += 1.5), (w[4] += 1.5);
     let sum = 0;
     for (let i = 0; i < 6; i++) {
       // (Not the same place again, nor one it has just had to leave.)
@@ -344,7 +353,7 @@ export class LapArm extends ArmRig {
         off = 0.006;
         break;
       case 'across':
-        B.legSpot(0, 0.265 + du * 0.6, -0.5 + da * 0.6, s);
+        this.thighSpot(0, 0.265 + du * 0.6, -0.5 + da * 0.6, 0.05);
         yaw += 0.75;
         this.wrap = 0.8;
         break;
@@ -364,7 +373,7 @@ export class LapArm extends ArmRig {
         break;
       case 'slack':
         // (Asleep: the hand has rolled over onto its little finger's edge, half open.)
-        B.legSpot(1, 0.2 + du * 0.5, 0.1 + da * 0.5, s);
+        this.thighSpot(1, 0.2 + du * 0.5, 0.1 + da * 0.5, 0.1);
         yaw += 0.45;
         roll = 1.25;
         this.wrap = 0;
@@ -377,7 +386,7 @@ export class LapArm extends ArmRig {
         break;
       }
       default:
-        B.legSpot(1, 0.215 + du, -0.12 + da, s);
+        this.thighSpot(1, 0.215 + du, -0.12 + da, 0.1);
         yaw += 0.3;
     }
     const hk = this.habitK;
@@ -424,6 +433,13 @@ export class LapArm extends ArmRig {
     W.addScaledVector(x, -PALM_X);
     if (roll) n.applyAxisAngle(x, roll);
     this.wantQ.setFromRotationMatrix(basisInto(this.mm, x, n, this.vZ.crossVectors(x, n)));
+  }
+  /** A spot on a thigh, u along it from the hip: with the knee drawn up its near end is folded in against the belly, so up to `most` (m) further along. */
+  private thighSpot(leg: 0 | 1, u: number, a: number, most: number): void {
+    const s = this.spot;
+    this.body.legSpot(leg, u, a, s);
+    const up = most * smooth(0.12, 0.5, s[7]);
+    if (up > 0) this.body.legSpot(leg, u + up, a, s);
   }
   private put(s: Float64Array, px: number, py: number, pz: number, nx: number, ny: number, nz: number, dx: number, dy: number, dz: number): void {
     const l = 1 / Math.sqrt(nx * nx + ny * ny + nz * nz);
@@ -524,7 +540,8 @@ export class LapArm extends ArmRig {
     // (The legs as they are now: they move little in the time.)
     let best = -9;
     let bestLift = least;
-    for (this.lift = least; this.lift < 0.2; this.lift += 0.02) {
+    // (No higher than this: up under the chin it would meet the other arm.)
+    for (this.lift = least; this.lift < 0.13; this.lift += 0.02) {
       let n = 0;
       for (let i = 1; i < 8; i++) {
         const t = (i / 8) * T;
@@ -611,6 +628,8 @@ export class LapArm extends ArmRig {
   }
   /** What this frame's elbow costs, and how far the wrist is short of where it should be (m). */
   price = 0;
+  /** How steeply the near thigh goes up to the knee (0 flat, 1 straight up). */
+  private up = 0;
   short = 0;
   private costs = new Float64Array(TRIES);
   /** What it costs to have the elbow at swivel phi (into costs[i]). */

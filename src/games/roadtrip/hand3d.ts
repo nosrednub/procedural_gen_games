@@ -397,7 +397,7 @@ if (typeof window !== 'undefined') {
       delete dbg.tip;
       delete dbg.roll;
       delete dbg.raw;
-      if (current) current.rest.force = null;
+      if (current) current.rest.force = current.left.force = null;
     },
     /** Rest the arm on the door this way ('hang', 'top', 'chin'), keep it up (false), or null to hand it back. */
     rest(k: RestKind | false | null) {
