@@ -440,6 +440,9 @@ const restRun = (page: Page) =>
       }
       (qe = pe), (pe = e), (qw = pw), (pw = a);
     };
+    // (The hand first goes to its spot from wherever the test before left it: that isn't measured.)
+    for (let i = 0; i < 120; i++) step({ free: false });
+    r.jerks = r.most = 0;
     // Three minutes with nothing to reach for: it comes down, and up again, by itself.
     let was = false, from = 0;
     for (let i = 0; i < 180 * 60; i++) {
