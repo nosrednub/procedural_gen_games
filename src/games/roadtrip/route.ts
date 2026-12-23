@@ -26,6 +26,7 @@
 import { RNG, Noise2D, makeNoise2D, hash3, lerp, smoothstep, clamp } from '../../engine/rng';
 import { Journey, LOW, REGIONS } from './terrain-regions';
 import { Relief, ReliefCtx } from './terrain-relief';
+import type { RoadPlan } from './trips';
 
 /**
  * Landscapes the road passes through, from around the world. The terrain agent owns how each
@@ -76,6 +77,8 @@ export interface Stretch {
   cliff: boolean;
   /** The road's main character through this landscape (it varies within it: see Route.characters). */
   road: RoadKind;
+  /** On a special trip (trips.ts): which of its places this is. (`biome` is then only a stand-in.) */
+  place?: string;
 }
 
 /**
@@ -398,7 +401,8 @@ export class Route {
   private journey: Journey;
   private relief: Relief;
 
-  constructor(readonly seed: number) {
+  /** `plan`: a special trip lays the road and the ground itself (trips.ts). */
+  constructor(readonly seed: number, readonly plan: RoadPlan | null = null) {
     this.rng = new RNG(hash3(seed, 77, 1));
     this.noise = makeNoise2D(new RNG(hash3(seed, 5, 9)));
     this.relief = new Relief(this.noise);
@@ -426,6 +430,24 @@ export class Route {
     // (Not while a railway or tunnel is being fitted to the stretch just laid: its far ends reach past the road's end.)
     if (this.planned >= s || this.busy) return;
     while (this.planned < s + PLAN_PAD) this.addStretch();
+  }
+
+  /** One stretch of a special trip's road, laid by the trip: its curve, then its height, and its place's name. */
+  private layPlanned(plan: RoadPlan): void {
+    const s0 = this.planned;
+    const y0 = this.Y.length ? this.Y[this.Y.length - 1] : 0;
+    plan.lay({
+      i: this.stretches.length,
+      s0,
+      y0,
+      heading: () => this.end.h - this.mean,
+      piece: (len, k) => this.addPiece(len, k),
+      done: (place, road, y) => {
+        for (let k = this.Y.length; k < this.X.length; k++) this.Y.push(y(k * STEP)), this.SW.push(0);
+        this.stretches.push({ i: this.stretches.length, biome: 'mountain', s0, s1: this.planned, hills: 0, region: '', level: y0, cliff: false, road, place });
+        this.markCharacter(s0, road);
+      },
+    });
   }
 
   // ---- The curve -----------------------------------------------------------------
@@ -620,6 +642,7 @@ export class Route {
   // ---- Stretches: one landscape for a few minutes ------------------------------------
 
   private addStretch(): void {
+    if (this.plan) return this.layPlanned(this.plan);
     const i = this.stretches.length;
     const { biome, region } = this.journey.take();
     const next = this.journey.peek().biome;
@@ -1518,6 +1541,10 @@ export class Route {
     const s = known ? Math.max(0, q.s) : 0;
     const dist = known ? q.dist : 8000;
     const d = known ? q.d : 8000;
+    if (this.plan) {
+      const h = this.plan.ground(s, d, q.y);
+      return Object.assign(T, { h, bed: q.y, low: q.y, base: h, dist, d, s, wet: 0, fill: NaN, fillCore: false });
+    }
     const E = this.regional(x, z, T.w);
     // Near the road the landscape is exactly the road's; further out, the regional mix.
     // (Only close in: further out the nearest road can jump between stretches, and the land must not.)
@@ -1769,6 +1796,7 @@ export class Route {
   guides(a: number, b: number): Guide[] {
     this.ensure(b + 100);
     const out: Guide[] = [];
+    if (this.plan) return out; // (a trip gives its own lines)
     for (const run of this.poles) if (run.s1 > a && run.s0 < b) out.push({ kind: 'wire', s0: run.s0, s1: run.s1, d: run.d, y: (s) => this.wireY(run, s) });
     // Bridges give their own line (crossings.ts: each bridge style has its own shape).
     for (const f of this.fences) if (f.s1 > a && f.s0 < b) out.push({ kind: 'fence', s0: f.s0, s1: f.s1, d: f.d, y: (s) => this.fenceY(f, s) });

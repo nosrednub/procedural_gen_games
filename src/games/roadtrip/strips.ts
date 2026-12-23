@@ -474,8 +474,11 @@ export class Strips {
     // (The ribbons of one material are merged: a strip of road is three draws, gravel, asphalt and paint.)
     const byMat = new Map<THREE.Material, THREE.Mesh[]>();
     const add = (m: THREE.Mesh | null) => m && byMat.set(m.material as THREE.Material, [...(byMat.get(m.material as THREE.Material) ?? []), m]);
-    add(this.ribbon(s0, s1, ROAD.far - 1.1, ROAD.far, 0.02, GRAVEL));
-    add(this.ribbon(s0, s1, ROAD.near, ROAD.shoulder, 0.02, GRAVEL));
+    // (On a special trip the ground comes right up to the road: trips.ts.)
+    if (!this.route.plan) {
+      add(this.ribbon(s0, s1, ROAD.far - 1.1, ROAD.far, 0.02, GRAVEL));
+      add(this.ribbon(s0, s1, ROAD.near, ROAD.shoulder, 0.02, GRAVEL));
+    }
     add(this.ribbon(s0, s1, ROAD.far, ROAD.near, 0.03, ASPHALT));
     // Paint: white edge lines, a dashed yellow centre line. No passing near junctions: solid.
     add(this.ribbon(s0, s1, EDGE + 0.05, EDGE + 0.2, 0.035, PAINT, undefined, PAINT_W));
@@ -567,6 +570,7 @@ export class Strips {
    */
   private rails(group: THREE.Group, s0: number, s1: number): void {
     const r = this.route;
+    if (r.plan) return; // (a special trip builds its own: trips.ts)
     const p = { x: 0, z: 0 };
     for (const [d, look] of [[ROAD.shoulder + 0.35, 7], [ROAD.far - 1.35, -7]] as const) {
       // Rail wanted at s? Where the ground a few metres out drops well below the road.

@@ -6,6 +6,7 @@ import { ACHIEVEMENTS, BIOMES, BIOME_NAMES } from './ui-achievements';
 import { iconEl, type Icon } from './ui-icons';
 import { store } from './ui-store';
 import { mountStrip } from './stories';
+import { TRIPS } from './trips';
 import { mountPrefs } from './ui-prefs';
 import { mountCam } from './ui-cam';
 import { drawMap, mapFacts, type MapData } from './ui-map';
@@ -251,6 +252,14 @@ export class Tablet {
       const e = j[`biome:${x}`];
       const c = el('span', `rtui-chip${e ? '' : ' no'}`, lc, e ? BIOME_NAMES[x] : '?');
       if (e && e.n > 1) el('i', '', c, `×${e.n}`);
+    }
+    // A special trip's places, once one has been taken.
+    for (const t of TRIPS) {
+      const ids = Object.keys(t.places);
+      const been = ids.filter((k) => j[`place:${k}`]);
+      if (!been.length) continue;
+      const c = section(t.name, `${been.length} of ${ids.length}`);
+      for (const k of ids) el('span', `rtui-chip${been.includes(k) ? '' : ' no'}`, c, been.includes(k) ? t.places[k].name : '?');
     }
     const list = (prefix: string, title: string, empty: string) => {
       const items = Object.values(j).filter((e) => e.id.startsWith(prefix));

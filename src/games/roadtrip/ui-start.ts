@@ -6,6 +6,7 @@
 import { mountPrefs } from './ui-prefs';
 import { mountCam } from './ui-cam';
 import { BIOMES, BIOME_NAMES } from './ui-achievements';
+import { TRIPS, tripChosen } from './trips';
 
 const SEASONS: [string, string][] = [
   ['', 'As it comes'],
@@ -59,9 +60,13 @@ export function installStart(): void {
     r.appendChild(c);
     host.appendChild(r);
   };
-  row('Start in', 'biome', [['', 'Somewhere gentle'], ...BIOMES.map((b): [string, string] => [b, BIOME_NAMES[b]])], q.get('biome') && (BIOMES as string[]).includes(q.get('biome')!) ? q.get('biome')! : '');
-  row('Season', 'season', SEASONS, seasonNow);
-  row('Weather', 'weather', WEATHERS, q.get('weather') ?? '');
+  // A special trip is a world of its own (trips.ts): the landscapes, seasons and weather are the open road's.
+  row('Special trip', 'trip', [['', 'The open road'], ...TRIPS.map((t): [string, string] => [t.id, t.name])], tripChosen?.id ?? '');
+  if (!tripChosen) {
+    row('Start in', 'biome', [['', 'Somewhere gentle'], ...BIOMES.map((b): [string, string] => [b, BIOME_NAMES[b]])], q.get('biome') && (BIOMES as string[]).includes(q.get('biome')!) ? q.get('biome')! : '');
+    row('Season', 'season', SEASONS, seasonNow);
+    row('Weather', 'weather', WEATHERS, q.get('weather') ?? '');
+  }
   // How much is written over the picture, and whether touches glint (saved; no reload needed).
   mountPrefs(host, 'srow-prefs');
   mountCam(host, 'srow-prefs');
