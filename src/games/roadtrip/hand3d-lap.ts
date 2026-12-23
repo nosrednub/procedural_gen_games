@@ -1,7 +1,7 @@
 // The child's other arm: the one that isn't out of the window. The same rig as that one (arm-rig.ts) on the other side,
 // with another job: it lies in the lap. The hand is on a thigh, over a knee, on the seat's edge; it moves from one to
 // another now and then, by the mood, and has small habits there (a scratch, a drum of the fingers); it takes hold of the
-// seat when the car brakes or swings, and comes up to the door when the child leans on it.
+// seat when the car brakes or swings or the child leans far out, and now and then points at something great.
 //
 // The hand is laid on what is really there: the leg as it is posed this frame (body3d.ts legSpot), the seat, the door. A
 // place gives a spot, the way out of the surface and the way the fingers lie; the wrist follows from those, and the
@@ -17,13 +17,13 @@ import { ArmRig, clamp, DEG, FLEX_MIN, smooth, span, V, WG_DEV, WG_EXT, WG_FLEX 
 import { basisInto, type Body3D } from './body3d';
 import { ARMREST, WINDOW_Z } from './cabin-geom';
 import { CHILD } from './child-body';
-import { FORE, UPPER, FINGERS } from './hand3d-mesh';
+import { B_THUMB, FINGERS, FORE, THUMB, UPPER } from './hand3d-mesh';
 import { skinMaterial } from './hand3d-mat';
-import { FLEX, N, TH, TUCK } from './hand-motion';
+import { FLEX, N, TFAN, TH, TUCK } from './hand-motion';
 import { BODY_NOW } from './head';
 
-/** Where the hand lies: on its own thigh, over the knee, across on the other thigh, hanging on to the seat's edge, propped on the seat by the hip, palm up in the lap (asleep), on the door's armrest, pointing at something. */
-export type LapPlace = 'thigh' | 'knee' | 'across' | 'edge' | 'prop' | 'slack' | 'door' | 'point';
+/** Where the hand lies: on its own thigh, over the knee, across on the other thigh, hanging on to the seat's edge, propped on the seat by the hip, rolled over in the lap (asleep), pointing at something. */
+export type LapPlace = 'thigh' | 'knee' | 'across' | 'edge' | 'prop' | 'slack' | 'point';
 type Why = 'tug' | 'lean' | 'glass' | 'great' | null;
 /** The places it chooses between by itself. */
 const PLACES: readonly LapPlace[] = ['thigh', 'knee', 'across', 'edge', 'prop', 'slack'];
@@ -41,7 +41,9 @@ export interface LapInput {
   beat: number;
   /** The other hand is busy: a fidget of its own, coming down to the door or going up again. */
   other: boolean;
-  /** 0..1 the child leaning on the door, drawing on the glass. */
+  /** The player is steering it. */
+  busy: boolean;
+  /** 0..1 the window up and the other hand drawing on it. */
   glass: number;
   /** How far the other arm has the torso leaning (m). */
   lean: number;
@@ -85,12 +87,13 @@ export class LapArm extends ArmRig {
   private seed: number;
   private ch = new Float32Array(N);
   // ---- What it is up to ----
-  /** Why it is where it is, when that isn't its own idea: hanging on as the car tugs, the body leaning far out, leaning on the door, something great. */
+  /** Why it is where it is, when that isn't its own idea: hanging on as the car tugs, the body leaning far out, drawing on the glass, something great. */
   private why: Why = null;
   private speed = 0;
   private slow = 0;
   private hold = 0;
-  private since = 0;
+  private far = 0;
+  private leaning = false;
   private still = 0;
   private dwell = 6;
   private greatIn = 8;
@@ -108,6 +111,8 @@ export class LapArm extends ArmRig {
   private du = 0;
   private da = 0;
   private dy = 0;
+  /** How far back from the seat's edge it holds on (m). */
+  private back = 0;
   /** This frame's input. */
   private o!: LapInput;
   // ---- The place asked for, this frame (car space): the spot, out of the surface, along the fingers ----
@@ -120,6 +125,10 @@ export class LapArm extends ArmRig {
   private moveT = -1;
   private moveLen = 1;
   private lift = 0;
+  /** Where it set off from, and that visit's own du, da, dy. */
+  private from: LapPlace = 'thigh';
+  private was3 = [0, 0, 0];
+  private balked = false;
   private r0 = new Float64Array(6);
   private v0 = new Float64Array(6);
   private lastW = V();
@@ -130,9 +139,16 @@ export class LapArm extends ArmRig {
   private started = false;
   // ---- The fingers: each one's knuckle and middle joint, as they close ----
   private curl = new Float64Array(8);
+  private lifts = new Float64Array(4);
+  // ---- The palm: the skin's own points that would touch first (the hand's frame), and how far it is let down on them ----
+  private pads: Float64Array;
+  /** Off the surface by this much more than the palm's own depth (m): down until something touches. */
+  private bed = 0;
+  /** 0..1 the thumb lifted out of the way of what is under it. */
+  private thumb = 0;
   // Scratch.
-  private balls = new Float64Array(5 * 24);
-  private clear = new Float64Array(24);
+  private balls = new Float64Array(5 * 48);
+  private clear = new Float64Array(48);
   private vX = V();
   private vY = V();
   private vZ = V();
@@ -151,6 +167,7 @@ export class LapArm extends ArmRig {
     this.seed = ((Math.abs(seed) * 48271 + 11) % 2147483646) + 1;
     this.poleV.set(-0.45, -0.62, 0.64).normalize();
     this.mesh.visible = false;
+    this.pads = padsOf(geometry);
   }
 
   private dice(): number {
@@ -181,14 +198,18 @@ export class LapArm extends ArmRig {
     // lets go a moment after it is over.
     if (dt > 1e-5) this.slow += (clamp((this.speed - o.speed) / dt, -9, 9) - this.slow) * Math.min(1, dt * 7);
     this.speed = o.speed;
-    const tug = this.slow > 1.7 || Math.abs(o.swing) > 1.15;
-    this.hold = tug ? 1.3 : Math.max(0, this.hold - dt);
-    this.since += dt;
+    const held = this.hold > 0 ? 0.85 : 1;
+    const tug = this.slow > 2.2 * held || Math.abs(o.swing) > 1.3 * held;
+    this.hold = tug ? 2.2 : Math.max(0, this.hold - dt);
+    // (The body leaning far after the other hand: for a while, not a reach that comes and goes.)
+    this.far = clamp(this.far + (o.lean > 0.146 ? dt : this.far > 0 ? -dt * 0.5 : dt), -7, 4);
+    if (this.far > 1.6) this.leaning = true;
+    else if (this.far < 0.05) this.leaning = false;
     this.dwell -= dt;
     this.greatIn -= dt;
     if (this.moveT < 0) this.still += dt;
     else this.still = 0;
-    const why: Why = this.hold > 0 ? 'tug' : o.lean > 0.135 ? 'lean' : o.glass > 0.7 ? 'glass' : null;
+    const why: Why = this.hold > 0 ? 'tug' : this.leaning ? 'lean' : o.glass > 0.7 ? 'glass' : null;
     if (this.force) {
       if (this.force !== this.place) this.go(this.force);
     } else if (this.why === 'great') {
@@ -196,21 +217,30 @@ export class LapArm extends ArmRig {
       if (this.dwell <= 0) this.settle();
     } else if (why !== this.why && (why === 'tug' || this.moveT < 0)) {
       this.why = why;
-      if (why === 'tug') this.go('edge', 0.7), (this.dwell = 9);
-      else if (why === 'lean') this.go(this.dice() < 0.5 ? 'prop' : 'edge'), (this.dwell = 60);
-      else if (why === 'glass') this.go('door'), (this.dwell = 60);
-      else this.dwell = Math.min(this.dwell, 0.4 + this.dice() * 1.6);
-    } else if (o.event && this.greatIn <= 0 && !why && !o.other && M.sleepy < 0.3) {
+      // (Already holding on: it only holds.)
+      const on = this.place === 'edge' || this.place === 'prop';
+      if (why === 'tug') {
+        if (!on) this.go('edge', 0.7);
+      } else if (why === 'lean') {
+        if (!on) this.go(this.dice() < 0.5 ? 'prop' : 'edge');
+      }
+      // (Drawing on the glass: the other hand steadies the child. The door itself is past its reach, the other shoulder in between.)
+      else if (why === 'glass') this.go('knee');
+      // (Over: it stays where it is a while.)
+      else this.dwell = 3 + this.dice() * 8;
+    } else if (o.event && this.greatIn <= 0 && !why && !o.other && !o.busy && M.sleepy < 0.3) {
       // Something great: now and then the hand comes up and points. (Not every time: it would be a tic.)
-      this.greatIn = 25 + this.dice() * 40;
-      if (this.dice() < 0.7) {
+      this.greatIn = 45 + this.dice() * 80;
+      if (this.dice() < 0.75) {
         this.why = 'great';
         this.go('point', 0.85);
         this.dwell = 2 + this.dice() * 0.8;
       }
-    } else if (this.moveT < 0 && this.strain > 0.35) {
-      // (It can't lie here as the body is now, too far off or something in the way: somewhere nearer.)
+    } else if (this.moveT < 0 && this.strain > 0.35 && why !== 'tug') {
+      // (It can't lie here as the body is now, too far off or something in the way: somewhere nearer, for a while.)
       this.settle();
+      this.leaning = false;
+      this.far = -7;
     } else if (this.dwell <= 0 && this.moveT < 0 && !why && !this.habit) {
       if (o.other) this.dwell = 0.6;
       else this.settle();
@@ -227,7 +257,7 @@ export class LapArm extends ArmRig {
     const w = this.odds;
     w[0] = 5 + 2 * bo - 3 * sl; // thigh
     w[1] = 2.6 + 2.2 * bo + 3 * ex - 2.2 * sl; // knee
-    w[2] = 2.4 + 1.5 * bo + 1.2 * sl; // across
+    w[2] = this.o.lean > 0.12 || this.o.glass > 0.3 ? 0 : 2.4 + 1.5 * bo + 1.2 * sl; // across (the chest is over it when the child leans)
     w[3] = 0.6 + 1.4 * bo + 2 * ex - 0.5 * sl; // edge
     w[4] = 0.8 + 1.4 * bo - 0.7 * sl; // prop
     w[5] = 0.15 + 9 * sl; // slack
@@ -268,7 +298,7 @@ export class LapArm extends ArmRig {
     const beat = o.beat >= 0 ? 0.25 : 0;
     if (skin && x < 0.4 - beat) this.start('scratch');
     else if (skin && x < 0.55 - beat) this.start('rub');
-    else if (p !== 'slack' && p !== 'door') this.start(x < 0.82 ? 'drum' : 'tap');
+    else if (p !== 'slack') this.start(x < 0.82 ? 'drum' : 'tap');
     else this.next = 6;
   }
   /** Begin a habit now. */
@@ -282,6 +312,8 @@ export class LapArm extends ArmRig {
 
   /** Off to another place: what is left of this pose is carried along and fades (carry). */
   private go(to: LapPlace, quick = 1): void {
+    this.from = this.place;
+    this.was3[0] = this.du; this.was3[1] = this.da; this.was3[2] = this.dy;
     this.place = to;
     this.strain = 0;
     // (Never quite the same spot twice.)
@@ -305,8 +337,11 @@ export class LapArm extends ArmRig {
     this.wrap = 1;
     switch (this.place) {
       case 'knee':
-        B.legSpot(1, K1 - 0.055 + du * 0.4, -0.1 + da, s);
-        yaw += 0.12;
+        // (The heel of the hand up a little, the fingers down over the kneecap.)
+        B.legSpot(1, K1 - 0.045 + du * 0.3, -0.02 + da * 0.7, s);
+        yaw += 0.3;
+        dip = 0.2;
+        off = 0.006;
         break;
       case 'across':
         B.legSpot(0, 0.265 + du * 0.6, -0.5 + da * 0.6, s);
@@ -314,13 +349,18 @@ export class LapArm extends ArmRig {
         this.wrap = 0.8;
         break;
       case 'edge':
-        this.put(s, SEAT_X - SEAT_R + SEAT_R * 0.42, SEAT_Y - SEAT_R * (1 - 0.907), 0.262, 0.42, 0.907, 0, 1, 0, 0.05);
+        // (Over the round of it; further back along the cushion when the body has taken the shoulder too far off.)
+        this.put(s, SEAT_X - SEAT_R + SEAT_R * 0.34 - this.back, SEAT_Y - SEAT_R * 0.06 * Math.max(0, 1 - this.back * 30), 0.268, 0.34 * Math.max(0, 1 - this.back * 30), 0.94, 0, 1, 0, 0.05);
         yaw *= 0.3;
+        // (Back from the edge the cushion is flat, and the wrist would have to bend back too far: up on the fingers.)
+        dip = 0.45 * smooth(0, 0.035, this.back);
         break;
       case 'prop':
-        this.put(s, -0.6 + du, SEAT_Y, 0.25, 0, 1, 0, 1, 0, -0.25);
+        // (On its fingers and the front of the palm, the heel off the cushion: a wrist doesn't bend back far enough to lie flat under the shoulder.)
+        this.put(s, -0.57 + du * 0.6, SEAT_Y, 0.235, 0, 1, 0, 1, 0, -0.3);
         yaw *= 0.5;
-        this.wrap = 0.5;
+        dip = 0.42;
+        off = 0.014;
         break;
       case 'slack':
         // (Asleep: the hand has rolled over onto its little finger's edge, half open.)
@@ -329,13 +369,9 @@ export class LapArm extends ArmRig {
         roll = 1.25;
         this.wrap = 0;
         break;
-      case 'door':
-        this.put(s, -0.46, ARMREST.top, REST_Z + 0.035, 0, 1, 0, 0.8, 0, 0.6);
-        yaw = 0;
-        break;
       case 'point': {
         const S = this.S;
-        this.put(s, S.x + 0.33, S.y + 0.02, -S.z + 0.1, -0.28, 0.92, -0.2, 0.9, 0.3, 0.3);
+        this.put(s, S.x + 0.375, S.y + 0.055, -S.z + 0.125, -0.24, 0.94, -0.1, 0.9, 0.24, 0.36);
         yaw = 0;
         this.wrap = 0;
         break;
@@ -349,7 +385,7 @@ export class LapArm extends ArmRig {
     if (this.habit === 'scratch') {
       // The heel of the hand comes up, the fingertips stay down and go to and fro.
       off += 0.02 * hk;
-      dip = 0.3 * hk;
+      dip += 0.3 * hk;
       slide = 0.009 * hk * Math.sin(this.habitT * (24 + 6 * this.habitA));
     } else if (this.habit === 'rub') {
       off += 0.002 * hk;
@@ -361,19 +397,20 @@ export class LapArm extends ArmRig {
     x.addScaledVector(n, -x.dot(n)).normalize();
     // The fingers' way: the place's, turned toward the forearm's own as far as the wrist doesn't bend aside (on the skin, about the way out of it).
     x.applyAxisAngle(n, yaw);
-    // (The forearm as it would lie with the elbow hanging easily, a little out from the side: from the one it has, the two chase each other.)
+    // (The forearm as it would lie with the elbow hanging easily, a little out from the side, or, over the knee, raised in front of it: from the one it has, the two chase each other.)
     {
-      const a = this.vA.set(s[0] - this.S.x + 0.02, s[1] - this.S.y + 0.17, -s[2] - this.S.z - 0.09);
+      const far = this.place === 'knee' ? 0.55 : 0;
+      const a = this.vA.set(s[0] - this.S.x + 0.02 - 0.17 * far, s[1] - this.S.y + 0.17 - 0.1 * far, -s[2] - this.S.z - 0.09 - 0.05 * far);
       a.addScaledVector(n, -a.dot(n));
       if (a.lengthSq() > 1e-5) {
         const z = this.vZ.crossVectors(n, x);
         const aside = Math.atan2(-a.dot(z), a.dot(x));
-        const most = 14 * DEG;
+        const most = 7 * DEG;
         x.applyAxisAngle(n, clamp(aside - clamp(aside, -most, most), -1, 1));
       }
     }
     // How far the hand's middle is off the surface: the palm's depth, or half the hand's breadth on its edge.
-    off += PALM_Y * Math.cos(roll) + EDGE_Y * Math.sin(roll);
+    off += this.bed + PALM_Y * Math.cos(roll) + EDGE_Y * Math.sin(roll);
     const W = this.wantW.set(s[0], s[1], -s[2]).addScaledVector(n, off).addScaledVector(x, slide);
     if (dip) {
       // (Dipped about the knuckles, so the fingers stay where they were.)
@@ -418,8 +455,24 @@ export class LapArm extends ArmRig {
       const far = Math.sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
       const turn = Math.sqrt(r[3] * r[3] + r[4] * r[4] + r[5] * r[5]);
       this.moveLen *= clamp(0.42 + far * 1.7 + turn * 0.12, 0.45, 1.25);
-      this.lift = Math.min(0.065, 0.02 + far * 0.2);
       this.moveT = 0;
+      if (!this.over(Math.min(0.05, 0.018 + far * 0.16)) && !this.force && !this.balked && this.place !== 'thigh') {
+        // (No clear way there, the chest or the other arm being over it: it stays, or lies on the thigh, which is always open.)
+        if (this.from === 'point') this.go('thigh');
+        else {
+          this.place = this.from;
+          this.du = this.was3[0]; this.da = this.was3[1]; this.dy = this.was3[2];
+          this.dwell = 1.5 + this.dice() * 3;
+        }
+        this.why = null;
+        this.moveT = this.moveT === 0 ? -1 : this.moveT;
+        this.aim();
+        this.balked = true;
+        this.carry(dt);
+        this.balked = false;
+        return;
+      }
+      this.moveLen *= 1 + 2 * this.lift;
     }
     W.copy(this.wantW);
     Q.copy(this.wantQ);
@@ -429,13 +482,8 @@ export class LapArm extends ArmRig {
       const t = this.moveT;
       if (t >= T) this.moveT = -1;
       else {
-        const u = t / T;
+        this.along(t, T, W);
         const w = this.vA;
-        w.x = this.left(0, t, T); w.y = this.left(1, t, T); w.z = this.left(2, t, T);
-        W.add(w);
-        // (Up off the one and down onto the other.)
-        const hump = 16 * u * u * (1 - u) * (1 - u) * this.lift;
-        W.y += hump;
         w.x = this.left(3, t, T); w.y = this.left(4, t, T); w.z = this.left(5, t, T);
         const a = w.length();
         if (a > 1e-6) Q.premultiply(this.qa.setFromAxisAngle(w.multiplyScalar(1 / a), a));
@@ -445,6 +493,7 @@ export class LapArm extends ArmRig {
     const d = this.vA.subVectors(W, this.S);
     const l = d.length();
     this.short = l > FAR ? l - FAR : 0;
+    if (this.place === 'edge') this.back = clamp(this.back + (l - FAR + 0.006) * Math.min(1, dt * 8), 0, 0.12);
     if (l > FAR || l < NEAR) W.copy(this.S).addScaledVector(d, clamp(l, NEAR, FAR) / (l || 1));
     if (this.started && dt > 1e-5) {
       this.velW.subVectors(W, this.lastW).multiplyScalar(1 / dt);
@@ -452,6 +501,55 @@ export class LapArm extends ArmRig {
     }
     this.lastW.copy(W);
     this.lastQ.copy(Q);
+  }
+  /** The wrist's way at time t of T, added to where it is going (W): what is left of where it was, and up off the one place and down onto the other. */
+  private along(t: number, T: number, W: THREE.Vector3): void {
+    // (Down first out of the last place's reach, or up first: going up, the height leads and the rest follows; coming
+    // down, the height goes last. So a hand on the seat comes up beside the thigh and over it, not through it.)
+    const up = this.r0[1] < 0;
+    const T1 = T * 0.72;
+    const late = t - (T - T1);
+    const ty = up ? t : late;
+    const tx = up ? late : t;
+    W.x += tx < 0 ? this.r0[0] : tx >= T1 ? 0 : this.left(0, tx, T1);
+    W.z += tx < 0 ? this.r0[2] : tx >= T1 ? 0 : this.left(2, tx, T1);
+    W.y += ty < 0 ? this.r0[1] : ty >= T1 ? 0 : this.left(1, ty, T1);
+    const u = t / T;
+    W.y += 16 * u * u * (1 - u) * (1 - u) * this.lift;
+  }
+  /** How high the hand must go over what is between (at least `least`): the way tried out, a little higher each time, until it is clear. False if there is no clear way. */
+  private over(least: number): boolean {
+    const P = this.balls;
+    const T = this.moveLen;
+    // (The legs as they are now: they move little in the time.)
+    let best = -9;
+    let bestLift = least;
+    for (this.lift = least; this.lift < 0.2; this.lift += 0.02) {
+      let n = 0;
+      for (let i = 1; i < 8; i++) {
+        const t = (i / 8) * T;
+        const w = this.vX.copy(this.wantW);
+        this.along(t, T, w);
+        // (The middle of the hand, the fingers and the thumb, near enough: turned part of the way.)
+        const q = this.qa.copy(this.lastQ).slerp(this.wantQ, smooth(0, 1, i / 8));
+        for (let k = 0; k < 4; k++) {
+          const p = (k < 3 ? this.vY.set(k * 0.045, 0, 0) : this.vY.set(0.05, -0.008, -0.062)).applyQuaternion(q).add(w);
+          const b = n++ * 5;
+          P[b] = p.x;
+          P[b + 1] = p.y;
+          P[b + 2] = -p.z;
+          P[b + 3] = k === 3 || i === 1 || i === 7 ? 0.006 : 0.024;
+          P[b + 4] = 1;
+        }
+      }
+      this.gapsAll(n);
+      let low = 9;
+      for (let i = 0; i < n; i++) low = Math.min(low, this.clear[i]);
+      if (low > 0) return true;
+      if (low > best) (best = low), (bestLift = this.lift);
+    }
+    this.lift = bestLift;
+    return best > -0.012;
   }
   /** What is left of residual i at time t of T: from where and how fast it was, to nothing, at rest. */
   private left(i: number, t: number, T: number): number {
@@ -481,11 +579,20 @@ export class LapArm extends ArmRig {
     let best = 0;
     let cost = 1e9;
     const c = this.costs;
-    for (let i = 0; i < TRIES; i++) {
-      const phi = ((i / (TRIES - 1)) * 2 - 1) * SWEEP;
-      this.trial(i, phi);
-      if (c[i] < cost) (cost = c[i]), (best = i);
-    }
+    for (let i = 0; i < TRIES; i++) this.trial(i, ((i / (TRIES - 1)) * 2 - 1) * SWEEP);
+    if (this.started && (this.moveT < 0 || this.moveT > this.moveLen * 0.35)) {
+      // (Where it lies, or arriving, the elbow only eases downhill from where it is: over a hump to a better place on the
+      // far side it would swing out and take the hand with it. It may do that setting off.)
+      best = clamp(Math.round((this.swivel / SWEEP + 1) * 0.5 * (TRIES - 1)), 0, TRIES - 1);
+      for (;;) {
+        const l = best > 0 ? c[best - 1] : 1e9;
+        const r = best < TRIES - 1 ? c[best + 1] : 1e9;
+        if (l < c[best] && l <= r) best--;
+        else if (r < c[best]) best++;
+        else break;
+      }
+      cost = c[best];
+    } else for (let i = 0; i < TRIES; i++) if (c[i] < cost) (cost = c[i]), (best = i);
     // (Between the tries: the bottom of the curve through the best and its neighbours.)
     let at = best;
     if (best > 0 && best < TRIES - 1) {
@@ -498,7 +605,7 @@ export class LapArm extends ArmRig {
     if (this.moveT < 0) this.strain = cost > 1.5 || this.short > 0.012 ? this.strain + dt : Math.max(0, this.strain - dt);
     this.price = cost;
     const to = ((at / (TRIES - 1)) * 2 - 1) * SWEEP;
-    this.swivel = this.started ? this.swivel + (to - this.swivel) * (1 - Math.exp(-dt * 14)) : to;
+    this.swivel = this.started ? this.swivel + (to - this.swivel) * (1 - Math.exp(-dt * 10)) : to;
     this.elbowAt(this.swivel, this.E);
     this.started = true;
   }
@@ -523,7 +630,7 @@ export class LapArm extends ArmRig {
       P[b + 1] = A.y + (B.y - A.y) * f;
       P[b + 2] = -(A.z + (B.z - A.z) * f);
       P[b + 3] = THICK[k];
-      P[b + 4] = k === 0 ? 0 : 1;
+      P[b + 4] = 1;
     }
     this.gapsAll(m);
     let c = 0;
@@ -547,7 +654,7 @@ export class LapArm extends ArmRig {
     c += out(5 * DEG - tw) + out(tw - 165 * DEG) + out(Math.abs(dev) - (WG_DEV - 3 * DEG)) + out(ext - (WG_EXT - 6 * DEG)) + out(WG_FLEX + 6 * DEG - ext);
     // (Hanging, given nothing else; and near where it was.)
     const dp = phi - this.swivel;
-    c += phi * phi * 0.12 + (this.started ? dp * dp * 0.05 : 0);
+    c += phi * phi * 0.3 + (this.started ? dp * dp * 0.05 : 0);
     this.costs[i] = c;
   }
 
@@ -622,7 +729,8 @@ export class LapArm extends ArmRig {
       let z = F.mcp[2];
       let th = 0;
       for (let j = 0; j < 3; j++) {
-        th += fan[1 + j];
+        // (As it would lie: a finger lifted off to drum is asked about where it will land.)
+        th += fan[1 + j] + (j === 0 ? this.lifts[k] : 0);
         const l = F.len[j];
         const ct = Math.cos(th) * l;
         const st = Math.sin(th) * l;
@@ -665,13 +773,49 @@ export class LapArm extends ArmRig {
       const mostM = hangM + (1.15 - hangM) * wrap;
       const mostP = hangP + (1.2 - hangP) * wrap;
       // (A joint turned by x moves what is past it by about its reach times x.)
-      const goM = clamp(((all - 0.0008) / 0.07) * 0.6, -9 * dt, 5 * dt);
-      const goP = clamp(((mid - 0.0008) / 0.045) * 0.6, -9 * dt, 5 * dt);
+      const goM = clamp(((all - 0.0008) / 0.07) * (all < 0 ? 1.1 : 0.6), -15 * dt, 5 * dt);
+      const goP = clamp(((mid - 0.0008) / 0.045) * (mid < 0 ? 0.9 : 0.6), -15 * dt, 5 * dt);
       const m = c[k * 2] + goM;
       const p = c[k * 2 + 1] + goP;
       // (Past what the place asks for, it eases back to it.)
-      c[k * 2] = m > mostM ? Math.max(mostM, c[k * 2] - 4 * dt) : Math.max(-0.3, m);
+      c[k * 2] = m > mostM ? Math.max(mostM, c[k * 2] - 4 * dt) : Math.max(-0.2, m);
       c[k * 2 + 1] = p > mostP ? Math.max(mostP, c[k * 2 + 1] - 4 * dt) : Math.max(0, p);
+    }
+    // ---- The palm let down on what is under it, the thumb held clear ----
+    {
+      const pads = this.pads;
+      const n = pads.length / 3;
+      for (let j = 0; j < n + 3; j++) {
+        const b = j * 5;
+        P[b + 3] = 0;
+        P[b + 4] = 1;
+        if (j < n) {
+          const px = pads[j * 3], py = pads[j * 3 + 1], pz = pads[j * 3 + 2];
+          P[b] = W.x + X.x * px + Y.x * py + Z.x * pz;
+          P[b + 1] = W.y + X.y * px + Y.y * py + Z.y * pz;
+          P[b + 2] = -(W.z + X.z * px + Y.z * py + Z.z * pz);
+        } else {
+          // (The thumb's two joints and the ball of its tip, as last drawn, moved along with the hand.)
+          const e = this.bones[B_THUMB + Math.min(2, j - n + 1)].matrix.elements;
+          const l = j - n === 2 ? THUMB.len[2] * 0.7 : 0;
+          P[b] = e[12] + e[0] * l + W.x - this.drawnW.x;
+          P[b + 1] = e[13] + e[1] * l + W.y - this.drawnW.y;
+          P[b + 2] = -(e[14] + e[2] * l + W.z - this.drawnW.z);
+          P[b + 3] = THUMB.r[j - n + 1] + 0.0012;
+        }
+      }
+      let low = 9;
+      for (let k = 0; k < 4; k++) if (c[k * 2] < -0.13) for (let j = 0; j < 6; j++) low = Math.min(low, G[k * 6 + j]);
+      this.gapsAll(n + 3);
+      for (let j = 0; j < n; j++) low = Math.min(low, G[j]);
+      const th = this.drawnOnce ? Math.min(G[n], G[n + 1], G[n + 2]) : 0;
+      // (Something has come down on the hand, or it can't be got clear of what it is on: it won't stay long, mind.)
+      if (this.moveT < 0 && low < -0.006) this.strain += 3 * dt;
+      this.thumb = clamp(this.thumb + clamp(-(th - 0.001) * 14, -1.5 * dt, 8 * dt), 0, 1);
+      if (this.thumb >= 1) low = Math.min(low, th);
+      if (on > 0.4 && this.place !== 'point') this.bed = clamp(this.bed + clamp((0.0006 - low) * 0.5, -0.12 * dt, 0.4 * dt), -0.012, 0.035);
+      this.drawnW.copy(W);
+      this.drawnOnce = true;
     }
     this.tuck += ((point ? 1 : 0) - this.tuck) * (1 - Math.exp(-dt * 7));
     // ---- Drumming, tapping: a finger lifts off and comes down again (only ever off: it lands where it lay) ----
@@ -691,14 +835,19 @@ export class LapArm extends ArmRig {
         up = lifted(f - Math.floor(f), 0.42);
       } else if (tap && k < 2) up = 1.15 * lifted(beat - Math.floor(beat), 0.5);
       up *= hk * 0.42;
+      this.lifts[k] = up;
       ch[FLEX + k * 3] = c[k * 2] - REST_M[k] - up;
       ch[FLEX + k * 3 + 1] = c[k * 2 + 1] - REST_P[k];
     }
-    ch[TH + 1] = 0.12;
-    ch[TH + 2] = 0.1;
+    ch[TFAN] = -0.75 * this.thumb;
+    ch[TH] = -0.35 * this.thumb;
+    ch[TH + 1] = 0.12 * (1 - 1.6 * this.thumb);
+    ch[TH + 2] = 0.1 * (1 - 2 * this.thumb);
     ch[TUCK] = this.tuck;
   }
   private tuck = 0;
+  private drawnW = V();
+  private drawnOnce = false;
 
   // ---- In the picture? ----
   private look(): void {
@@ -734,6 +883,27 @@ export class LapArm extends ArmRig {
   }
 }
 
+/** The palm's lowest skin in each of a grid of patches from the wrist to the knuckles, and its two edges (x, y, z each, the hand's frame). */
+function padsOf(g: THREE.BufferGeometry): Float64Array {
+  const pos = g.getAttribute('position');
+  const NX = 4;
+  const NZ = 4;
+  const best = new Int32Array(NX * (NZ + 2)).fill(-1);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const z = pos.getZ(i);
+    if (x < -0.012 || x >= 0.056 || Math.abs(z) > 0.036) continue;
+    const cx = Math.floor(((x + 0.012) / 0.068) * NX);
+    const low = cx * (NZ + 2) + Math.min(NZ - 1, Math.floor(((z + 0.036) / 0.072) * NZ));
+    if (best[low] < 0 || pos.getY(i) < pos.getY(best[low])) best[low] = i;
+    const lo = cx * (NZ + 2) + NZ;
+    if (best[lo] < 0 || z > pos.getZ(best[lo])) best[lo] = i;
+    if (best[lo + 1] < 0 || z < pos.getZ(best[lo + 1])) best[lo + 1] = i;
+  }
+  const out: number[] = [];
+  for (const i of best) if (i >= 0) out.push(pos.getX(i), pos.getY(i), pos.getZ(i));
+  return Float64Array.from(out);
+}
 /** A finger's lift through one beat (0..1): up over the last `w` of it, down on the beat. */
 function lifted(f: number, w: number): number {
   const u = (f - (1 - w)) / w;

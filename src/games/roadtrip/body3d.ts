@@ -750,6 +750,10 @@ function roundOf(B: Bind, from: number, rings: number, seg: number, y0: number):
       r[n * GRID_A + q] = col[i] + (col[j] - col[i]) * clamp((a - ang[i]) / (d || 1), 0, 1);
     }
   }
+  // (Past an edge, the shorts' hem, a hand bridges the step down to the skin: the thickness falls away from it no steeper
+  // than this, so a finger laid over the hem doesn't have its middle in the cloth.)
+  for (let n = 1; n < rows; n++) for (let q = 0; q < GRID_A; q++) r[n * GRID_A + q] = Math.max(r[n * GRID_A + q], r[(n - 1) * GRID_A + q] - GRID * 0.3);
+  for (let n = rows - 2; n >= 0; n--) for (let q = 0; q < GRID_A; q++) r[n * GRID_A + q] = Math.max(r[n * GRID_A + q], r[(n + 1) * GRID_A + q] - GRID);
   return { x0, rows, y0, r };
 }
 
@@ -1168,8 +1172,10 @@ export class Body3D {
         const h = q - Math.floor(q);
         const r =
           (T.r[m * GRID_A + j] * (1 - h) + T.r[m * GRID_A + j1] * h) * (1 - f) + (T.r[(m + 1) * GRID_A + j] * (1 - h) + T.r[(m + 1) * GRID_A + j1] * h) * f;
-        const d = rho - r;
-        const gap = (past > 0 ? (d > 0 ? Math.sqrt(d * d + past * past) : past) : d) - P[b + 3];
+        // (Past the end at the knee, the round of the kneecap: a ball about the joint. Anywhere else, a flat end.)
+        const knee = !torso && past > 0 && (part & 1 ? x < x0 : x > x1);
+        const d = (knee ? Math.sqrt(rho * rho + past * past) : rho) - r;
+        const gap = (past > 0 && !knee ? (d > 0 ? Math.sqrt(d * d + past * past) : past) : d) - P[b + 3];
         if (gap < out[i]) out[i] = gap;
       }
     }

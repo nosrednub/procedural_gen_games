@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import type { Hand3D, Hand3DInput } from './hand3d';
 import { HAND_LAYER, WIN_Z } from './hand3d';
-import { B_UPPER, B_FA, B_HAND, B_FINGER, B_THUMB, FINGERS, THUMB } from './hand3d-mesh';
+import { B_UPPER, B_FA, B_HAND, B_FINGER, B_THUMB, FINGERS, FORE, THUMB, UPPER } from './hand3d-mesh';
 import { POSES } from './hand-motion';
 import type { HandPose } from './hand-intent';
 import { LAYOUT } from './interior';
@@ -825,4 +825,37 @@ export function grasp(h: Hand3D) {
     length: mm(FINGERS[1].mcp[0] + FINGERS[1].len[0] + FINGERS[1].len[1] + FINGERS[1].len[2]),
     finger: mm(FINGERS[1].len[0] + FINGERS[1].len[1] + FINGERS[1].len[2]),
   };
+}
+
+/**
+ * The other arm (hand3d-lap.ts) as drawn, against everything it might go into: how deep (m, 0 none) its skin is in the
+ * child's own body, the seat, the door and the arm at the window, and where the deepest point is. Every `every`th vertex.
+ * (The top of the arm comes out of the shoulder: its first `from` metres aren't asked about the torso.)
+ */
+export function lapDepth(h: Hand3D, every = 3, from = 0.1) {
+  const L = h.left as unknown as { mesh: THREE.SkinnedMesh; root: THREE.Object3D; body: { gaps(P: Float64Array, n: number, out: Float64Array): void }; gapsAll(n: number): void; balls: Float64Array; clear: Float64Array; bones: THREE.Bone[] };
+  const g = L.mesh.geometry;
+  const pos = g.getAttribute('position');
+  const n = Math.floor(pos.count / every);
+  const keep = [L.balls, L.clear];
+  L.balls = new Float64Array(n * 5);
+  L.clear = new Float64Array(n);
+  const v = new THREE.Vector3();
+  const x0 = -UPPER - FORE + from;
+  L.root.updateMatrixWorld(true);
+  L.mesh.skeleton.update();
+  for (let i = 0; i < n; i++) {
+    L.mesh.getVertexPosition(i * every, v);
+    v.toArray(L.balls as unknown as number[], i * 5);
+    L.balls[i * 5 + 2] *= -1;
+    L.balls[i * 5 + 3] = 0;
+    L.balls[i * 5 + 4] = pos.getX(i * every) < x0 ? 0 : 1;
+  }
+  L.gapsAll(n);
+  let worst = 0;
+  let at = -1;
+  for (let i = 0; i < n; i++) if (L.clear[i] < worst) (worst = L.clear[i]), (at = i);
+  const res = { depth: +(-worst).toFixed(4), bind: at < 0 ? null : [pos.getX(at * every), pos.getY(at * every), pos.getZ(at * every)].map((q) => +q.toFixed(3)), car: at < 0 ? null : Array.from(L.balls.slice(at * 5, at * 5 + 3)).map((q) => +q.toFixed(3)) };
+  [L.balls, L.clear] = keep;
+  return res;
 }

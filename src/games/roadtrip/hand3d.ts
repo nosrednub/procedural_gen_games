@@ -508,6 +508,10 @@ if (typeof window !== 'undefined') {
     async shot(o: { pose?: string; view?: string; w?: number; h?: number; tip?: Pt; window?: number; roll?: number } = {}) {
       return current && (await import('./hand3d-check')).shot(current, o);
     },
+    /** How deep the other arm's skin is in anything (hand3d-check.ts lapDepth). */
+    async lapDepth(every?: number) {
+      return current && (await import('./hand3d-check')).lapDepth(current, every);
+    },
     /** How the thumb and the fingers meet, as drawn (hand3d-check.ts). */
     async grasp() {
       return current && (await import('./hand3d-check')).grasp(current);
@@ -1158,7 +1162,7 @@ export class Hand3D extends ArmRig {
     this.ms = performance.now() - t0;
   }
   /** What the other arm is told each frame (one object, filled in again). */
-  private lapIn: LapInput = { t: 0, speed: 0, swing: 0, event: false, beat: -1, other: false, glass: 0, lean: 0, arm: new Float64Array(12), view: null };
+  private lapIn: LapInput = { t: 0, speed: 0, swing: 0, event: false, beat: -1, other: false, busy: false, glass: 0, lean: 0, arm: new Float64Array(12), view: null };
   /** The other arm, after the body it lies on: it is told what this one is doing, and keeps out of its way. */
   private lap(o: Hand3DInput): void {
     const l = this.lapIn;
@@ -1168,6 +1172,7 @@ export class Hand3D extends ArmRig {
     l.event = !!o.event;
     l.beat = o.beat ?? -1;
     l.other = this.motion.idleKind !== null || (this.rest.arm > 0.02 && this.rest.arm < 0.98);
+    l.busy = o.steer;
     l.glass = this.glassG;
     l.lean = this.torso.length();
     l.view = o.view ?? null;
