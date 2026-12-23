@@ -1163,9 +1163,8 @@ export const FLORA_BANDS = Math.ceil(ALL_SPECIES.length / FCOLS);
 export const FLORA: Record<string, number> = Object.fromEntries([...TREES.map((n, i) => [n, i]), ...SHRUBS.map((n, i) => [n, 16 + i]), ...TREES_MORE.map((n, i) => [n, 32 + i]), ...EXTRAS.map((n, i) => [n, 32 + TREES_MORE.length + i])]);
 /** Is this flora index a tree (not a shrub)? (A snag is a dead tree: it stands with the trees.) */
 export const isTreeCell = (cell: number): boolean => cell < 16 || (cell >= 32 && cell < 32 + TREES_MORE.length) || cell === FLORA.snag;
-/** Rocks (all geologies, rocks.ts), and the small things drawn only in 3D (no billboard beyond the hand-over). */
+/** Rocks (all geologies, rocks.ts). */
 export const ROCK_CELLS: ReadonlySet<number> = new Set(['boulder', 'sandstone', 'hoodoo', 'granite', 'basalt', 'limestone', 'slate'].map((n) => FLORA[n]));
-export const ONLY3D_CELLS: ReadonlySet<number> = new Set(['log', 'birchlog', 'stump', 'tumbleweed', 'driftwood', 'lantern'].map((n) => FLORA[n]));
 /** The species name of a flora index. */
 export const floraName = (cell: number): string => ALL_SPECIES[cell]?.name ?? '';
 /** Billboard sizes (metres) per flora index, and which never lose their leaves. */
@@ -1217,15 +1216,15 @@ export function primeFlora(seed: number, d: FloraData): void {
   painted.set(seed, d);
 }
 
-/** The flora atlas as canvases, and its colour pixels (alpha says where the plant is). */
-export function floraAtlases(seed: number): { colour: HTMLCanvasElement; normal: HTMLCanvasElement; pixels: Uint8ClampedArray } {
+/** One band of the flora atlas (four seasons of FCOLS plants) as canvases, and all its colour pixels (alpha says where the plant is). */
+export function floraAtlases(seed: number, band: number): { colour: HTMLCanvasElement; normal: HTMLCanvasElement; pixels: Uint8ClampedArray } {
   const d = painted.get(seed) ?? floraAtlasData(seed);
   painted.delete(seed);
   const mk = (data: Uint8ClampedArray<ArrayBuffer>) => {
     const cv = document.createElement('canvas');
     cv.width = d.w;
-    cv.height = d.h;
-    cv.getContext('2d')!.putImageData(new ImageData(data, d.w, d.h), 0, 0);
+    cv.height = CELL * 4;
+    cv.getContext('2d')!.putImageData(new ImageData(data, d.w, d.h), 0, -band * cv.height);
     return cv;
   };
   return { colour: mk(d.colour), normal: mk(d.normal), pixels: d.colour };

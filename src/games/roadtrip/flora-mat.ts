@@ -27,12 +27,18 @@ export const floraU = {
   /** The sun's direction in view space and its colour (intensity included), for light through leaves. */
   uSunV: { value: new THREE.Vector3(0, 1, 0) },
   uSunC: { value: new THREE.Color(1, 1, 1) },
-  /** Near trees are 3D up to uLodNear metres from the camera, billboards beyond (a dithered band uLodBand wide). */
-  uLodNear: { value: 100 },
-  uLodBand: { value: 12 },
-  /** Shrubs, hedges and boulders hand over nearer; and each plant's own hand-over is jittered by up to ±uLodJit/2, so there's no ring. */
-  uLodShrub: { value: 55 },
-  uLodJit: { value: 40 },
+  /** How far along the road the car is (m): what the near trees' hand-overs are measured from (HANDOVER_GLSL). */
+  uCarS: { value: 0 },
+  /** A tree beside the road turns 3D when the car is uLodNear metres of road from it, a card before (a dithered band uLodBand long). */
+  uLodNear: { value: 110 },
+  uLodBand: { value: 14 },
+  /** Is the world drawn antialiased (main.ts applies the picture's rung)? Cards' soft edges need it. */
+  uMsaa: { value: 1 },
+  /** Shrubs, hedges and boulders hand over nearer; and each plant's own hand-over is jittered by up to ±uLodJit/2, so they don't all change at once. */
+  uLodShrub: { value: 62 },
+  uLodJit: { value: 30 },
+  /** Trees nearer than this along the road have their full detail (shrubs at 0.6 of it), the far version before. */
+  uLodHi: { value: 58 },
   /**
    * Where the near tiles' plants give way to the far tiles' (metres from the camera): the near
    * tiles plant everything round the road but only reach a few hundred metres, so the far tiles
@@ -48,15 +54,38 @@ export const floraU = {
   uRockVarnish: { value: 0 },
 };
 
+/** Whatever their road says, plants this near the eye (m) are 3D, and in full detail (a road doubling back on itself). */
+export const NEAR_3D = 45;
+export const NEAR_HI = 28;
 /**
- * Where a plant hands over from 3D to its billboard (metres from the camera): per plant
- * (rnd 0..1, the same number on both), kind 1 tree, 2 shrub. Needs uLodNear, uLodShrub, uLodJit.
+ * Where a plant hands over from its card to its 3D self, and that from the far version to the near one.
+ *
+ * Measured along the road, not from the eye: by the eye, a tree standing as far out as the hand-over
+ * itself would change just as it came abeam, in the middle of the window. By the road every tree changes
+ * once, well ahead, at the picture's left, while it is small. `lane` (scenery.ts, by how far out from the
+ * road it stands): 0 always a card, 1 the far 3D version, 2 the near one too.
+ *
+ * The same numbers are worked out in tree-pool.ts (which plants to draw at all). Needs uLodNear,
+ * uLodShrub, uLodJit, uLodHi, uCarS. rnd: the plant's random number; kind 1 tree, 2 shrub; dEye its
+ * distance from the eye.
  */
 export const HANDOVER_GLSL = /* glsl */ `
-  float handOver(float rnd, float kind) {
+  float handAt(float rnd, float kind) {
     float sh = step(1.5, kind);
     return mix(uLodNear, uLodShrub, sh) + (rnd - 0.5) * uLodJit * mix(1.0, 0.5, sh);
+  }
+  float handGap(float s, float lane, float kind, float dEye) {
+    float full = mix(uLodNear, uLodShrub, step(1.5, kind));
+    return min(lane > 0.5 ? abs(s - uCarS) : 1e6, dEye * full / ${NEAR_3D.toFixed(1)});
+  }
+  float hiAt(float rnd, float kind) {
+    return (uLodHi + (rnd - 0.5) * 10.0) * mix(1.0, 0.6, step(1.5, kind));
+  }
+  float hiGap(float s, float lane, float dEye) {
+    return min(lane > 1.5 ? abs(s - uCarS) : 1e6, dEye * uLodHi / ${NEAR_HI.toFixed(1)});
   }`;
+/** How long the change from the far 3D version to the near one takes (m of road). */
+export const HI_BAND = 10;
 
 /**
  * Alpha-tested textures thin out in their small mipmaps (coverage averages away), so
@@ -131,21 +160,26 @@ const SNOW_GLSL = /* glsl */ `
 /**
  * Billboards that face the camera with an atlas cell per instance (aCell: column
  * + band * cols), the season row picked in the shader. `rows` is rows per band
- * (4 seasons). Instances: aCell, aRnd (0..1), aLod (1: a tree, 2: a shrub, that
- * hands over to its 3D self nearer than handOver(); 0: always a billboard; plus 4 for a
- * near tile's plant, shown inside uRing, or 8 for a far tile's roadside plant, shown beyond it).
+ * (4 seasons). From CARD0 on, aCell is a picture of the plant's own 3D model (`cards`: tree-cards.ts).
+ * Instances: aCell, aRnd (0..1), aLod (1: a tree, 2: a shrub, that hands over to its 3D self
+ * near the car (HANDOVER_GLSL); 0: always a billboard; plus 4 for a near tile's plant, shown inside
+ * uRing, or 8 for a far tile's copy of it, shown beyond), and aHand: x its place along the road (m),
+ * y its lane (HANDOVER_GLSL), z how far below the true ground it stands (a far tile's land is sunk by
+ * the road: it comes up as the near tile takes over), w when it was planted (s: it fades in from then).
  *
  * Lit like a volume, not a sprite: every pixel carries the normal and occlusion
  * it was painted with (`nrm`), so the crown is lit by the scene's sun and sky
  * (Lambert), darker inside, glowing at its fringe when the sun is behind it.
  */
-export function floraMaterial(map: THREE.Texture, nrm: THREE.Texture, cols: number, bands: number, cellPx = 128): THREE.MeshLambertMaterial {
+export function floraMaterial(map: THREE.Texture, nrm: THREE.Texture, cols: number, bands: number, cellPx: number, cards: { colour: THREE.Texture; facing: THREE.Texture; cols: number; rows: number; first: number; px: number }): THREE.MeshLambertMaterial {
   const m = new THREE.MeshLambertMaterial({ map, alphaTest: 0.5, side: THREE.DoubleSide, alphaToCoverage: true });
   m.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, floraU);
     sh.uniforms.uCols = { value: cols };
     sh.uniforms.uRows = { value: bands * 4 };
     sh.uniforms.uNrm = { value: nrm };
+    sh.uniforms.uCardC = { value: cards.colour };
+    sh.uniforms.uCardN = { value: cards.facing };
     sh.vertexShader = sh.vertexShader
       .replace(
         '#include <common>',
@@ -153,9 +187,14 @@ export function floraMaterial(map: THREE.Texture, nrm: THREE.Texture, cols: numb
         attribute float aCell;
         attribute float aRnd;
         attribute float aLod;
-        uniform float uCols, uRows, uTime, uSeason, uWind, uFlip, uWindPhase, uSnowLine, uLodNear, uLodBand, uLodShrub, uLodJit, uRing, uRingBand, uFarEnd;
+        attribute vec4 aHand;
+        uniform float uCols, uRows, uTime, uSeason, uWind, uFlip, uWindPhase, uSnowLine, uLodNear, uLodBand, uLodShrub, uLodJit, uLodHi, uCarS, uRing, uRingBand, uFarEnd;
         uniform vec2 uWindDir;
         varying vec2 vUvA, vUvB;
+        // The card's own right and up in view space (a picture of a model turns to face the eye), and the
+        // corner of its picture in the texture (x below 0: a painted cell).
+        varying vec3 vRight, vUp;
+        varying vec2 vCell;
         varying float vF, vRnd, vAlt, vShow, vHide;
         ${HANDOVER_GLSL}
         ${ALT_GLSL}
@@ -176,6 +215,9 @@ export function floraMaterial(map: THREE.Texture, nrm: THREE.Texture, cols: numb
           vRnd = aRnd;
           // Above the snow line the plant is snowy too, whatever the season's cover.
           vAlt = aboveSnowLine(instanceMatrix[3].xyz);
+          float ci = aCell - ${cards.first.toFixed(1)};
+          vCell = ci < -0.5 ? vec2(-1.0) : vec2(mod(ci + 0.5, ${cards.cols.toFixed(1)}) - 0.5, floor((ci + 0.5) / ${cards.cols.toFixed(1)}));
+          if (ci > -0.5) vUvA = vUvB = uv;
         }`,
       )
       .replace(
@@ -191,26 +233,47 @@ export function floraMaterial(map: THREE.Texture, nrm: THREE.Texture, cols: numb
         // Drawn where the screen dither falls in [vHide, vShow): near trees are 3D, so the billboard
         // fades in only beyond uLodNear; near tiles' plants give way to the far tiles' at uRing
         // (the same dither, so exactly one of the two shows); far trees fade out before the far tiles end.
-        float dCam = length(mvPosition.xyz);
+        // (Measured from the true ground for both copies: from the far one's sunk foot, on a canyon's wall, there
+        // would be some metres of road with neither.)
+        vUp = (viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz;
+        float dCam = length(mvPosition.xyz + vUp * aHand.z);
         float ring = floor(aLod / 4.0 + 0.01);
         float kind = aLod - ring * 4.0;
-        float ho = handOver(aRnd, kind);
+        float ho = handAt(aRnd, kind);
         float rf = smoothstep(uRing - uRingBand, uRing, dCam);
-        vShow = (kind > 0.5 ? smoothstep(ho, ho + uLodBand, dCam) : 1.0) * (ring > 1.5 ? rf : 1.0) * (1.0 - smoothstep(uFarEnd - 450.0, uFarEnd, dCam));
+        vShow = (kind > 0.5 ? smoothstep(ho, ho + uLodBand, handGap(aHand.x, aHand.y, kind, dCam)) : 1.0) * (ring > 1.5 ? rf : 1.0) * (1.0 - smoothstep(uFarEnd - 450.0, uFarEnd, dCam));
+        // (Woods on land built late, on a slow device, come in softly.)
+        vShow *= smoothstep(0.0, 3.0, uTime - aHand.w);
         vHide = ring > 0.5 && ring < 1.5 ? rf : 0.0;
         // Far woods: crowns swell with distance so they overlap into one canopy instead of dots.
         scl *= 1.0 + smoothstep(350.0, 2200.0, dCam) * 0.7;
-        mvPosition.xy += q * scl * step(vHide + 0.001, vShow);
+        scl *= step(vHide + 0.001, vShow);
+        // A far copy by the road comes up to the true ground over the last stretch before its near self takes over.
+        mvPosition.xyz += vUp * aHand.z * (1.0 - smoothstep(uRing, uRing + 160.0, dCam));
+        if (vCell.x < -0.5) {
+          vRight = vec3(1.0, 0.0, 0.0);
+          mvPosition.xy += q * scl;
+        } else {
+          // Standing upright and square to the eye, swaying exactly as the model does (tree-mat.ts).
+          vRight = normalize(cross(mvPosition.xyz, vUp));
+          float hn = position.y;
+          float tall = scl.y;
+          float sw = (sin(uTime * 1.1 + aRnd * 6.28) * 0.5 + sin(uTime * 2.3 + aRnd * 17.0) * 0.2 + gust * 0.9) * (0.15 + uWind);
+          vec3 lean = (viewMatrix * vec4(uWindDir.x, 0.0, uWindDir.y, 0.0)).xyz * sw * hn * hn * tall * 0.022;
+          mvPosition.xyz += vRight * position.x * scl.x + vUp * position.y * scl.y + lean;
+        }
         gl_Position = projectionMatrix * mvPosition;`,
       );
     sh.fragmentShader = sh.fragmentShader
       .replace(
         '#include <common>',
         `#include <common>
-        uniform float uSnow, uRows, uCols;
-        uniform sampler2D uNrm;
+        uniform float uSnow, uRows, uCols, uMsaa;
+        uniform sampler2D uNrm, uCardC, uCardN;
         uniform vec3 uSunV, uSunC;
         varying vec2 vUvA, vUvB;
+        varying vec3 vRight, vUp;
+        varying vec2 vCell;
         varying float vF, vRnd, vAlt, vShow, vHide;
         ${HASH_GLSL}
         ${SNOW_GLSL}
@@ -223,7 +286,43 @@ export function floraMaterial(map: THREE.Texture, nrm: THREE.Texture, cols: numb
         vec3 fN = vec3(0.0, 0.0, 1.0);
         float fAO = 1.0;
         float fTr = 1.0;
-        {
+        bool card = vCell.x > -0.5;
+        float leafy = 0.0;
+        // The picture's true coverage, and how much to use it (near; far woods close up into canopy).
+        float airy = 0.0;
+        float airyK = 0.0;
+        if (card) {
+          // A picture of the 3D model: its colour and facing as the model has them (stored times coverage).
+          vec2 cs = vec2(${cards.cols.toFixed(1)}, ${cards.rows.toFixed(1)});
+          vec2 gx = dFdx(vUvA) / cs, gy = dFdy(vUvA) / cs;
+          vec2 tsz = cs * ${cards.px.toFixed(1)};
+          float lod = max(0.0, 0.5 * log2(max(dot(gx * tsz, gx * tsz), dot(gy * tsz, gy * tsz))));
+          float far = smoothstep(1.8, 4.2, lod);
+          // (Kept off its neighbours' pictures in the small mipmaps.)
+          vec2 edge = vec2(min(0.4, 0.5 * exp2(lod) / ${cards.px.toFixed(1)}));
+          vec2 uvC = (floor(vCell + 0.5) + clamp(vUvA, edge, 1.0 - edge)) / cs;
+          vec4 c = textureGrad(uCardC, uvC, gx, gy);
+          vec4 n = textureGrad(uCardN, uvC, gx, gy);
+          float inv = 1.0 / max(c.a, 0.004);
+          vec3 col = c.rgb * inv;
+          col *= col;
+          vec3 nn = n.xyz * inv * 2.0 - 1.0;
+          float code = n.a * inv;
+          leafy = smoothstep(0.2, 0.35, code);
+          fAO = mix(1.0, clamp((code - 0.4) / 0.6, 0.0, 1.0), leafy);
+          fTr = leafy;
+          float sn = max(uSnow, vAlt) * mix(smoothstep(0.25, 0.7, nn.y) * 0.9, smoothstep(0.1, 0.6, nn.y) * 0.85, leafy);
+          col = mix(col, vec3(0.9, 0.92, 0.96) * mix(1.0, 0.94, leafy), sn);
+          // Far off it settles into the slope as the painted plants do (below).
+          float dl = dot(col, vec3(0.3, 0.55, 0.15));
+          col = mix(col, vec3(dl) * vec3(0.92, 0.95, 0.9), far * 0.2) * (1.0 - far * 0.12);
+          fAO = mix(fAO, 0.7, far * 0.8 * leafy);
+          fN = normalize(vRight * nn.x + vUp * nn.y + cross(vRight, vUp) * nn.z + 1e-5);
+          fN = normalize(mix(fN, vec3(0.0, 0.35, 0.94), far * 0.75));
+          diffuseColor = vec4(col, clamp(c.a * (1.0 + lod * mix(0.28, 0.6, far)), 0.0, 1.0));
+          airy = c.a;
+          airyK = 1.0 - smoothstep(1.4, 2.6, lod);
+        } else {
           // How small the tree is on screen (its mip level): far away it should read as soft canopy,
           // not leaf-level detail, so detail, dithers and lighting texture all fade out with it.
           vec2 gx = dFdx(vUvA), gy = dFdy(vUvA);
@@ -259,22 +358,31 @@ export function floraMaterial(map: THREE.Texture, nrm: THREE.Texture, cols: numb
           diffuseColor = vec4(c.rgb * (0.92 + vRnd * 0.16), c.a);
         }`,
       )
+      .replace(
+        '#include <alphatest_fragment>',
+        `#include <alphatest_fragment>
+        // (three hardens the edge to all or nothing: a card's crown would close up solid beside its airy model.
+        // Its picture knows how much of each pixel the leaves cover.)
+        // (Only with antialiasing: without it any coverage at all would draw the whole pixel.)
+        if (airyK * uMsaa > 0.0) diffuseColor.a = mix(diffuseColor.a, airy, airyK);`,
+      )
       .replace('#include <normal_fragment_maps>', `normal = fN;`)
       .replace(
         '#include <lights_fragment_end>',
         `#include <lights_fragment_end>
         {
           // The heart of the crown is shaded by the rest of it.
-          float ao = mix(0.42, 1.0, fAO);
+          // (A picture of a model: the very light the model has, tree-mat.ts.)
+          float ao = mix(card ? 0.3 : 0.42, 1.0, fAO);
           reflectedLight.indirectDiffuse *= ao;
-          reflectedLight.directDiffuse *= mix(0.6, 1.0, fAO);
+          reflectedLight.directDiffuse *= mix(card ? 0.45 : 0.6, 1.0, fAO);
           // Sun through the leaves: most where we look toward the sun, most at the thin fringe.
           // Not through trunks and limbs (they'd glow orange at sunset) and as the 3D leaves do, so
           // a tree doesn't change colour at the hand-over.
           float edge = 1.0 - fN.z;
           float back = pow(saturate(dot(normalize(-vViewPosition), uSunV)), 4.0);
           float wrap = saturate(dot(-fN, uSunV) * 0.6 + 0.4);
-          reflectedLight.directDiffuse += uSunC * diffuseColor.rgb * RECIPROCAL_PI * fTr * (back * (0.6 + 1.0 * edge) * 1.9 + wrap * 0.22 * ao);
+          reflectedLight.directDiffuse += uSunC * diffuseColor.rgb * RECIPROCAL_PI * fTr * (card ? back * 2.2 * (0.4 + 0.6 * fAO) + wrap * 0.3 * ao : back * (0.6 + 1.0 * edge) * 1.9 + wrap * 0.22 * ao);
         }`,
       );
   };
