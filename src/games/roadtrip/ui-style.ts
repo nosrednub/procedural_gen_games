@@ -222,10 +222,14 @@ body.touch #rtui .rtui-corner .rtui-ico { width: 26px; height: 26px; }
 #rtui .rtui-quick button.lit:first-child { background: #c9523a; color: #fff8e8; }
 #rtui .rtui-how { display: none; align-self: center; padding: 0 10px; font-size: 14px; font-weight: 600; line-height: 1.35; color: #6b563f; }
 #rtui .rtui-quick.hand .rtui-how { display: block; }
-#rtui .rtui-quick.hand.open ~ .rtui-cam[data-s="follow"] { display: none; }
+#rtui:has(.rtui-quick.hand.open) .rtui-cam[data-s="follow"] { display: none; }
 #rtui .rtui-fist { position: absolute; left: -42px; top: -42px; width: 84px; height: 84px; border-radius: 50%; display: none; pointer-events: none; z-index: 29;
   background: conic-gradient(#e3a24f var(--p, 0deg), rgba(252,246,230,.55) 0); mask: radial-gradient(closest-side, transparent 78%, #000 80%); -webkit-mask: radial-gradient(closest-side, transparent 78%, #000 80%); }
-#rtui .rtui-fist.on { display: block; }
+#rtui .rtui-fist.on { display: block; z-index: 32; }
+#rtui .rtui-point { position: absolute; left: -13px; top: -13px; width: 26px; height: 26px; box-sizing: border-box; border-radius: 50%; display: none; pointer-events: none; z-index: 33;
+  background: rgba(227,162,79,.92); border: 3px solid #fffaf0; box-shadow: 0 1px 7px rgba(50,32,14,.6); }
+#rtui .rtui-point.on { display: block; }
+#rtui .rtui-point.shut { background: #4b3a2a; border-width: 7px; }
 @media (max-height: 520px) { #rtui .rtui-quick.hand { gap: 5px; padding: 8px; } #rtui .rtui-quick.hand button { font-size: 14px; min-height: 40px; } }
 @media (max-height: 520px) { #rtui .rtui-quick { grid-template-columns: 1fr 1fr; } }
 @media (prefers-reduced-motion: reduce) {

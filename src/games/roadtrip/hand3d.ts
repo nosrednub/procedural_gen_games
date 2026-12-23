@@ -136,6 +136,9 @@ const DRAW_IN = 0.45;
 const ELBOW_STEP = 0.0165;
 /** The most the spot the arm is solved for moves in a frame at 60 fps (reference pixels): a little quicker than the arrows move the hand. */
 const AIM_SLEW = 12;
+/** While the player's own hand leads it (camera control), the arm keeps up with a real one: the spot moves up to this many times as far a frame, and the wrist and hand turn this many times as fast. */
+const LIVE_AIM = 3;
+const LIVE_TURN = 2.6;
 /** How fast the elbow swivels round the shoulder-to-wrist line at most (radians a second). */
 const PHI_RATE = 12;
 /** How firmly it swings to where it should be (1/s: critically damped). */
@@ -762,6 +765,7 @@ export class Hand3D {
     mi.steer = o.steer;
     mi.intent = intent;
     mi.live = o.live;
+    this.liveK = o.live ? clamp(o.live.k, 0, 1) : 0;
     this.motion.update(mi);
     const M = this.motion;
     const D = M.draw;
@@ -826,7 +830,7 @@ export class Hand3D {
     {
       const dx = at[0] - aim[0];
       const dy = at[1] - aim[1];
-      const k = Math.min(1, (AIM_SLEW * dt * 60) / Math.max(1e-6, hypot2(dx, dy)));
+      const k = Math.min(1, (AIM_SLEW * (1 + (LIVE_AIM - 1) * this.liveK) * dt * 60) / Math.max(1e-6, hypot2(dx, dy)));
       aim[0] += dx * k;
       aim[1] += dy * k;
     }
@@ -1435,6 +1439,8 @@ export class Hand3D {
    * eased into its range with a soft knee, then followed by a critically damped spring (firm: it
    * arrives without wobbling). Nothing here hangs or sags.
    */
+  /** 0..1 the player's own hand, on camera, leads this one. */
+  private liveK = 0;
   private wrist(D: Float32Array, dt: number): void {
     this.tau = clamp(dbg.roll ?? D[ROLL], -0.05, 1.05) * Math.PI + this.bank;
     const roll = soft(this.tau, ROLL_MIN, ROLL_MAX, 0.12);
@@ -1446,13 +1452,16 @@ export class Hand3D {
     const dev = soft(D[YAW] * 0.9, -W_DEV, W_DEV, 0.3);
     const n = Math.max(1, Math.ceil(dt / (1 / 240)));
     const h = dt / n;
+    const quick = 1 + (LIVE_TURN - 1) * this.liveK;
+    const w = 18 * quick;
+    const r = 16 * quick;
     for (let i = 0; i < n; i++) {
       // ω 18 for the wrist (quick, firm), 16 for the forearm's roll (a turn of the whole forearm).
-      this.wExtV += (324 * (ext - this.wExt) - 36 * this.wExtV) * h;
+      this.wExtV += (w * w * (ext - this.wExt) - 2 * w * this.wExtV) * h;
       this.wExt += this.wExtV * h;
-      this.wDevV += (324 * (dev - this.wDev) - 36 * this.wDevV) * h;
+      this.wDevV += (w * w * (dev - this.wDev) - 2 * w * this.wDevV) * h;
       this.wDev += this.wDevV * h;
-      this.wRollV += (256 * (roll - this.wRoll) - 32 * this.wRollV) * h;
+      this.wRollV += (r * r * (roll - this.wRoll) - 2 * r * this.wRollV) * h;
       this.wRoll += this.wRollV * h;
     }
     this.wExt = clamp(this.wExt, W_FLEX, W_EXT + (WG_EXT - 3 * DEG - W_EXT) * this.palmS);
@@ -1506,7 +1515,7 @@ export class Hand3D {
     this.orientHand();
     // (Never `handQ.slerpQuaternions(x, handQ, k)`: three.js copies x over handQ first, and the hand never turns.)
     this.qTo.copy(this.handQ);
-    this.qNext.copy(this.qPrev).slerp(this.qTo, 1 - Math.exp(-HAND_TURN * dt));
+    this.qNext.copy(this.qPrev).slerp(this.qTo, 1 - Math.exp(-HAND_TURN * (1 + (LIVE_TURN - 1) * this.liveK) * dt));
     this.handQ.copy(this.qPrev);
   }
   private qTo = new THREE.Quaternion();

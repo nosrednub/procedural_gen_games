@@ -365,7 +365,7 @@ function moveHand(dt: number, t: number) {
   } else if (steering && cam.target) {
     // The player's own hand on camera (cam-input.ts): already smooth, so it is followed closely
     // (gently at first, as the hand is found: a short glide over to it).
-    const k = 1 - Math.exp(-dt * (3 + 29 * cam.grip * cam.grip));
+    const k = 1 - Math.exp(-dt * (3 + 117 * cam.grip * cam.grip));
     const to = arm.clampTip([cam.target[0], cam.target[1]]);
     handVX = (((to[0] / REF_W) * 2 - 1 - handX) * k) / Math.max(dt, 1e-3);
     handV = ((1 - (to[1] / REF_H) * 2 - handY) * k) / Math.max(dt, 1e-3);

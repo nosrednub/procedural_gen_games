@@ -55,6 +55,9 @@ export const TUNE = {
   right: 'Right',
   /** A hand seen this close (picture widths) to where the followed one should be is that hand. */
   match: 0.3,
+  /** How fast a trembling value is followed (1/s), and how fast its speed is (Steady). */
+  calm: 7,
+  speed: 20,
   /** Unseen this long (ms) the hand is gone, and another may be followed. */
   gone: 300,
 };
@@ -84,12 +87,17 @@ function arc(a: V, b: V, v: V): V {
 /** Toward the camera, for the player. */
 const AHEAD: V = [0, 0, -1];
 
-/** One Euro filter: steady when the value is still, almost no lag when it moves fast. */
-class Euro {
+/**
+ * Steady when the value only trembles, at once when it really moves: how much of a change is taken goes by its
+ * size, not by a speed worked out over several pictures (which is late to every start and stop).
+ */
+class Steady {
   x = 0;
+  /** Its speed (a second). */
   v = 0;
   private t = -1;
-  constructor(private min: number, private beta: number) {}
+  /** A change under `still` is mostly tremble; one over `moved` is all the hand's. */
+  constructor(private still: number, private moved: number) {}
   reset(): void {
     this.t = -1;
     this.v = 0;
@@ -103,9 +111,11 @@ class Euro {
     }
     const dt = Math.max(1, t - this.t) / 1000;
     this.t = t;
-    const k = (hz: number) => 1 / (1 + 1 / (2 * Math.PI * hz * dt));
-    this.v += ((x - this.x) / dt - this.v) * k(3);
-    this.x += (x - this.x) * k(this.min + this.beta * Math.abs(this.v));
+    const by = x - this.x;
+    const calm = 1 - Math.exp(-dt * TUNE.calm);
+    const d = by * (calm + (1 - calm) * smooth(this.still, this.moved, Math.abs(by)));
+    this.x += d;
+    this.v += (d / dt - this.v) * (1 - Math.exp(-dt * TUNE.speed));
     return this.x;
   }
 }
@@ -222,9 +232,10 @@ export class HandReader {
   private cx = NaN;
   private cy = NaN;
   private f0: V = [0, 1, 0];
-  private fx = new Euro(1.1, 9);
-  private fy = new Euro(1.1, 9);
-  private joints = Array.from({ length: N }, () => new Euro(0.9, 0.8));
+  private fx = new Steady(0.002, 0.012);
+  private fy = new Steady(0.002, 0.012);
+  // (The wrist and forearm are read from the whole hand, so they shake less than a finger's joints.)
+  private joints = Array.from({ length: N }, (_, i) => (i < TFAN ? new Steady(0.03, 0.12) : new Steady(0.13, 0.42)));
   private pose: HandPose | 'space' | null = null;
   private next: HandPose | 'space' | null = null;
   private nextT = 0;

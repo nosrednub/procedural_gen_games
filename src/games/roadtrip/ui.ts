@@ -168,7 +168,7 @@ function install(): typeof ui {
   });
   const how = document.createElement('div');
   how.className = 'rtui-how';
-  how.textContent = 'Point at one, then close your hand to choose it.';
+  how.textContent = 'Point at one, then pinch and hold to choose it. Or hold a fist to close.';
   quick.appendChild(how);
   function quickDraw() {
     QUICK.forEach((q, i) => (qbtns[i].textContent = q.label()));
@@ -180,6 +180,7 @@ function install(): typeof ui {
     quick.classList.toggle('hand', open && byHand);
     camMenu.open = open && byHand;
     point(-1);
+    rects = null;
     quickT = 10;
     if (open && !byHand) cornerT = Math.max(cornerT, 10);
   }
@@ -190,34 +191,51 @@ function install(): typeof ui {
     qbtns[lit]?.classList.remove('lit');
     qbtns[(lit = i)]?.classList.add('lit');
   }
+  /** The menu's and its buttons' boxes, measured when it opens or changes (not every frame). */
+  let rects: { box: DOMRect; b: DOMRect[] } | null = null;
+  addEventListener('resize', () => (rects = null));
+  /** Where the hand points (px). */
+  const spot: [number, number] = [0, 0];
   camMenu.act = (what) => {
     if (what === 'open') return tablet.open || mode() === 'title' ? undefined : quickToggle(true, true);
-    if (what === 'pick') return qbtns[lit]?.click();
+    if (what === 'close') return quickToggle(false);
+    if (what === 'pick') return (rects = null), qbtns[lit]?.click();
     quickT = 10;
     // (The middle of the hand's box covers the whole menu: no need to stretch for the corners.)
-    const box = quick.getBoundingClientRect();
+    rects ??= { box: quick.getBoundingClientRect(), b: qbtns.map((b) => b.getBoundingClientRect()) };
+    const { box } = rects;
     const mid = (k: number) => Math.min(1, Math.max(0, (k - 0.22) / 0.56));
     const x = box.left + box.width * mid(camMenu.u);
     const y = box.top + box.height * mid(camMenu.v);
-    const far = qbtns.map((b) => {
-      const r = b.getBoundingClientRect();
-      return Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom));
-    });
+    const far = rects.b.map((r) => Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom)));
+    (spot[0] = x), (spot[1] = y);
     const near = far.indexOf(Math.min(...far));
     // (A little past the edge before the next one lights: a trembling hand doesn't flicker between two.)
     if (lit < 0 || far[lit] > far[near] + 7) point(near);
+    // (Closing takes as long as opening did: never by a slip.)
+    camMenu.need = lit === 0 ? 0.8 : 0.35;
   };
-  /** Fills round the child's hand while the fist is held. */
+  /** Where the hand points while the menu is open. */
+  const dot = document.createElement('div');
+  dot.className = 'rtui-point';
+  root.appendChild(dot);
+  /** Fills round the child's hand, or that dot, while the fist or the pinch is held. */
   const ring = document.createElement('div');
   ring.className = 'rtui-fist';
   root.appendChild(ring);
   function drawRing() {
-    const on = camMenu.hold > 0 && !quick.classList.contains('open');
-    ring.classList.toggle('on', on);
-    if (!on) return;
-    const at = handXY() ?? [frame.w / 2, frame.h * 0.6];
+    if (!cam.on) return void (dot.classList.remove('on'), ring.classList.remove('on'));
+    const open = camMenu.open && lit >= 0;
+    const full = Math.max(camMenu.hold, camMenu.press);
+    const base = root.getBoundingClientRect();
+    const at = open ? [spot[0] - base.left, spot[1] - base.top] : handXY() ?? [frame.w / 2, frame.h * 0.6];
+    dot.classList.toggle('on', open);
+    dot.classList.toggle('shut', camMenu.press > 0);
+    if (open) dot.style.transform = `translate(${at[0].toFixed(1)}px, ${at[1].toFixed(1)}px)`;
+    ring.classList.toggle('on', full > 0);
+    if (!full) return;
     ring.style.transform = `translate(${at[0].toFixed(1)}px, ${at[1].toFixed(1)}px)`;
-    ring.style.setProperty('--p', `${(camMenu.hold * 360).toFixed(0)}deg`);
+    ring.style.setProperty('--p', `${(full * 360).toFixed(0)}deg`);
   }
   // A touch anywhere else puts it away.
   addEventListener(

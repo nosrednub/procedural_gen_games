@@ -20,7 +20,7 @@ async function init(d: { bundle: string; wasm: string; model: string }): Promise
     HandLandmarker.createFromOptions(files, {
       baseOptions: { modelAssetPath: d.model, delegate },
       runningMode: 'VIDEO',
-      numHands: 2,
+      numHands: 1,
       minHandDetectionConfidence: 0.5,
       minHandPresenceConfidence: 0.4,
       minTrackingConfidence: 0.4,

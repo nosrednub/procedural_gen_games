@@ -116,7 +116,7 @@ async function onMain(): Promise<Detector> {
     HandLandmarker.createFromOptions(files, {
       baseOptions: { modelAssetPath: SOURCES.model, delegate },
       runningMode: 'VIDEO',
-      numHands: 2,
+      numHands: 1,
       minHandDetectionConfidence: 0.5,
       minHandPresenceConfidence: 0.4,
       minTrackingConfidence: 0.4,

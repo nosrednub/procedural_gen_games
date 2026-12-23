@@ -8,8 +8,8 @@
 // - `cam.live` is the hand itself, in the game's own joint channels (hand-motion.ts), laid over what
 //   the hand would do by itself with the eased `weight`;
 // - `cam.pose` is a gesture made on camera, which counts in Play as its key does (score.ts);
-// - a fist held for a moment opens the menu (`camMenu`, ui.ts): the hand then points at its buttons,
-//   and closing it (a pinch or a fist) presses the one it is on.
+// - a fist held for a moment opens the menu (`camMenu`, ui.ts) and closes it again: while it's open the
+//   hand points at its buttons, and a pinch, held for a moment, presses the one it is on.
 //
 // The camera's picture is never shown, saved or sent: frames go from the browser's camera to the
 // tracker in this page and are dropped, and only this moment's joint angles are kept.
@@ -72,15 +72,17 @@ export const camMenu = {
   /** 0..1 how long the fist has been held, of what it takes. */
   hold: 0,
   open: false,
+  /** 0..1 how long the pinch on a button has been held, of the `need` (seconds) that button asks. */
+  press: 0,
+  need: 0.3,
   /** Where the hand points while it's open (0..1 of the comfortable box). */
   u: 0.5,
   v: 0.5,
-  act: null as ((what: 'open' | 'move' | 'pick') => void) | null,
+  act: null as ((what: 'open' | 'close' | 'move' | 'pick') => void) | null,
 };
-/** Seconds: a fist this short is only a fist; then the ring fills for so long; a hand closed this long presses; open this long, it may close again. */
+/** Seconds: a fist this short is only a fist; then the ring fills for so long; a hand open this long may do the next thing. */
 const FIST_WAIT = 0.25;
 const FIST_FILL = 0.75;
-const PRESS = 0.12;
 const LET_GO = 0.12;
 /** The hand has been seen open since it last did something here. */
 let ready = false;
@@ -88,30 +90,37 @@ let ready = false;
 let spent = false;
 let shutT = 0;
 let openT = 0;
+let was: HandReading['pose'] = null;
 
 /** One step of the hand and the menu. `busy`: the hand is on something a fist holds (Play). */
-function menuStep(dt: number, r: HandReading, busy: boolean): void {
+function menuStep(dt: number, pose: HandReading['pose'], busy: boolean): void {
   const M = camMenu;
-  if (r.pose === 'fist' || r.pose === 'space') {
-    openT = 0;
-    if (!ready) return;
-    if (M.open) {
-      if ((shutT += dt) < PRESS) return;
-      (ready = false), (spent = true);
-      M.act?.('pick');
-    } else if (r.pose === 'fist' && !busy) {
-      shutT += dt;
-      M.hold = Math.min(1, Math.max(0, (shutT - FIST_WAIT) / FIST_FILL));
-      if (M.hold < 1) return;
-      (ready = false), (spent = true), (M.hold = 0);
-      M.act?.('open');
-    } else shutT = M.hold = 0;
+  if (pose !== was) shutT = M.hold = M.press = 0;
+  was = pose;
+  if (pose !== 'fist' && pose !== 'space') {
+    if ((openT += dt) >= LET_GO) (ready = true), (spent = false);
+    // (While the hand closes it stays on the button it was on.)
+    if (M.open) (M.u = place.u), (M.v = place.v), M.act?.('move');
     return;
   }
-  shutT = M.hold = 0;
-  if ((openT += dt) >= LET_GO) (ready = true), (spent = false);
-  // (While the hand closes it stays on the button it was on.)
-  if (M.open) (M.u = r.u), (M.v = r.v), M.act?.('move');
+  openT = 0;
+  if (!ready) return;
+  shutT += dt;
+  let done: 'open' | 'close' | 'pick';
+  if (pose === 'fist') {
+    if (!M.open && busy) return void (shutT = 0);
+    M.hold = Math.min(1, Math.max(0, (shutT - FIST_WAIT) / FIST_FILL));
+    if (M.hold < 1) return;
+    done = M.open ? 'close' : 'open';
+  } else {
+    if (!M.open) return;
+    M.press = Math.min(1, shutT / M.need);
+    if (M.press < 1) return;
+    done = 'pick';
+  }
+  (ready = false), (spent = true);
+  shutT = M.hold = M.press = 0;
+  M.act?.(done);
 }
 
 /** Unseen this long (ms, by the pictures' own times), the hand is held where it was; after that it is let go. */
@@ -123,11 +132,11 @@ const SILENT_MS = 1500;
  * to carry on at its speed, less and less so (this time constant, seconds), and what is shown is pulled after
  * that by a spring that keeps its own speed: a new picture bends its path, it never makes it step.
  */
-const CARRY = 0.16;
+const CARRY = 0.09;
 /** The springs' stiffness (1/s): as stiff as the pictures come often enough for (this over the time between two), within these. */
-const STIFF = 1.0;
-const PLACE = [11, 24];
-const JOINT = [8, 17];
+const STIFF = 1.4;
+const PLACE = [15, 28];
+const JOINT = [20, 36];
 /** The part of the picture the box covers: the window's opening, and the whole pane when the glass is up (main.ts clamps to the exact reach). */
 const OPEN = [585, 36, 1115, 545];
 const SHUT = [600, 40, 1312, 690];
@@ -180,7 +189,7 @@ function forget(): void {
   cam.target = null;
   cam.pose = null;
   cam.confidence = 0;
-  camMenu.hold = shutT = openT = 0;
+  camMenu.hold = camMenu.press = shutT = openT = 0;
   camMenu.open = ready = spent = false;
 }
 
@@ -236,11 +245,7 @@ export function camStep(dt: number, up: number, keys: boolean, busy = false): vo
   if (!cam.on && L.k === 0) return;
   const seen = look();
   const age = last ? camClock.now() - last.t : 0;
-  if (seen && last) menuStep(dt, last, busy);
-  else shutT = openT = camMenu.hold = 0;
-  // (With the menu open the hand is the menu's: the ride has the child's.)
-  const mine = seen && !camMenu.open;
-  if (mine && last) {
+  if (seen && last) {
     // Where the hand is now, not where it was when the picture was taken.
     const left = Math.exp(-Math.max(0, age) / 1000 / CARRY);
     const a = CARRY * (1 - left);
@@ -250,6 +255,14 @@ export function camStep(dt: number, up: number, keys: boolean, busy = false): vo
     const w = Math.min(PLACE[1], Math.max(PLACE[0], STIFF / every));
     [place.u, place.du] = spring(place.u, place.du, u, last.du * left, w, dt);
     [place.v, place.dv] = spring(place.v, place.dv, v, last.dv * left, w, dt);
+    menuStep(dt, last.pose, busy);
+  } else {
+    shutT = openT = camMenu.hold = camMenu.press = 0;
+    place.on = false;
+  }
+  // (With the menu open the hand is the menu's: the ride has the child's.)
+  const mine = seen && !camMenu.open;
+  if (mine && last) {
     const x = Math.min(1, Math.max(0, place.u));
     const y = Math.min(1, Math.max(0, place.v));
     const e = (i: number) => OPEN[i] + (SHUT[i] - OPEN[i]) * up;
@@ -268,7 +281,6 @@ export function camStep(dt: number, up: number, keys: boolean, busy = false): vo
     cam.target = null;
     cam.pose = null;
     cam.confidence = 0;
-    place.on = false;
   }
   cam.grip = mine ? Math.min(1, cam.grip + dt * 1.8) : 0;
   // In over a third of a second, out over two thirds.

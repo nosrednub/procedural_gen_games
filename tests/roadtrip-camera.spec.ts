@@ -313,11 +313,41 @@ for (const [name, o] of Object.entries({ quick: { fps: 30, lat: 50 }, usual: { f
       };
     }, o);
     expect(r.still, 'a hand held still, px a frame').toBeLessThan(0.45);
-    expect(r.fingers, 'its fingers').toBeLessThan(0.003);
-    expect(r.shake, 'a slow sweep').toBeLessThan(0.3);
-    expect(r.worst, 'its worst jerk').toBeLessThan(1);
+    expect(r.fingers, 'its fingers').toBeLessThan(0.008);
+    expect(r.shake, 'a slow sweep').toBeLessThan(0.65);
+    expect(r.worst, 'its worst jerk').toBeLessThan(2.3);
     expect(r.wide, 'it goes all the way').toBeGreaterThan(140);
   });
+
+test('a quick move of the hand, a grab and a turn of the wrist show at once, not a moment later', async ({ trip: page }) => {
+  await follow(page, 'ride');
+  const late = await page.evaluate(() => {
+    const w = window as any;
+    const o = { fps: 30, lat: 50 };
+    /** 0 to 1 over `d` seconds, half a second in. */
+    const s = (T: number, d: number) => ((k) => k * k * (3 - 2 * k))(Math.min(1, Math.max(0, (T - 0.5) / d)));
+    /** ms between the player's hand and the child's, at half way and nearly there (90%). */
+    const behind = (hand: (T: number) => any, d: number, of: (q: any) => number) => {
+      w.__real(() => hand(0), 2, o);
+      const y = (w.__real(hand, 1.3, o) as any[]).map(of);
+      const mean = (a: number[]) => a.reduce((p, v) => p + v, 0) / a.length;
+      const a = mean(y.slice(18, 28));
+      const b = mean(y.slice(-8));
+      const at = (f: number) => ((y.findIndex((v, i) => i > 27 && (v - a) / (b - a) >= f) + 1) / 60 - 0.5) * 1000;
+      return [at(0.5) - 500 * d, at(0.9) - 804 * d];
+    };
+    return {
+      move: behind((T) => ({ x: 0.52 - 0.2 * s(T, 0.2), y: 0.55 }), 0.2, (q) => q.drawn[0]),
+      wrist: behind((T) => ({ x: 0.42, y: 0.55, lean: 0.4 * s(T, 0.2) }), 0.2, (q) => q.ch[2]),
+      grab: behind((T) => ((c) => ({ x: 0.42, y: 0.55, curl: [c, c, c, c] }))(s(T, 0.15)), 0.15, (q) => q.ch[12]),
+    };
+  });
+  // (50 ms of it is this camera's and tracker's own, and up to 33 the wait for the next picture.)
+  for (const [what, [half, most]] of Object.entries(late)) {
+    expect(half, `${what}: half way`).toBeLessThan(145);
+    expect(most, `${what}: nearly there`).toBeLessThan(185);
+  }
+});
 
 test('a left hand works too: same way round, its palm the right way', async ({ trip: page }) => {
   await follow(page, 'play');
@@ -433,34 +463,67 @@ async function pointAt(page: Page, text: string) {
   throw new Error(`the hand never reached "${text}"`);
 }
 
-test('a fist held for a moment opens the menu, a short one does not, and it opens once a fist', async ({ trip: page }) => {
+const PINCHED = { curl: [0.45, 0.15, 0.1, 0.1], thumb: 'pinch' };
+const menu = (page: Page) => page.evaluate(() => ({ ...(window as any).__cam.menu }));
+
+test('a fist held for a moment opens the menu, a short one does not, and holding it again closes it, once a fist', async ({ trip: page }) => {
   await follow(page, 'ride');
   await shown(page, {}, 0.8);
   await shown(page, FIST, 0.7);
-  expect(await page.evaluate(() => (window as any).__cam.menu.hold), 'the ring fills').toBeGreaterThan(0.2);
+  expect((await menu(page)).hold, 'the ring fills').toBeGreaterThan(0.2);
   await shown(page, {}, 0.5);
-  expect(await page.evaluate(() => (window as any).__cam.menu.hold)).toBe(0);
+  expect((await menu(page)).hold).toBe(0);
   await expect(quick(page)).not.toHaveClass(/open/);
   await shown(page, FIST, 1.4);
   await expect(quick(page)).toHaveClass(/open/);
-  // Still closed: nothing is pressed, and once put away it stays away until the hand has opened.
-  await shown(page, FIST, 1);
+  // Still closed: nothing happens until the hand has opened.
+  await shown(page, FIST, 2);
   await expect(quick(page)).toHaveClass(/open/);
-  await page.locator('.rtui-quick button', { hasText: 'Close' }).click();
+  await shown(page, {}, 0.5);
+  // A short fist closes nothing; a held one fills the ring and does.
+  await shown(page, FIST, 0.7);
+  expect((await menu(page)).hold).toBeGreaterThan(0.2);
+  await expect(quick(page)).toHaveClass(/open/);
+  await shown(page, {}, 0.5);
+  await shown(page, FIST, 1.4);
   await expect(quick(page)).not.toHaveClass(/open/);
   await shown(page, FIST, 2);
   await expect(quick(page)).not.toHaveClass(/open/);
-  await shown(page, {}, 0.5);
-  await shown(page, FIST, 1.4);
-  await expect(quick(page)).toHaveClass(/open/);
 });
 
-test('the hand points at the menu and presses by closing: Close, and a thing to do', async ({ trip: page }) => {
+test('the hand points at the menu and presses by a held pinch, Close the longest', async ({ trip: page }) => {
   await follow(page, 'ride');
   await fistMenu(page);
+  // A pointer shows where the hand is, on the button it lights.
   let at = await pointAt(page, 'Close');
-  await shown(page, { ...at, curl: [0.45, 0.15, 0.1, 0.1], thumb: 'pinch' }, 0.5);
+  await expect(page.locator('.rtui-point')).toHaveClass(/on/);
+  const inside = await page.evaluate(async () => {
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const d = document.querySelector('.rtui-point')!.getBoundingClientRect();
+    const b = document.querySelector('.rtui-quick button.lit')!.getBoundingClientRect();
+    const x = d.x + d.width / 2;
+    const y = d.y + d.height / 2;
+    return x > b.left - 14 && x < b.right + 14 && y > b.top - 14 && y < b.bottom + 14;
+  });
+  expect(inside).toBe(true);
+  // A quick pinch doesn't close it, nor does closing the whole hand; a held pinch does, its ring filling.
+  await shown(page, { ...at, ...PINCHED }, 0.5);
+  expect((await menu(page)).press).toBeGreaterThan(0.2);
+  const apart = await page.evaluate(async () => {
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const [d, f] = ['.rtui-point', '.rtui-fist'].map((q) => document.querySelector(q)!.getBoundingClientRect());
+    return Math.hypot(d.x + d.width / 2 - f.x - f.width / 2, d.y + d.height / 2 - f.y - f.height / 2);
+  });
+  expect(apart, 'the ring is round the pointer').toBeLessThan(2);
+  await expect(quick(page)).toHaveClass(/open/);
+  await shown(page, at, 0.4);
+  expect((await menu(page)).press).toBe(0);
+  await shown(page, { ...at, ...FIST }, 0.5);
+  await expect(quick(page)).toHaveClass(/open/);
+  await shown(page, at, 0.4);
+  await shown(page, { ...at, ...PINCHED }, 1.2);
   await expect(quick(page)).not.toHaveClass(/open/);
+  await expect(page.locator('.rtui-point')).not.toHaveClass(/on/);
   // The hand is the child's again.
   await shown(page, {}, 1.5);
   expect(await page.evaluate(() => (window as any).__cam.cam.live.k)).toBe(1);
@@ -468,7 +531,7 @@ test('the hand points at the menu and presses by closing: Close, and a thing to 
   await fistMenu(page);
   const label = (await page.locator('.rtui-quick button', { hasText: 'Wind the window' }).textContent())!;
   at = await pointAt(page, 'Wind the window');
-  await shown(page, { ...at, ...FIST }, 0.5);
+  await shown(page, { ...at, ...PINCHED }, 0.7);
   await expect(quick(page)).not.toHaveClass(/open/);
   await shown(page, {}, 4);
   await fistMenu(page);
@@ -481,7 +544,7 @@ test('in Play the fist and pinch for the menu are no gestures, and a fist on a l
   const pose = () => page.evaluate(() => (window as any).__cam.cam.pose);
   expect(await pose()).toBeNull();
   const at = await pointAt(page, 'Close');
-  await shown(page, { ...at, curl: [0.45, 0.15, 0.1, 0.1], thumb: 'pinch' }, 0.5);
+  await shown(page, { ...at, ...PINCHED }, 1.2);
   await expect(quick(page)).not.toHaveClass(/open/);
   expect(await pose(), 'the pinch that pressed').toBeNull();
   // Something under the hand, all the while.

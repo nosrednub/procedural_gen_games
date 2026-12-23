@@ -65,6 +65,14 @@ export function installCamChip(root: HTMLElement): void {
   chip.appendChild(text);
   root.appendChild(chip);
   let timer = 0;
+  // ?camstats: how fast the camera and the tracker are here, in numbers.
+  if (new URLSearchParams(location.search).has('camstats'))
+    setInterval(() => {
+      const s = (window as unknown as { __cam?: { stats: { fps: number; detect: number; age: number; where: string } } }).__cam?.stats;
+      if (!s || !cam.on) return;
+      chip.classList.remove('small');
+      text.textContent = `${s.fps} pictures a second · ${Math.round(s.age)} ms old when read · ${Math.round(s.detect)} ms to find the hand (${s.where})`;
+    }, 500);
   onCam(() => {
     draw(document);
     clearTimeout(timer);
