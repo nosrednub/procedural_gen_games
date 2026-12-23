@@ -460,6 +460,15 @@ export class LapArm extends ArmRig {
       this.lastQ.copy(Q);
     } else if (this.moveT === -2) {
       // Setting off: how the hand is now against the new place, and how it is moving.
+      if (this.place === 'edge') {
+        // (How far back along the seat the arm reaches it: found now, or the place would slide off under the hand as it goes.)
+        this.back = 0;
+        for (let i = 0; i < 8; i++) {
+          this.aim();
+          this.back = clamp(this.back + this.vA.subVectors(this.wantW, this.S).length() - FAR + 0.006, 0, 0.12);
+        }
+        this.aim();
+      }
       const r = this.r0;
       const d = this.vA.subVectors(this.lastW, this.wantW);
       r[0] = d.x; r[1] = d.y; r[2] = d.z;
@@ -509,7 +518,7 @@ export class LapArm extends ArmRig {
     const d = this.vA.subVectors(W, this.S);
     const l = d.length();
     this.short = l > FAR ? l - FAR : 0;
-    if (this.place === 'edge') this.back = clamp(this.back + (l - FAR + 0.006) * Math.min(1, dt * 8), 0, 0.12);
+    if (this.place === 'edge' && this.moveT < 0) this.back = clamp(this.back + (l - FAR + 0.006) * Math.min(1, dt * 8), 0, 0.12);
     if (l > FAR || l < NEAR) W.copy(this.S).addScaledVector(d, clamp(l, NEAR, FAR) / (l || 1));
     if (this.started && dt > 1e-5) {
       this.velW.subVectors(W, this.lastW).multiplyScalar(1 / dt);

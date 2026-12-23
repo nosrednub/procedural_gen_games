@@ -30,8 +30,9 @@ async function ride(page: Page, mood: Record<string, number> | null, n: number) 
       const D = 180 / Math.PI;
       const V = L.W.clone();
       const pw = L.W.clone();
+      const pv = L.W.clone();
       const pq = L.handQ.clone();
-      const o = { flex: [999, -999], twist: [999, -999], dev: 0, ext: [999, -999], upper: 0, fore: 0, wrist: 0, turn: 0, still: 0, moving: 0, places: [] as string[], habits: [] as string[], where: '' };
+      const o = { flex: [999, -999], twist: [999, -999], dev: 0, ext: [999, -999], upper: 0, fore: 0, wrist: 0, jolt: 0, turn: 0, still: 0, moving: 0, places: [] as string[], habits: [] as string[], where: '' };
       const span = (r: number[], v: number) => ((r[0] = Math.min(r[0], v)), (r[1] = Math.max(r[1], v)));
       for (let i = 0; i < n; i++) {
         // (No rest is longer than a few seconds: every place, and the ways between them, many times over.)
@@ -52,6 +53,10 @@ async function ride(page: Page, mood: Record<string, number> | null, n: number) 
           o.wrist = Math.max(o.wrist, L.W.distanceTo(pw) * 60);
           o.turn = Math.max(o.turn, L.handQ.angleTo(pq) * 60);
         }
+        // (How suddenly it sets off or stops: the change of its speed in a frame.)
+        const v = L.W.clone().sub(pw).multiplyScalar(60);
+        if (i > 1) o.jolt = Math.max(o.jolt, v.distanceTo(pv));
+        pv.copy(v);
         pw.copy(L.W);
         pq.copy(L.handQ);
         if (!o.places.includes(L.place)) o.places.push(L.place);
@@ -92,6 +97,7 @@ test('the left arm bends only as an arm does and goes through nothing, over a lo
     expect(r.ext[0], 'the wrist bends down no further than it does').toBeGreaterThan(-60.5);
     expect(r.ext[1], 'the wrist bends back no further than it does').toBeLessThan(55.5);
     expect(r.wrist, 'the hand moves at a hand’s pace (m/s)').toBeLessThan(2);
+    expect(r.jolt, 'the hand sets off and stops smoothly: the most its speed changes in a frame (m/s)').toBeLessThan(0.7);
     expect(r.turn, 'the hand turns at a hand’s pace (radians a second)').toBeLessThan(20);
     // (Skin gives: the hand presses into a leg or a cushion a little; on its way it may brush by.)
     expect(r.still, `lying there, its skin is in nothing (m): ${r.where}`).toBeLessThan(0.02);
