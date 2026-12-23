@@ -26,6 +26,7 @@ import { Car, LOOK } from './car';
 import { Compose } from './compose';
 import { ui } from './ui';
 import { touch, touchStep } from './touch-input';
+import { cam, camStep, toggleCam } from './cam-input';
 import { paintInterior, paintLight, paintGlow } from './interior';
 import { Head } from './head';
 import { Hand3D, REST_TIP, REST_LIFT, handAngle as aim } from './hand3d';
@@ -361,6 +362,13 @@ function moveHand(dt: number, t: number) {
     const w = 9;
     handVX += (w * w * ((touch.target[0] / REF_W) * 2 - 1 - handX) - 2 * w * handVX) * dt;
     handV += (w * w * (1 - (touch.target[1] / REF_H) * 2 - handY) - 2 * w * handV) * dt;
+  } else if (steering && cam.target) {
+    // The player's own hand on camera (cam-input.ts): already smooth, so it is followed closely
+    // (gently at first, as the hand is found: a short glide over to it).
+    const k = 1 - Math.exp(-dt * (3 + 29 * cam.grip * cam.grip));
+    const to = arm.clampTip([cam.target[0], cam.target[1]]);
+    handVX = (((to[0] / REF_W) * 2 - 1 - handX) * k) / Math.max(dt, 1e-3);
+    handV = ((1 - (to[1] / REF_H) * 2 - handY) * k) / Math.max(dt, 1e-3);
   } else if (steering) {
     const has = (a: string, b: string) => held.has(a) || held.has(b);
     const dy = (has('arrowup', 'w') ? 1 : 0) - (has('arrowdown', 's') ? 1 : 0);
@@ -464,6 +472,7 @@ addEventListener('keydown', (e) => {
   if (k === 'n' && mode !== 'title' && !e.repeat) skipLandscape();
   if (k === 'l' && mode !== 'title' && !e.repeat) head.glance(); // a look down at the legs, when asked (they come by themselves only rarely)
   if (k === 'r' && !e.repeat) radio.toggle();
+  if (k === 'h' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) toggleCam(); // your own hand, on camera
   if (radio.choice === 'stories' && (k === ',' || k === '.') && !e.repeat) k === ',' ? radio.prev() : radio.next();
   if (k === 'k') {
     pixelLook = !pixelLook;
@@ -498,6 +507,7 @@ function showCard() {
   if (mode === 'play') saveBest();
   play.clearKeys();
   airKeys.clear();
+  toggleCam(false);
   mode = 'title';
   titleT = 99;
   $('card').classList.remove('gone');
@@ -537,6 +547,12 @@ function step(dt: number) {
   // Touch screens: a finger down steers like a held arrow key; in Play the gestures come by themselves; two fingers wave.
   touchStep(dt);
   if (touch.down) idle = 0;
+  // Camera control: the player's own hand steers while it is seen; a moment after it's gone the ride takes the hand back.
+  const camHad = !!cam.target;
+  camStep(dt, env.window, play.holding);
+  if (cam.target) idle = 0;
+  else if (camHad) idle = Math.max(idle, 4);
+  play.camPose = cam.pose;
   play.autoGesture = touch.down || touch.since < 0.8;
   if (touch.wave) {
     touch.wave = false;
@@ -607,7 +623,7 @@ function step(dt: number) {
   });
   intent = mode === 'title' ? undefined : out.intent;
   // The window up and fogged: one finger draws on the glass (Z in Play; now and then on its own riding along: glass.ts).
-  const pen = pass.glass.pen({ dt, t, mode, auto: mode === 'ride' && idle >= 5, tip: arm.penAt, outside: outside.active, finger: touch.down });
+  const pen = pass.glass.pen({ dt, t, mode, auto: mode === 'ride' && idle >= 5, tip: arm.penAt, outside: outside.active, finger: touch.down || cam.pose === 'point' });
   if (pen) {
     intent = pen.intent;
     if (pen.goto) {
@@ -787,7 +803,7 @@ const carQ = new THREE.Quaternion();
  * test running many steps at once sees the arm follow as it would frame by frame). */
 function pose() {
   const n = sky.night;
-  arm.update({ t, tip: handTip, lift: aim(handLift), speed: drive.v, vy: handV, onLine: handOn, steer: mode === 'play' || idle < 5, auto: mode === 'ride' && idle >= 5 && !play.holding, intent, night: n, glow: pass.u.glowK.value, tab: pass.u.tabK.value, sun: sky.light.sun, ambient: sky.light.ambient, camera: car.camera, view: car.view, outsideK: outside.reachK, tilt: handTilt, palm: handPalm, air: handAir });
+  arm.update({ t, tip: handTip, lift: aim(handLift), speed: drive.v, vy: handV, onLine: handOn, steer: mode === 'play' || idle < 5, auto: mode === 'ride' && idle >= 5 && !play.holding, intent, night: n, glow: pass.u.glowK.value, tab: pass.u.tabK.value, sun: sky.light.sun, ambient: sky.light.ambient, camera: car.camera, view: car.view, outsideK: outside.reachK, tilt: handTilt, palm: handPalm, air: handAir, live: cam.live });
   head.update({ t, body: arm.body, reach: arm.reachEye, lean: arm.lean, glass: arm.glassG, tip: arm.tipAt, event: awarded, busy: idle < 5, streak: play.mult > 1, night: n, outside: outside.active });
   awarded = false;
 }

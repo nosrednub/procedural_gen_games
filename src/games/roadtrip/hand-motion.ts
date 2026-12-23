@@ -103,6 +103,12 @@ K[TUCK] = 55; Z[TUCK] = 0.85;
 K[OX] = 40; Z[OX] = 0.7;
 K[OY] = 40; Z[OY] = 0.7;
 
+/** The player's own hand, seen by the camera (cam-input.ts): its joints in these channels, and how much they count (0..1, eased). */
+export interface LiveHand {
+  ch: Float32Array;
+  k: number;
+}
+
 export interface MotionIn {
   t: number;
   speed: number;
@@ -112,6 +118,7 @@ export interface MotionIn {
   steer?: boolean;
   still?: boolean;
   intent?: HandIntent;
+  live?: LiveHand;
 }
 
 /** A small deterministic generator for idle timing. */
@@ -214,8 +221,12 @@ export class HandMotion {
     slow[TH + 2] = 0.05;
 
     // ---- The intent: target weights, and springs toward the blended pose ----
+    // (Followed on camera, the player's own fingers make the pose, laid over all this at the end: the
+    // game's version of it stands back, so the hand stays where it is put as the fingers close. Not
+    // pointing with the window up: then the arm brings the fingertip to the glass, hand3d.ts.)
     const intent = o.intent;
-    const str = intent ? Math.min(1, Math.max(0, intent.strength ?? 1)) : 0;
+    const lk = o.live ? Math.min(1, Math.max(0, o.live.k)) : 0;
+    const str = intent ? Math.min(1, Math.max(0, intent.strength ?? 1)) * (intent.pose === 'point' && E.window > 0.5 ? 1 : 1 - lk) : 0;
     const pi = intent ? Math.max(0, poseIndex(intent.pose)) : 0;
     /** How strongly a pose other than the flat hand is asked for (a flat intent leaves the hand free for idles). */
     const strP = pi > 0 ? str : 0;
@@ -351,6 +362,10 @@ export class HandMotion {
       if (p >= 1 || fade <= 0) this.idle = null;
       else this.applyIdle(g.kind, t - g.t0, p, quiet * fade * this.softGain, speed, out);
     }
+
+    // ---- The player's own hand, on camera, over the lot ----
+    // (Only what is drawn: the hand is still placed by the base pose, so it doesn't slide as a finger bends.)
+    if (lk > 0) for (let c = 0; c < N; c++) out[c] += (o.live!.ch[c] - out[c]) * lk;
   }
 
   private pick(E: typeof env, speed: number, steer: boolean): IdleKind {

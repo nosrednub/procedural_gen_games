@@ -368,6 +368,8 @@ export interface Hand3DInput {
   palm?: number;
   /** The air round the car beyond its speed and the weather (hand-air.ts): a vehicle's bow wave, a tunnel, a bridge. */
   air?: AirNow;
+  /** The player's own hand on camera (cam-input.ts), laid over the hand's motion. */
+  live?: MotionIn['live'];
 }
 
 // ---- Testing aids: window.__hand ----
@@ -754,6 +756,7 @@ export class Hand3D {
     mi.pitch = o.lift;
     mi.steer = o.steer;
     mi.intent = intent;
+    mi.live = o.live;
     this.motion.update(mi);
     const M = this.motion;
     const D = M.draw;

@@ -1,0 +1,327 @@
+// Camera control: the player's own hand on their webcam moves the child's. Never a real camera, and no
+// network: getUserMedia is replaced in the page by a canvas's stream (a real track, so its stopping can be
+// seen), and the hand tracker by made-up hands handed to the game at made-up times (window.__camDetector,
+// __cam.clock), stepped together with the game's own clock.
+import type { Page } from '@playwright/test';
+import { test, expect, start, tap, isTouchProject, openRoadTrip, QUERY, limit } from './helpers';
+
+/** Installs the stand-ins. `deny`: the player says no to the camera. */
+async function fakeCamera(page: Page, deny = false) {
+  await page.evaluate((deny) => {
+    const w = window as any;
+    w.__asked = 0;
+    w.__tracks = [];
+    navigator.mediaDevices.getUserMedia = async () => {
+      w.__asked++;
+      if (deny) throw new DOMException('no', 'NotAllowedError');
+      const c = document.createElement('canvas');
+      c.getContext('2d')!.fillRect(0, 0, 9, 9);
+      const s = (c as any).captureStream(0) as MediaStream;
+      w.__tracks.push(...s.getTracks());
+      return s;
+    };
+    const det = (w.__camDetector = { where: 'test', onresult: null as any, detect() {} });
+
+    /**
+     * A right hand as the tracker would answer it: `curl` per finger (0 straight .. 1 closed), `spread`, `thumb` 'side' | 'pinch' | 'tuck',
+     * `turn` of the forearm (radians: 0 palm to the camera), `lean` toward the player's right, held up at x, y of the
+     * camera's own picture (0..1, unmirrored). Its own small skeleton: nothing of the game's.
+     */
+    w.__mkHand = (o: any) => {
+      const { curl = [0, 0, 0, 0], spread = 0, thumb = 'side', turn = 0, lean = 0, x = 0.4, y = 0.55, size = 0.16, left = false } = o;
+      const P: number[][] = [[0, 0, 0]];
+      const F: number[][][] = [];
+      for (let k = 0; k < 4; k++) {
+        // Hand frame: x along the fingers, y out of the back, z to the little finger (metres).
+        let p = [0.09 - Math.abs(k - 1) * 0.004, 0, -0.027 + k * 0.018];
+        const f = [p];
+        const fan = (k - 1.5) * (0.06 + spread);
+        let a = 0.12;
+        [0.045, 0.028, 0.022].forEach((l, j) => {
+          a += curl[k] * [1.25, 1.6, 1.0][j];
+          p = [p[0] + l * Math.cos(a) * Math.cos(fan), p[1] - l * Math.sin(a), p[2] + l * Math.cos(a) * Math.sin(fan)];
+          f.push(p);
+        });
+        F.push(f);
+      }
+      const tip = F[0][3];
+      const to = thumb === 'pinch' ? [tip[0], tip[1] - 0.008, tip[2]] : thumb === 'tuck' ? [0.07, -0.04, 0.0] : [0.085, -0.01, -0.06 - spread * 0.05];
+      const base = [0.02, -0.01, -0.02];
+      const T = [0, 0.4, 0.72, 1].map((u) => base.map((b, i) => b + (to[i] - b) * u));
+      P.push(...T, ...F.flat());
+      const world = P.map(([hx, hy, hz]) => {
+        // Held up, palm to the camera, as the player sees it (right, up, back to them); then turned and leaned.
+        let v = [hz * Math.cos(turn) + hy * Math.sin(turn), hx, hy * Math.cos(turn) - hz * Math.sin(turn)];
+        v = [v[0] * Math.cos(lean) + v[1] * Math.sin(lean), v[1] * Math.cos(lean) - v[0] * Math.sin(lean), v[2]];
+        if (left) v[0] = -v[0];
+        return { x: -v[0], y: -v[1], z: v[2] };
+      });
+      const s = size / 0.09;
+      const mid = [0, 5, 9, 13, 17].reduce((a, i) => [a[0] + world[i].x / 5, a[1] + world[i].y / 5], [0, 0]);
+      return {
+        landmarks: [world.map((p) => ({ x: x + (p.x - mid[0]) * s, y: y + ((p.y - mid[1]) * s) / 0.5, z: p.z * s }))],
+        worldLandmarks: [world],
+        handedness: [[{ categoryName: left ? 'Left' : 'Right', score: 0.95 }]],
+      };
+    };
+    w.__now = 1e6;
+    /** Runs the game `secs` with the camera at 30 pictures a second, each `hand(u)` for u 0..1 (null: no hand). Returns the hand each game frame. */
+    w.__show = (hand: any, secs: number) => {
+      const log: any[] = [];
+      const n = Math.round(secs * 60);
+      for (let i = 0; i < n; i++) {
+        w.__now += 1000 / 60;
+        const h = typeof hand === 'function' ? hand((i + 1) / n) : hand;
+        // (Each picture answered 40 ms after it was taken.)
+        if (i % 2 === 0) det.onresult?.(h ? w.__mkHand(h) : { landmarks: [], worldLandmarks: [], handedness: [] }, { t: w.__now - 40 }, 12);
+        w.__rt.run(1, 1 / 60);
+        const D = w.__rt.arm.motion.draw;
+        log.push({ tip: [...w.__rt.hand.tip], drawn: [...w.__rt.hand.drawn], ch: Array.from(D), k: w.__cam.cam.live.k });
+      }
+      return log;
+    };
+  }, deny);
+}
+
+const camOn = (page: Page) => page.locator('#start [data-cam="on"]');
+const say = (page: Page) => page.locator('#start .rt-camnow');
+
+/** Camera on from the card, then the trip, the car standing still (no new land to build). */
+async function follow(page: Page, mode: 'ride' | 'play') {
+  await fakeCamera(page);
+  await tap(page, camOn(page));
+  await expect(say(page)).toContainText('Hold it up');
+  await page.evaluate(() => ((window as any).__cam.clock.now = () => (window as any).__now));
+  await start(page, mode);
+  await page.evaluate(() => {
+    (window as any).__rt.stop();
+    (window as any).__rt.run(60, 1 / 30);
+  });
+}
+
+/** What the last frame of showing this hand looks like. */
+const shown = (page: Page, hand: object | null, secs = 1.5) =>
+  page.evaluate(([h, s]) => (((window as any).__show(h, s) as any[]).at(-1)), [hand, secs] as const) as Promise<{ tip: number[]; drawn: number[]; ch: number[]; k: number }>;
+
+/** The largest step between two frames in a log of numbers. */
+const leap = (a: number[]) => a.reduce((m, v, i) => (i ? Math.max(m, Math.abs(v - a[i - 1])) : 0), 0);
+
+test.afterEach(async ({ trip }) => {
+  await trip.evaluate(() => {
+    const w = window as any;
+    if (document.querySelector('#start [data-cam="on"].on')) document.querySelector<HTMLButtonElement>('#start [data-cam="off"]')!.click();
+    if (w.__cam) w.__cam.clock.now = () => performance.now();
+  });
+});
+
+test('camera control is off by default: no camera asked for, nothing downloaded, before the click', async ({ page }) => {
+  const urls: string[] = [];
+  page.on('request', (r) => urls.push(r.url()));
+  await page.addInitScript(() => {
+    (window as any).__asked = 0;
+    navigator.mediaDevices.getUserMedia = async () => ((window as any).__asked++, Promise.reject(new DOMException('no', 'NotAllowedError')));
+  });
+  await openRoadTrip(page, QUERY);
+  await start(page, 'ride');
+  await page.evaluate(() => (window as any).__rt.run(30, 1 / 30));
+  expect(await page.evaluate(() => (window as any).__asked)).toBe(0);
+  expect(await page.evaluate(() => !!(window as any).__cam)).toBe(false);
+  expect(urls.filter((u) => /jsdelivr|googleapis|cam-track|cam-worker/.test(u))).toEqual([]);
+  await expect(page.locator('#start [data-cam="off"]')).toHaveClass(/on/);
+  await expect(page.locator('.rtui-cam')).not.toHaveClass(/on/);
+});
+
+test('the note says the picture stays here and where the tracker comes from', async ({ trip: page }) => {
+  const note = page.locator('#start .rt-camnote');
+  await expect(note).toContainText('never shown, saved or sent');
+  await expect(note).toContainText('Google and jsDelivr');
+});
+
+test('permission denied: says so in words, and stays off', async ({ trip: page }) => {
+  await fakeCamera(page, true);
+  await tap(page, camOn(page));
+  await expect(say(page)).toContainText('The camera is blocked for this page');
+  await expect(page.locator('#start [data-cam="off"]')).toHaveClass(/on/);
+});
+
+for (const mode of ['ride', 'play'] as const) {
+  test(`the hand goes where the player's goes, right to right and up to up (${mode})`, async ({ trip: page }) => {
+    await follow(page, mode);
+    const mid = await shown(page, { x: 0.4, y: 0.55 }, 2);
+    // (The camera's own picture is not mirrored: the player's right is its left, a smaller x.)
+    const right = await shown(page, { x: 0.25, y: 0.55 });
+    expect(right.tip[0]).toBeGreaterThan(mid.tip[0] + 60);
+    expect(right.drawn[0]).toBeGreaterThan(mid.drawn[0] + 40);
+    const left = await shown(page, { x: 0.55, y: 0.55 });
+    expect(left.tip[0]).toBeLessThan(mid.tip[0] - 60);
+    const up = await shown(page, { x: 0.4, y: 0.3 });
+    expect(up.tip[1]).toBeLessThan(mid.tip[1] - 60);
+    const down = await shown(page, { x: 0.4, y: 0.7 });
+    expect(down.tip[1]).toBeGreaterThan(up.tip[1] + 100);
+    expect(await page.evaluate(() => (window as any).__cam.cam.status)).toBe('follow');
+  });
+}
+
+// (Channels as hand-motion.ts numbers them.)
+const FLEX = 11;
+const PINCH = 23;
+const ROLL = 1;
+const YAW = 2;
+const bent = (ch: number[], k: number) => ch[FLEX + k * 3] + ch[FLEX + k * 3 + 1] + ch[FLEX + k * 3 + 2];
+
+test('fist, open, point and pinch reach the fingers, and count in Play as their keys do', async ({ trip: page }) => {
+  await follow(page, 'play');
+  const pose = () => page.evaluate(() => (window as any).__rt.hand.pose as string);
+  const open = await shown(page, { spread: 0.22 }, 2);
+  for (let k = 0; k < 4; k++) expect(Math.abs(bent(open.ch, k)), `finger ${k} straight`).toBeLessThan(0.5);
+  expect(open.ch[10] - open.ch[7], 'fingers spread').toBeGreaterThan(0.4);
+  expect(await pose()).toBe('open');
+
+  const fist = await shown(page, { curl: [1, 1, 1, 1], thumb: 'tuck' });
+  for (let k = 0; k < 4; k++) expect(bent(fist.ch, k), `finger ${k} closed`).toBeGreaterThan(3.2);
+  expect(['fist', 'grip']).toContain(await pose());
+
+  const point = await shown(page, { curl: [0, 1, 1, 1], thumb: 'tuck' });
+  expect(Math.abs(bent(point.ch, 0)), 'index straight').toBeLessThan(0.5);
+  for (let k = 1; k < 4; k++) expect(bent(point.ch, k), `finger ${k} closed`).toBeGreaterThan(3.2);
+  expect(await pose()).toBe('point');
+
+  const pinch = await shown(page, { curl: [0.45, 0.15, 0.1, 0.1], thumb: 'pinch' });
+  expect(pinch.ch[PINCH]).toBeGreaterThan(0.8);
+  expect(bent(pinch.ch, 0)).toBeGreaterThan(bent(pinch.ch, 2) + 0.5);
+  expect(['pinch', 'grip']).toContain(await pose());
+
+  const rest = await shown(page, {});
+  expect(rest.ch[PINCH]).toBeLessThan(0.2);
+  expect(await pose()).toBe('flat');
+});
+
+test('closing the fingers leaves the hand where it is', async ({ trip: page }) => {
+  await follow(page, 'play');
+  const wrist = () => page.evaluate(() => (window as any).__hand.state().joints.wrist as number[]);
+  await shown(page, {}, 3);
+  const a = await wrist();
+  await shown(page, { curl: [1, 1, 1, 1], thumb: 'tuck' }, 2);
+  const b = await wrist();
+  expect(Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])).toBeLessThan(0.025);
+});
+
+test('each finger bends by itself, in proportion, and never past the joints', async ({ trip: page }) => {
+  await follow(page, 'ride');
+  const half = await shown(page, { curl: [0, 0.5, 0, 0] }, 2);
+  expect(bent(half.ch, 1)).toBeGreaterThan(1.2);
+  expect(bent(half.ch, 1)).toBeLessThan(3);
+  for (const k of [0, 2, 3]) expect(Math.abs(bent(half.ch, k))).toBeLessThan(0.5);
+  await shown(page, { curl: [1.4, 1.4, 1.4, 1.4], thumb: 'tuck' });
+  const f = await page.evaluate(() => (window as any).__hand.state().joints.fingers as number[][]);
+  for (const [fan, m, p, d] of f) {
+    expect(Math.abs(fan)).toBeLessThanOrEqual(0.5);
+    expect(m).toBeLessThanOrEqual(1.6);
+    expect(p).toBeLessThanOrEqual(1.75);
+    expect(d).toBeLessThanOrEqual(1.35);
+  }
+});
+
+test('turning the forearm over turns the palm up; leaning the hand swings the wrist', async ({ trip: page }) => {
+  await follow(page, 'play');
+  const flat = await shown(page, {}, 2);
+  expect(flat.ch[ROLL]).toBeLessThan(0.1);
+  // (Turned by moving, as a hand does.)
+  const over = await page.evaluate(() => ((window as any).__show((u: number) => ({ turn: Math.min(1, u * 1.5) * 2.9 }), 1.5) as any[]).at(-1));
+  expect(over.ch[ROLL]).toBeGreaterThan(0.85);
+  expect(await page.evaluate(() => (window as any).__rt.hand.pose)).toBe('palmUp');
+  const rig = await page.evaluate(() => (window as any).__hand.rig());
+  expect(rig.roll, 'the forearm as the arm model has it (degrees)').toBeGreaterThan(110);
+  await shown(page, {}, 2);
+  const right = await shown(page, { lean: 0.4 }, 0.6);
+  expect(right.ch[YAW]).toBeGreaterThan(0.12);
+  const left = await shown(page, { lean: -0.4 }, 0.6);
+  expect(left.ch[YAW]).toBeLessThan(-0.12);
+});
+
+test('a left hand works too: same way round, its palm the right way', async ({ trip: page }) => {
+  await follow(page, 'play');
+  const mid = await shown(page, { left: true, x: 0.5 }, 2);
+  expect(mid.ch[ROLL]).toBeLessThan(0.1);
+  const right = await shown(page, { left: true, x: 0.38 });
+  expect(right.tip[0]).toBeGreaterThan(mid.tip[0] + 50);
+  const fist = await shown(page, { left: true, x: 0.38, curl: [1, 1, 1, 1], thumb: 'tuck' });
+  for (let k = 0; k < 4; k++) expect(bent(fist.ch, k)).toBeGreaterThan(3.2);
+});
+
+test('found, lost and found again: eased, never a jump, and the ride takes the hand back', async ({ trip: page }) => {
+  await follow(page, 'ride');
+  const r = await page.evaluate(() => {
+    const w = window as any;
+    const fist = { x: 0.3, y: 0.35, curl: [1, 1, 1, 1], thumb: 'tuck' };
+    const a = w.__show(null, 0.5);
+    const b = w.__show(fist, 2); // comes in away from where the hand is, closed
+    const blink = w.__show(null, 0.2); // a lost picture or two
+    const c = w.__show(fist, 0.5);
+    const gone = w.__show(null, 3);
+    const back = w.__show({ x: 0.5, y: 0.6 }, 2);
+    return { all: [...a, ...b, ...blink, ...c, ...gone, ...back], inK: b.at(-1).k, blinkK: blink.at(-1).k, goneK: gone.at(-1).k, backK: back.at(-1).k, at: a.length + b.length + blink.length + c.length };
+  });
+  expect(r.inK).toBe(1);
+  expect(r.blinkK, 'a short loss is bridged').toBe(1);
+  expect(r.goneK, 'then the hand is the ride\'s again').toBe(0);
+  expect(r.backK).toBe(1);
+  // (Per frame: reference px of 1344, radians; a hand closing in a third of a second moves a joint 0.1 a frame.)
+  expect(leap(r.all.map((f: any) => f.tip[0])), 'across').toBeLessThan(28);
+  expect(leap(r.all.map((f: any) => f.tip[1])), 'up and down').toBeLessThan(28);
+  for (let c = FLEX; c < FLEX + 12; c++) expect(leap(r.all.map((f: any) => f.ch[c])), `joint ${c}`).toBeLessThan(0.2);
+  // (Held where it was for a moment first.)
+  const h = r.all.slice(r.at, r.at + 14).map((f: any) => f.tip);
+  expect(Math.hypot(h.at(-1)![0] - h[0][0], h.at(-1)![1] - h[0][1])).toBeLessThan(6);
+});
+
+test('a jittery tracker does not make the fingers or the hand flicker', async ({ trip: page }) => {
+  await follow(page, 'play');
+  await shown(page, { x: 0.4, y: 0.5 }, 2);
+  const log = await page.evaluate(() => {
+    let s = 7;
+    const r = () => ((s = (s * 16807) % 2147483647) / 2147483647 - 0.5) * 2;
+    return (window as any).__show(() => ({ x: 0.4 + r() * 0.004, y: 0.5 + r() * 0.004, curl: [r() * 0.08 + 0.1, 0.1 + r() * 0.08, 0.1, 0.1] }), 2);
+  });
+  const late = log.slice(30);
+  expect(leap(late.map((f: any) => f.tip[0]))).toBeLessThan(3);
+  expect(leap(late.map((f: any) => f.ch[FLEX + 1]))).toBeLessThan(0.05);
+});
+
+test('keeps to the hand in use when another comes into view', async ({ trip: page }) => {
+  await follow(page, 'play');
+  const mid = await shown(page, { x: 0.4, y: 0.55 }, 2);
+  const two = await page.evaluate(() => {
+    const w = window as any;
+    const mk = w.__mkHand;
+    w.__mkHand = (o: any) => {
+      const [a, b] = [mk({ x: 0.85, y: 0.3, size: 0.24, left: true }), mk(o)];
+      return { landmarks: [...a.landmarks, ...b.landmarks], worldLandmarks: [...a.worldLandmarks, ...b.worldLandmarks], handedness: [...a.handedness, ...b.handedness] };
+    };
+    const r = w.__show({ x: 0.4, y: 0.55 }, 1).at(-1);
+    w.__mkHand = mk;
+    return r;
+  });
+  expect(Math.abs(two.tip[0] - mid.tip[0])).toBeLessThan(10);
+});
+
+test('H turns it on and off, off stops the camera, and so does going back to the title', async ({ trip: page }, info) => {
+  test.skip(isTouchProject(info), 'a keyboard');
+  await fakeCamera(page);
+  await start(page, 'ride');
+  const tracks = () => page.evaluate(() => (window as any).__tracks.map((t: MediaStreamTrack) => t.readyState) as string[]);
+  const status = () => page.evaluate(() => (window as any).__cam?.cam.status);
+  await page.keyboard.press('h');
+  await expect.poll(status).toBe('seek');
+  await expect(page.locator('.rtui-cam')).toHaveClass(/on/);
+  expect(await tracks()).toEqual(['live']);
+  await page.keyboard.press('h');
+  await expect.poll(status).toBe('off');
+  await expect.poll(tracks).toEqual(['ended']);
+  await page.keyboard.press('h');
+  await expect.poll(status).toBe('seek');
+  await page.keyboard.press('Escape');
+  await expect.poll(tracks, { timeout: limit(10_000) }).toEqual(['ended', 'ended']);
+  // No video of the player is ever on the page.
+  expect(await page.locator('video').count()).toBe(0);
+});

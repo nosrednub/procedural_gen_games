@@ -4,6 +4,7 @@
 // Play then begin in it. The card always waits: ?play is dropped when a choice is made.
 
 import { mountPrefs } from './ui-prefs';
+import { mountCam } from './ui-cam';
 import { BIOMES, BIOME_NAMES } from './ui-achievements';
 
 const SEASONS: [string, string][] = [
@@ -63,4 +64,5 @@ export function installStart(): void {
   row('Weather', 'weather', WEATHERS, q.get('weather') ?? '');
   // How much is written over the picture, and whether touches glint (saved; no reload needed).
   mountPrefs(host, 'srow-prefs');
+  mountCam(host, 'srow-prefs');
 }

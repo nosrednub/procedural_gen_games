@@ -164,8 +164,12 @@ export class Play {
    * the hand makes the gesture that suits what it's on: the one the prompt would ask for.
    */
   autoGesture = false;
+  /** The gesture the player's own hand is making on camera (cam-input.ts): counts as its key does. A fist on a rail grips it. */
+  camPose: HandPose | 'space' | null = null;
 
   private held(near: Target | undefined): HandPose | null {
+    const c = this.camPose;
+    if (c && !this.keys.size) return near?.poses.grip && (c === 'space' || c === 'fist') ? 'grip' : c === 'space' ? 'pinch' : c;
     // The most recently pressed is last in a Set's order.
     let pose: HandPose | null = null;
     for (const k of this.keys) {

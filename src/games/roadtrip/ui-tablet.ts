@@ -7,6 +7,7 @@ import { iconEl, type Icon } from './ui-icons';
 import { store } from './ui-store';
 import { mountStrip } from './stories';
 import { mountPrefs } from './ui-prefs';
+import { mountCam } from './ui-cam';
 import { drawMap, mapFacts, type MapData } from './ui-map';
 
 type Page = 'score' | 'map' | 'badges' | 'journal' | 'settings';
@@ -302,6 +303,8 @@ export class Tablet {
     el('h3', '', b, 'What shows');
     mountPrefs(b, 'rtui-prefs');
     el('div', 'rtui-hint', b, 'Words and scores: the +N points, combos, goals, place cards and badge pop-ups. Touch effects: the glints and sparks over things you touch. Wires still swing and birds still fly either way.');
+    el('h3', '', b, 'Your own hand');
+    mountCam(b, 'rtui-prefs');
     el('h3', '', b, 'Progress');
     const rs = el('div', 'rtui-reset', b);
     if (!this.armed) {
@@ -334,6 +337,7 @@ export class Tablet {
     line(['P', 'Tab'], 'bring up or put away the tablet');
     line(['M'], 'the map');
     line(['R'], 'the radio: music or stories');
+    line(['H'], 'your own hand, on camera');
     line(['←', '→'], 'change page (or move a chosen slider)');
     line(['↑', '↓'], 'choose a slider');
     line(['Esc'], 'put it away');

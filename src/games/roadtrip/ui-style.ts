@@ -217,4 +217,19 @@ body.touch #rtui .rtui-corner .rtui-ico { width: 26px; height: 26px; }
 @media (prefers-reduced-motion: reduce) {
   #rtui *, #rtui *::before { animation-duration: .01s !important; transition-duration: .2s !important; }
 }
+
+/* Camera control (ui-cam.ts): a small word in the bottom corner while it's on, a dot once it follows. */
+#rtui .rtui-cam { position: absolute; left: max(1.6%, env(safe-area-inset-left)); bottom: max(2.6%, env(safe-area-inset-bottom)); display: none; align-items: center; gap: 8px; max-width: min(460px, 70%);
+  padding: 6px 12px 6px 10px; border-radius: 13px 15px 12px 16px; font-size: 13px; font-weight: 600; background: rgba(250,242,222,.86); box-shadow: 0 2px 10px rgba(70,46,22,.16); transition: background .6s, box-shadow .6s; z-index: 40; }
+#rtui .rtui-cam.on { display: flex; }
+#rtui .rtui-cam i { flex: none; width: 9px; height: 9px; border-radius: 50%; background: #e3a24f; }
+#rtui .rtui-cam[data-s="follow"] i { background: #6aa07a; }
+#rtui .rtui-cam[data-s="error"] i { background: #e8745a; }
+#rtui .rtui-cam.small { background: none; box-shadow: none; }
+#rtui .rtui-cam.small span { display: none; }
+.rt-camnote { font-size: 11px; line-height: 1.45; opacity: .75; }
+.rt-camnote b { display: block; font-weight: 600; }
+#rtui .rt-cam .rtui-prefs-row { align-items: start; }
+#rtui .rt-cam .rtui-prefs-row > span { padding-top: 9px; }
+#rtui .rt-camnote { font-size: .74em; color: #6a4e34; opacity: 1; margin: 6px 0 0; }
 `;

@@ -17,6 +17,8 @@ import { installStart } from './ui-start';
 import type { Route } from './route';
 import { inWindow } from './sight';
 import { prefs, WORDS_LABEL } from './ui-prefs';
+import { cam } from './cam-input';
+import { installCamChip } from './ui-cam';
 
 const REF_W = 1344;
 const REF_H = 756;
@@ -62,6 +64,8 @@ function install(): typeof ui {
   const root = document.createElement('div');
   root.id = 'rtui';
   document.body.appendChild(root);
+
+  installCamChip(root);
 
   const chime = () => {
     try {
@@ -138,6 +142,7 @@ function install(): typeof ui {
     { label: () => 'Radio: music / stories', act: () => press('r') },
     { label: () => (env.window > 0.5 ? 'Wind the window down' : 'Wind the window up'), act: () => (env.windowUser = env.window > 0.5 ? 0 : 1) },
     { label: () => (outsideNow() ? 'Back inside the car' : 'Step outside the car'), act: () => press('o') },
+    { label: () => (cam.on ? 'Stop following your hand' : 'Follow your hand on camera'), act: () => press('h') },
     { label: () => 'Next landscape', act: () => press('n') },
     { label: () => 'Look down at your feet', act: () => press('l') },
     { label: () => (localStorage.getItem('rt.pixel') === '1' ? 'Full resolution look' : 'Pixel art look'), act: () => press('k') },

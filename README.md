@@ -53,8 +53,11 @@ Controls (keyboard; on a phone, drag a finger to move the hand and use the corne
 | O | Step outside the car |
 | N | Next landscape |
 | R | Radio: music or stories |
+| H | Your own hand, on camera, moves the child's (on or off) |
 | K | Pixel-art look on or off |
 | Esc | Back to the title card |
+
+**Camera control** (H, or the switch on the title card and in the tablet's settings): hold a hand up to your webcam and the child's hand follows it, with your wrist and every finger. A pinch, fist, point, wave, spread hand or upturned palm made on camera counts in Play as its key does. The picture stays on your device and is never shown, saved or sent; the hand tracker (MediaPipe) is downloaded from Google and jsDelivr the first time you turn it on. It is off on every visit until you turn it on, and Esc back to the title card turns the camera off.
 
 On a phone it can be added to the home screen, and once visited it works offline.
 
@@ -84,7 +87,7 @@ Other commands:
 - `npm run typecheck`: type-checks the TypeScript.
 - `npm run package`: builds the last commit into `artifact/site`, the same build the website uses.
 - `npm run play`: builds the last commit and serves it on port 5200.
-- `npm test`: the automated checks (Playwright, in a hidden browser): every page loads without errors; Road Trip's title card, Ride along and Play; the hand's gestures, arrow keys, touch drag and the wind; the arm's joint limits; the animals; same seed, same world; the offline cache. `PW_PORT=5201 npm test` runs them on another port.
+- `npm test`: the automated checks (Playwright, in a hidden browser): every page loads without errors; Road Trip's title card, Ride along and Play; the hand's gestures, arrow keys, touch drag and the wind; camera control (with a made-up hand, never a real camera); the arm's joint limits; the animals; same seed, same world; the offline cache. `PW_PORT=5201 npm test` runs them on another port.
 
 Useful URL options: `seed`, `scene`, `time` (0 to 1, frozen time of day), `silent` (no sound), `still` (no idle drift).
 

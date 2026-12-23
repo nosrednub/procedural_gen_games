@@ -1,0 +1,196 @@
+// The player's own hand, on their webcam, moving the child's (camera control: H, the title card, the
+// tablet's settings). Nothing here for anyone who doesn't turn it on: this file is only the state the
+// game reads and the easing, and the camera and the hand tracker (cam-track.ts) are fetched on the
+// first click. It is an input source like touch-input.ts:
+//
+// - `cam.target` is where the child's hand goes (main.ts moveHand), from where the player's hand is in
+//   a comfortable box in the camera's view (cam-hand.ts), mirrored: right is right;
+// - `cam.live` is the hand itself, in the game's own joint channels (hand-motion.ts), laid over what
+//   the hand would do by itself with the eased `weight`;
+// - `cam.pose` is a gesture made on camera, which counts in Play as its key does (score.ts).
+//
+// The camera's picture is never shown, saved or sent: frames go from the browser's camera to the
+// tracker in this page and are dropped, and only this moment's joint angles are kept.
+import { REF_W } from './paint';
+import type { HandPose } from './hand-intent';
+import type { LiveHand } from './hand-motion';
+import { N } from './hand-motion';
+
+export type CamStatus = 'off' | 'ask' | 'load' | 'seek' | 'follow' | 'lost' | 'error';
+
+/** One moment of the player's hand, as cam-hand.ts reads it (filtered, in the game's units). */
+export interface HandReading {
+  /** When the camera took the picture (ms, the performance.now clock). */
+  t: number;
+  /** Where the palm is in the comfortable box (0..1 each way, may run a little over), and how fast it goes (a second). */
+  u: number;
+  v: number;
+  du: number;
+  dv: number;
+  /** The joint channels (hand-motion.ts). */
+  ch: Float32Array;
+  /** The gesture held, if any. ('space' pinches, or grips a rail, as the key does.) */
+  pose: HandPose | 'space' | null;
+  /** 0..1 how sure the tracker is. */
+  confidence: number;
+}
+
+export interface CamState {
+  /** The camera is on (or being asked for). */
+  on: boolean;
+  status: CamStatus;
+  /** What went wrong, in words (status 'error'). */
+  error: string;
+  /** The hand is in view. */
+  present: boolean;
+  /** Where the hand should go (reference px, 1344 x 756), while it is followed. */
+  target: [number, number] | null;
+  /** The hand's joints and how much they count (0..1, eased in and out). */
+  live: LiveHand;
+  pose: HandPose | 'space' | null;
+  confidence: number;
+  /** 0..1 how closely the child's hand goes after the target (rises gently when the hand is found: no jump to it). */
+  grip: number;
+}
+
+export const cam: CamState = {
+  on: false,
+  status: 'off',
+  error: '',
+  present: false,
+  target: null,
+  live: { ch: new Float32Array(N), k: 0 },
+  pose: null,
+  confidence: 0,
+  grip: 0,
+};
+
+/** Unseen this long (ms, by the pictures' own times), the hand is held where it was; after that it is let go. */
+const HOLD_MS = 300;
+/** No answer from the tracker at all for this long (ms): let go too. (Longer: a slow computer may take a while over each picture.) */
+const SILENT_MS = 1500;
+/** At most this far ahead of the camera's picture (ms) the hand's place is carried on at its speed, and how much of it. */
+const AHEAD_MS = 70;
+const AHEAD_K = 0.8;
+/** The part of the picture the box covers: the window's opening, and the whole pane when the glass is up (main.ts clamps to the exact reach). */
+const OPEN = [585, 36, 1115, 545];
+const SHUT = [600, 40, 1312, 690];
+
+/** The clock everything here is timed by (ms). The tests put their own in its place. */
+export const camClock = { now: () => performance.now() };
+
+let last: HandReading | null = null;
+/** When the newest picture was taken, with a hand in it or not, and when its answer came. */
+let newest = 0;
+let heard = 0;
+/** The joints shown now have taken a first reading (then they ease from one to the next). */
+let shown = false;
+const subs = new Set<() => void>();
+/** Called when the status changes (ui-cam.ts). */
+export const onCam = (f: () => void): void => void subs.add(f);
+
+export function setCam(status: CamStatus, error = ''): void {
+  if (cam.status === status && cam.error === error) return;
+  cam.status = status;
+  cam.error = error;
+  for (const f of subs) f();
+}
+
+/** From the tracker (cam-track.ts): a reading of the hand in the picture taken at t, or null for one without a hand. */
+export function camRead(r: HandReading | null, t: number): void {
+  if (!cam.on) return;
+  newest = t;
+  heard = camClock.now();
+  if (r) last = r;
+  look();
+}
+/** Is the hand in view, and what the status says of it. (Told by every picture too: on the title card and with the tablet up the game doesn't step.) */
+function look(): boolean {
+  const seen = cam.on && !!last && (newest === last.t || newest - last.t < HOLD_MS) && camClock.now() - heard < SILENT_MS;
+  if (cam.on && (cam.status === 'seek' || cam.status === 'follow' || cam.status === 'lost')) setCam(seen ? 'follow' : last ? 'lost' : 'seek');
+  return (cam.present = seen);
+}
+
+/** Forget the hand (the camera stopped). The child's hand eases back by itself (camStep). */
+function forget(): void {
+  last = null;
+  cam.present = false;
+  cam.target = null;
+  cam.pose = null;
+  cam.confidence = 0;
+}
+
+type Track = typeof import('./cam-track');
+let track: Promise<Track> | null = null;
+/** Turned on or off since: an answer that comes back late (the camera, the model) is for nobody. */
+let turn = 0;
+
+/** Turn camera control on (only ever from a click or a key: the browser then asks for the camera) or off. */
+export function toggleCam(on = !cam.on): void {
+  if (on === cam.on) return;
+  cam.on = on;
+  const mine = ++turn;
+  if (!on) {
+    forget();
+    setCam('off');
+    track?.then((m) => m.stop(), () => {});
+    return;
+  }
+  setCam('ask');
+  const load = (track ??= import('./cam-track'));
+  const fail = (e: unknown) => {
+    if (mine !== turn) return;
+    cam.on = false;
+    turn++;
+    forget();
+    setCam('error', e instanceof Error ? e.message : String(e));
+  };
+  load.then(
+    (m) => m.start(() => mine === turn && cam.on, fail),
+    () => {
+      track = null;
+      fail(new Error("Camera control didn't load. Check your connection and try again."));
+    },
+  );
+}
+
+/**
+ * Each step of the game. `up`: 0..1 the window's glass is up (the box then covers the whole pane).
+ * `keys`: a gesture key is held: the key's pose shows, not the camera's.
+ */
+export function camStep(dt: number, up: number, keys: boolean): void {
+  const L = cam.live;
+  if (!cam.on && L.k === 0) return;
+  const seen = look();
+  const age = last ? camClock.now() - last.t : 0;
+  if (seen && last) {
+    // Where the hand is now, not where it was when the picture was taken.
+    const a = Math.min(Math.max(0, age), AHEAD_MS) / 1000 * AHEAD_K;
+    const at = (p: number, v: number) => Math.min(1, Math.max(0, p + v * a));
+    const x = at(last.u, last.du);
+    const y = at(last.v, last.dv);
+    const e = (i: number) => OPEN[i] + (SHUT[i] - OPEN[i]) * up;
+    (cam.target ??= [REF_W / 2, 0])[0] = e(0) + (e(2) - e(0)) * x;
+    cam.target[1] = e(1) + (e(3) - e(1)) * y;
+    cam.pose = last.pose;
+    cam.confidence = last.confidence;
+    // The joints: from one picture's to the next smoothly (the game draws more often than the camera looks).
+    const k = shown ? 1 - Math.exp(-dt * 30) : 1;
+    for (let c = 0; c < N; c++) L.ch[c] += (last.ch[c] - L.ch[c]) * k;
+    shown = true;
+  } else {
+    cam.target = null;
+    cam.pose = null;
+    cam.confidence = 0;
+  }
+  cam.grip = seen ? Math.min(1, cam.grip + dt * 1.8) : 0;
+  // In over a third of a second, out over two thirds.
+  const want = seen && !keys ? 1 : 0;
+  L.k = want > L.k ? Math.min(want, L.k + dt * 3) : Math.max(want, L.k - dt * 1.5);
+  if (L.k === 0) shown = false;
+}
+
+if (typeof window !== 'undefined') {
+  // Leaving the page: the camera's light goes out at once.
+  addEventListener('pagehide', () => toggleCam(false));
+}
