@@ -3,7 +3,7 @@
 // spot, bridges and the next place. Used by the tablet's Map page (and M).
 
 import type { Route, Biome } from './route';
-import { BIOME_NAMES } from './ui-achievements';
+import { stretchName, placeColor } from './trips';
 
 const INK = '#4b3a2a';
 const COLORS: Record<Biome, string> = {
@@ -119,7 +119,7 @@ export function drawMap(cv: HTMLCanvasElement, d: MapData, u: number): void {
     if (st.s1 < a || st.s0 > b) continue;
     const f = Math.max(st.s0, a);
     const t = Math.min(st.s1, b);
-    const col = COLORS[st.biome] ?? '#cdb98a';
+    const col = placeColor(st) ?? COLORS[st.biome] ?? '#cdb98a';
     stroke(f, Math.min(t, s), lw, col + 'aa');
     stroke(Math.max(f, s), t, lw, col);
   }
@@ -179,7 +179,7 @@ export function drawMap(cv: HTMLCanvasElement, d: MapData, u: number): void {
     ty = Math.max(16, Math.min(H - 16, ty));
     placed.push({ x: tx, y: ty });
     side = -side;
-    const label = BIOME_NAMES[st.biome] ?? st.biome;
+    const label = stretchName(st);
     const w = g.measureText(label).width + 16;
     g.fillStyle = 'rgba(255,248,226,.9)';
     g.strokeStyle = 'rgba(122,92,58,.4)';
@@ -188,7 +188,7 @@ export function drawMap(cv: HTMLCanvasElement, d: MapData, u: number): void {
     g.roundRect(tx - w / 2, ty - 11, w, 22, 9);
     g.fill();
     g.stroke();
-    g.fillStyle = COLORS[st.biome] ?? INK;
+    g.fillStyle = placeColor(st) ?? COLORS[st.biome] ?? INK;
     g.beginPath();
     g.arc(tx - w / 2 + 8, ty, 3.6, 0, 7);
     g.fill();
@@ -276,7 +276,7 @@ export function drawMap(cv: HTMLCanvasElement, d: MapData, u: number): void {
 export function mapFacts(d: MapData): { here: string; next: string; far: string } {
   const st = d.route.stretchAt(d.s);
   const nxt = d.route.stretches[st.i + 1];
-  const here = `${BIOME_NAMES[st.biome] ?? st.biome}${st.region ? ` · ${st.region}` : ''}`;
-  const next = nxt ? `${BIOME_NAMES[nxt.biome] ?? nxt.biome} in ${km(Math.max(0, nxt.s0 - d.s))}` : 'the road goes on';
+  const here = `${stretchName(st)}${st.region ? ` · ${st.region}` : ''}`;
+  const next = nxt ? `${stretchName(nxt)} in ${km(Math.max(0, nxt.s0 - d.s))}` : 'the road goes on';
   return { here, next, far: `${km(d.tripM)} driven` };
 }

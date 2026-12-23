@@ -7,7 +7,8 @@
 
 import { progress, type GameEvent } from './progress';
 import { env } from './env';
-import { ACHIEVEMENTS, BIOMES, BIOME_NAMES, type AchievementDef } from './ui-achievements';
+import { ACHIEVEMENTS, BIOMES, type AchievementDef } from './ui-achievements';
+import { stretchName, stretchKey, tripChosen } from './trips';
 import { store } from './ui-store';
 import { CSS } from './ui-style';
 import { Popups } from './ui-popups';
@@ -316,7 +317,7 @@ function install(): typeof ui {
     if (id === 'time:sunrise') store.max('sunrises', 1);
     if (id.includes('snow')) store.max('snow', 1);
     // A quiet note the first time ever, for landscapes and animals.
-    if (ever && /^(biome|animal|bridge):/.test(id) && mode() !== 'title' && prefs.words !== 'off') pops.note('New in the journal', title, 'journal');
+    if (ever && /^(biome|place|animal|bridge):/.test(id) && mode() !== 'title' && prefs.words !== 'off') pops.note('New in the journal', title, 'journal');
   }
 
   // ---- Events from the game ----
@@ -387,13 +388,13 @@ function install(): typeof ui {
     tripStats.lastS = s;
     if (r.route) {
       const st = r.route.stretchAt(s);
-      const b = st.biome as keyof typeof BIOME_NAMES;
-      if (BIOME_NAMES[b]) see(`biome:${b}`, BIOME_NAMES[b]);
+      const name = stretchName(st);
+      see(stretchKey(st), name);
       // Into a new landscape (or setting off): where we are, for a moment.
-      const place = `${st.region ?? ''}|${b}`;
+      const place = `${st.region ?? ''}|${stretchKey(st)}`;
       if (place !== tripStats.place) {
         tripStats.place = place;
-        if (prefs.words !== 'off') pops.placeCard(st.region ?? '', BIOME_NAMES[b] ?? b);
+        if (prefs.words !== 'off') pops.placeCard(st.place ? tripChosen!.region : st.region ?? '', name);
       }
       const c = r.route.crossingAt(s);
       if (tripStats.cross && c !== tripStats.cross) store.add('bridges', 1);

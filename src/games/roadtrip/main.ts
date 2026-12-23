@@ -58,6 +58,7 @@ import { setTreeCaps } from './tree-pool';
 import { drawTreeCards } from './tree-cards';
 import { floraU } from './flora-mat';
 import { coarse } from '../../engine/mobile';
+import { tripChosen, stretchKey, stretchName, type Ground, type TripWorld } from './trips';
 
 wireBack();
 
@@ -82,7 +83,7 @@ const cycle = num('cycle') ?? 1800;
 const $ = (id: string) => document.getElementById(id)!;
 
 // ---- Sound ----
-const audio = new Ambience(seed, MOOD);
+const audio = new Ambience(seed, tripChosen?.mood ?? MOOD);
 let vols: Volumes = { master: 0.2, music: 0.8, ambience: 0.8 };
 try {
   vols = { ...vols, ...JSON.parse(localStorage.getItem(VOL_KEY) ?? '{}') };
@@ -137,8 +138,10 @@ const breathe = () =>
     requestAnimationFrame(() => setTimeout(r, 0));
     setTimeout(r, 50); // (a hidden tab gets no animation frames: it builds on anyway)
   });
-// The plant paintings are painted off the main thread meanwhile (flora-load.ts), ready for the decorations.
-const flora = paintFloraAside(seed);
+// A special trip's own code (trips.ts) is fetched only when one was chosen; the open road is the game as it always is.
+const tripReady = tripChosen?.load();
+// The plant paintings are painted off the main thread meanwhile (flora-load.ts), ready for the decorations (a trip has none of them).
+const flora = tripChosen ? { started: Promise.resolve(), done: Promise.resolve() } : paintFloraAside(seed);
 // The arm's ready-made shape (baked at build time) downloads meanwhile too.
 const armReady = Hand3D.preload();
 await breathe();
@@ -177,10 +180,11 @@ let handVX = 0;
 // ---- The world ----
 const rng = new RNG(seed);
 const scene = new THREE.Scene();
-const route = new Route(seed);
+const trip = (await tripReady)?.trip ?? null;
+const route = new Route(seed, trip?.plan(seed));
 const world = new THREE.Group(); // shifted by minus the car's position every frame
 scene.add(world);
-const land = new Land(route, seed);
+const land: Ground = trip ? trip.ground(route, seed) : new Land(route, seed);
 const strips = new Strips(route, seed);
 world.add(land.root, strips.root);
 const sky = new Sky(scene);
@@ -205,8 +209,9 @@ const view: CarView = { x: 0, z: 0, s: drive.s, h: 0, speed: 0, night: 0 };
 await breathe();
 await flora.done;
 // Everything else by the road and in the fields plugs in here (decor.ts).
-const decorCtx = { route, land, strips, scene, world, car, rng: rng.fork(), sound: (k: Sfx, pan: number) => audio.sfx(k, pan), cue: (c: Cue) => audio.cue(c, 0.5) };
-const extra = await decorations(decorCtx, breathe);
+const decorCtx = { route, land: land as Land, strips, scene, world, car, rng: rng.fork(), sound: (k: Sfx, pan: number) => audio.sfx(k, pan), cue: (c: Cue) => audio.cue(c, 0.5) };
+const tripWorld: TripWorld | null = trip?.build(decorCtx, land) ?? null;
+const extra = await decorations(decorCtx, breathe, tripWorld?.decor);
 // How much each frame draws, kept to what the device manages (quality.ts): ?quality=high|med|low|auto.
 const quality = new Quality({ level: params.get('quality'), coarse: coarse(), manual: params.has('manual') });
 /** ms of each frame the land may build in (the work's rung; more when the ground near the car is behind). */
@@ -388,7 +393,7 @@ function moveHand(dt: number, t: number) {
     // Autopilot: a child's hand, a little behind the line and a little loose.
     // (Not above the middle of the window: a child's arm held up high for long looks strained.)
     // (No line: reach for the nearest thing coming that can be touched, a mailbox, a fisherman, the smoke: sights.ts.)
-    const reach = line ? null : sightAim();
+    const reach = line ? null : tripWorld ? tripWorld.aim() : sightAim();
     const target = clamp(line ? line.y + Math.sin(t * 1.7) * 0.006 : reach ?? 1 - (REST_TIP[1] / REF_H) * 2 + Math.sin(t * 0.8) * 0.05, AUTO_BOTTOM, AUTO_TOP);
     const w = line ? 7 : reach !== null ? 4 : 2.5;
     handV += (w * w * (target - handY) - 2 * 0.85 * w * handV) * dt;
@@ -543,7 +548,7 @@ play.onAward = (pts, x, y, label, id) => {
 let t = 0;
 let last = performance.now();
 let wasDark = false;
-let lastBiome = route.stretchAt(drive.s).biome;
+let lastBiome: string = route.stretchAt(drive.s).place ?? route.stretchAt(drive.s).biome;
 let poleIndex = new Map<object, number>();
 
 function step(dt: number) {
@@ -590,12 +595,13 @@ function step(dt: number) {
   easeGrass(dt);
   pt = perf.now();
   // Light: the day goes on, and the shadow box sits where the child is looking.
-  const day = fixedTime ?? (START + t / cycle) % 1;
+  const day = trip?.day ?? fixedTime ?? (START + t / cycle) % 1;
   const look = p.h + LOOK;
   // (The shadows matter where the child looks, or round the car when seen from outside.)
   outside.update(dt, drive.v, drive.brake, route.curve(drive.s));
   const near = 14 * (1 - outside.k);
   sky.apply(day, new THREE.Vector3(Math.cos(look) * near, 0, Math.sin(look) * near), t);
+  tripWorld?.light(sky, view, t);
   pt = perf.lap('sky', pt);
   setFloraCamera(outside.active ? outside.camera : null);
   scene.updateMatrixWorld();
@@ -675,7 +681,7 @@ const STYLE_GAP = 200;
 let styleDue = true; // evaluate at the next landscape or day change
 let styleAt = -999;
 let sunUp = -999; // when the sun last came up
-let curStyle: StyleId = 'ambient';
+let curStyle: StyleId = tripChosen?.mood.style ?? 'ambient';
 let styleN = 0;
 const DRY: string[] = ['mountain', 'desert', 'canyon'];
 const TOWN: string[] = ['farm', 'pasture', 'meadow', 'prairie', 'vineyard', 'paddy'];
@@ -710,8 +716,9 @@ function see(id: string, title: string) {
 function seen() {
   if (mode === 'title' || ++seenN % 6) return;
   const s = drive.s;
-  const b = route.stretchAt(s).biome;
-  see(`biome:${b}`, b[0].toUpperCase() + b.slice(1));
+  const st = route.stretchAt(s);
+  see(stretchKey(st), st.place ? stretchName(st) : st.biome[0].toUpperCase() + st.biome.slice(1));
+  if (st.place) return; // (a trip has no hours, bridges or herds of the open road)
   const near = route.crossings.find((c) => s > c.s0 - 250 && s < c.s1);
   if (near) see(`bridge:${near.size}`, near.size === 'creek' ? 'A creek bridge' : near.size === 'wide' ? 'A wide river bridge' : 'A river bridge');
   const j = route.junctions.find((q) => q.s > s - 5 && q.s < s + 150);
@@ -738,13 +745,14 @@ function sounds(_dt: number) {
     if (!dark) sunUp = t;
     styleDue = true;
   }
-  const biome = route.stretchAt(drive.s).biome;
+  const st = route.stretchAt(drive.s);
+  const biome = st.place ?? st.biome;
   if (biome !== lastBiome) {
     lastBiome = biome;
     audio.cue('arrive', 0.4);
     styleDue = true;
   }
-  if (mode !== 'title') pickStyle(biome);
+  if (mode !== 'title' && !tripChosen) pickStyle(biome);
   // A soft whoosh as each pole goes past the window.
   for (const run of route.poles) {
     if (run.s1 < drive.s - 10 || run.s0 > drive.s + 10) continue;
@@ -885,7 +893,7 @@ await breathe();
 let warmed: { ms: number; programs: number } | null = null;
 scene.updateMatrixWorld();
 // (The throwaways are built first, with a breath before they are drawn.)
-const warmSets = [...(await extra.warm(breathe)), warmSights(decorCtx, drive.s + 4000), strips.warm()];
+const warmSets = [...(await extra.warm(breathe)), ...(trip ? [] : [warmSights(decorCtx, drive.s + 4000), strips.warm()])];
 await breathe();
 drawTreeCards(renderer);
 await breathe();

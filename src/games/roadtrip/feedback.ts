@@ -293,7 +293,7 @@ export class Feedback {
     for (const m of takeMoments()) {
       if (i.mode === 'title') continue;
       A.set(m.x, m.y, m.z);
-      const p = this.o.play.bonus(m.pts);
+      const p = m.pts ? this.o.play.bonus(m.pts) : 0;
       this.glint(A, 1.3);
       this.burst(A, 'spark', 4, 0.3);
       // What it threw up: leaves off a hedge, snow, a curl of smoke, a splash.
