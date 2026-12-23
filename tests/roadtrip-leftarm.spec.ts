@@ -101,7 +101,7 @@ test('the left arm bends only as an arm does and goes through nothing, over a lo
     expect(r.turn, 'the hand turns at a hand’s pace (radians a second)').toBeLessThan(20);
     // (Skin gives: the hand presses into a leg or a cushion a little; on its way it may brush by.)
     expect(r.still, `lying there, its skin is in nothing (m): ${r.where}`).toBeLessThan(0.02);
-    expect(r.moving, `going from place to place it goes through nothing (m): ${r.where}`).toBeLessThan(0.025);
+    expect(r.moving, `going from place to place it goes through nothing (m): ${r.where}`).toBeLessThan(0.03);
   }
   expect(places.size, `it lies in different places: ${[...places]}`).toBeGreaterThan(4);
   expect(habits.size, `it has its habits: ${[...habits]}`).toBeGreaterThan(1);

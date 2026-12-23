@@ -187,6 +187,9 @@ export class LapArm extends ArmRig {
     this.aim();
     this.carry(dt);
     this.elbow(dt);
+    // (The wrist held to what a wrist does before the fingers feel for what is under them, not only as it is drawn: they must feel from where they will be.)
+    const a = this.vA.subVectors(this.W, this.E).normalize();
+    this.wristGuard(a, this.elbowBack(a, this.pYe));
     this.fingers(dt);
     this.pose(this.ch, dt);
     this.look();
@@ -240,7 +243,7 @@ export class LapArm extends ArmRig {
         this.go('point', 0.85);
         this.dwell = 2 + this.dice() * 0.8;
       }
-    } else if (this.moveT < 0 && ((this.place === 'across' && o.lean > 0.112) || ((this.place === 'across' || this.place === 'knee') && this.up > KNEES_UP + 0.04))) {
+    } else if (this.moveT < 0 && ((this.place === 'across' && o.lean > 0.112) || ((this.place === 'across' || this.place === 'knee' || this.place === 'thigh') && this.up > KNEES_UP + 0.04))) {
       // (The child leans over, or draws the knees up: the hand comes out from under the chest before it is down on it.)
       this.settle();
     } else if (this.moveT < 0 && this.strain > 0.35 && why !== 'tug') {
@@ -264,12 +267,12 @@ export class LapArm extends ArmRig {
     const w = this.odds;
     w[0] = 5 + 2 * bo - 3 * sl; // thigh
     w[1] = 2.6 + 2.2 * bo + 3 * ex - 2.2 * sl; // knee
-    w[2] = this.up > KNEES_UP - 0.05 || this.o.lean > 0.095 || this.o.glass > 0.3 ? 0 : 2.4 + 1.5 * bo + 1.2 * sl; // across (the chest is over it when the child leans)
+    w[2] = this.place === 'point' || this.up > KNEES_UP - 0.05 || this.o.lean > 0.095 || this.o.glass > 0.3 ? 0 : 2.4 + 1.5 * bo + 1.2 * sl; // across (the chest is over it when the child leans; and down from pointing, the other arm is in the way)
     w[3] = 0.6 + 1.4 * bo + 2 * ex - 0.5 * sl; // edge
     w[4] = 0.8 + 1.4 * bo - 0.7 * sl; // prop
     w[5] = 0.15 + 9 * sl; // slack
-    // (Knees drawn up, there is little room between them and the belly: beside them on the seat, or lying loose on the thigh.)
-    if (this.up > KNEES_UP) (w[0] = 1), (w[1] = 0), (w[3] += 1.5), (w[4] += 1.5);
+    // (Knees drawn up, there is little room between them and the belly: beside them on the seat, or lying loose on its edge on the thigh.)
+    if (this.up > KNEES_UP) (w[0] = 0), (w[1] = 0), (w[5] = this.o.lean > 0.12 ? 0 : w[5]), (w[3] += 1.5), (w[4] += 1.5);
     let sum = 0;
     for (let i = 0; i < 6; i++) {
       // (Not the same place again, nor one it has just had to leave.)
@@ -483,7 +486,7 @@ export class LapArm extends ArmRig {
       this.moveT = 0;
       if (!this.over(Math.min(0.05, 0.018 + far * 0.16)) && !this.force && !this.balked && this.place !== 'thigh') {
         // (No clear way there, the chest or the other arm being over it: it stays, or lies on the thigh, which is always open.)
-        if (this.from === 'point') this.go('thigh');
+        if (this.from === 'point') this.go(this.up > KNEES_UP ? 'edge' : 'thigh');
         else {
           this.place = this.from;
           this.du = this.was3[0]; this.da = this.was3[1]; this.dy = this.was3[2];
@@ -556,15 +559,15 @@ export class LapArm extends ArmRig {
         const t = (i / 8) * T;
         const w = this.vX.copy(this.wantW);
         this.along(t, T, w);
-        // (The middle of the hand, the fingers and the thumb, near enough: turned part of the way.)
+        // (The middle of the hand, the fingers, the thumb and the little finger, near enough: turned part of the way.)
         const q = this.qa.copy(this.lastQ).slerp(this.wantQ, smooth(0, 1, i / 8));
-        for (let k = 0; k < 4; k++) {
-          const p = (k < 3 ? this.vY.set(k * 0.045, 0, 0) : this.vY.set(0.05, -0.008, -0.062)).applyQuaternion(q).add(w);
+        for (let k = 0; k < 5; k++) {
+          const p = (k < 3 ? this.vY.set(k * 0.045, 0, 0) : k === 3 ? this.vY.set(0.05, -0.008, -0.062) : this.vY.set(0.1, -0.004, 0.044)).applyQuaternion(q).add(w);
           const b = n++ * 5;
           P[b] = p.x;
           P[b + 1] = p.y;
           P[b + 2] = -p.z;
-          P[b + 3] = k === 3 || i === 1 || i === 7 ? 0.006 : 0.024;
+          P[b + 3] = k >= 3 || i === 1 || i === 7 ? 0.006 : 0.024;
           P[b + 4] = 1;
         }
       }
@@ -606,9 +609,9 @@ export class LapArm extends ArmRig {
     let cost = 1e9;
     const c = this.costs;
     for (let i = 0; i < TRIES; i++) this.trial(i, ((i / (TRIES - 1)) * 2 - 1) * SWEEP);
-    if (this.started && (this.moveT < 0 || this.moveT > this.moveLen * 0.35)) {
+    if (this.started && (this.moveT < this.moveLen * 0.12 || this.moveT > this.moveLen * 0.4)) {
       // (Where it lies, or arriving, the elbow only eases downhill from where it is: over a hump to a better place on the
-      // far side it would swing out and take the hand with it. It may do that setting off.)
+      // far side it would swing out and take the hand with it. It may do that once the hand is up off the place.)
       best = clamp(Math.round((this.swivel / SWEEP + 1) * 0.5 * (TRIES - 1)), 0, TRIES - 1);
       for (;;) {
         const l = best > 0 ? c[best - 1] : 1e9;
@@ -616,6 +619,13 @@ export class LapArm extends ArmRig {
         if (l < c[best] && l <= r) best--;
         else if (r < c[best]) best++;
         else break;
+      }
+      cost = c[best];
+      // (Unless it is hopeless where it is, the body having moved: then over the hump, quickly.)
+      if (cost > 12) {
+        let k = 0;
+        for (let i = 1; i < TRIES; i++) if (c[i] < c[k]) k = i;
+        if (c[k] < cost * 0.3) best = k;
       }
       cost = c[best];
     } else for (let i = 0; i < TRIES; i++) if (c[i] < cost) (cost = c[i]), (best = i);
