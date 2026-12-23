@@ -6,13 +6,15 @@
 // - the pose the game asks for (point, pinch, fist, open, palm up, wave, grip), reached
 //   through springs, so every joint swings in with a little follow-through and
 //   overshoot, the fingertips lagging the knuckles;
-// - idle gestures, now and then, when the hand is free: a wave rippling through the
-//   fingers, drumming, clenching slowly, spreading, a gust catching the hand, the wrist
-//   flexing, a little wave, the palm turned up to catch rain. They fade away under an
-//   active intent.
+// - fidgets, now and then, when the hand is free, chosen by how things are: out in the air
+//   the hand rolls like a dolphin or its fingers trail; resting on the door (hand-rest.ts) they
+//   walk along it, tap, stroke the glass's lip; bored it picks and stretches, excited it
+//   wriggles, cold it shivers, wet it flicks the drops off, and in autumn it snatches at a leaf.
+//   Each eases in and out, is never quite the same twice, and fades under an active intent.
 // Plus the window: when it goes up, the arm draws back inside, the fingers loosening.
 import type { HandIntent, HandPose } from './hand-intent';
 import { env } from './env';
+import type { RestKind } from './hand-rest';
 
 // ---- Channels: one number per joint ----
 /** Wrist pitch (radians, fingers up), added to the line's. */
@@ -42,11 +44,36 @@ export const N = 28;
 export const POSES: readonly HandPose[] = ['flat', 'point', 'pinch', 'fist', 'open', 'palmUp', 'wave', 'grip'];
 export const poseIndex = (p: HandPose) => POSES.indexOf(p);
 
-/** Idle gestures, by name (for testing: `__hand.idle(name)`). */
-export type IdleKind = 'ripple' | 'drum' | 'clench' | 'spread' | 'gust' | 'flex' | 'wave' | 'catch';
-const IDLE_LEN: Record<IdleKind, number> = { ripple: 3.6, drum: 3.4, clench: 4.6, spread: 2.8, gust: 4.2, flex: 3.2, wave: 2.8, catch: 6.5 };
-/** Idles that leave the index finger and the wrist alone, so they can play while the player steers. */
-const SOFT: IdleKind[] = ['ripple', 'drum'];
+/** Fidgets, by name (for testing: `__hand.idle(name)`), and about how long each takes (seconds). */
+const IDLE_LEN = {
+  ripple: 3.6, drum: 3.4, clench: 4.6, spread: 2.8, gust: 4.2, flex: 3.2, wave: 2.8, catch: 6.5,
+  /** Out in the air: the hand rising and diving along like a dolphin; the fingers let go to trail and flutter. */
+  dolphin: 6.4, trail: 4.6,
+  /** Resting on the door: two fingers walking along it and back; patting it in a rhythm; a finger along the glass's lip. */
+  walk: 5.6, tap: 4.2, stroke: 5.2,
+  /** Anywhere: the thumb picking at the index finger; the little finger out by itself; a long stretch, the fingers fanned. */
+  pick: 4, pinky: 2.6, stretch: 5,
+  /** For a reason: a leaf going by; drops to be shaken off; the cold; something exciting. */
+  snatch: 2.7, flick: 2, shiver: 3.4, wriggle: 2.2,
+};
+export type IdleKind = keyof typeof IDLE_LEN;
+export const IDLES = Object.keys(IDLE_LEN) as IdleKind[];
+/** Fidgets that leave the index finger and the wrist alone, so they can play while the player steers. */
+const SOFT: IdleKind[] = ['ripple', 'drum', 'trail', 'pinky'];
+/** Rhythms for patting the door: which of four beats are struck (bits). */
+const RHYTHMS = [0b0111, 0b1101, 0b1011, 0b0101, 0b1111];
+
+/** One fidget going on: how long this one is, how quick, how large, and two rolls of the dice for its shape. */
+interface Fidget {
+  kind: IdleKind;
+  t0: number;
+  len: number;
+  rate: number;
+  amp: number;
+  a: number;
+  b: number;
+  fade: number;
+}
 
 // ---- The poses (absolute joint angles; PITCH is a bias on the line's pitch) ----
 type Table = Partial<{ pitch: number; roll: number; tfan: number; th: number[]; fan: number[]; flex: number[][]; pinch: number; tuck: number; knuckle: number }>;
@@ -109,6 +136,13 @@ export interface LiveHand {
   k: number;
 }
 
+interface Mood {
+  bored: number;
+  excite: number;
+  sleepy: number;
+}
+const CALM: Mood = { bored: 0, excite: 0, sleepy: 0 };
+
 export interface MotionIn {
   t: number;
   speed: number;
@@ -119,6 +153,13 @@ export interface MotionIn {
   still?: boolean;
   intent?: HandIntent;
   live?: LiveHand;
+  /** 0..1 how far the hand has settled on the door, and how it lies there (hand-rest.ts). */
+  rest?: number;
+  restKind?: RestKind;
+  /** ...and where along it the wrist lies (car x, m). */
+  restX?: number;
+  /** 0..1 each, how the child feels (head.ts BODY_NOW). */
+  mood?: Mood;
 }
 
 /** A small deterministic generator for idle timing. */
@@ -167,16 +208,25 @@ export class HandMotion {
   private idxW = 1;
   private unsteered = 1;
   private softGain = 1;
-  private idle: { kind: IdleKind; t0: number; len: number; seed: number; fade: number } | null = null;
+  private idle: Fidget | null = null;
+  private mood: Mood = CALM;
+  private restX = -0.3;
+  private last1: IdleKind | null = null;
+  private last2: IdleKind | null = null;
+  /** How far the hand has gone along the door's top from where it lies (m, forward): the arm follows (hand3d.ts). */
+  along = 0;
   private nextIdle = 5;
   private rand = rng(7);
   private gust = 0;
   /** Seconds the pose has been driven by a strong intent. */
   activeIntent = 0;
 
-  /** Start an idle gesture now (for testing, and the old `poke`). */
+  /** Start a fidget now: this one a little longer or shorter, quicker or slower, larger or smaller than the last. */
   start(kind: IdleKind, t = this.last): void {
-    this.idle = { kind, t0: t, len: IDLE_LEN[kind], seed: this.rand() * 100, fade: -1 };
+    const r = this.rand;
+    this.idle = { kind, t0: t, len: IDLE_LEN[kind] * (0.8 + 0.45 * r()), rate: 0.86 + 0.3 * r(), amp: 0.82 + 0.3 * r(), a: r(), b: r(), fade: -1 };
+    this.last2 = this.last1;
+    this.last1 = kind;
   }
   get idleKind(): IdleKind | null {
     return this.idle?.kind ?? null;
@@ -194,6 +244,8 @@ export class HandMotion {
     }
     const dt = this.last < 0 ? 1 / 60 : Math.min(0.1, Math.max(0, o.t - this.last));
     this.last = o.t;
+    this.mood = o.mood ?? CALM;
+    this.restX = o.restX ?? -0.3;
     const t = o.t;
     const E = this.envOverride ? { ...env, ...this.envOverride } : env;
     const speed = Math.min(1.4, Math.max(0, o.speed));
@@ -345,22 +397,34 @@ export class HandMotion {
     const soft = !!o.steer || tight >= 0.3;
     this.idxW += ((soft ? 0 : 1) - this.idxW) * Math.min(1, dt * 4);
     this.softGain += ((soft ? 0.6 : 1) - this.softGain) * Math.min(1, dt * 4);
-    const free = strP < 0.3 && wd < 0.05;
+    // (Drawn in behind the glass the fingers fidget too, in the lap of the air inside.)
+    const inside = wd > 0.95;
+    const rest = o.rest ?? 0;
+    const kind = o.restKind ?? 'hang';
+    const free = strP < 0.3 && lk < 0.05 && (wd < 0.05 || inside);
     this.calm = free ? this.calm + dt : 0;
     const g0 = this.idle;
     // A gesture that no longer fits fades out quickly rather than snapping off.
-    if (g0 && g0.fade < 0 && (!free || (soft && !SOFT.includes(g0.kind)) || (g0.kind === 'catch' && E.window > 0.3))) g0.fade = t;
-    if (!this.idle && this.calm > this.nextIdle * (soft ? 0.7 : 1)) {
-      this.start(this.pick(E, speed, soft), t);
+    if (g0 && g0.fade < 0 && (!free || (g0.kind === 'catch' && E.window > 0.3) || !this.fits(g0.kind, soft, inside, rest, kind))) g0.fade = t;
+    // (Not while the arm is on its way down to the door or up from it: that is movement enough.)
+    const settled = rest < 0.02 || rest > 0.97;
+    // (Free of any line it is seldom long, so what it does then comes soon. Bored, the hands are never still; the chin on the arm, they nearly are.)
+    const still = rest > 0.5 && kind === 'chin' ? 2.4 : 1;
+    const pace = (soft ? 0.8 : 0.45) * still * (1 - 0.3 * Math.max(this.mood.bored, this.mood.excite)) * (1 + 0.6 * this.mood.sleepy);
+    if (!this.idle && settled && this.calm > this.nextIdle * pace) {
+      const k = this.pick(E, speed, soft, inside, rest, kind);
+      if (k) this.start(k, t);
       this.calm = 0;
-      this.nextIdle = 4.5 + this.rand() * 8;
+      this.nextIdle = 5 + this.rand() * 6;
     }
+    this.along = 0;
     if (this.idle) {
       const g = this.idle;
       const p = (t - g.t0) / g.len;
-      const fade = g.fade < 0 ? 1 : 1 - smooth01((t - g.fade) / 0.35);
+      const fade = g.fade < 0 ? 1 : 1 - smooth01((t - g.fade) / 0.4);
+      const quietIn = inside ? Math.max(0, this.idleScale) * smooth01((wd - 0.95) / 0.04) : quiet;
       if (p >= 1 || fade <= 0) this.idle = null;
-      else this.applyIdle(g.kind, t - g.t0, p, quiet * fade * this.softGain, speed, out);
+      else this.applyIdle(g, (t - g.t0) * g.rate, p, quietIn * fade * this.softGain * g.amp, speed, out);
     }
 
     // ---- The player's own hand, on camera, over the lot ----
@@ -368,33 +432,85 @@ export class HandMotion {
     if (lk > 0) for (let c = 0; c < N; c++) out[c] += (o.live!.ch[c] - out[c]) * lk;
   }
 
-  private pick(E: typeof env, speed: number, steer: boolean): IdleKind {
-    const raining = (E.rain > 0.04 || E.snow > 0.04) && E.window < 0.2;
-    const all: [IdleKind, number][] = [
-      ['ripple', 3],
-      ['drum', 2],
-      ['clench', 2],
-      ['spread', 2],
-      ['gust', 1 + 2 * speed],
-      ['flex', 1.6],
-      ['wave', 1.2],
-      ['catch', raining ? 7 : 0],
-    ];
-    const list = steer ? all.filter(([k]) => SOFT.includes(k)) : all;
-    let total = 0;
-    for (const [, w] of list) total += w;
-    let r = this.rand() * total;
-    for (const [k, w] of list) if ((r -= w) <= 0) return k;
-    return 'ripple';
+  /** Whether a fidget can go on as things are: steered or on a line, in behind the glass, on the door or out in the air. */
+  private fits(k: IdleKind, soft: boolean, inside: boolean, rest: number, kind: RestKind): boolean {
+    if (soft) return SOFT.includes(k);
+    if (inside) return k === 'ripple' || k === 'pick' || k === 'clench' || k === 'pinky' || k === 'shiver' || k === 'wriggle';
+    switch (k) {
+      case 'walk':
+      case 'tap':
+        return rest > 0.5 && kind === 'top';
+      case 'stroke':
+        return rest > 0.5 && kind !== 'chin';
+      case 'drum':
+        return rest < 0.5 || kind === 'top';
+      case 'ripple':
+      case 'pick':
+      case 'pinky':
+      case 'trail':
+        return true;
+      case 'clench':
+      case 'shiver':
+      case 'wriggle':
+        return rest < 0.5 || kind !== 'chin';
+      default:
+        return rest < 0.5;
+    }
   }
 
-  /** Add one idle gesture's offsets onto `out`. */
-  private applyIdle(kind: IdleKind, s: number, p: number, gain: number, speed: number, out: Float32Array): void {
+  /** How much a fidget suits the moment: the weather, the season, the mood, and where the hand is. */
+  private suits(k: IdleKind, E: typeof env, speed: number, rest: number): number {
+    const { bored, excite, sleepy } = this.mood;
+    const falling = (E.rain > 0.04 || E.snow > 0.04) && E.window < 0.2;
+    switch (k) {
+      case 'ripple': return 1.6;
+      case 'drum': return 1.4 + 2 * bored;
+      case 'clench': return 1.2;
+      case 'spread': return 1;
+      case 'gust': return (0.6 + 1.6 * speed) * (0.5 + E.wind);
+      case 'flex': return 1;
+      case 'wave': return 0.6 + 2 * excite;
+      case 'catch': return falling ? 9 : 0;
+      case 'dolphin': return speed > 0.35 ? 3.2 * (1 - 0.6 * sleepy) + 2 * excite : 0;
+      case 'trail': return speed > 0.25 ? 1.8 : 0;
+      case 'walk': return 3 + 3 * bored;
+      case 'tap': return 2.4 + 3 * excite + bored;
+      case 'stroke': return 2 + 2 * bored + sleepy;
+      case 'pick': return 1 + 3 * bored + (rest > 0.5 ? 0.8 : 0);
+      case 'pinky': return 1;
+      case 'stretch': return 0.6 + 2.5 * sleepy + 2 * bored;
+      // (Leaves fall as scenery-leaves.ts has them: mostly in autumn, and only seen to go by from a moving car.)
+      case 'snatch': return speed > 0.2 ? 5 * Math.max(0, 1 - Math.abs((((E.season % 4) + 4) % 4) - 2.1) / 0.8) : 0;
+      case 'flick': return E.window < 0.2 ? 5 * Math.max(0, Math.max(E.wet, E.rain) - 0.2) : 0;
+      case 'shiver': return 5 * Math.max(0, Math.max(E.snow, E.snowCover) - 0.2);
+      case 'wriggle': return 0.4 + 4 * excite;
+    }
+  }
+
+  private pick(E: typeof env, speed: number, soft: boolean, inside: boolean, rest: number, kind: RestKind): IdleKind | null {
+    let total = 0;
+    let r = 0;
+    // (Twice through: the whole weight, then the one the dice fall on. The last two again only seldom.)
+    for (let pass = 0; pass < 2; pass++) {
+      if (pass) r = this.rand() * total;
+      for (const k of IDLES) {
+        if (!this.fits(k, soft, inside, rest, kind)) continue;
+        const w = this.suits(k, E, speed, rest) * (k === this.last1 ? 0.15 : k === this.last2 ? 0.4 : 1);
+        if (!pass) total += w;
+        else if ((r -= w) <= 0 && w > 0) return k;
+      }
+    }
+    return null;
+  }
+
+  /** Add one fidget's offsets onto `out`. */
+  private applyIdle(g0: Fidget, s: number, p: number, gain: number, speed: number, out: Float32Array): void {
     const e = envelope(p, 0.22) * gain;
     if (e <= 0) return;
     // The index finger joins in only when the hand is free (it eases out while steering or riding a line).
     const fw = (k: number) => (k === 0 ? this.idxW : 1);
-    switch (kind) {
+    const { a: da, b: db } = g0;
+    switch (g0.kind) {
       case 'ripple': {
         // A wave running across the fingers, little to index, the tips trailing.
         for (let k = 0; k < 4; k++) {
@@ -476,6 +592,190 @@ export class HandMotion {
         out[PITCH] += e * 0.12;
         out[ROLL] += e * 0.2;
         for (let k = 0; k < 4; k++) out[FLEX + k * 3 + 2] += e * Math.sin(s * 5.6 - 1 - k * 0.3) * 0.12;
+        break;
+      }
+      case 'dolphin': {
+        // The hand swims along: tipped up it climbs, over the top it tips down and dives, the fingers a wave behind.
+        const w = s * 3.3 + da * 2;
+        const deep = 0.8 + 0.4 * db;
+        out[PITCH] += e * Math.sin(w) * 0.34 * deep;
+        out[OY] += e * Math.cos(w) * 30 * deep;
+        out[OX] += e * Math.sin(w * 0.5) * 12;
+        for (let k = 0; k < 4; k++) {
+          out[FLEX + k * 3] -= e * Math.sin(w - 0.7) * 0.12;
+          out[FLEX + k * 3 + 1] -= e * Math.sin(w - 1.1 - k * 0.1) * 0.14;
+          out[FLEX + k * 3 + 2] -= e * Math.sin(w - 1.5 - k * 0.1) * 0.14;
+        }
+        break;
+      }
+      case 'trail': {
+        // The fingers let go: each trails in the wind at its own beat, the tips whipping a little.
+        for (let k = 0; k < 4; k++) {
+          const ek = e * fw(k) * (0.5 + 0.5 * speed);
+          const w = s * (8.5 + k * 1.3) + k * (1.4 + da);
+          const sl = Math.sin(s * 1.6 + k * 0.7) * 0.5 + 0.5;
+          out[FLEX + k * 3] += ek * (0.16 * sl + 0.05 * Math.sin(w));
+          out[FLEX + k * 3 + 1] += ek * (0.24 * sl + 0.1 * Math.sin(w - 0.7));
+          out[FLEX + k * 3 + 2] += ek * (0.18 * sl + 0.16 * Math.sin(w - 1.4));
+          out[FAN + k] += ek * (0.05 * (k - 1.2) + 0.02 * Math.sin(w * 0.6));
+        }
+        break;
+      }
+      case 'walk': {
+        // Index and middle finger walk along the door like two legs, look about at the end, and hurry back.
+        // (Toward where there's more of the door within reach.)
+        const far = (0.03 + 0.03 * da) * (this.restX < -0.285 ? 1 : -1);
+        const there = smooth01((p - 0.12) / 0.42);
+        const back = smooth01((p - 0.66) / 0.24);
+        this.along += far * (there - back) * Math.min(1, gain);
+        const going = p < 0.12 ? smooth01(p / 0.12) : p < 0.54 ? 1 : p < 0.66 ? 1 - smooth01((p - 0.54) / 0.05) * (1 - smooth01((p - 0.61) / 0.05)) : smooth01((1 - p) / 0.12);
+        const w = s * 10.5 + Math.max(0, s - 0.62 * g0.len * g0.rate) * 4.5;
+        out[PITCH] += e * 0.1;
+        for (let k = 0; k < 2; k++) {
+          const st = Math.sin(w + k * Math.PI);
+          const up = Math.max(0, Math.cos(w + k * Math.PI));
+          out[FLEX + k * 3] += e * (0.24 + going * (0.2 * st - 0.16 * up));
+          out[FLEX + k * 3 + 1] += e * (0.18 + going * 0.34 * up);
+          out[FLEX + k * 3 + 2] += e * 0.08;
+        }
+        // (The other two folded up out of the way.)
+        for (let k = 2; k < 4; k++) {
+          out[FLEX + k * 3] += e * 0.55;
+          out[FLEX + k * 3 + 1] += e * 0.95;
+          out[FLEX + k * 3 + 2] += e * 0.5;
+        }
+        break;
+      }
+      case 'tap': {
+        // Patting the door in a rhythm: the fingers together, or the first alone.
+        const beat = s / 0.4;
+        const n = Math.floor(beat);
+        const q = beat - n;
+        const hit = (RHYTHMS[Math.floor(da * RHYTHMS.length) % RHYTHMS.length] >> (n & 3)) & 1;
+        const alone = db < 0.4;
+        for (let k = 0; k < 4; k++) {
+          const qk = q - k * 0.04;
+          const lift = hit && qk > 0 && qk < 0.7 ? Math.sin((Math.PI * qk) / 0.7) ** 2 : 0;
+          const ek = e * (k === 0 ? 1 : alone ? 0.12 : 1);
+          out[FLEX + k * 3] -= ek * lift * 0.42;
+          out[FLEX + k * 3 + 1] -= ek * lift * 0.08;
+        }
+        break;
+      }
+      case 'stroke': {
+        // One finger, straight, drawn slowly along the glass's lip and back, the others drawn in.
+        const w = Math.sin(p * Math.PI * (da < 0.5 ? 2 : 4));
+        this.along += e * w * (0.022 + 0.02 * db);
+        out[YAW] -= e * Math.cos(p * Math.PI * (da < 0.5 ? 2 : 4)) * 0.08;
+        for (let i = 0; i < 3; i++) out[FLEX + i] -= e * out[FLEX + i] * 0.65;
+        for (let k = 1; k < 4; k++) {
+          out[FLEX + k * 3] += e * 0.16;
+          out[FLEX + k * 3 + 1] += e * (0.34 + 0.06 * k);
+          out[FLEX + k * 3 + 2] += e * 0.22;
+        }
+        break;
+      }
+      case 'pick': {
+        // The thumb at the side of the index finger: rubbing, picking, stopping, picking again.
+        // (The index bent well over, so it is its side the thumb is at, not a ring made of the two.)
+        const P = POSE_T[poseIndex('pinch')];
+        const on = 0.5 + 0.5 * Math.sin(s * 1.9 + da * 6);
+        const rub = Math.sin(s * 11) * on;
+        for (let k = 0; k < 3; k++) {
+          const m = k === 0 ? 0.85 : 0.5;
+          for (let i = 0; i < 3; i++) out[FLEX + k * 3 + i] += e * m * (P[FLEX + k * 3 + i] - Math.min(out[FLEX + k * 3 + i], P[FLEX + k * 3 + i]));
+        }
+        out[FLEX] += e * 0.12;
+        out[FLEX + 1] += e * (0.5 + rub * 0.07);
+        out[FLEX + 2] += e * (0.3 + rub * 0.1);
+        out[TH + 2] += e * rub * 0.12;
+        out[PINCH] += e * (0.86 + 0.08 * rub);
+        break;
+      }
+      case 'pinky': {
+        // The little finger out by itself, waggled, and back beside the others.
+        const w = Math.sin(s * 7.5) * smooth01((p - 0.2) / 0.15);
+        out[FAN + 3] += e * (0.3 + 0.1 * w);
+        out[FAN + 2] += e * 0.05;
+        out[FLEX + 9] += e * (-0.12 + 0.16 * w);
+        out[FLEX + 10] -= e * 0.06;
+        break;
+      }
+      case 'stretch': {
+        // A long slow stretch: the arm goes out, the fingers fan as wide as they go, tremble, and it all lets go.
+        const O = POSE_T[poseIndex('open')];
+        const a = smooth01(p / 0.42) * smooth01((1 - p) / 0.28) * gain;
+        const held = smooth01((p - 0.38) / 0.08) * smooth01((0.74 - p) / 0.06);
+        const shake = Math.sin(s * 46) * 0.012 * held;
+        out[OX] -= a * (26 + 22 * da);
+        out[OY] -= a * (14 + 26 * db);
+        out[PITCH] += a * 0.2 + shake;
+        for (let k = 0; k < 4; k++) {
+          out[FAN + k] += a * O[FAN + k] * 1.1 + shake * 0.5;
+          for (let i = 0; i < 3; i++) out[FLEX + k * 3 + i] += a * (O[FLEX + k * 3 + i] * 1.4 - Math.max(0, out[FLEX + k * 3 + i]) * 0.9) + shake;
+        }
+        out[TFAN] += a * O[TFAN];
+        break;
+      }
+      case 'snatch': {
+        // A leaf going by: the hand opens to it, darts, shuts; then opens again to see, and lets it go.
+        const ready = smooth01(p / 0.16) * smooth01((0.34 - p) / 0.1);
+        const dart = smooth01((p - 0.16) / 0.12) * smooth01((0.72 - p) / 0.32);
+        const shut = smooth01((p - 0.25) / 0.08) * smooth01((0.72 - p) / 0.14);
+        const see = smooth01((p - 0.62) / 0.12) * smooth01((1 - p) / 0.2);
+        const F = POSE_T[poseIndex('fist')];
+        const O = POSE_T[poseIndex('open')];
+        out[OY] -= gain * dart * (24 + 24 * da);
+        out[OX] += gain * (dart * (30 * db - 6) - ready * 14);
+        out[PITCH] += gain * (0.16 * ready + 0.1 * dart);
+        out[ROLL] += gain * see * 0.35;
+        for (let k = 0; k < 4; k++) {
+          out[FAN + k] += gain * (ready + 0.5 * see) * O[FAN + k];
+          for (let i = 0; i < 3; i++) out[FLEX + k * 3 + i] += gain * (shut * F[FLEX + k * 3 + i] * 0.8 + ready * O[FLEX + k * 3 + i]);
+        }
+        out[TFAN] += gain * (ready * O[TFAN] + shut * F[TFAN]);
+        for (let i = 0; i < 3; i++) out[TH + i] += gain * shut * F[TH + i];
+        out[TUCK] += gain * shut * 0.8;
+        break;
+      }
+      case 'flick': {
+        // Wet: the fingers gathered in and flung open, two or three times, the drops flying.
+        const w = (p * (da < 0.5 ? 2 : 3)) % 1;
+        const hold = smooth01(w / 0.45) * smooth01((0.62 - w) / 0.12);
+        const fling = smooth01((w - 0.5) / 0.12) * smooth01((1 - w) / 0.34);
+        for (let k = 0; k < 4; k++) {
+          out[FLEX + k * 3] += gain * (0.5 * hold - 0.2 * fling);
+          out[FLEX + k * 3 + 1] += gain * (0.8 * hold - 0.08 * fling);
+          out[FLEX + k * 3 + 2] += gain * (0.45 * hold - 0.05 * fling);
+          out[FAN + k] += gain * fling * 0.08 * (k - 1.4);
+        }
+        out[PITCH] += gain * (0.12 * hold - 0.2 * fling);
+        break;
+      }
+      case 'shiver': {
+        // Cold: the fingers drawn in against the palm, the whole hand shaking for a moment, and again.
+        const sh = Math.sin(s * 52) * (0.4 + 0.6 * Math.max(0, Math.sin(s * 3.2 + da * 3)));
+        for (let k = 0; k < 4; k++) {
+          out[FLEX + k * 3] += e * (0.5 + 0.02 * sh);
+          out[FLEX + k * 3 + 1] += e * (0.8 + 0.03 * sh);
+          out[FLEX + k * 3 + 2] += e * 0.45;
+          out[FAN + k] -= e * 0.02 * (k - 1.5);
+        }
+        out[TH + 1] += e * 0.2;
+        out[YAW] += e * sh * 0.02;
+        out[ROLL] += e * sh * 0.006;
+        break;
+      }
+      case 'wriggle': {
+        // Too excited to keep still: every finger going at once.
+        for (let k = 0; k < 4; k++) {
+          const w = s * (12 + 1.7 * ((k * 3 + 1) % 4)) + k * 2 + da * 5;
+          out[FLEX + k * 3] += e * (0.1 + 0.2 * Math.sin(w));
+          out[FLEX + k * 3 + 1] += e * (0.14 + 0.2 * Math.sin(w - 0.6));
+          out[FAN + k] += e * (0.07 * (k - 1.4) + 0.03 * Math.sin(w * 0.7));
+        }
+        out[TFAN] += e * 0.1 * Math.sin(s * 11);
+        out[YAW] += e * 0.07 * Math.sin(s * 9);
         break;
       }
       case 'catch': {

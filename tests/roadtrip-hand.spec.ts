@@ -1,6 +1,6 @@
 // The hand: gestures (Z X C V space), arrow keys, touch drag, and the arm's joint limits.
 import type { Page } from '@playwright/test';
-import { test, expect, start, isTouchProject, frames, limit } from './helpers';
+import { test, expect, start, resetTrip, isTouchProject, frames, limit } from './helpers';
 
 // Clear weather (no rain: the window stays down and the hand is free to gesture).
 const tip = (page: Page) => page.evaluate(() => (window as any).__hand.state().tipAt as [number, number]);
@@ -415,4 +415,268 @@ test('the thumb lies beside the index, crosses a fist, folds over the curled fin
   expect(r.flat.finger / r.flat.length).toBeLessThan(0.6);
   // Between poses the thumb swings, it never snaps.
   expect(r.turned, 'the most the thumb turned in a frame (degrees)').toBeLessThan(35);
+});
+
+// The arm at rest on the door (hand-rest.ts). The arm is stepped by itself, with what the game last told it, so a
+// minute of riding takes a moment and nothing out there interrupts.
+const restRun = (page: Page) =>
+  page.evaluate(() => {
+    const w = window as any;
+    w.__rt.run(30);
+    const h = w.__hand.hand;
+    const base = { ...h.lastIn, auto: true, steer: false, onLine: 0, vy: 0, intent: undefined, live: undefined, tip: [700, 440] };
+    let t = base.t;
+    let pe: number[] | null = null, qe: number[] | null = null, pw: number[] | null = null, qw: number[] | null = null;
+    const r = { jerks: 0, most: 0, low: 1, high: -1, seen: 0, kinds: [] as string[], lens: [] as number[], xs: [] as number[], share: 0, frames: 0, lift: [] as number[], lay: [] as number[] };
+    const step = (o: object) => {
+      t += 1 / 60;
+      h.update({ ...base, ...o, t });
+      const e = h.E.toArray(), a = h.W.toArray();
+      const acc = (x: number[], y: number[], z: number[]) => Math.hypot(x[0] - 2 * y[0] + z[0], x[1] - 2 * y[1] + z[1], x[2] - 2 * y[2] + z[2]);
+      if (qe && pe && qw && pw) {
+        const j = Math.max(acc(e, pe, qe), acc(a, pw, qw));
+        r.most = Math.max(r.most, j);
+        if (j > 0.006) r.jerks++;
+      }
+      (qe = pe), (pe = e), (qw = pw), (pw = a);
+    };
+    // Three minutes with nothing to reach for: it comes down, and up again, by itself.
+    let was = false, from = 0;
+    for (let i = 0; i < 180 * 60; i++) {
+      step({ free: true });
+      const down = h.rest.arm > 0.97;
+      r.frames++;
+      if (h.rest.arm > 0.5) r.share++;
+      // (Lying there, once settled: the gap between the forearm's skin and the door.)
+      if (h.rest.since > 2.5 && down) {
+        const g = h.foreGap();
+        r.low = Math.min(r.low, g);
+        r.high = Math.max(r.high, g);
+        r.seen++;
+      }
+      if (down && !was) (from = t), r.kinds.push(h.rest.kind), r.xs.push(h.W.x);
+      if (!down && was) r.lens.push(t - from);
+      was = down;
+    }
+    r.share /= r.frames;
+    // Something to reach for: how long until the arm is up (frames), for a line, for a key, for the window.
+    for (const o of [{ free: false, onLine: 1 }, { free: true, steer: true, auto: false }, { free: true, intent: { pose: 'point', strength: 1 } }]) {
+      w.__hand.rest(false);
+      for (let i = 0; i < 90; i++) step({ free: true });
+      w.__hand.rest('hang');
+      for (let i = 0; i < 300; i++) step({ free: true });
+      r.lay.push(h.rest.arm);
+      w.__hand.rest(null);
+      let n = 0;
+      while (h.rest.arm > 0.1 && n < 200) step(o), n++;
+      r.lift.push(n);
+      for (let i = 0; i < 60; i++) step(o);
+    }
+    w.__hand.rest(null);
+    return r;
+  });
+
+test('Ride along: with nothing to reach for, the forearm comes to rest on the door, touching it, and lifts at once for a line, a key or a gesture', async ({ trip: page }) => {
+  await ready(page, 'ride');
+  const r = await restRun(page);
+  expect(r.seen).toBeGreaterThan(300);
+  // It neither sinks into the door's top nor floats over it (m).
+  expect(r.low).toBeGreaterThan(-0.009);
+  expect(r.high).toBeLessThan(0.006);
+  // Often, but up again too; and never the same twice.
+  expect(r.share).toBeGreaterThan(0.25);
+  expect(r.share).toBeLessThan(0.75);
+  expect(new Set(r.kinds).size).toBeGreaterThan(1);
+  expect(Math.max(...r.lens) - Math.min(...r.lens)).toBeGreaterThan(1.5);
+  expect(Math.max(...r.xs) - Math.min(...r.xs)).toBeGreaterThan(0.01);
+  // Up within half a second, without a jerk (change of step from one frame to the next, m; the same few allowed as riding at all, above).
+  for (const k of r.lay) expect(k).toBeGreaterThan(0.95);
+  for (const n of r.lift) expect(n).toBeLessThan(33);
+  expect(r.jerks, `frames with a jerk over 6 mm (most ${(r.most * 1000).toFixed(1)})`).toBeLessThanOrEqual(8);
+  expect(r.most).toBeLessThan(0.013);
+});
+
+test('the arm rests only as drawn, and only riding along: the game says there is nothing to reach for, and never while steering or on a line', async ({ trip: page }) => {
+  await ready(page, 'ride');
+  const ride = await page.evaluate(() => {
+    const w = window as any;
+    let onLine = 0, bad = 0, free = 0;
+    for (let i = 0; i < 1500; i++) {
+      w.__rt.run(1);
+      const o = w.__hand.hand.lastIn;
+      if (o.free) free++;
+      if (o.onLine > 0.6) onLine++;
+      if (o.onLine > 0.6 && w.__hand.hand.rest.arm > 0.3) bad++;
+    }
+    w.__hand.rest('hang');
+    w.__rt.run(200);
+    const h = w.__hand.hand;
+    w.__hand.rest(null);
+    return { onLine, bad, free, arm: h.rest.arm };
+  });
+  expect(ride.arm).toBeGreaterThan(0.9);
+  expect(ride.free + ride.onLine).toBeGreaterThan(0);
+  expect(ride.bad).toBe(0);
+  await resetTrip(page);
+  await start(page, 'play');
+  const play = await page.evaluate(() => {
+    const w = window as any;
+    let rest = 0, free = 0;
+    for (let i = 0; i < 900; i++) {
+      w.__rt.run(1);
+      if (w.__hand.hand.lastIn.free) free++;
+      if (i > 60) rest = Math.max(rest, w.__hand.hand.rest.arm);
+    }
+    return { rest, free };
+  });
+  expect(play.free).toBe(0);
+  expect(play.rest).toBeLessThan(0.05);
+});
+
+// Fidgets (hand-motion.ts): the arm stepped by itself as above, the mood and the weather set.
+test('fidgets suit the moment: on the door they walk and tap, bored they pick, in the wet they flick, in autumn they snatch at leaves; each begins and ends gently', async ({ trip: page }) => {
+  await ready(page, 'ride');
+  const r = await page.evaluate(() => {
+    const w = window as any;
+    w.__rt.run(30);
+    const h = w.__hand.hand;
+    const M = h.motion;
+    const base = { ...h.lastIn, auto: true, steer: false, onLine: 0, vy: 0, intent: undefined, live: undefined, tip: [700, 380] };
+    let t = base.t;
+    const step = (o: object = {}) => h.update({ ...base, free: true, ...o, t: (t += 1 / 60) });
+    /** What it does by itself in `secs`, as things are. */
+    const tally = (rest: string | false, env: object, secs: number, o: object = {}) => {
+      w.__hand.rest(rest);
+      w.__hand.env({ window: 0, windowWant: 0, rain: 0, snow: 0, snowCover: 0, wet: 0, season: 1, ...env });
+      for (let i = 0; i < 300; i++) step(o);
+      const c: Record<string, number> = {};
+      let last = null;
+      for (let i = 0; i < secs * 60; i++) {
+        step(o);
+        const k = M.idleKind;
+        if (k && k !== last) c[k] = (c[k] ?? 0) + 1;
+        last = k;
+      }
+      return c;
+    };
+    const out = {
+      air: tally(false, {}, 240, { speed: 20 }),
+      top: tally('top', {}, 240),
+      wet: tally(false, { wet: 1 }, 120),
+      autumn: tally(false, { season: 2.1 }, 120, { speed: 20 }),
+      line: tally(false, {}, 90, { onLine: 1, free: false }),
+      steer: tally(false, {}, 90, { steer: true, auto: false, free: false }),
+      ends: [] as string[],
+      lens: [] as number[],
+      still: 0,
+      jump: 0,
+      where: '',
+    };
+    // Each kind by name, started from a still hand: it ends by itself, and no channel jumps from one frame to the next.
+    w.__hand.env({ window: 0, windowWant: 0, rain: 0, snow: 0, wet: 0, season: 1 });
+    const kinds: [string, string | false][] = [['dolphin', false], ['trail', false], ['stretch', false], ['snatch', false], ['flick', false], ['shiver', false], ['wriggle', false], ['pick', false], ['pinky', false], ['walk', 'top'], ['tap', 'top'], ['stroke', 'top']];
+    for (const [k, rest] of kinds) {
+      w.__hand.rest(rest);
+      for (let i = 0; i < 360; i++) step(), (M.calm = 0);
+      let prev = Array.from(M.draw as Float32Array);
+      w.__hand.idle(k);
+      let n = 0, along = M.along, most = 0;
+      while (M.idleKind === k && n < 600) {
+        step();
+        const now = Array.from(M.draw as Float32Array);
+        // (Radians, all but the two offsets of the whole hand, 25 and 26, in pixels.)
+        for (let c = 0; c < now.length; c++) {
+          const d = Math.abs(now[c] - prev[c]) / (c === 25 || c === 26 ? 20 : 1);
+          if (d > out.jump) (out.jump = d), (out.where = `${k} channel ${c}`);
+          if (c >= 7 && c < 23) most = Math.max(most, d);
+        }
+        const da = Math.abs(M.along - along) * 50;
+        if (da > out.jump) (out.jump = da), (out.where = `${k} along`);
+        along = M.along;
+        prev = now;
+        n++;
+      }
+      if (n > 60 && n < 600 && most > 0.003) out.ends.push(k);
+    }
+    for (let i = 0; i < 4; i++) w.__hand.idle('walk'), out.lens.push(M.idle.len);
+    w.__hand.rest(null);
+    w.__hand.env(null);
+    return { ...out, kinds: kinds.length };
+  });
+  const n = (c: Record<string, number>, ...k: string[]) => k.reduce((a, b) => a + (c[b] ?? 0), 0);
+  expect(Object.keys(r.air).length, JSON.stringify(r.air)).toBeGreaterThan(6);
+  expect(n(r.air, 'walk', 'tap', 'stroke', 'flick', 'snatch', 'shiver')).toBe(0);
+  expect(n(r.top, 'walk', 'tap', 'stroke'), JSON.stringify(r.top)).toBeGreaterThan(5);
+  expect(n(r.top, 'dolphin', 'gust', 'stretch', 'wave', 'catch')).toBe(0);
+  expect(n(r.wet, 'flick'), JSON.stringify(r.wet)).toBeGreaterThan(1);
+  expect(n(r.autumn, 'snatch'), JSON.stringify(r.autumn)).toBeGreaterThan(1);
+  // On a line or steered: only what leaves the fingertip where it is.
+  for (const c of [r.line, r.steer]) for (const k of Object.keys(c)) expect(['ripple', 'drum', 'trail', 'pinky']).toContain(k);
+  expect(r.ends).toHaveLength(r.kinds);
+  expect(r.jump, `the most a joint moves in a frame (radians): ${r.where}`).toBeLessThan(0.3);
+  expect(new Set(r.lens.map((v) => v.toFixed(2))).size).toBeGreaterThan(2);
+});
+
+test('the body leads the hand riding along, and never when it is steered', async ({ trip: page }) => {
+  await ready(page, 'ride');
+  const r = await page.evaluate(() => {
+    const w = window as any;
+    w.__rt.run(30);
+    const h = w.__hand.hand;
+    let t = h.lastIn.t;
+    const go = (o: object) => {
+      const base = { ...h.lastIn, onLine: 0, vy: 0, free: false, intent: undefined, live: undefined, ...o };
+      w.__hand.rest(false);
+      for (let i = 0; i < 150; i++) h.update({ ...base, t: (t += 1 / 60), tip: [640, 420] });
+      let ahead = 0;
+      // The hand goes forward and up over most of a second: how far the lean asked runs ahead of the hand's own place.
+      for (let i = 0; i < 40; i++) {
+        h.motion.calm = 0;
+        h.update({ ...base, t: (t += 1 / 60), tip: [640 + i * 4, 420 - i * 3] });
+        ahead = Math.max(ahead, Math.hypot(h.leadC[0] - h.postureC[0], h.leadC[1] - h.postureC[1], h.leadC[2] - h.postureC[2]));
+      }
+      return ahead;
+    };
+    const out = { auto: go({ auto: true, steer: false }), steer: go({ auto: false, steer: true }) };
+    w.__hand.rest(null);
+    return out;
+  });
+  expect(r.auto).toBeGreaterThan(0.002);
+  expect(r.steer).toBeLessThan(1e-4);
+});
+
+test('walking and stroking along the door, the arm lies on it without a jerk and without rolling over', async ({ trip: page }) => {
+  await ready(page, 'ride');
+  const r = await page.evaluate(() => {
+    const w = window as any;
+    w.__rt.run(30);
+    const h = w.__hand.hand;
+    const base = { ...h.lastIn, auto: true, steer: false, onLine: 0, vy: 0, intent: undefined, live: undefined, free: true, tip: [700, 440] };
+    let t = base.t, most = 0, low = 1, moved = 0;
+    const P: any[] = [];
+    const step = (count: boolean) => {
+      h.update({ ...base, t: (t += 1 / 60) });
+      h.motion.calm = 0;
+      P.push([h.E.clone(), h.W.clone()]);
+      if (P.length > 3) P.shift();
+      if (count && P.length === 3) {
+        for (const k of [0, 1]) most = Math.max(most, P[2][k].clone().sub(P[1][k]).sub(P[1][k].clone().sub(P[0][k])).length());
+        low = Math.min(low, h.foreGap());
+      }
+    };
+    for (let v = 0; v < 12; v++) {
+      w.__hand.rest(false);
+      for (let i = 0; i < 110; i++) step(false);
+      w.__hand.rest('top');
+      for (let i = 0; i < 320; i++) step(false);
+      const x = h.W.x;
+      w.__hand.idle(v % 2 ? 'walk' : 'stroke');
+      for (let i = 0; i < 330; i++) step(true), (moved = Math.max(moved, Math.abs(h.W.x - x)));
+    }
+    w.__hand.rest(null);
+    return { most, low, moved };
+  });
+  expect(r.moved, 'how far the hand goes along the door (m)').toBeGreaterThan(0.025);
+  expect(r.most, 'change of step (m)').toBeLessThan(0.006);
+  expect(r.low, 'how deep the forearm goes in the door (m)').toBeGreaterThan(-0.012);
 });

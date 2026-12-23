@@ -187,6 +187,10 @@ const PROF: [number, number, number][] = [
   [0.92, 0.0228, 0.0152],
   [1.0, 0.0215, 0.0118],
 ];
+/** Slimmer by the arm's girth toward the elbow; the wrist, where the hand joins, as sculpted. */
+function girthAt(t: number): number {
+  return GIRTH + (1 - GIRTH) * Math.min(1, Math.max(0, (t - 0.6) / 0.4));
+}
 function prof(t: number): [number, number] {
   t = Math.min(1, Math.max(0, t));
   let i = 0;
@@ -206,11 +210,20 @@ function prof(t: number): [number, number] {
   };
   return [at(1), at(2)];
 }
+/** The forearm's half width (across, w 0) or half thickness (w 1) a share s of the way from the elbow to the wrist (m), as sculpted. */
+const FORE_SIZE: number[][] = Array.from({ length: 21 }, (_, i) => {
+  const t = (ELBOW_X * (1 - i / 20) - FA0) / (FA1 - FA0);
+  return prof(t).map((v) => v * girthAt(t));
+});
+export function foreSize(s: number, w: 0 | 1): number {
+  const f = Math.min(19.999, Math.max(0, s * 20));
+  const i = Math.floor(f);
+  return FORE_SIZE[i][w] + (FORE_SIZE[i + 1][w] - FORE_SIZE[i][w]) * (f - i);
+}
 function dForearm(px: number, py: number, pz: number): number {
   const t = (px - FA0) / (FA1 - FA0);
   const [A0, B0] = prof(t);
-  // (Slimmer by the arm's girth toward the elbow; the wrist, where the hand joins, as sculpted.)
-  const gk = GIRTH + (1 - GIRTH) * Math.min(1, Math.max(0, (t - 0.6) / 0.4));
+  const gk = girthAt(t);
   const A = A0 * gk, Bt = B0 * gk;
   // A slight flattening of the back (the radius and ulna side by side), offset a touch toward the palm.
   const yc = -0.0015 * Math.min(1, Math.max(0, t));
