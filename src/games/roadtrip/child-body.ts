@@ -15,7 +15,7 @@ export const CHILD = {
   /** Years, and standing height (m): what the ratios are taken from. */
   age: 8,
   stature: 1.27,
-  /** Shoulder joint to elbow, elbow to wrist (m). The hand, wrist to the middle fingertip, is hand3d-mesh.ts FINGERS' (0.131). */
+  /** Shoulder joint to elbow, elbow to wrist (m). The hand, wrist to the middle fingertip, is hand3d-mesh.ts FINGERS' (0.136). */
   upperArm: 0.215,
   forearm: 0.172,
   /** The arm's thickness against the sculpt's first (made for a 10-year-old's 0.245 / 0.185 arm): a multiplier across the forearm and upper arm. */

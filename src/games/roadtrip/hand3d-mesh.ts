@@ -22,7 +22,7 @@ type V3 = [number, number, number];
 
 // ---- The skeleton (metres; an 8-year-old's, child-body.ts) ----
 export const UPPER = CHILD.upperArm;
-/** The forearm, elbow to wrist: the hand (wrist to fingertip, 0.131) about 0.75 of it, as a child's is (child-body.ts). */
+/** The forearm, elbow to wrist: the hand (wrist to fingertip, 0.136) a little over three quarters of it, as a child's is (child-body.ts). */
 export const FORE = CHILD.forearm;
 /** The arm's girth (child-body.ts): the forearm's and upper arm's cross-sections are scaled by it. */
 const GIRTH = CHILD.armGirth;
@@ -40,19 +40,24 @@ export interface FingerDef {
   /** Spread in the bind pose (radians, + toward the little finger). */
   bindFan: number;
 }
+// (The knuckles sit at about 45% of the hand's length, so the middle finger from its knuckle is a little longer than
+// the back of the hand; the skin between the fingers comes a good way past them (dSlab). Set further out, where the
+// fingers part, they left a long palm with stubs on it.)
 export const FINGERS: FingerDef[] = [
-  { mcp: [0.0655, 0.0, -0.0215], len: [0.026, 0.0155, 0.0145], r: [0.0082, 0.0074, 0.0066, 0.0057], bindFan: -0.4 },
-  { mcp: [0.069, 0.0005, -0.0068], len: [0.029, 0.018, 0.0152], r: [0.0084, 0.0076, 0.0068, 0.0058], bindFan: -0.13 },
-  { mcp: [0.0665, 0.0, 0.0078], len: [0.027, 0.0172, 0.0146], r: [0.008, 0.0072, 0.0064, 0.0055], bindFan: 0.13 },
-  { mcp: [0.0605, -0.0012, 0.0215], len: [0.0212, 0.0135, 0.0125], r: [0.0071, 0.0064, 0.0058, 0.005], bindFan: 0.4 },
+  { mcp: [0.0588, 0.0, -0.0232], len: [0.0338, 0.0197, 0.0148], r: [0.0082, 0.0074, 0.0066, 0.0057], bindFan: -0.4 },
+  { mcp: [0.0612, 0.0006, -0.0075], len: [0.0367, 0.0232, 0.0157], r: [0.0084, 0.0076, 0.0068, 0.0058], bindFan: -0.13 },
+  { mcp: [0.0588, 0.0, 0.0083], len: [0.0338, 0.0222, 0.0152], r: [0.008, 0.0072, 0.0064, 0.0055], bindFan: 0.13 },
+  { mcp: [0.0532, -0.0014, 0.023], len: [0.0278, 0.0163, 0.0133], r: [0.0071, 0.0064, 0.0058, 0.005], bindFan: 0.4 },
 ];
 /** The thumb: its base (CMC joint) in the heel of the hand, its three bones, its bind direction and nail side. */
 export const THUMB = {
-  cmc: [0.011, -0.0075, -0.0155] as V3,
-  len: [0.03, 0.0225, 0.0195] as [number, number, number],
+  cmc: [0.013, -0.0068, -0.0165] as V3,
+  len: [0.0315, 0.0245, 0.0205] as [number, number, number],
   r: [0.0106, 0.0094, 0.0083, 0.0069],
-  dir: new THREE.Vector3(0.7, -0.32, -0.64).normalize(),
-  nail: new THREE.Vector3(0.2, 0.55, -0.81),
+  // (Out beside the palm and hardly below it, the nail turned up and out: it bends in toward the index finger and
+  // down, as a thumb does. Set well below the palm, it hung under the flat hand.)
+  dir: new THREE.Vector3(0.68, -0.15, -0.71).normalize(),
+  nail: new THREE.Vector3(0.18, 0.62, -0.76),
 };
 
 // Bone indices.
@@ -64,6 +69,10 @@ export const B_UPPER = 0;
 export const B_FA = 1;
 export const FA_X = [ELBOW_X, ELBOW_X * (2 / 3), ELBOW_X / 3, 0];
 export const B_HAND = 5;
+/** Where the skin between the fingers ends, out from the wrist (m): the crease at a finger's root is there, past its knuckle. */
+const WEB = 0.0672;
+/** The palm's far edge, curved back toward the little finger (m less than WEB at z). */
+const webBack = (z: number) => (z > 0 ? 9.5 : 3.5) * z * z;
 /** Finger k, bone j (0 proximal .. 2 distal). */
 export const B_FINGER = 6;
 export const B_THUMB = 18;
@@ -178,6 +187,10 @@ const PROF: [number, number, number][] = [
   [0.92, 0.0228, 0.0152],
   [1.0, 0.0215, 0.0118],
 ];
+/** Slimmer by the arm's girth toward the elbow; the wrist, where the hand joins, as sculpted. */
+function girthAt(t: number): number {
+  return GIRTH + (1 - GIRTH) * Math.min(1, Math.max(0, (t - 0.6) / 0.4));
+}
 function prof(t: number): [number, number] {
   t = Math.min(1, Math.max(0, t));
   let i = 0;
@@ -197,11 +210,20 @@ function prof(t: number): [number, number] {
   };
   return [at(1), at(2)];
 }
+/** The forearm's half width (across, w 0) or half thickness (w 1) a share s of the way from the elbow to the wrist (m), as sculpted. */
+const FORE_SIZE: number[][] = Array.from({ length: 21 }, (_, i) => {
+  const t = (ELBOW_X * (1 - i / 20) - FA0) / (FA1 - FA0);
+  return prof(t).map((v) => v * girthAt(t));
+});
+export function foreSize(s: number, w: 0 | 1): number {
+  const f = Math.min(19.999, Math.max(0, s * 20));
+  const i = Math.floor(f);
+  return FORE_SIZE[i][w] + (FORE_SIZE[i + 1][w] - FORE_SIZE[i][w]) * (f - i);
+}
 function dForearm(px: number, py: number, pz: number): number {
   const t = (px - FA0) / (FA1 - FA0);
   const [A0, B0] = prof(t);
-  // (Slimmer by the arm's girth toward the elbow; the wrist, where the hand joins, as sculpted.)
-  const gk = GIRTH + (1 - GIRTH) * Math.min(1, Math.max(0, (t - 0.6) / 0.4));
+  const gk = girthAt(t);
   const A = A0 * gk, Bt = B0 * gk;
   // A slight flattening of the back (the radius and ulna side by side), offset a touch toward the palm.
   const yc = -0.0015 * Math.min(1, Math.max(0, t));
@@ -276,9 +298,10 @@ function buildField(): Field {
 
 /** The palm's slab: a rounded box, narrower at the wrist, its back domed across. */
 function dSlab(px: number, py: number, pz: number): number {
-  const cx = 0.035, hx = 0.031;
-  const u = Math.min(1, Math.max(0, (px - 0.004) / 0.062));
-  const hz = 0.0215 + 0.0075 * u;
+  px += webBack(pz);
+  const cx = WEB / 2 + 0.002, hx = WEB / 2 - 0.002;
+  const u = Math.min(1, Math.max(0, (px - 0.004) / 0.056));
+  const hz = 0.0218 + 0.0092 * u;
   const hy = 0.0082 - 0.0012 * u;
   const yy = py + 0.0024 * (pz / 0.028) * (pz / 0.028) + 0.0003;
   const r = 0.0055;
@@ -561,7 +584,7 @@ export function buildArmGeometry(): ArmGeometry {
       let tot = 0;
       const wz: number[] = [];
       for (let k = 0; k < 4; k++) {
-        const q = Math.exp(-(((z - FINGERS[k].mcp[2]) / 0.009) ** 2));
+        const q = Math.exp(-(((z - FINGERS[k].mcp[2]) / 0.0095) ** 2));
         wz.push(q);
         tot += q;
       }
@@ -632,8 +655,9 @@ export function buildArmGeometry(): ArmGeometry {
       nailU = Math.min(1, Math.max(0, (u + 1) / 2));
       const ln = new THREE.Vector3(nx_, ny_, nz_).transformDirection(inv[B_FINGER + k * 3]);
       // The knuckle, the middle and the last joint: lines across the pad side, and across the back but for the knuckle.
-      const jt = [0, j1, j2].reduce((a, b) => (Math.abs(s - b) < Math.abs(s - a) ? b : a));
-      if (s > -0.004) (jd = s - jt), (jside = jt === 0 ? Math.min(0, ln.y) : ln.y);
+      const j0 = WEB - webBack(f.mcp[2]) - f.mcp[0] + 0.0035;
+      const jt = [j0, j1, j2].reduce((a, b) => (Math.abs(s - b) < Math.abs(s - a) ? b : a));
+      if (s > j0 - 0.004) (jd = s - jt), (jside = jt === j0 ? Math.min(0, ln.y) : ln.y);
       palmSide = ss(-0.15, -0.55, ln.y);
     }
     // Keep the four strongest weights.

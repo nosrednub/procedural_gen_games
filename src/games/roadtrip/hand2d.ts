@@ -114,7 +114,7 @@ if (typeof window !== 'undefined') {
     env(o: Partial<typeof env> | null) {
       if (current) current.motion.envOverride = o;
     },
-    /** Start an idle gesture: ripple, drum, clench, spread, gust, flex, wave, catch. */
+    /** Start a fidget (hand-motion.ts IDLE_LEN has their names). */
     idle(k: IdleKind) {
       current?.motion.start(k);
     },

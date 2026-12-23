@@ -356,10 +356,14 @@ function chooseLine(dt: number, auto: boolean): Hit | null {
 
 /** How closely the hand rides a line (0 none .. 1 on it): the painted hand tightens its fingers. */
 let handOn = 0;
+/** Riding along with nothing to reach for: the drawn arm may rest on the door (hand-rest.ts). */
+let handFree = false;
 
 function moveHand(dt: number, t: number) {
   const steering = mode === 'play' || idle < 5;
   const line = chooseLine(dt, !steering);
+  handFree = !steering && !line && sightAim() === null;
+  if (handFree) for (const x of play.targets) if (x.err < x.reach) handFree = false;
   if (steering && touch.target) {
     // A finger on the picture (touch-input.ts): the hand goes to it, quick and without overshoot.
     const w = 9;
@@ -806,7 +810,7 @@ const carQ = new THREE.Quaternion();
  * test running many steps at once sees the arm follow as it would frame by frame). */
 function pose() {
   const n = sky.night;
-  arm.update({ t, tip: handTip, lift: aim(handLift), speed: drive.v, vy: handV, onLine: handOn, steer: mode === 'play' || idle < 5, auto: mode === 'ride' && idle >= 5 && !play.holding, intent, night: n, glow: pass.u.glowK.value, tab: pass.u.tabK.value, sun: sky.light.sun, ambient: sky.light.ambient, camera: car.camera, view: car.view, outsideK: outside.reachK, tilt: handTilt, palm: handPalm, air: handAir, live: cam.live });
+  arm.update({ t, tip: handTip, lift: aim(handLift), speed: drive.v, vy: handV, onLine: handOn, steer: mode === 'play' || idle < 5, auto: mode === 'ride' && idle >= 5 && !play.holding, intent, night: n, glow: pass.u.glowK.value, tab: pass.u.tabK.value, sun: sky.light.sun, ambient: sky.light.ambient, camera: car.camera, view: car.view, outsideK: outside.reachK, tilt: handTilt, palm: handPalm, air: handAir, free: handFree, live: cam.live });
   head.update({ t, body: arm.body, reach: arm.reachEye, lean: arm.lean, glass: arm.glassG, tip: arm.tipAt, event: awarded, busy: idle < 5, streak: play.mult > 1, night: n, outside: outside.active });
   awarded = false;
 }
