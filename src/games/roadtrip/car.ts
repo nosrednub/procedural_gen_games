@@ -7,6 +7,7 @@
 import * as THREE from 'three';
 import { RNG, clamp, lerp } from '../../engine/rng';
 import { lam, boxGeo } from '../../engine/kit';
+import { REST_VIEW } from './cabin-geom';
 
 /**
  * The child's eye: leaning forward about 20 cm and over toward the window about 15 cm (so the arm
@@ -14,9 +15,9 @@ import { lam, boxGeo } from '../../engine/kit';
  * eye sat back in the seat, cabin-geom.ts; a lean only moves the eye, so the vanishing points and
  * the far world agree.)
  */
-export const EYE = new THREE.Vector3(-0.5, 1.18, 0.5);
+export const EYE = new THREE.Vector3(...REST_VIEW.eye);
 /** How far right of straight ahead the child looks (radians). */
-export const LOOK = 39 * (Math.PI / 180);
+export const LOOK = REST_VIEW.look;
 /** Where across the screen the fingertips stay (normalised device x, -1..1). */
 export const HAND_X = 0.22;
 
@@ -53,7 +54,7 @@ export class Car {
     this.group.add(this.body);
     this.camera = new THREE.PerspectiveCamera(60, aspect, 0.03, 6000);
     this.camera.position.copy(EYE);
-    this.camera.rotation.set(-0.105, -Math.PI / 2 - LOOK, 0, 'YXZ'); // as in the reference: the road's vanishing point 16% across, the horizon 42% down
+    this.camera.rotation.set(REST_VIEW.pitch, -Math.PI / 2 - LOOK, 0, 'YXZ'); // as in the reference: the road's vanishing point 16% across, the horizon 42% down
     this.body.add(this.camera);
     this.view = this.camera.clone();
     this.body.add(this.view);

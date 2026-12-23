@@ -515,6 +515,11 @@ export class Compose {
     renderer.info.autoReset = false;
     this.handT = this.makeHandTarget();
     this.octx = this.overlay.getContext('2d')!;
+    // (A testing aid, tests/roadtrip-cabin.spec.ts: how solid the painted cabin is at a point of the picture, 0 open window .. 255.)
+    if (typeof window !== 'undefined')
+      (window as unknown as { __cabin: unknown }).__cabin = {
+        solid: (x: number, y: number) => this.octx.getImageData(Math.round((x / 1344) * this.overlay.width), Math.round((y / 756) * this.overlay.height), 1, 1).data[3],
+      };
     this.tex = new THREE.CanvasTexture(this.overlay);
     this.tex.colorSpace = THREE.NoColorSpace;
     this.tex.minFilter = this.tex.magFilter = THREE.NearestFilter;

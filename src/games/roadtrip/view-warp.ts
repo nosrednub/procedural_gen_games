@@ -19,7 +19,7 @@
 // face and a far one (a few px at a few cm of lean), mostly over the open windows, where it doesn't
 // show. Where the head moves past the painting's edge the edge's own pixels are drawn on.
 import * as THREE from 'three';
-import { WINDOW_Z, SEAT, HEAD, WS, DASH, ROOF_Y, PAINT_EYE } from './cabin-geom';
+import { B, DINO, WINDOW_Z, SEAT, HEAD, WS, DASH, ROOF_Y, PAINT_EYE } from './cabin-geom';
 import { PAD } from './paint';
 
 /**
@@ -49,6 +49,14 @@ const FRAG = /* glsl */ `
 
 /** Which face cabinDepth last met: the right side (window, door, pillars) or another. */
 let sideHit = false;
+/** Whether a point (across, up) is on a seat's pad, its two top corners rounded by r, and a centimetre or so round it. */
+const inPad = (z: number, y: number, zi: number, zo: number, top: number, r: number): boolean => {
+  const m = 0.012;
+  if (z < zi - m || z > zo + m || y > top + m) return false;
+  if (y < top - r) return true;
+  const c = z < zi + r ? zi + r : z > zo - r ? zo - r : z;
+  return Math.hypot(z - c, y - (top - r)) < r + m;
+};
 /** How far along a ray from `o` (car space) the painted cabin's surface is: the nearest face it meets. */
 export function cabinDepth(o: THREE.Vector3, u: THREE.Vector3): number {
   let best = 4;
@@ -63,21 +71,23 @@ export function cabinDepth(o: THREE.Vector3, u: THREE.Vector3): number {
   // Roof and floor.
   if (u.y > 1e-4) take((ROOF_Y - o.y) / u.y);
   if (u.y < -1e-4) take((0.25 - o.y) / u.y);
-  // The front seat's back (reclined: x grows going down), and its headrest above it.
-  {
+  // The front seats' backs (reclined: x grows going down), and their headrests above them: the
+  // passenger's and its mirror, the driver's. (`z` here is out from the car's middle.)
+  for (let side = 1; side >= -1; side -= 2) {
     // x = x0 + (top - y) recline, on the ray: o.x + t u.x = x0 + (top - o.y - t u.y) recline
     const den = u.x + u.y * SEAT.recline;
     if (Math.abs(den) > 1e-4) {
       const t = (SEAT.x0 + (SEAT.top - o.y) * SEAT.recline - o.x) / den;
       const y = o.y + t * u.y;
-      const z = o.z + t * u.z;
-      if (y < SEAT.top + 0.02 && z > SEAT.zi - 0.03 && z < SEAT.zo + 0.03) take(t);
+      const z = (o.z + t * u.z) * side;
+      // (The dinosaur on the passenger's outer shoulder moves with the seat it stands on.)
+      if (inPad(z, y, SEAT.zi, SEAT.zo, SEAT.top + 0.035, SEAT.r) || (side > 0 && y < SEAT.top + 0.095 && Math.abs(z - DINO.z) < 0.045)) take(t);
     }
     if (Math.abs(u.x) > 1e-4) {
       const t = (HEAD.x0 - o.x) / u.x;
       const y = o.y + t * u.y;
-      const z = o.z + t * u.z;
-      if (y > HEAD.bot - 0.06 && y < HEAD.top + 0.02 && z > HEAD.zi - 0.02 && z < HEAD.zo + 0.02) take(t);
+      const z = (o.z + t * u.z) * side;
+      if (y > HEAD.bot - 0.05 && inPad(z, y, HEAD.zi, HEAD.zo, HEAD.top + 0.012, HEAD.r)) take(t);
     }
   }
   // The windscreen (leaning back from its foot on the dash to the header) and the dash below it.
@@ -103,16 +113,20 @@ export function cabinDepth(o: THREE.Vector3, u: THREE.Vector3): number {
 }
 
 const PE = new THREE.Vector3(...PAINT_EYE);
+/** The B-pillar's forward edge as the painting's eye sees it against the glass's plane (its trim, and the belt on it, stand in from the glass). */
+const PILLAR_X = PE.x + ((B.front + 0.015 - PE.x) * (WINDOW_Z - PE.z)) / (WINDOW_Z - B.trim - PE.z);
 /**
  * Where in the car the painting shows, along the rest eye's ray `u` from `o` (the rest eye): the
  * face is the one the painting's own eye (cabin-geom.ts, sat back in the seat) sees that way, at the
  * distance it sees it, so a painted seat or dash moves by its own distance as the head moves. The
- * right side is the rest eye's ray on the window plane itself, as the arm (hand3d.ts) measures it,
- * so the window, the door, the doodles and the arm's crossing agree exactly.
+ * right side, back from the B-pillar's forward edge, is the rest eye's ray on the window plane itself,
+ * as the arm (hand3d.ts) measures it, so the window, the door, the doodles and the arm's crossing
+ * agree exactly. (The front door and the windscreen pillar go with the dash they join: the step from
+ * the one to the other is at the pillar's edge, where the eye sees past it anyway.)
  */
 export function paintedAt(o: THREE.Vector3, u: THREE.Vector3, out: THREE.Vector3): THREE.Vector3 {
   const t = cabinDepth(PE, u);
-  if (sideHit && u.z > 1e-4) return out.copy(o).addScaledVector(u, (WINDOW_Z - o.z) / u.z);
+  if (sideHit && u.z > 1e-4 && PE.x + u.x * t < PILLAR_X) return out.copy(o).addScaledVector(u, (WINDOW_Z - o.z) / u.z);
   return out.copy(o).addScaledVector(u, t);
 }
 

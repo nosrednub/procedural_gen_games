@@ -397,7 +397,8 @@ export class Glass {
     // The passenger side wiper (the one whose sweep shows past the front seat): its pivot at the
     // foot of the windscreen in the middle of the car, the blade parked across to the right.
     const up = new THREE.Vector2(WS.headX - WS.footX, WS.headY - WS.footY).normalize();
-    const L = 0.62;
+    // (As long a blade as the glass takes: two thirds of its slope, swinging nearly to the pillar.)
+    const L = 0.65 * Math.hypot(WS.headX - WS.footX, WS.headY - WS.footY);
     const foot = [WS.footX + 0.03, WS.footY + 0.02];
     const at = (th: number) => pr(foot[0] + up.x * L * Math.sin(th), foot[1] + up.y * L * Math.sin(th), 0.02 + L * Math.cos(th));
     const piv = pr(foot[0], foot[1], 0.02);

@@ -1,12 +1,13 @@
-// The right side of the painted cabin: the pillar between the doors (its trim,
-// the belt's height adjuster), the rear window's frame and channels, the divider
-// and the quarter light's corner, the side window's glass wound down into the
-// door, and the rear door's panel (cap, seal, lock knob, handle, armrest, window
-// switch, pull cup and speaker). Reference coordinates throughout.
+// The right side of the painted cabin: the pillar between the doors with the front seat's
+// belt hanging on it, the rear window's frame and rubber, the post and the quarter light's
+// trim, the side window's glass wound down into the door, and the rear door's panel (cap,
+// seal, lock pin, handle, speaker, armrest with the window's switch and the pull). The
+// pillar is drawn from the cabin box as the painting's eye sees it, the door as the live
+// eye does (cabin-geom.ts onDoor); the window's opening itself is fixed (interior.ts LAYOUT).
 import { Painter, Pt } from './paint';
-import { bands, specks, poly, line, rrect, oval, within, offset, smoothPts } from './cabin-kit';
+import { bands, loft, ribbon, specks, poly, line, oval, within, offset, smoothPts, lerpPt, onFaceRect, onFaceOval } from './cabin-kit';
 import { PAL } from './cabin-front';
-import { B_EDGE, B_CREASE } from './cabin-geom';
+import { B, B_EDGE, B_CREASE, B_FRAME, ARMREST, onSide, onDoor, doorBelt, VP_AHEAD } from './cabin-geom';
 
 /**
  * The lowered glass's top edge: from its rounded front corner to the divider (LAYOUT.glass). Wound
@@ -15,114 +16,183 @@ import { B_EDGE, B_CREASE } from './cabin-geom';
  * the sill along its whole length (cabin-light's pane runs between the two).
  */
 export const GLASS_TOP: Pt[] = [[605, 486], [1170, 675]];
-export const SEAL: Pt[] = [[636, 0], [600, 12], [566, 40], [548, 80], [604, 500]];
 /** x of the glass's front edge at a height: just inside the front channel. */
 export const paneFrontX = (y: number) => 548 + ((y - 80) * 56) / 420 + 12;
 
-/** The B-pillar trim's forward edge, from above the picture to below it (cabin-geom's B_EDGE). */
-const EDGE: Pt[] = (() => {
-  const e = B_EDGE.slice();
-  const ext = (a: Pt, b: Pt, y: number): Pt => [a[0] + ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]), y];
-  e[0] = ext(e[0], e[1], -6);
-  e[e.length - 1] = ext(e[e.length - 2], e[e.length - 1], 762);
-  return e;
-})();
-const CREASE: Pt[] = (() => {
-  const c = B_CREASE.slice();
-  c[0] = [c[0][0] + ((c[1][0] - c[0][0]) * (-6 - c[0][1])) / (c[1][1] - c[0][1]), -6];
-  return c;
-})();
-/** x of the pillar's forward edge at a height. */
-const edgeX = (y: number): number => {
-  for (let i = 1; i < EDGE.length; i++) if (y <= EDGE[i][1] || i === EDGE.length - 1) return EDGE[i - 1][0] + ((EDGE[i][0] - EDGE[i - 1][0]) * (y - EDGE[i - 1][1])) / (EDGE[i][1] - EDGE[i - 1][1]);
-  return EDGE[0][0];
+/** x on a line down the pillar at a height of the picture. */
+const xAt = (pts: Pt[], y: number): number => {
+  for (let i = 1; i < pts.length; i++) {
+    if (y > pts[i][1] && i < pts.length - 1) continue;
+    const [a, b] = [pts[i - 1], pts[i]];
+    return a[0] + ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]);
+  }
+  return pts[0][0];
 };
+/** Where the pale upper trim meets the dark moulding below it: at the belt, as the doors' caps do. */
+const LOWER = 0.88;
+const upper = (pts: Pt[]) => pts.filter(([, y]) => y < 470);
 
-/** The pillar's inner face, turned toward the windscreen (where the sun through it can fall), above the lower trim. */
-export const PILLAR_FACE: Pt[] = [...EDGE.filter(([, y]) => y < 476), [edgeX(476), 476], CREASE[CREASE.length - 1], ...CREASE.slice(0, -1).reverse()];
+/** The pillar's inner face, turned toward the middle of the car (where the sun through the windscreen falls), above the lower moulding. */
+export const PILLAR_FACE: Pt[] = [...upper(B_EDGE), onSide(B.front, LOWER, B.trim), onSide(B.frame, LOWER, B.trim), ...upper(B_CREASE).slice().reverse()];
+
+/** The sill's slope on the painting (LAYOUT.sill), and its height at x. */
+const sillY = (x: number) => 500 + ((x - 604) * (742 - 500)) / (1344 - 604);
+/**
+ * The rear window's opening as the frame follows it: along the top, round the front top corner (over
+ * the cut-out's facets), down the front channel, round the bottom corner and back along the sill. One
+ * line, so the rubber runs round it in one piece; `offset` it outward (+) for the frame, inward (-) for
+ * the lip. CORNER is where the channel starts to turn onto the sill, SILL where it has turned.
+ */
+const [RUN, CORNER, SILL]: [Pt[], number, number] = (() => {
+  const top = smoothPts([[1146, -2], [980, -2], [810, -2], [720, -2], [668, -1], [630, 2.5], [598, 14], [571, 37], [555, 68], [551, 104]], 8);
+  const run: Pt[] = [...top];
+  const chan = (y: number) => 551 + ((y - 104) * (603.4 - 551)) / (500 - 104);
+  for (let y = 124; y <= 474; y += 25) run.push([chan(y), y]);
+  const c = run.length - 1;
+  // The corner: a curve from the channel onto the sill, drawn toward where the two lines cross.
+  const a: Pt = run[c];
+  const k: Pt = [604, 501];
+  const b: Pt = [634, sillY(634)];
+  for (let i = 1; i <= 12; i++) {
+    const t = i / 12;
+    const u = 1 - t;
+    run.push([u * u * a[0] + 2 * u * t * k[0] + t * t * b[0], u * u * a[1] + 2 * u * t * k[1] + t * t * b[1]]);
+  }
+  const s = run.length - 1;
+  for (const x of [760, 900, 1100, 1344, 1700]) run.push([x, sillY(x)]);
+  return [run, c, s] as [Pt[], number, number];
+})();
 
 export function paintBPillar(P: Painter, seed: number): void {
-  const fwd = EDGE.filter(([, y]) => y < 760);
-  const pillar = poly(P, [[CREASE[0][0], -6], [640, -6], [636, 0], [600, 12], [566, 40], [548, 80], [604, 500], [580, 560], [574, 762], [edgeX(762), 762], ...fwd.slice().reverse()]);
-  // Across its rear face: the main moulding, lit from the front window, darkening toward the seal.
-  bands(P, pillar, edgeX(300), 300, 584, 282, PAL.trim.slice(1), [0, 0.22, 0.45, 0.68, 0.86]);
-  P.texture(pillar, 0.08, 0.2);
-  specks(P, pillar, '#a88e70', 0.012, seed + 5);
-  // The narrow inner face turned toward the windscreen: lighter, with a hard crease where it turns.
-  const plane = poly(P, [...EDGE.filter(([, y]) => y < 480), [edgeX(480), 480], ...CREASE.slice().reverse()]);
-  bands(P, plane, 0, 0, 0, 480, ['#d2b692', '#c4a886', '#b29878', '#9e8669'], [0, 0.25, 0.55, 0.82]);
-  line(P, CREASE, '#6e5a48', 2, 0.9, true);
-  line(P, CREASE.map(([x, y]) => [x + 3, y + 1] as Pt), '#e6cfaa', 1, 0.45, true);
-  // Its forward edge against the front window: a dark outline with a thin lit rim.
-  line(P, fwd, PAL.line, 2, 0.9);
-  line(P, fwd.map(([x, y]) => [x + 2, y] as Pt), '#e0c8a4', 1, 0.45);
-  // The shaded plane along the seal.
-  const shade = poly(P, [[566, 40], [548, 80], [604, 500], [586, 498], [532, 90], [548, 52]]);
-  P.fill(shade, 'rgba(58,44,34,0.28)');
-  line(P, [[548, 52], [532, 90], [586, 498]], '#e0c6a0', 1, 0.35);
+  const top = P.bounds()[1] - 10;
+  // (Both lines run on up past the picture to the lining, in the overscan.)
+  const up = (e: Pt[]): Pt[] => [[xAt(e, top), top], ...e.slice(1)];
+  const edge = up(B_EDGE);
+  const crease = up(B_CREASE);
+  const frame = up(B_FRAME);
+  const f = (x: number, y: number) => onSide(x, y, B.trim);
+  // ---- The upper trim: its inner face (toward the middle of the car), then the side of it turned to us ----
+  const face = poly(P, [...edge, ...crease.slice().reverse()]);
+  loft(P, edge, crease, ['#c9ad89', '#bda17d', '#ad9270'], [0, 0.4, 0.75]);
+  loft(P, crease, frame, ['#8a745c', '#76634f', '#64533f'], [0, 0.35, 0.7]);
+  // (Both darker up under the roof.)
+  P.fill(poly(P, [...edge, ...frame.slice().reverse()]), P.lin(0, -40, 0, 190, [[0, 'rgba(40,30,22,0.42)'], [1, 'rgba(40,30,22,0)']]));
+  P.texture(face, 0.06, 0.08);
+  specks(P, face, '#d8c09c', 0.006, seed + 5);
+  line(P, crease, '#4e4033', 1.6, 0.9);
+  line(P, crease.map(([x, y]) => [x - 2.5, y] as Pt), '#e6cfaa', 1.4, 0.7);
+  line(P, edge.map(([x, y]) => [x + 2.5, y] as Pt), '#e8d2ae', 1.2, 0.5);
 
-  // The lower trim: dark moulded plastic from the belt line down, its top rounded over the retractor.
-  const lx = edgeX(470);
-  const low = poly(P, [[lx, 476], [lx + 3, 462], [540, 466], [566, 474], [592, 484], [604, 500], [580, 560], [574, 760], [edgeX(760), 760], [edgeX(600), 600]], true, 0.2);
-  bands(P, low, lx, 600, 580, 600, PAL.plastic, [0, 0.2, 0.45, 0.7, 0.88]);
-  bands(P, low, 0, 458, 0, 540, ['rgba(140,120,100,0.35)', 'rgba(140,120,100,0.15)', 'rgba(0,0,0,0)'], [0, 0.15, 0.4], 2);
-  specks(P, low, '#4a4440', 0.02, seed + 6);
-  line(P, [[lx + 3, 463], [540, 467], [566, 475], [594, 485]], '#9a8672', 1.5, 0.9, true);
-  P.stroke(low, PAL.ink, 2);
-  // The retractor's slot, where the belt goes down into the trim.
-  P.fill(rrect(P, 536, 482, 28, 6, 3), '#0c0b0b');
-  line(P, [[538, 489], [562, 489]], '#6a625a', 1);
-
-  // The belt's height adjuster: a long slot in the pillar's inner face and the D-ring's cover on its slider
-  // (painted at its old place, moved up onto the inner face where the front belt leaves it).
-  P.ctx.save();
-  // (Scaled down a little about the cover, so it sits within the narrow face.)
-  P.ctx.translate(P.X(489), P.Y(236));
-  P.ctx.scale(0.75, 0.75);
-  P.ctx.translate(P.X(-479), P.Y(-308));
-  const slot = rrect(P, 470, 226, 18, 70, 8);
-  bands(P, slot, 470, 0, 488, 0, ['#5e4e40', '#806c58', '#a48c70'], [0, 0.4, 0.8], 1);
-  P.stroke(slot, PAL.line, 1.5);
-  line(P, [[479, 232], [479, 290]], '#2a221c', 2);
-  const cover = poly(P, [[460, 284], [494, 280], [502, 296], [500, 326], [488, 336], [468, 336], [458, 324], [456, 298]], true, 0.5);
-  bands(P, cover, 458, 284, 500, 330, ['#cdbfa8', '#b0a28c', '#8c806e', '#6a6054'], [0, 0.28, 0.58, 0.85], 1);
-  line(P, [[463, 288], [493, 284]], '#f2e8d6', 1, 0.8);
-  P.fill(rrect(P, 466, 314, 26, 6, 2), '#151414');
-  P.fill(oval(P, 479, 297, 4, 4), '#5a5248');
-  P.stroke(cover, PAL.ink, 1.5);
-  P.ctx.restore();
-
-  // The rear window's frame and channel, layered as in the references: the pillar trim's edge,
-  // the door's dark window frame with a lit edge, the rubber run with a grey bead, and a pale
-  // lip right by the glass. Smooth, so the cut-out's corner reads as one rounded sweep.
-  // The channel's centre line: one rounded sweep over the cut-out's corner (whose facets it covers).
-  const S = smoothPts([[760, -3], [670, -2], [630, 2], [598, 14], [570, 37], [553, 70], [550, 100], [578, 300], [604, 500], [606, 516]], 16);
-  const L = (d: number, color: string, w: number, a = 1) => line(P, offset(S, d), color, w, a);
-  L(30, '#262428', 22);
-  L(22, '#4a4850', 1.5, 0.9);
-  L(38, '#141214', 4);
-  L(41.5, PAL.line, 2);
-  L(43, '#d8bf9a', 1, 0.4);
-  L(8, PAL.rubber, 24);
-  L(12, '#3a373d', 5);
-  L(10.5, '#64606a', 1.2, 0.9);
-  L(-5, '#2a272c', 9);
-  L(-4, '#7a7882', 1.5, 0.9);
-  L(-11.5, PAL.ink, 2);
+  // ---- The lower moulding: hard dark plastic from the belt down, a clean step out from the trim ----
+  const lowF = [f(B.front + 0.008, LOWER), f(B.frame, LOWER), f(B.frame, 0.2), f(B.front + 0.008, 0.2)];
+  const lowS = [f(B.frame, LOWER), onSide(B.frame, LOWER, 0), onSide(B.frame, 0.2, 0), f(B.frame, 0.2)];
+  const lf = poly(P, lowF);
+  bands(P, lf, ...lowF[0], ...lowF[1], ['#4a4340', '#5a524c', '#4a4340'], [0, 0.35, 0.75], 1);
+  const ls = poly(P, lowS);
+  bands(P, ls, ...lowS[0], ...lowS[1], PAL.plastic.slice(1), [0, 0.3, 0.6, 0.85], 1);
+  line(P, [lowF[0], lowF[1], lowS[1]], '#a08e7a', 2, 0.9);
+  line(P, [lowF[0], lowF[1], lowS[1]].map(([x, y]) => [x, y - 2] as Pt), PAL.ink, 1.6);
+  line(P, [lowF[1], lowF[2]], '#7e746a', 1.2, 0.7);
+  P.stroke(lf, PAL.ink, 1.6);
+  P.stroke(ls, PAL.ink, 1.6);
+  line(P, edge.filter(([, y]) => y < 492), PAL.line, 2.2);
 }
 
-export function paintFrame(P: Painter): void {
-  // The divider between the door's window and the quarter light: a black post with rubber both sides.
-  const div = poly(P, [[1086, 0], [1142, 0], [1194, 694], [1170, 686]]);
-  bands(P, div, 1086, 300, 1160, 290, ['#4a464c', '#2e2b30', '#1e1c20', '#141216'], [0, 0.18, 0.45, 0.75]);
-  line(P, [[1094, 0], [1175, 684]], '#6a6670', 1.5, 0.9);
-  line(P, [[1088, 0], [1171, 686]], PAL.ink, 3);
-  line(P, [[1141, 0], [1193, 694]], '#0b0a0c', 2.5);
-  // The corner trim over the quarter light.
-  const corner = poly(P, [[1140, 0], [1344, 0], [1344, 192], [1150, 2]]);
-  bands(P, corner, 1180, 0, 1300, 160, ['#3e383a', '#2e2a2c', '#221f21'], [0, 0.4, 0.8]);
-  line(P, [[1152, 0], [1344, 188]], PAL.rubber, 7);
-  line(P, [[1158, 2], [1344, 182]], '#4a464c', 1.2, 0.8);
+/** The front belt, unworn: from its ring high on the pillar straight down to the slot it winds into, its buckle's tongue hanging on it. */
+export function paintFrontBelt(P: Painter): void {
+  const inset = B.trim - 0.012;
+  const xm = 0.196;
+  // (The webbing hangs turned a little toward us.)
+  const f = (u: number, y: number): Pt => onSide(xm - u * 0.5, y, inset - u * 0.86);
+  // The height adjuster: a long slot in the trim, the ring's cover on its slider.
+  const slot = poly(P, onFaceRect(f, -0.009, 1.5, 0.009, 1.33, 0.009));
+  P.fill(slot, '#54463a');
+  line(P, [f(0, 1.49), f(0, 1.34)], '#1e1915', 2.2);
+  P.stroke(slot, PAL.line, 1.5);
+  const belt = poly(P, [f(-0.018, 1.32), f(0.018, 1.32), f(0.019, 0.835), f(-0.019, 0.835)]);
+  bands(P, belt, ...f(-0.019, 1.1), ...f(0.019, 1.1), ['#25252b', '#3a3a42', '#2c2c33'], [0, 0.35, 0.8], 1);
+  within(P, belt, () => {
+    // The weave: ribs along the strap.
+    for (const u of [-0.013, -0.005, 0.004, 0.012]) line(P, [f(u, 1.32), f(u * 1.1, 0.835)], '#17171b', 1, 0.6);
+  });
+  line(P, [f(0.0155, 1.31), f(0.0165, 0.84)], '#7e7e88', 1.2, 0.8);
+  P.stroke(belt, PAL.ink, 1.6);
+  const cover = poly(P, onFaceRect(f, -0.03, 1.375, 0.032, 1.285, 0.018));
+  bands(P, cover, ...f(0, 1.375), ...f(0, 1.285), ['#e0d2ba', '#c6b699', '#a08f76'], [0, 0.35, 0.75], 1);
+  P.fill(poly(P, onFaceRect(f, -0.022, 1.309, 0.024, 1.298, 0.004)), '#171414');
+  P.fill(poly(P, onFaceOval(f, 0, 1.348, 0.008, 0.01, 14)), '#6a5f52');
+  P.stroke(cover, PAL.ink, 1.8);
+  // The tongue: a black grip with its bright steel plate below.
+  const plate = poly(P, onFaceRect(f, -0.018, 1.035, 0.018, 0.985, 0.006));
+  bands(P, plate, ...f(-0.018, 1.01), ...f(0.018, 1.01), [PAL.chrome[1], PAL.chrome[0], PAL.chrome[2]], [0, 0.3, 0.7], 1);
+  P.stroke(plate, PAL.ink, 1.4);
+  const grip = poly(P, onFaceRect(f, -0.028, 1.075, 0.028, 1.03, 0.008));
+  P.fill(grip, '#211e1f');
+  line(P, [f(-0.02, 1.07), f(0.02, 1.07)], '#6a6468', 1.2);
+  P.stroke(grip, PAL.ink, 1.4);
+  // The slot in the lower moulding it goes down into.
+  const mouth = poly(P, onFaceRect(f, -0.032, 0.845, 0.032, 0.825, 0.008));
+  P.fill(mouth, '#0c0b0b');
+  P.stroke(mouth, '#7a7068', 1.4);
+}
+
+export function paintFrame(P: Painter, seed: number): void {
+  const bx1 = P.bounds()[2];
+  // ---- The trim round the quarter light: the rear pillar's, its edge following the sloping glass ----
+  {
+    const XR = Math.max(1346, bx1 + 4);
+    // (Its top edge, where the lining tucks in behind it, runs along the car.)
+    const railY = (x: number) => -26 - ((x - 1146) * (VP_AHEAD[1] + 26)) / (1146 - VP_AHEAD[0]);
+    const trim = poly(P, [[1140, railY(1140)], [XR, railY(XR)], [XR, sillY(XR) - 1], [1344, sillY(1344) - 1], [1344, 188], [1152, 0], [1140, 0]]);
+    bands(P, trim, 1230, 190, 1420, -30, ['#8d775e', '#7a6651', '#675543', '#554638'], [0, 0.22, 0.5, 0.8], 3);
+    P.texture(trim, 0.06, 0.12);
+    specks(P, trim, '#9a866a', 0.004, seed + 72);
+    if (bx1 > 1350) {
+      line(P, [[1140, railY(1140)], [XR, railY(XR)]], PAL.line, 2.4);
+      line(P, [[1140, railY(1140) + 3], [XR, railY(XR) + 3]], '#a48e72', 1.4, 0.7);
+    }
+    // The quarter light's rubber: along the sloping top and down the back.
+    const e: Pt[] = [[1150, -2], [1330, 174], [1341, 187], [1345, 204], [1345, sillY(1345)]];
+    line(P, offset(e, -15), '#35291f', 1.6, 0.9);
+    line(P, offset(e, -17.5), '#b09a7c', 1.4, 0.8);
+    line(P, offset(e, -5), PAL.rubber, 13);
+    line(P, offset(e, -6), '#56525c', 1.4, 0.9);
+    line(P, offset(e, 1), PAL.ink, 1.6);
+  }
+  // ---- The post between the door's window and the quarter light: the door's painted steel edge, rubber down both sides ----
+  const [a, b, c, d] = [[1086, 0], [1142, 0], [1194, 694], [1170, 686]] as Pt[];
+  const t = (u: number, v: number): Pt => lerpPt(lerpPt(a, b, u), lerpPt(d, c, u), v);
+  const strip = (u0: number, u1: number, fill: string) => P.fill(poly(P, [t(u0, 0), t(u1, 0), t(u1, 1), t(u0, 1)]), fill);
+  strip(0, 1, '#2a272c');
+  strip(0, 0.26, PAL.rubber);
+  strip(0.3, 0.62, '#3e3a40');
+  strip(0.62, 0.74, '#2c292e');
+  strip(0.78, 1, PAL.rubber);
+  line(P, [t(0.13, 0), t(0.13, 1)], '#55515b', 1.4, 0.9);
+  line(P, [t(0.33, 0), t(0.33, 1)], '#8a858e', 1.6, 0.9);
+  line(P, [t(0.89, 0), t(0.89, 1)], '#4a4650', 1.2, 0.8);
+  line(P, [t(0, 0), t(0, 1)], PAL.ink, 2.4);
+  line(P, [t(1, 0), t(1, 1)], '#0b0a0c', 2.4);
+
+  // ---- The window's own frame and rubber, over the top and down the front, turning onto the sill ----
+  // From outside in: the door's steel frame lapping the pillar (a lit edge, a dark face), the rubber run
+  // with its bead, and the lip the glass slides behind.
+  const down = RUN.slice(0, CORNER + 3);
+  const L = (d: number, color: string, w: number, al = 1, run = RUN) => line(P, offset(run, d), color, w, al);
+  L(23, '#211f23', 15, 1, down);
+  L(29.5, '#5e5a64', 1.6, 0.9, down);
+  L(31, PAL.ink, 2, 1, down);
+  L(20, '#3a363d', 4, 1, down);
+  // (Down the channel the rubber is deep, the glass runs in it; along the sill it is only a lip.)
+  const ease = (i: number) => Math.min(1, Math.max(0, (i - CORNER) / (SILL - CORNER)));
+  const w = (chan: number, sill: number) => (i: number) => chan + (sill - chan) * ease(i);
+  // (Its inner lip reaches in to the glass's front edge, which stands 12 px inside the channel: paneFrontX.)
+  ribbon(P, RUN, w(-12, -2), w(17.5, 7), PAL.rubber);
+  ribbon(P, RUN, w(-9.5, -1.2), w(-3, -0.8), '#2c292f');
+  ribbon(P, RUN, w(-4.2, -1), w(-3, -0.6), '#6a6670');
+  ribbon(P, RUN, w(7, 0.2), w(12, 3.6), '#38343b');
+  ribbon(P, RUN, w(10.2, 0.4), w(11.8, 1.8), '#7d7884');
+  ribbon(P, RUN, w(16.8, 6.4), w(18.2, 7.8), PAL.ink);
 }
 
 /** The glass's outline when wound down (`raise` 0), or partway up, in reference coordinates. */
@@ -171,91 +241,139 @@ export function paintPane(P: Painter, G0: Pt, G1: Pt): void {
   line(P, [[x0 + 14, top(x0 + 14) - 1], [x0 + 150, top(x0 + 150) - 1]], '#e8fbff', 1, 0.8);
 }
 
+/**
+ * The rear door below the window, all of it on the door's own plane as the live eye sees it
+ * (cabin-geom onDoor), so its lines run to the road's vanishing point, the arm lies on it, and the
+ * 3D door (cabin-lower.ts) carries on from it below the picture: a padded vinyl cap along the top,
+ * a cloth panel with the handle in its cup and the speaker, and the armrest with the window's switch
+ * and the pull.
+ */
 export function paintRearDoor(P: Painter, seed: number, S0: Pt, S1: Pt): void {
-  // (The door runs on past the picture's right edge into the overscan, when there is one.)
-  const XR = Math.max(1344, P.bounds()[2] + 4);
-  const k = (S1[1] - S0[1]) / (S1[0] - S0[0]);
-  const sy = (x: number) => S0[1] + (x - S0[0]) * k;
-  const door = poly(P, [S0, S1, [XR, 760], [574, 760], [580, 560]]);
-  bands(P, door, 800, 560, 770, 760, ['#4a3e38', '#3a3230', '#302a2a', '#272224', '#221e20'], [0, 0.12, 0.3, 0.55, 0.8]);
-  P.texture(door, 0.08, 0.12);
+  // (Its back end is past the picture's right edge, and past the overscan's.)
+  const xF = 0.1;
+  const xB = -0.6;
+  // The cap: from the glass in (its top, seen from above), then its face turning down to the panel.
+  const CAP = 0.04;
+  const capIn = 0.028;
+  const top = (x: number, i: number) => onDoor(x, doorBelt(x), i);
+  const below = (x: number, d: number, i = 0) => onDoor(x, doorBelt(x) - d, i);
+  // ---- The panel: cloth, lit from the window at the top, falling into shade ----
+  // (In front of its edge, the dark of the door's opening down to the pillar.)
+  P.fill(poly(P, [[590, 496], [612, 504], below(xF - 0.02, 0.03), onDoor(xF - 0.02, 0.3), onSide(B.frame, 0.2, 0)]), '#171413');
+  const door = poly(P, [S0, S1, onDoor(xB, 0.3), onDoor(xF, 0.3), below(xF, 0)]);
+  bands(P, door, ...below(-0.1, CAP), ...onDoor(-0.1, 0.66), ['#5e5146', '#54483e', '#483d35', '#3c332d', '#302927'], [0, 0.2, 0.45, 0.68, 0.88], 2);
+  P.texture(door, 0.08, 0.35);
+  specks(P, door, '#75665a', 0.008, seed + 9);
 
-  // The cap along the top of the door: a padded roll, lit on top from the window, turning under into shadow.
-  const capH = 44;
-  const cap = poly(P, [S0, S1, [XR, sy(XR) + capH], [590, sy(590) + capH], [584, sy(584) + 20]]);
-  bands(P, cap, 800, sy(800), 790, sy(800) + capH, ['#8a7262', '#7a6455', '#665447', '#52443a', '#40362f'], [0, 0.14, 0.38, 0.64, 0.86], 2);
-  P.texture(cap, 0.08, 0.15);
-  specks(P, cap, '#9a8270', 0.01, seed + 8);
-  line(P, [[600, sy(600) + 8], [XR, sy(XR) + 8]], '#a8907a', 1.5, 0.6);
-  line(P, [[592, sy(592) + capH], [XR, sy(XR) + capH]], '#141112', 2.5);
+  // ---- The cap: padded vinyl, smooth, one long sheen ----
+  const ends = (g: (x: number) => Pt) => [xF, -0.1, -0.3, xB].map(g);
+  const roll = poly(P, [...ends((x) => top(x, -0.004)), ...ends((x) => below(x, CAP, capIn)).reverse()]);
+  loft(P, ends((x) => top(x, -0.004)), ends((x) => below(x, CAP, capIn)), ['#8f7864', '#a48b75', '#836d5b', '#5f4f42', '#463a31'], [0, 0.14, 0.4, 0.66, 0.88]);
+  P.texture(roll, 0.05, 0.04);
+  line(P, ends((x) => top(x, capIn * 0.75)), '#d8c0a0', 1.5, 0.6);
+  line(P, [below(xF, CAP, capIn), below(xB, CAP, capIn)], PAL.ink, 2.4);
+  // The panel's stitching under it.
+  const st: Pt[] = [below(xF - 0.03, CAP + 0.022), below(xB, CAP + 0.022)];
+  line(P, st, '#2a221e', 1.2, 0.8);
+  P.ctx.save();
+  P.ctx.setLineDash([5 * P.kx, 4 * P.kx]);
+  line(P, st.map(([x, y]) => [x, y - 1.4] as Pt), '#a08c78', 1.3, 0.75);
+  P.ctx.restore();
 
-  // The upholstered insert below it, stitched along its top.
-  const armTop = (x: number) => 640 + (x - 612) * 0.3;
-  const insert = poly(P, [[592, sy(592) + 44], [XR, sy(XR) + 44], [XR, armTop(XR)], [592, armTop(592)]]);
-  bands(P, insert, 800, sy(800) + 44, 790, armTop(800), ['#3a3234', '#322b2d', '#2a2527'], [0, 0.35, 0.7], 2);
-  P.texture(insert, 0.1, 0.15);
-  specks(P, insert, '#463e40', 0.01, seed + 9);
-  line(P, [[594, sy(594) + 50], [XR, sy(XR) + 50]], '#544a4c', 1, 0.5);
+  // ---- The speaker: a round grille of holes in a thin ring, leaning back with the door ----
+  {
+    const f = (u: number, v: number) => onDoor(-0.275 + u, 0.868 + v);
+    const ring = poly(P, onFaceOval(f, 0, 0, 0.055, 0.05));
+    bands(P, ring, ...f(0, 0.05), ...f(0, -0.05), ['#7c6c5e', '#54473d', '#3a302b'], [0, 0.35, 0.7], 1);
+    P.stroke(ring, PAL.ink, 1.6);
+    const net = poly(P, onFaceOval(f, 0, 0, 0.046, 0.041));
+    P.fill(net, '#191617');
+    for (let r = 0.007; r < 0.04; r += 0.0078)
+      for (let k = 0, n = Math.round((r / 0.007) * 5.5); k < n; k++) {
+        const an = (k / n) * Math.PI * 2;
+        const [x, y] = f(r * 1.1 * Math.cos(an), r * Math.sin(an));
+        P.fill(oval(P, x, y, 1.7, 1.4), '#6e6056');
+      }
+    P.stroke(net, '#0c0a0b', 1.2);
+  }
 
-  // The speaker: a grille of little holes, an oval turned with the door.
-  const spk = oval(P, 940, 690, 56, 26, Math.atan(0.3));
-  P.fill(spk, '#1a1718');
-  within(P, spk, () => {
-    const c = P.ctx;
-    c.fillStyle = '#4e4648';
-    for (let y = 650; y < 730; y += 4) for (let x = 880; x < 1000; x += 4) c.fillRect(P.X(x + ((y / 4) % 2) * 2), P.Y(y + (x - 940) * 0.3), Math.max(1, P.kx * 1.5), Math.max(1, P.ky * 1.5));
-  });
-  P.stroke(spk, '#6a5e58', 2, 0.8);
-  P.stroke(spk, PAL.ink, 1);
+  // ---- The gap at the door's front edge, and the edge itself catching the light ----
+  const gap = [below(xF, 0.012), onDoor(xF, 0.3)];
+  line(P, gap, '#0e0c0d', 3);
+  line(P, gap.map(([x, y]) => [x + 3.2, y] as Pt), '#8a7664', 1.2, 0.7);
 
-  // The armrest: a padded top lit from the window, its face falling into shadow.
-  const arm = poly(P, [[606, armTop(606)], [XR, armTop(XR)], [XR, 800], [606, 800]]);
-  bands(P, arm, 800, armTop(800), 794, armTop(800) + 40, ['#7a685a', '#65564a', '#4c4139', '#38302c'], [0, 0.22, 0.5, 0.8], 2);
-  P.texture(arm, 0.08, 0.3);
-  line(P, [[606, armTop(606)], [XR, armTop(XR)]], '#a08a74', 2, 0.9);
-  line(P, [[606, armTop(606) - 2], [XR, armTop(XR) - 2]], PAL.ink, 1.5);
-  // The window switch, at the front of the armrest.
-  const sw = poly(P, [[680, armTop(680) + 6], [726, armTop(726) + 6], [728, armTop(728) + 20], [682, armTop(682) + 20]]);
-  P.fill(sw, '#242021');
-  P.fill(poly(P, [[690, armTop(690) + 9], [712, armTop(712) + 9], [713, armTop(713) + 17], [691, armTop(691) + 17]]), '#4a4446');
-  line(P, [[690, armTop(690) + 9], [712, armTop(712) + 9]], '#8a8486', 1);
-  P.stroke(sw, PAL.ink, 1.2);
-  // The pull cup.
-  const cup = poly(P, [[780, armTop(780) + 8], [850, armTop(850) + 8], [852, armTop(852) + 24], [782, armTop(782) + 24]], true, 0.3);
-  P.fill(cup, '#151314');
-  line(P, [[784, armTop(784) + 23], [850, armTop(850) + 23]], '#7a6a5c', 1.5, 0.8);
+  // ---- The armrest: a padded pad standing out from the door, level, its front end rounded ----
+  const A = ARMREST;
+  const pad = (x: number, i: number) => onDoor(x, A.top, i);
+  const topShape: Pt[] = [pad(A.front, 0), pad(A.front, A.out * 0.55), pad(A.front - 0.012, A.out * 0.85), pad(A.front - 0.035, A.out), pad(A.back, A.out), pad(A.back, 0)];
+  const under: Pt[] = [pad(A.front, 0), pad(A.front, A.out * 0.55), pad(A.front - 0.012, A.out * 0.85), pad(A.front - 0.035, A.out), onDoor(A.front - 0.035, A.top - A.thick, A.out * 0.9), onDoor(A.front - 0.012, A.top - A.thick, A.out * 0.75), onDoor(A.front, A.top - A.thick, A.out * 0.4), onDoor(A.front, A.top - A.thick, 0)];
+  // Its shadow on the door under and behind it.
+  P.fill(poly(P, [onDoor(A.front, A.top + 0.002), onDoor(xB, A.top + 0.012), onDoor(xB, 0.3), onDoor(A.front, 0.3)]), 'rgba(16,11,10,0.4)');
+  P.fill(poly(P, [pad(A.front - 0.035, A.out), pad(A.back, A.out), onDoor(A.back, A.top - A.thick, A.out * 0.9), onDoor(A.front - 0.035, A.top - A.thick, A.out * 0.9)]), '#4a3e35');
+  P.fill(poly(P, under), '#5a4c40');
+  line(P, under.slice(4), PAL.ink, 1.8);
+  const padTop = poly(P, topShape);
+  bands(P, padTop, ...pad(-0.08, 0), ...pad(-0.08, A.out), ['#7e6b5a', '#937d68', '#a48c74'], [0, 0.3, 0.7], 2);
+  P.texture(padTop, 0.06, 0.06);
+  P.stroke(padTop, PAL.ink, 1.8);
+  line(P, [pad(A.front - 0.006, A.out * 0.55), pad(A.front - 0.02, A.out * 0.86), pad(A.front - 0.045, A.out * 0.95), pad(A.back, A.out * 0.95)], '#d8bf9e', 1.6, 0.8);
+  // The window's switch: a dark plate let into the pad's front, one rocker on it with its lit front edge.
+  {
+    const s = (x: number, i: number) => onDoor(x, A.top + 0.002, i);
+    const plate = poly(P, onFaceRect(s, -0.012, 0.016, -0.078, 0.066, 0.008));
+    P.fill(plate, '#2a2628');
+    P.stroke(plate, PAL.ink, 1.6);
+    const k = (x: number, i: number) => onDoor(x, A.top + 0.009, i);
+    const key = poly(P, onFaceRect(k, -0.026, 0.026, -0.062, 0.056, 0.005));
+    bands(P, key, ...k(-0.026, 0.04), ...k(-0.062, 0.04), ['#a8a2a0', '#6e686a', '#464144'], [0, 0.3, 0.62], 1);
+    P.stroke(key, PAL.ink, 1.4);
+    line(P, [k(-0.044, 0.028), k(-0.044, 0.054)], '#1c191b', 1.2);
+  }
+  // The pull: a deep cup in the pad, a lit lip along its near edge.
+  {
+    const s = (x: number, i: number) => onDoor(x, A.top + 0.001, i);
+    const cup = poly(P, onFaceRect(s, -0.115, 0.02, -0.25, 0.062, 0.016));
+    bands(P, cup, ...s(-0.18, 0.02), ...s(-0.18, 0.062), ['#0e0c0c', '#1c1817', '#2e2723'], [0, 0.4, 0.8], 1);
+    P.stroke(cup, PAL.ink, 1.8);
+    line(P, [s(-0.125, 0.064), s(-0.24, 0.064)], '#c8ae90', 1.6, 0.8);
+  }
 
-  // The inner handle: a rounded bezel standing proud of the door, a dark recess, the chrome
-  // lever across it and the red lock tab, as in the references.
-  const bez = poly(P, [[608, 560], [668, 554], [700, 564], [706, 610], [668, 622], [614, 618], [604, 590]], true, 0.45);
-  bands(P, bez, 610, 556, 700, 620, ['#7a6a5e', '#5e5148', '#463c36', '#342d29'], [0, 0.3, 0.6, 0.85], 2);
-  P.stroke(bez, PAL.ink, 1.5);
-  const rec = poly(P, [[618, 568], [666, 563], [692, 571], [695, 604], [666, 612], [622, 608], [614, 588]], true, 0.45);
-  bands(P, rec, 0, 563, 0, 612, ['#070607', '#121011', '#1e1a1b'], [0, 0.45, 0.8], 2);
-  line(P, [[620, 606], [666, 610], [694, 602]], '#8a7a6e', 1.2, 0.8, true);
-  // The lever: a chrome bar along the bottom of the recess, its end turned up to the pivot.
-  line(P, [[626, 598], [650, 600], [676, 596], [684, 584]], PAL.chrome[3], 5, 1, true);
-  line(P, [[626, 597], [650, 599], [676, 595], [684, 583]], PAL.chrome[1], 3, 1, true);
-  line(P, [[628, 596], [650, 598], [674, 594]], PAL.chrome[0], 1, 1, true);
-  P.fill(oval(P, 684, 582, 4, 4), PAL.chrome[2]);
-  const tab = poly(P, [[672, 572], [686, 573], [686, 584], [672, 584]]);
-  P.fill(tab, '#a8483a');
-  line(P, [[673, 573], [685, 574]], '#e07a64', 1);
-  P.stroke(tab, '#3a1410', 1);
+  // ---- The inner handle: a chromed lever lying across a dish sunk in the panel ----
+  {
+    const cy = 0.868;
+    const f = (u: number, v: number, i = 0) => onDoor(-0.045 - u, cy + v, i);
+    const bez = poly(P, onFaceRect((u, v) => f(u, v, 0.006), -0.066, 0.037, 0.066, -0.037, 0.02));
+    bands(P, bez, ...f(0, 0.037), ...f(0, -0.037), ['#a39180', '#7e6d5f', '#594b41', '#43382f'], [0, 0.22, 0.55, 0.82], 1);
+    P.stroke(bez, PAL.ink, 2);
+    // The dish: dark at the top where the bezel shades it, lighter at the bottom where the light falls in.
+    const dish = poly(P, onFaceRect(f, -0.055, 0.028, 0.055, -0.028, 0.015));
+    bands(P, dish, ...f(0, 0.028), ...f(0, -0.028), ['#141011', '#221c1b', '#382e2a', '#54473e'], [0, 0.4, 0.68, 0.86], 1);
+    P.stroke(dish, PAL.ink, 1.6);
+    // The lever: hinged at its front end, a broad flat paddle to pull, standing clear of the dish.
+    const g = (u: number, v: number) => f(u, v, 0.014 + 0.1 * Math.max(0, u + 0.02));
+    const lever = onFaceRect(g, -0.05, 0.013, 0.042, -0.009, 0.007);
+    P.fill(poly(P, lever.map(([x, y]) => [x + 3, y + 7] as Pt)), 'rgba(0,0,0,0.5)');
+    const lv = poly(P, lever);
+    bands(P, lv, ...g(0, 0.013), ...g(0, -0.009), ['#fbf9f4', '#d4d1ca', '#8d8a86', '#5c5a58', '#a5a29d'], [0, 0.18, 0.45, 0.62, 0.84], 1);
+    P.stroke(lv, PAL.ink, 1.8);
+    line(P, [g(-0.034, 0.012), g(-0.034, -0.008)], '#3a3836', 1.4);
+    P.fill(poly(P, onFaceOval(g, -0.042, 0.002, 0.0035, 0.0045, 12)), '#3a3836');
+  }
 
-  // The belt-line seal over the cap, where the glass goes down into the door.
-  line(P, [S0, S1], PAL.rubber, 10);
-  line(P, [[S0[0], S0[1] - 4], [S1[0], S1[1] - 4]], '#4a4650', 1.5, 0.9);
-  line(P, [[S0[0], S0[1] + 5], [S1[0], S1[1] + 5]], '#c2a888', 1.5, 0.7);
+  // (The rubber lip along the belt, where the glass goes down into the door, is the frame's: paintFrame.)
 
-  // The lock knob, standing up from the sill.
-  const post = poly(P, [[628, 512], [628, 490], [631, 484], [637, 484], [640, 490], [640, 512]], true, 0.3);
-  bands(P, post, 628, 0, 640, 0, ['#c2bab0', '#9a9288', '#6e6862'], [0, 0.35, 0.7], 1);
-  P.stroke(post, PAL.ink, 1.2);
-  P.fill(oval(P, 634, 513, 10, 4), '#3a3432');
-  P.stroke(oval(P, 634, 513, 10, 4), PAL.ink, 1);
-
-  // The gap at the door's front edge.
-  line(P, [[604, 504], [580, 560], [574, 760]], '#0e0c0d', 2.5);
-  line(P, [[608, 510], [585, 562], [579, 760]], '#5a4c44', 1, 0.6);
+  // ---- The lock pin: a ribbed knob standing up through a ferrule in the cap ----
+  {
+    const [x, y] = top(-0.012, 0.018);
+    const fer = oval(P, x, y, 8.5, 4, 0.35);
+    P.fill(fer, '#2c2623');
+    P.stroke(fer, PAL.ink, 1.4);
+    const stem = poly(P, [[x - 2, y], [x - 2, y - 9], [x + 2, y - 9], [x + 2, y]]);
+    P.fill(stem, PAL.chrome[1]);
+    P.stroke(stem, PAL.ink, 1);
+    const knob = poly(P, [[x - 5.5, y - 8], [x - 5, y - 25], [x - 2.5, y - 28], [x + 2.5, y - 28], [x + 5, y - 25], [x + 5.5, y - 8]], true, 0.3);
+    bands(P, knob, x - 5.5, 0, x + 5.5, 0, ['#efe5d2', '#cdbfa8', '#93856f'], [0, 0.35, 0.72], 1);
+    for (const d of [12, 15.5, 19]) line(P, [[x - 4.5, y - d], [x + 4.5, y - d]], '#7c6e5a', 1, 0.8);
+    P.stroke(knob, PAL.ink, 1.5);
+  }
 }
