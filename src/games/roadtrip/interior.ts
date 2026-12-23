@@ -1,20 +1,19 @@
 // The inside of the car, painted: a detailed pixel illustration laid over the
 // world, with the windows cut out so the drive shows through. Laid out in the
 // reference pictures' space (1344 × 756): the windscreen and the road ahead at
-// the left, the front passenger's headrest and seat (its belt across it), the
-// pillars, and the big side window, its glass wound down into the door.
+// the left, the front passenger's headrest and seat (its belt hanging on the
+// pillar beside it), and the big side window, its glass wound down into the door.
 //
 // The painting itself lives in cabin-*.ts: cabin-front (roof, windscreen, mirror,
-// visor, dash, front door), cabin-side (pillar, window frame, glass, rear door),
-// cabin-seat (front seat, the child's seat and things), cabin-light (the light
+// visor, dash, front door), cabin-side (pillar, belt, window frame, glass, rear door),
+// cabin-seat (front seat and the child's things in its pocket), cabin-light (the light
 // that moves through the car each frame).
 import { Painter, Pt, type PadPlace } from './paint';
-import { paintMargins } from './cabin-wide';
-import { paintRoof, paintWindscreen, paintBonnet, paintAPillar, paintDash, paintFrontDoor, paintVisor } from './cabin-front';
+import { paintRoof, paintWindscreen, paintBonnet, paintMirror, paintFrontWindow, paintAPillar, paintDash, paintFrontDoor, paintVisor } from './cabin-front';
 import { RNG } from '../../engine/rng';
-import { paintBPillar, paintFrame, paintPane, paintRearDoor, paneFrontX, GLASS_TOP } from './cabin-side';
+import { paintBPillar, paintFrontBelt, paintFrame, paintPane, paintRearDoor, paneFrontX, GLASS_TOP } from './cabin-side';
 export { paneShape } from './cabin-side';
-import { paintFrontBelt, paintFrontSeat, paintChildSeat } from './cabin-seat';
+import { paintFrontSeat } from './cabin-seat';
 import { WINDSCREEN, FRONT_GLASS } from './cabin-geom';
 export { paintLight, paintGlow, TABLET_BOX } from './cabin-light';
 export type { SunInCar } from './cabin-light';
@@ -59,8 +58,10 @@ export function paintInterior(canvas: HTMLCanvasElement, seed: number, opts: Int
   paintWindscreen(P, LAYOUT.windscreen);
   paintDash(P);
   paintFrontDoor(P);
+  paintFrontWindow(P);
   paintAPillar(P);
   paintVisor(P);
+  paintMirror(P);
   if (opts.glass !== false) paintPane(P, LAYOUT.glass[0], LAYOUT.glass[1]);
   {
     // (The sill line carried on to the canvas's right edge: with the overscan the door runs on past the picture.)
@@ -68,11 +69,9 @@ export function paintInterior(canvas: HTMLCanvasElement, seed: number, opts: Int
     const xr = Math.max(S1[0], P.bounds()[2] + 4);
     paintRearDoor(P, seed, S0, [xr, S0[1] + ((xr - S0[0]) * (S1[1] - S0[1])) / (S1[0] - S0[0])]);
   }
-  paintFrame(P);
-  if (opts.place) paintMargins(P, seed);
   paintBPillar(P, seed);
   paintFrontBelt(P);
+  paintFrame(P, seed);
   paintFrontSeat(P, seed);
-  paintChildSeat(P, seed);
   P.crisp(40);
 }

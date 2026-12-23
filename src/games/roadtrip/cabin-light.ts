@@ -8,7 +8,7 @@
 // Call it on the overlay right after the interior is drawn and before the hand:
 // patches land only on what's painted (source-atop), never in the open windows.
 import type { Pt } from './paint';
-import { SEAT_BACK, HEADREST, CHILD_SEAT, HEAD_RIM, BACK_RIM } from './cabin-seat';
+import { SEAT_BACK, HEADREST, HEAD_RIM, BACK_RIM, TABLET_SCREEN, TABLET_LIT } from './cabin-seat';
 import { DASH_GLOW, INSTRUMENTS, WS_FOOT, WS_HEAD } from './cabin-front';
 import { paneShape, GLASS_TOP, PILLAR_FACE } from './cabin-side';
 
@@ -31,6 +31,10 @@ export interface SunInCar {
   up: number;
   ahead: number;
 }
+
+/** The middle of the tablet's lit screen, and where it and its spill of light are (reference x0, y0, x1, y1). */
+const TABLET_MID: Pt = [(TABLET_LIT[0][0] + TABLET_LIT[2][0]) / 2, (TABLET_LIT[0][1] + TABLET_LIT[2][1]) / 2];
+export const TABLET_BOX = [TABLET_MID[0] - 84, TABLET_MID[1] - 84, TABLET_MID[0] + 84, TABLET_MID[1] + 84] as const;
 
 const W = 1344;
 const H = 756;
@@ -179,17 +183,17 @@ export function paintLight(ctx: CanvasRenderingContext2D, sun: SunInCar, warmth:
       });
     }
 
-    // Through our own window (sun on our side): across our seat, the juice box and the
-    // tablet, and up the pillar's lower trim; it slides forward as the sun goes behind.
+    // Through our own window (sun on our side): low across the seat in front and the things in its
+    // pocket, and up the pillar's lower trim; it slides forward as the sun goes behind.
     const wR = clamp01(sr * 1.4) * strength;
     if (wR > 0.01) {
       const shift = Math.max(-260, Math.min(260, (-sa / Math.max(0.25, sr)) * 120));
       const y0 = 700 - 70 * (1 - el);
-      clip(CHILD_SEAT, () => {
-        patch([[380 + shift, y0], [560 + shift, y0 - 10], [520 + shift, 770], [340 + shift, 770]], 0.5 * wR);
+      clip(SEAT_BACK, () => {
+        patch([[250 + shift, y0], [430 + shift, y0 - 40], [390 + shift, 770], [210 + shift, 770]], 0.4 * wR);
       });
       // ...and a band of it up the pillar's lower trim.
-      clip([[486, 470], [600, 480], [580, 560], [574, 760], [486, 760]], () => {
+      clip([[541, 480], [604, 500], [600, 560], [590, 760], [541, 760]], () => {
         patch([[470, 560 + 80 * el], [620, 600 + 80 * el], [620, 660 + 80 * el], [470, 620 + 80 * el]], 0.3 * wR);
       });
       // A sliver of light along the headrest's and the bolster's window side.
@@ -322,11 +326,12 @@ export function paintGlow(ctx: CanvasRenderingContext2D, interior: HTMLCanvasEle
   ctx.stroke();
   // The tablet awake: its glow spilling on the seat round it, then the screen (painted after the mask).
   ctx.globalAlpha = 0.7;
-  const gt = ctx.createRadialGradient(588 * kx, 734 * ky, 0, 588 * kx, 734 * ky, 52 * kx);
+  const [tx, ty] = TABLET_MID;
+  const gt = ctx.createRadialGradient(tx * kx, ty * ky, 0, tx * kx, ty * ky, 84 * kx);
   gt.addColorStop(0, 'rgba(170,210,255,0.7)');
   gt.addColorStop(1, 'rgba(170,210,255,0)');
   ctx.fillStyle = gt;
-  ctx.fillRect(TABLET_BOX[0] * kx, TABLET_BOX[1] * ky, (TABLET_BOX[2] - TABLET_BOX[0]) * kx, (H - TABLET_BOX[1]) * ky);
+  ctx.fillRect(TABLET_BOX[0] * kx, TABLET_BOX[1] * ky, (TABLET_BOX[2] - TABLET_BOX[0]) * kx, (TABLET_BOX[3] - TABLET_BOX[1]) * ky);
   // Only on what's painted.
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = 'destination-in';
@@ -349,12 +354,17 @@ export function paintGlow(ctx: CanvasRenderingContext2D, interior: HTMLCanvasEle
     ctx.fillStyle = color;
     ctx.fill();
   };
-  // (Screen corners: 540,726 / 628,712 / 638,740 / 550,756, as painted in cabin-seat.)
+  // (On the screen as painted, cabin-seat.ts, and only as far down as it stands out of the pocket.)
+  const [q0, q1, q2, q3] = TABLET_SCREEN;
   const at = (u: number, v: number): Pt => {
-    const top: Pt = [540 + 88 * u, 726 - 14 * u];
-    const bot: Pt = [550 + 88 * u, 756 - 16 * u];
+    const top: Pt = [q0[0] + (q1[0] - q0[0]) * u, q0[1] + (q1[1] - q0[1]) * u];
+    const bot: Pt = [q3[0] + (q2[0] - q3[0]) * u, q3[1] + (q2[1] - q3[1]) * u];
     return [top[0] + (bot[0] - top[0]) * v, top[1] + (bot[1] - top[1]) * v];
   };
+  ctx.beginPath();
+  TABLET_LIT.forEach(([x, y], i) => (i ? ctx.lineTo(x * kx, y * ky) : ctx.moveTo(x * kx, y * ky)));
+  ctx.closePath();
+  ctx.clip();
   const rect = (u0: number, v0: number, u1: number, v1: number, color: string) => quad([at(u0, v0), at(u1, v0), at(u1, v1), at(u0, v1)], color);
   rect(0.02, 0.05, 0.98, 0.95, 'rgb(120,160,210)');
   rect(0.06, 0.14, 0.42, 0.62, 'rgb(150,210,170)');
@@ -363,6 +373,3 @@ export function paintGlow(ctx: CanvasRenderingContext2D, interior: HTMLCanvasEle
   rect(0.06, 0.74, 0.42, 0.84, 'rgb(250,210,120)');
   ctx.restore();
 }
-
-/** Where the tablet and its spill of light are (reference x0, y0, x1, bottom of the picture). */
-export const TABLET_BOX = [500, 680, 680, 756] as const;
