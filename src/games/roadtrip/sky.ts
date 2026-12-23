@@ -278,6 +278,31 @@ const FRAG = /* glsl */ `
 
 const hex = (n: number) => new THREE.Color(n);
 
+/** The light and the air where there is no sky (Sky.indoors). Colours are linear. */
+export interface Indoors {
+  /** The haze: its colour level with the eye, and looking up. */
+  horizon: THREE.Color;
+  overhead: THREE.Color;
+  /** A glow in the haze in one direction (unit x, z): a city's lights far off. */
+  glow: THREE.Color;
+  glowAmount: number;
+  glowX: number;
+  glowZ: number;
+  /** Clear air this far (m), and where things are mostly gone into the haze. */
+  clear: number;
+  far: number;
+  /** Mist lying low: how thick (per metre), about what height it thins over, and from what height (scene metres). */
+  mist: number;
+  mistHeight: number;
+  mistY: number;
+  /** The light things take: from one side (toward the light), and all round. */
+  key: THREE.Color;
+  keyDir: THREE.Vector3;
+  fill: THREE.Color;
+  /** How dark it counts as (0..1): the headlamps and the dash's glow go by it. */
+  night: number;
+}
+
 export class Sky {
   readonly light: DayCycle;
   readonly dome: THREE.Mesh;
@@ -556,6 +581,65 @@ export class Sky {
       (this.envRT.texture as THREE.Texture & { needsPMREMUpdate?: boolean }).needsPMREMUpdate = true;
     }
     if (this.audited++ === 600 && this.dome.parent) this.fogMissing = auditFog(this.dome.parent);
+  }
+  /**
+   * The light and the air of a place with no sky (a special trip's cavern, trips.ts), laid over what
+   * `apply` just worked out: the dome, the haze every material fades into, the key light and the fill.
+   * A lamp passing the window (tunnel-light.ts) is added to the key and the fill, as in a tunnel.
+   */
+  indoors(o: Indoors): void {
+    const u = this.u;
+    u.top.value.copy(o.overhead);
+    u.hor.value.copy(o.horizon);
+    this.horizon.copy(o.horizon);
+    u.night.value = u.moon.value = u.cover.value = u.deckAmt.value = u.rain.value = u.flash.value = u.rainbow.value = u.fogPull.value = 0;
+    u.glow.value = o.glowAmount;
+    u.glowCol.value.copy(o.glow);
+    u.glowDir.value.set(o.glowX, 0, o.glowZ);
+    u.sunCol.value.setRGB(0, 0, 0);
+    u.beltCol.value.copy(o.horizon);
+    this.fog.color.copy(o.horizon);
+    this.fog.near = o.clear;
+    this.fog.far = o.far;
+    skyTint.copy(o.horizon);
+    airLight.setRGB(0.5, 0.5, 0.5);
+    const A = ATMO;
+    A[4] = A[5] = A[6] = 0;
+    A[8] = o.glow.r;
+    A[9] = o.glow.g;
+    A[10] = o.glow.b;
+    A[11] = o.glowAmount;
+    A[12] = o.glowX;
+    A[13] = o.glowZ;
+    A[14] = o.mist;
+    A[15] = 1 / o.mistHeight;
+    A[16] = A[24] = o.horizon.r;
+    A[17] = A[25] = o.horizon.g;
+    A[18] = A[26] = o.horizon.b;
+    A[19] = o.mistY;
+    A[20] = o.overhead.r;
+    A[21] = o.overhead.g;
+    A[22] = o.overhead.b;
+    A[27] = 0;
+    A[28] = o.clear;
+    A[29] = 1.2 / o.far;
+    A[30] = 0.05 / o.far;
+    A[31] = 0.97;
+    const L = this.light;
+    L.night = o.night;
+    const k = tunnelLight.k;
+    const lamp = tunnelLight.color;
+    const sun = L.sun;
+    sun.intensity = Math.PI;
+    sun.color.copy(o.key).lerp(this.a.copy(lamp).multiplyScalar(0.25 + tunnelLight.pulse * 0.6), k);
+    sun.position.copy(sun.target.position).addScaledVector(o.keyDir, 160);
+    A[0] = o.keyDir.x;
+    A[1] = o.keyDir.y;
+    A[2] = o.keyDir.z;
+    const ac = L.ambient.color.copy(o.fill).lerp(this.a.copy(lamp).multiplyScalar(0.3 + tunnelLight.pulse * 0.16), k);
+    this.hemi.color.copy(ac).multiplyScalar(0.7);
+    this.hemi.groundColor.copy(ac).multiplyScalar(0.35);
+    outsideLight.copy(ac);
   }
   /** ShaderMaterials found without the atmosphere uniform (checked once, ten seconds in). */
   fogMissing: string[] = [];

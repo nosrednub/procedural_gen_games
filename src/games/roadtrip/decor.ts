@@ -63,12 +63,15 @@ const NAMES: Part[] = ['scenery', 'animals', 'crossings', 'skylife', 'traffic', 
  * Every module, built one at a time with `between` awaited after each (a breath: the title card is up
  * meanwhile, and a phone takes half a second for some of them).
  */
-export async function decorations(c: DecorCtx, between: () => Promise<void> = async () => {}) {
+export async function decorations(c: DecorCtx, between: () => Promise<void> = async () => {}, trip?: Decor) {
   const mods: Decor[] = [];
-  for (const m of MODULES) {
-    mods.push(m(c));
-    await between();
-  }
+  // (On a special trip its own decor stands in for all of these: trips.ts.)
+  if (trip) mods.push(trip);
+  else
+    for (const m of MODULES) {
+      mods.push(m(c));
+      await between();
+    }
   return {
     update(dt: number, t: number, car: CarView) {
       let pt = now();
