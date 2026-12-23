@@ -732,6 +732,8 @@ export default function scenery(c: DecorCtx): Decor {
     grass?: Plant[];
     flowers?: Plant[];
     plants: Plant[];
+    /** Leave out what is lower than this (m), its random numbers drawn all the same: the plants after it depend on them. */
+    least?: number;
     crowns?: Crown[];
     hedges?: HedgeSpot[];
   }
@@ -742,6 +744,7 @@ export default function scenery(c: DecorCtx): Decor {
   const plantSquare = (t: { x0: number; z0: number; size: number }, rng: RNG, near: (x: number, z: number) => NearC, soil: Soil, fl: BiomeAt, beds: Beds) => {
     const tries = 4200;
     const { grass, flowers, plants } = beds;
+    const least = beds.least ?? 0;
     const tileCrowns = beds.crowns;
     const tileHedges = beds.hedges;
     const { ground, up: upN, wet: wetV } = soil;
@@ -750,6 +753,112 @@ export default function scenery(c: DecorCtx): Decor {
     // (A sheer face, where no stone could lodge: rocks there would hang in the air.)
     const sheer = (x: number, z: number) => (upN ? upN(x, z) < 0.5 : false);
     const flooded = (x: number, z: number) => (wetV ? wetV(x, z) > 0.35 : false);
+    // (The rare work is in functions of its own: one long loop, with every branch a new one now and then, never
+    // stayed compiled, and made garbage of every number in it.)
+    /** A tuft of grass, with a flower now and then. */
+    const tuft = (x: number, z: number, s: number, nd: number, dist: number, biome: Biome, f: Flora): void => {
+      if (dist > 4 && mown(s, nd)) return;
+      // (Not on a railway's ballast, nor in a tunnel's bore.)
+      if (plans.bare(s, nd, x, z)) return;
+      // Ploughed and cropped fields stay clear of tufts beyond the verge; stubble is dry.
+      let dry = false;
+      if (biome === 'farm' && dist > 8) {
+        const crop = c.land.field(x, z).kind % 7;
+        if (crop === 2 || (crop !== 0 && crop !== 4 && rng.chance(0.7))) return;
+        dry = true;
+      }
+      // (Every random number is drawn whether or not the tuft is kept: the plants after it depend on it.)
+      const y = grass || !soil.dry ? ground(x, z) : 0;
+      if (!soil.dry && (y < WATER + 0.25 || flooded(x, z))) return;
+      const k = dry ? (rng.chance(0.6) ? 4 : 5) : pickN(rng, f.grass);
+      const big = dist < 8 ? rng.range(0.5, 0.95) : rng.range(0.4, 0.8);
+      const tr = rng.next();
+      grass?.push({ x, y, z, h: big * (k === 3 ? 0.8 : 1), cell: k, r: tr, w: 1.3 });
+      if (dist > 3 && rng.chance(f.flowers * 2.2)) {
+        const fx = x + rng.range(-0.4, 0.4);
+        const fz = z + rng.range(-0.4, 0.4);
+        const fh = rng.range(0.35, 0.6);
+        const cell = rng.int(0, FLOWER_KINDS - 1);
+        const fr = rng.next();
+        flowers?.push({ x: fx, y, z: fz, h: fh, cell, r: fr });
+      }
+    };
+    /** A shrub, a rock, a hedge, what lies on the ground; mostly nothing. */
+    const low = (x: number, z: number, s: number, nd: number, dist: number, biome: Biome, f: Flora, pickB: boolean, bi: Along): void => {
+      // Shrubs, bushes, rocks: from the verge out; hedgerows along field edges (dry-stone walls where that's the custom).
+      const v2 = rng.next();
+      const g = grove(x, z, f);
+      const geo = geology(s);
+      const region = pickB ? geo.regB : geo.regA;
+      const walled = walledFields(region, biome);
+      const hedge = !walled && f.hedges > 0 && dist > 11 && rng.chance(0.06 * f.hedges) && edge(x, z);
+      const shrubCut = f.shrubP * g * (dist < 12 ? 0.5 : 1);
+      if (walled && dist > 9 && rng.chance(0.16) && edgeNear(x, z)) {
+        // A field wall: stones of the country piled along the edge.
+        const y = ground(x, z);
+        if (y < WATER + 0.3 || flooded(x, z) || !plans.clear(s, nd, x, z)) return;
+        const cell = FLORA[pickB ? geo.b : geo.a];
+        for (let k = 0; k < 2; k++) {
+          const sx = x + rng.range(-0.35, 0.35), sz = z + rng.range(-0.35, 0.35);
+          const h = rng.range(0.5, 0.85);
+          const pr = rng.next();
+          if (h >= least) plants.push({ x: sx, y: ground(sx, sz), z: sz, h, cell, r: pr, sink: 0.06 });
+        }
+        return;
+      }
+      if (hedge || v2 < shrubCut) {
+        const y = ground(x, z);
+        if (y < WATER + 0.3 || flooded(x, z)) return;
+        let cell = hedge ? FLORA.hedge : pickW(rng, f.shrubs);
+        if (cell === FLORA.boulder) cell = rockCell(pickB ? geo.b : geo.a, biome, rng.next());
+        if (cell === FLORA.ocotillo && !american(region)) cell = FLORA.sage;
+        if (steep(x, z) && !ROCK_CELLS.has(cell) && cell !== FLORA.juniper) return;
+        if (ROCK_CELLS.has(cell) && sheer(x, z)) return;
+        const h = size(cell, rng);
+        if (!plans.clear(s, nd, x, z)) return;
+        const pr = rng.next();
+        if (h >= least) plants.push({ x, y, z, h, cell, r: pr });
+        if (hedge) tileHedges?.push({ x, y, z, h, kind: 'hedge' });
+        // A hedgerow has the odd tree standing in it.
+        if (hedge && rng.chance(0.08) && clearOfLines(s, nd)) {
+          const tc = pickW(rng, f.trees);
+          const h = size(tc, rng);
+          plants.push({ x, y, z, h, cell: tc, r: rng.next() });
+          if (DECIDUOUS.has(tc)) tileCrowns?.push({ x, y: y + h * 0.6, z, r: h * 0.35, col: LEAF_COL.get(tc) });
+        }
+        return;
+      }
+      // What lies on the ground: the country's rock, fallen logs and stumps in the woods, driftwood
+      // on the shore, tumbleweeds on the plains, a stone lantern by the paddies.
+      if (f.litter && v2 < shrubCut + (f.litterP ?? 0) * (dist < 8 ? 0.35 : 1)) {
+        const y = ground(x, z);
+        if (y < WATER + 0.25 || flooded(x, z)) return;
+        let cell = pickW(rng, f.litter);
+        let rock = cell === FLORA.boulder;
+        // Under the walls of a canyon or a mesa, what lies on the talus is mostly rock fallen from above.
+        if (!rock && (biome === 'canyon' || biome === 'desert') && steep(x, z) && rng.chance(0.7)) (cell = FLORA.boulder), (rock = true);
+        if (rock) cell = rockCell(pickB ? geo.b : geo.a, biome, rng.next());
+        if (steep(x, z) && !rock) return;
+        if (rock && sheer(x, z)) return;
+        if (!plans.clear(s, nd, x, z)) return;
+        // (Logs and lanterns keep off the very verge, where a tyre would find them.)
+        if (!rock && cell !== FLORA.tumbleweed && dist < 6) return;
+        let h = size(cell, rng);
+        // Far out on the slopes rocks thin out and run smaller (a scatter of them reads as white balls under snow).
+        if (rock && dist > 38 && bi.mountain > 0.3) {
+          const keep = (steep(x, z) ? 0.18 : 0.4) * (1 - 0.6 * smoothstep(38, 150, dist));
+          if ((hash3(seed, Math.floor(x * 3), Math.floor(z * 3)) % 1000) / 1000 > keep) return;
+          h *= 1 - 0.35 * smoothstep(38, 120, dist);
+        }
+        // A rock on a slope sinks into it, so its downhill side doesn't float (it's about h/2 across).
+        const up = upN ? upN(x, z) : 1;
+        const sink = rock ? Math.min(0.35, (Math.sqrt(Math.max(0, 1 - up * up)) / Math.max(0.3, up)) * 0.4) * h + h * 0.04 : 0;
+        const pr = rng.next();
+        if (h >= least) plants.push({ x, y, z, h, cell, r: pr, sink });
+        return;
+      }
+      // (Trees: roadsideTrees below, the same as the far tiles plant.)
+    };
     for (let i = 0; i < tries; i++) {
       const x = t.x0 + rng.next() * t.size;
       const z = t.z0 + rng.next() * t.size;
@@ -772,103 +881,11 @@ export default function scenery(c: DecorCtx): Decor {
       // Tall and thick along the verge, thinning out across the fields.
       const pg = dist < 1.9 ? 0 : dist < 8 ? 0.75 : dist < 14 ? 0.25 * f.lush : dist < 60 ? 0.08 * f.lush : 0.025 * f.lush;
       if (u < pg) {
-        if (dist > 4 && mown(s, nd)) continue;
-        // (Not on a railway's ballast, nor in a tunnel's bore.)
-        if (plans.bare(s, nd, x, z)) continue;
-        // Ploughed and cropped fields stay clear of tufts beyond the verge; stubble is dry.
-        let dry = false;
-        if (biome === 'farm' && dist > 8) {
-          const crop = c.land.field(x, z).kind % 7;
-          if (crop === 2 || (crop !== 0 && crop !== 4 && rng.chance(0.7))) continue;
-          dry = true;
-        }
-        // (Every random number is drawn whether or not the tuft is kept: the plants after it depend on it.)
-        const y = grass || !soil.dry ? ground(x, z) : 0;
-        if (!soil.dry && (y < WATER + 0.25 || flooded(x, z))) continue;
-        const k = dry ? (rng.chance(0.6) ? 4 : 5) : pickN(rng, f.grass);
-        const big = dist < 8 ? rng.range(0.5, 0.95) : rng.range(0.4, 0.8);
-        const tr = rng.next();
-        grass?.push({ x, y, z, h: big * (k === 3 ? 0.8 : 1), cell: k, r: tr, w: 1.3 });
-        if (dist > 3 && rng.chance(f.flowers * 2.2)) {
-          const fx = x + rng.range(-0.4, 0.4);
-          const fz = z + rng.range(-0.4, 0.4);
-          const fh = rng.range(0.35, 0.6);
-          const cell = rng.int(0, FLOWER_KINDS - 1);
-          const fr = rng.next();
-          flowers?.push({ x: fx, y, z: fz, h: fh, cell, r: fr });
-        }
+        tuft(x, z, s, nd, dist, biome, f);
         continue;
       }
       if (dist > SPLIT || dist < 4) continue;
-      // Shrubs, bushes, rocks: from the verge out; hedgerows along field edges (dry-stone walls where that's the custom).
-      const v2 = rng.next();
-      const g = grove(x, z, f);
-      const geo = geology(s);
-      const region = pickB ? geo.regB : geo.regA;
-      const walled = walledFields(region, biome);
-      const hedge = !walled && f.hedges > 0 && dist > 11 && rng.chance(0.06 * f.hedges) && edge(x, z);
-      const shrubCut = f.shrubP * g * (dist < 12 ? 0.5 : 1);
-      if (walled && dist > 9 && rng.chance(0.16) && edgeNear(x, z)) {
-        // A field wall: stones of the country piled along the edge.
-        const y = ground(x, z);
-        if (y < WATER + 0.3 || flooded(x, z) || !plans.clear(s, nd, x, z)) continue;
-        const cell = FLORA[pickB ? geo.b : geo.a];
-        for (let k = 0; k < 2; k++) {
-          const sx = x + rng.range(-0.35, 0.35), sz = z + rng.range(-0.35, 0.35);
-          plants.push({ x: sx, y: ground(sx, sz), z: sz, h: rng.range(0.5, 0.85), cell, r: rng.next(), sink: 0.06 });
-        }
-        continue;
-      }
-      if (hedge || v2 < shrubCut) {
-        const y = ground(x, z);
-        if (y < WATER + 0.3 || flooded(x, z)) continue;
-        let cell = hedge ? FLORA.hedge : pickW(rng, f.shrubs);
-        if (cell === FLORA.boulder) cell = rockCell(pickB ? geo.b : geo.a, biome, rng.next());
-        if (cell === FLORA.ocotillo && !american(region)) cell = FLORA.sage;
-        if (steep(x, z) && !ROCK_CELLS.has(cell) && cell !== FLORA.juniper) continue;
-        if (ROCK_CELLS.has(cell) && sheer(x, z)) continue;
-        const h = size(cell, rng);
-        if (!plans.clear(s, nd, x, z)) continue;
-        plants.push({ x, y, z, h, cell, r: rng.next() });
-        if (hedge) tileHedges?.push({ x, y, z, h, kind: 'hedge' });
-        // A hedgerow has the odd tree standing in it.
-        if (hedge && rng.chance(0.08) && clearOfLines(s, nd)) {
-          const tc = pickW(rng, f.trees);
-          const h = size(tc, rng);
-          plants.push({ x, y, z, h, cell: tc, r: rng.next() });
-          if (DECIDUOUS.has(tc)) tileCrowns?.push({ x, y: y + h * 0.6, z, r: h * 0.35, col: LEAF_COL.get(tc) });
-        }
-        continue;
-      }
-      // What lies on the ground: the country's rock, fallen logs and stumps in the woods, driftwood
-      // on the shore, tumbleweeds on the plains, a stone lantern by the paddies.
-      if (f.litter && v2 < shrubCut + (f.litterP ?? 0) * (dist < 8 ? 0.35 : 1)) {
-        const y = ground(x, z);
-        if (y < WATER + 0.25 || flooded(x, z)) continue;
-        let cell = pickW(rng, f.litter);
-        let rock = cell === FLORA.boulder;
-        // Under the walls of a canyon or a mesa, what lies on the talus is mostly rock fallen from above.
-        if (!rock && (biome === 'canyon' || biome === 'desert') && steep(x, z) && rng.chance(0.7)) (cell = FLORA.boulder), (rock = true);
-        if (rock) cell = rockCell(pickB ? geo.b : geo.a, biome, rng.next());
-        if (steep(x, z) && !rock) continue;
-        if (rock && sheer(x, z)) continue;
-        if (!plans.clear(s, nd, x, z)) continue;
-        // (Logs and lanterns keep off the very verge, where a tyre would find them.)
-        if (!rock && cell !== FLORA.tumbleweed && dist < 6) continue;
-        let h = size(cell, rng);
-        // Far out on the slopes rocks thin out and run smaller (a scatter of them reads as white balls under snow).
-        if (rock && dist > 38 && bi.mountain > 0.3) {
-          const keep = (steep(x, z) ? 0.18 : 0.4) * (1 - 0.6 * smoothstep(38, 150, dist));
-          if ((hash3(seed, Math.floor(x * 3), Math.floor(z * 3)) % 1000) / 1000 > keep) continue;
-          h *= 1 - 0.35 * smoothstep(38, 120, dist);
-        }
-        // A rock on a slope sinks into it, so its downhill side doesn't float (it's about h/2 across).
-        const up = upN ? upN(x, z) : 1;
-        const sink = rock ? Math.min(0.35, (Math.sqrt(Math.max(0, 1 - up * up)) / Math.max(0.3, up)) * 0.4) * h + h * 0.04 : 0;
-        plants.push({ x, y, z, h, cell, r: rng.next(), sink });
-        continue;
-      }
-      // (Trees: roadsideTrees below, the same as the far tiles plant.)
+      low(x, z, s, nd, dist, biome, f, pickB, bi);
     }
     // Reeds and cattails along lake and river shores.
     for (let i = 0; i < 260; i++) {
@@ -884,7 +901,8 @@ export default function scenery(c: DecorCtx): Decor {
       if (rng.chance(shore)) {
         const cell = rockCell(geo.a, geo.biA, 1);
         const h = size(cell, rng, 0.8);
-        plants.push({ x, y, z, h, cell, r: rng.next(), sink: h * 0.12 });
+        const pr = rng.next();
+        if (h >= least) plants.push({ x, y, z, h, cell, r: pr, sink: h * 0.12 });
         continue;
       }
       if (geo.biA === 'coast' && rng.chance(0.5)) {
@@ -1113,11 +1131,14 @@ export default function scenery(c: DecorCtx): Decor {
         t0 = performance.now();
         const side: Plant[] = [];
         const soil = soilAt.at(x0, z0);
-        plantSquare({ x0, z0, size: S }, new RNG(c.land.tileSeed(x0 / S, z0 / S)), nearSampler(r, x0, z0, S, 16, 10), soil, fl, { plants: side });
+        plantSquare({ x0, z0, size: S }, new RNG(c.land.tileSeed(x0 / S, z0 / S)), nearSampler(r, x0, z0, S, 16, 10), soil, fl, { plants: side, least: TALL });
         for (const p of side) {
           if (p.h < TALL) continue;
           const y = ground(p.x, p.z);
-          list.push({ ...p, y, lift: p.y - y, ring: 2 });
+          p.lift = p.y - y;
+          p.y = y;
+          p.ring = 2;
+          list.push(p);
         }
       }
     billboards(t.group, list, t);
