@@ -44,7 +44,7 @@ import * as THREE from 'three';
 import type { HandIntent } from './hand-intent';
 import { HandMotion, type MotionIn, type IdleKind, PITCH, ROLL, YAW, TFAN, TH, FAN, FLEX, PINCH, OX, OY, TUCK, POSES } from './hand-motion';
 import { buildArmGeometry, bindFrames, FINGERS, THUMB, UPPER, FORE, NBONES, B_UPPER, B_FA, B_HAND, B_FINGER, B_THUMB } from './hand3d-mesh';
-import { skinMaterial } from './hand3d-mat';
+import { inkMaterial, skinMaterial } from './hand3d-mat';
 import { LAYOUT } from './interior';
 import { GLASS_TOP } from './cabin-side';
 import { WINDOW_Z } from './cabin-geom';
@@ -520,7 +520,7 @@ export class Hand3D {
   readonly body3d: Body3D;
   readonly lower: CabinLower;
   readonly motion = new HandMotion();
-  readonly mesh: THREE.SkinnedMesh;
+  readonly mesh: THREE.SkinnedMesh<THREE.BufferGeometry, THREE.Material[]>;
   readonly mat: THREE.ShaderMaterial;
   /** Where the fingertips (the pose's anchor) really are on screen (reference coordinates). */
   tipAt: Pt = [REST_TIP[0], REST_TIP[1]];
@@ -647,7 +647,7 @@ export class Hand3D {
       this.root.add(b);
     }
     const inverses = frames.map((m) => m.clone().invert());
-    this.mesh = new THREE.SkinnedMesh(geometry, this.mat);
+    this.mesh = new THREE.SkinnedMesh(geometry, [this.mat, inkMaterial(this.mat)]);
     this.mesh.frustumCulled = false;
     this.root.add(this.mesh);
     this.mesh.bind(new THREE.Skeleton(this.bones, inverses), new THREE.Matrix4());

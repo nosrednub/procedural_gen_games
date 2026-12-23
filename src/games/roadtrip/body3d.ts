@@ -1,7 +1,7 @@
 // The rest of the child, below the view: the legs on the seat, the torso, and the seatbelt across it.
 // Seen only at times: when the head glances down at the lap (head.ts look), slumps back bored, or
-// leans far; mostly it sits just out of the frame. Drawn in the arm's pass (hand3d.ts), lit as the
-// arm is (the sun through the windows, the sky, the dash and the tablet at night), in the arm's
+// leans far; mostly it sits just out of the frame. Drawn in the arm's pass (hand3d.ts), in the arm's own
+// paint and ink (ink.ts: flat tones, a stippled seam, an outline, drawn folds and hems), in the arm's
 // clothes: the T-shirt's colour on the torso, shorts, socks and trainers.
 //
 // The legs move with the mood (head.ts BODY_NOW, on the head's own phases, so each kick is the jolt
@@ -17,6 +17,8 @@
 // a ribbon laid over the chest).
 import * as THREE from 'three';
 import { WINDOW_SUN_GLSL } from './hand3d-mat';
+import { smoothNormals } from './hand3d-ink';
+import { INK, INK_FRAG, INK_VERT } from './ink';
 import { BODY_NOW } from './head';
 import { CHILD } from './child-body';
 
@@ -40,8 +42,6 @@ const HEM_DROP = 0.02;
 const CUFF = L1 + 0.258;
 /** The T-shirt's hem up the torso from the hips (m): below it, the shorts' waist. */
 const WAIST = 0.025;
-/** Where the neck comes out of the T-shirt's collar, at the top of the torso (bind x). */
-const NECK_X = 0.399;
 
 // Materials (aMat.x): what each vertex is. (Numbered so that what meets in one triangle is next in the
 // count: shorts, skin, sock down the leg; the toe's rubber, the upper, the heel's trim round the shoe. The
@@ -75,12 +75,24 @@ const VERT = /* glsl */ `
   out vec3 vN;
   out vec2 vMat;
   out vec4 vBind;
+  ${INK_VERT}
   void main() {
     vPos = position;
     vN = normal;
     vMat = aMat;
     vBind = aBind;
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    gl_Position = projectionMatrix * mv;
+    // (The belt lies on the T-shirt, whatever the T-shirt's folds do under it: it is weighed against the shirt
+    // as if a few centimetres nearer the eye, so no fold comes up through the webbing and bites pieces out of it.)
+    if (aMat.x > ${M_BELT - 0.5}) {
+      vec4 c = projectionMatrix * vec4(mv.xyz * (1.0 - min(0.5, 0.045 / length(mv.xyz))), 1.0);
+      gl_Position.z = c.z / c.w * gl_Position.w;
+    }
+    #ifdef INK
+      // (The belt is a flat ribbon, near black itself: no outline.)
+      gl_Position = inkOut(gl_Position, projectionMatrix * modelViewMatrix * vec4(normal, 0.0), aMat.x > ${M_BELT - 0.5} ? 0.0 : 1.0);
+    #endif
   }`;
 
 const FRAG = /* glsl */ `
@@ -116,147 +128,111 @@ const FRAG = /* glsl */ `
   const float PI = 3.14159265;
   const float KNEE = ${L1.toFixed(3)};
   const float ANKLE = ${(L1 + L2).toFixed(3)};
-  float hash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
-  float vnoise(vec3 p) {
-    vec3 i = floor(p), f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(mix(hash(i), hash(i + vec3(1,0,0)), f.x), mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
-               mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x), mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);
-  }
   ${WINDOW_SUN_GLSL}
+  ${INK_FRAG}
   void main() {
     vec3 N = normalize(vN);
     vec3 V = normalize(uEye - vPos);
     if (dot(N, V) < 0.0 && vMat.x > ${M_BELT - 0.5} && vMat.x < ${M_BELT + 0.5}) N = -N;
+    float nv0 = dot(N, V);
+    if (nv0 < 0.02) N = normalize(N + V * (0.02 - nv0));
     vec3 L = normalize(uSunDir);
     int id = int(vMat.x + 0.5);
     int part = int(vBind.w + 0.5);
     vec3 b = vBind.xyz;
+    // (Low in the car the door and the seat in front shade it more.)
+    float low = mix(0.74, 1.0, smoothstep(0.3, 0.8, vPos.y));
+    #ifdef INK
+      float skinny = id == ${M_SKIN} ? 0.0 : 1.0;
+      vec3 col = inkOn(skinny) * paintLight(0.0, 0.0) * low;
+    #else
+    float line = uInk.z;
+    float px = max(length(fwidth(vPos)) * 0.7, 1e-6);
+    float near = 1.0 - smoothstep(0.0011, 0.0026, px);
+    float ink = 0.0;
     float ao = vMat.y;
-    // (Where the T-shirt's hem lies over the shorts, and the collar: to the pixel, from the bind-space point,
-    // so each is one clean line, not the mesh's rings. Down the leg, the rings carry the shorts' hem and the
+    // Where one material meets the next down the leg and round the shoe (numbered in order: the number
+    // passes the half between them).
+    if (part != ${P_OTHER}) ink = stroke(fract(vMat.x) - 0.5, fwidth(vMat.x), line * 0.8) * step(1e-4, fwidth(vMat.x)) * 0.9;
+    // (Where the T-shirt's hem lies over the shorts: to the pixel, from the bind-space point, so it is one clean
+    // line, not the mesh's rings. Down the leg, the rings carry the shorts' hem and the
     // sock's top.)
-    float waistUnder = 1.0;
-    float collar = 0.0;
+    float waistUnder = 0.0;
     if (part == ${P_TORSO}) {
       float at = atan(b.z, b.y - 0.01);
-      // The T-shirt's collar, ribbed, round the base of the neck (the neck itself is never in the picture: the
-      // chest hangs below and behind the eye).
-      if (b.x > ${(NECK_X - 0.009).toFixed(4)}) collar = 1.0;
-      float wx = ${WAIST.toFixed(4)} + 0.006 * sin(at * 3.0 + 0.7);
-      if (b.x < wx) {
+      float gx = fwidth(b.x);
+      float wx = b.x - ${WAIST.toFixed(4)} - 0.006 * sin(at * 3.0 + 0.7);
+      if (wx < 0.0) {
         id = ${M_SHORTS};
         // (In the T-shirt's shade just under its hem.)
-        waistUnder = mix(0.62, 1.0, smoothstep(0.0, 0.018, wx - b.x));
+        waistUnder = step(-0.012, wx);
+      } else {
+        // The T-shirt's hem: its edge and the stitches above it.
+        ink = max(ink, stroke(wx - 0.011, gx, line * 0.5) * step(fract(at * 18.0), 0.62) * near * 0.55);
+        // Bent forward, the T-shirt folds over the belly in a line or two across it; the arm's pull drags two or three
+        // long ones down from the right shoulder: each a stroke that swells and thins.
+        float front = smoothstep(0.0, 0.05, b.y);
+        float r = b.x * 58.0 + sin(b.z * 22.0) * 1.4;
+        float rw = front * (1.0 - smoothstep(0.13, 0.22, b.x)) * smoothstep(0.02, 0.05, b.x) * smoothstep(0.10, 0.03, abs(b.z - 0.02)) * (0.35 + 0.65 * uBend);
+        ink = max(ink, stroke(turn(r, 1.2), fwidth(r), line * 0.9 * rw) * 0.75);
+        float g = (b.x * 0.9 - b.z * 1.1) * 60.0;
+        float gw = smoothstep(0.17, 0.28, b.x) * (1.0 - smoothstep(0.33, 0.38, b.x)) * smoothstep(0.0, -0.05, b.z) * (1.0 - smoothstep(-0.13, -0.10, -abs(b.z)));
+        ink = max(ink, stroke(turn(g, 0.9), fwidth(g), line * 0.9 * gw) * 0.7);
       }
+      ink = max(ink, stroke(wx, fwidth(wx), line * 0.8) * 0.9);
     }
-    // How big a pixel is here (m): fine detail fades where it can't be held.
-    float px = length(fwidth(vPos));
-    float fine = 1.0 - smoothstep(0.0008, 0.002, px);
-    // ---- Relief, in bind space so it rides the pose: folds and creases, bumped through the screen's derivatives ----
-    float h = 0.0;
-    if (id == ${M_SHIRT}) {
-      // Bent forward, the T-shirt bunches over the belly in soft rolls across it; the arm's pull and
-      // the belt drag a few long diagonal folds down from the right shoulder; the knit's fine grain.
-      float front = smoothstep(-0.01, 0.04, b.y);
-      float roll = pow(0.5 + 0.5 * sin(b.x * 58.0 + sin(b.z * 22.0) * 1.4), 2.0) * (1.0 - smoothstep(0.14, 0.27, b.x)) * smoothstep(-0.02, 0.03, b.x);
-      float drag = pow(0.5 + 0.5 * sin((b.x * 0.9 - b.z * 1.1) * 52.0), 2.0) * smoothstep(0.2, 0.38, b.x) * smoothstep(0.02, -0.1, b.z);
-      h = roll * front * (0.35 + 0.9 * uBend) + drag * 0.5 + (vnoise(b * 700.0) - 0.5) * 0.015 * fine;
-    } else if (id == ${M_SHORTS}) {
-      // Folds hanging from the hem and gathered at the hip.
-      float a = atan(b.z, b.y);
-      float hang = pow(0.5 + 0.5 * sin(a * 6.0 + b.x * 30.0 + 1.3), 2.0) * smoothstep(0.08, 0.22, b.x);
-      float hip = pow(0.5 + 0.5 * sin(a * 9.0 - b.x * 60.0), 3.0) * (1.0 - smoothstep(-0.04, 0.06, b.x));
-      // (Denim's twill.)
-      float tw = fract((b.x * 0.7 + a * 0.012) * 1300.0);
-      h = hang * 0.9 + hip * 0.5 + (smoothstep(0.35, 0.65, tw) - 0.5) * 0.08 * fine;
+    float a = atan(b.z, b.y);
+    if (id == ${M_SHORTS} && part == ${P_LEG}) {
+      // A few folds up from the hem, and a row of stitches round it.
+      float hx = b.x - ${HEM0.toFixed(4)} - ${(HEM_DROP / 2).toFixed(4)} * (1.0 - cos(a));
+      float gx = fwidth(b.x);
+      ink = max(ink, stroke(hx + 0.012, gx, line * 0.5) * step(fract(a * 11.0), 0.62) * near * 0.55);
+      float f = a * 3.0 + b.x * 16.0;
+      float up = -hx - 0.016;
+      float len = 0.05 + 0.02 * sin(floor((f + 3.14159265) / 6.2831853) * 2.4);
+      float s = clamp(up / len, 0.0, 1.0);
+      ink = max(ink, stroke(turn(f, 0.0), length(vec2(dFdx(b.x), dFdy(b.x))) * 16.0 + 3.0 * px / 0.06, line * 0.95 * sin(PI * pow(s, 0.7))) * step(0.0, up) * 0.75);
     } else if (id == ${M_SKIN} && part == ${P_LEG}) {
-      // A child's skin: barely any pores; a soft crease behind the knee.
-      float back = smoothstep(0.2, -0.6, b.y / max(0.02, length(b.yz)));
-      h = (vnoise(b * 1600.0) - 0.5) * 0.15 * fine - exp(-pow((b.x - KNEE) / 0.012, 2.0)) * back * 0.8;
+      // The kneecap: two short curves, one either side under it; and the crease behind the knee.
+      vec2 k = vec2(b.x - KNEE - 0.012, a * 0.045);
+      float d = length(k * vec2(1.0, 0.9)) - 0.021;
+      float arc = smoothstep(0.35, 0.9, abs(k.y) / 0.021) * smoothstep(-0.004, 0.010, k.x);
+      ink = max(ink, stroke(d, fwidth(d), line * 0.7 * arc) * step(abs(a), 1.2) * 0.6);
+      float bk = smoothstep(0.5, 0.95, -b.y / max(0.02, length(b.yz)));
+      ink = max(ink, stroke(b.x - KNEE, fwidth(b.x), line * 0.8 * bk) * 0.75);
     } else if (id == ${M_SOCK}) {
-      // The rib knit running down the sock.
-      float a = atan(b.z, b.y);
-      h = (0.5 + 0.5 * sin(a * 40.0)) * 0.3 * fine;
-    } else if (id == ${M_SOLE}) {
-      // The tread's grooves round the side of the sole.
-      h = step(0.6, fract(b.y * 120.0)) * 0.3 * step(0.07, b.x) - step(0.074, b.x) * 0.0;
+      // The rib knit down the sock, a line every so often; its cuff's fold.
+      ink = max(ink, stroke(turn(a * 14.0, 0.0), 14.0 * px / 0.026, line * 0.4) * near * 0.3);
+      ink = max(ink, stroke(b.x - ${(CUFF + 0.018).toFixed(4)}, fwidth(b.x), line * 0.6) * 0.6);
     }
-    {
-      vec3 dpx = dFdx(vPos), dpy = dFdy(vPos);
-      float hb = h * (id == ${M_SHIRT} ? 0.0035 : 0.0022);
-      float dhx = dFdx(hb), dhy = dFdy(hb);
-      vec3 r1 = cross(dpy, N), r2 = cross(N, dpx);
-      float det = dot(dpx, r1);
-      if (abs(det) > 1e-12) N = normalize(abs(det) * N - sign(det) * (dhx * r1 + dhy * r2));
-    }
-    float nv0 = dot(N, V);
-    if (nv0 < 0.02) N = normalize(N + V * (0.02 - nv0));
     // ---- What it is ----
-    float cloth = id == ${M_SKIN} ? 0.0 : 1.0;
-    float mott = vnoise(vPos * 240.0) * 0.6 + vnoise(vPos * 800.0) * 0.4;
-    vec3 alb = uSkin * (0.95 + 0.08 * mott) * mix(vec3(1.0, 0.97, 0.98), vec3(1.03, 0.96, 0.93), vnoise(vPos * 70.0 + 3.1));
-    float rough = 0.5;
-    float sheenK = 0.15;
-    if (id == ${M_SKIN}) {
-      sheenK = 1.0;
-      // Knees and shins flushed and a little rougher (a child's knees), the ankle bones too.
-      if (part == ${P_LEG}) {
-        float fr = smoothstep(0.0, 0.8, b.y / max(0.02, length(b.yz)));
-        float flush = exp(-pow((b.x - KNEE - 0.005) / 0.03, 2.0)) * fr + exp(-pow((b.x - ANKLE + 0.01) / 0.015, 2.0)) * 0.5;
-        alb = mix(alb, alb * vec3(1.02, 0.8, 0.78), clamp(flush, 0.0, 1.0) * 0.5);
-      }
-    }
-    if (id == ${M_SHIRT}) {
-      alb = uCloth * (0.9 + 0.15 * vnoise(vPos * 1400.0)) * (1.0 - 0.18 * clamp(h, 0.0, 1.5) * 0.4);
-      // (The collar's rib knit, a shade darker, and its stitched edge.)
-      if (collar > 0.5) alb *= 0.82 + 0.1 * smoothstep(0.3, 0.7, fract(atan(b.z, b.y - 0.01) * 40.0 / 6.2832));
-    }
-    else if (id == ${M_SHORTS}) alb = uShorts * (0.88 + 0.1 * vnoise(vPos * 600.0)) * (1.0 - 0.12 * h) * waistUnder;
-    else if (id == ${M_SOCK}) alb = vec3(0.86, 0.85, 0.82) * (0.92 + 0.1 * vnoise(vPos * 1200.0));
-    else if (id == ${M_SHOE}) { alb = uShoe * (0.92 + 0.08 * vnoise(vPos * 500.0)); rough = 0.5; sheenK = 0.6; }
-    else if (id == ${M_SOLE}) { alb = vec3(0.86, 0.85, 0.81) * (1.0 - 0.25 * h); rough = 0.7; sheenK = 0.3; }
-    else if (id == ${M_TRIM}) { alb = uTrim * (0.9 + 0.12 * vnoise(vPos * 2500.0)); rough = 0.8; }
-    else if (id == ${M_BELT}) {
-      // (The webbing's weave: fine ribs along it, a stitched edge.)
-      alb = vec3(0.075, 0.07, 0.068) * (0.85 + 0.3 * vnoise(vPos * 2600.0));
-      rough = 0.65;
-    } else if (id == ${M_METAL}) { alb = vec3(0.32, 0.31, 0.3); rough = 0.3; sheenK = 1.0; }
-    // ---- Light, as the arm's (hand3d-mat.ts): the sun only through the windows, the sky dimmer in the car ----
+    mat3 T;
+    if (id == ${M_SKIN}) T = skinTones(uSkin, 0.0);
+    else if (id == ${M_SHIRT}) T = clothTones(uCloth);
+    else if (id == ${M_SHORTS}) T = clothTones(uShorts);
+    else if (id == ${M_SHOE}) T = clothTones(uShoe);
+    else if (id == ${M_TRIM}) T = clothTones(uTrim);
+    else if (id == ${M_BELT}) T = clothTones(vec3(0.026, 0.024, 0.026));
+    else if (id == ${M_METAL}) T = clothTones(vec3(0.42, 0.41, 0.40));
+    else T = clothTones(vec3(0.72, 0.71, 0.67));
+    // ---- Light, as the arm's: the sun only through the windows ----
     float sunIn = L.z > 0.0 ? through(vPos, L, uWinZ) : throughFar(vPos, L, -uWinZ) * 0.85;
     sunIn = max(sunIn, smoothstep(0.35, 0.6, L.x) * (1.0 - smoothstep(0.3, 0.55, L.y)) * 0.8);
-    // (Low in the car the door and the seat in front shade it more.)
-    sunIn *= smoothstep(0.35, 0.75, vPos.y);
-    float NL = dot(N, L);
-    vec3 wrap = mix(vec3(0.34, 0.14, 0.08), vec3(0.12), cloth);
-    vec3 dif = clamp((NL + wrap) / ((1.0 + wrap) * (1.0 + wrap)), 0.0, 1.0);
-    float up = N.y * 0.5 + 0.5;
-    vec3 hemi = uAmb * mix(vec3(0.5, 0.42, 0.34), vec3(1.0, 1.04, 1.12), up * up);
-    // (In the car: less sky, less still down by the floor and away from the window.)
-    hemi *= (0.36 + 0.18 * up) * mix(0.55, 1.0, smoothstep(0.3, 0.8, vPos.y)) * mix(0.8, 1.0, smoothstep(0.3, 0.85, vPos.z));
-    vec3 light = uSunCol * dif * sunIn + hemi * ao;
+    sunIn *= smoothstep(0.35, 0.6, vPos.y);
+    vec2 k = tones(N, V, L, sunIn, ao, 0.0) * (1.0 - waistUnder);
+    vec3 light = paintLight(0.0, k.x) * low;
     vec3 toTab = uTabPos - vPos;
     float dTab = length(toTab);
-    light += vec3(0.5, 0.78, 1.0) * uTab * 0.3 * max(0.0, dot(N, toTab / dTab) * 0.7 + 0.3) / (1.0 + dTab * dTab * 6.0) * ao;
-    light += vec3(1.0, 0.62, 0.32) * uGlow * 0.07 * max(0.0, dot(N, normalize(vec3(1.0, -0.2, -0.55))) * 0.6 + 0.4) * ao;
+    light += vec3(0.5, 0.78, 1.0) * uTab * 0.3 * seam(dot(N, toTab / dTab) - 0.25) / (1.0 + dTab * dTab * 6.0);
+    light += vec3(0.62, 0.9, 0.72) * uGlow * 0.07 * seam(dot(N, normalize(vec3(1.0, -0.1, -0.55))) - 0.35);
     // A tunnel's lamps, sweeping in through the side window.
-    light += uTun * 0.5 * max(0.0, N.z * 0.6 + N.y * 0.3 + 0.3) * smoothstep(0.35, 0.85, vPos.y);
-    vec3 col = alb * light / PI;
-    // Sheen (skin's oil, the shoes' leather, the buckle), and the sky in the rims, coloured by what it lies on.
-    vec3 H = normalize(L + V);
-    float NH = max(dot(N, H), 0.0);
-    float NV = max(dot(N, V), 1e-3);
-    float a = rough * rough;
-    float a2 = a * a;
-    float dd = NH * NH * (a2 - 1.0) + 1.0;
-    float D = a2 / (PI * dd * dd);
-    float F = 0.028 + 0.972 * pow(1.0 - max(dot(V, H), 0.0), 5.0);
-    col += uSunCol * sunIn * max(NL, 0.0) * D * F * 0.25 * sheenK;
-    col += uAmb * mix(alb * 1.6, vec3(0.6), 0.25) * pow(1.0 - NV, 3.0) * 0.1 * ao;
-    // (Skin: the warm band along the shadow line, light through the thin edges.)
-    float term = smoothstep(-0.38, 0.02, NL) * (1.0 - smoothstep(0.02, 0.5, NL));
-    col += uSunCol * sunIn * vec3(0.5, 0.12, 0.05) * term * 0.55 * (1.0 - cloth) * alb / PI;
-    col *= uDim;
+    light += uTun * 0.5 * seam(N.z * 0.6 + N.y * 0.3 - 0.1) * smoothstep(0.35, 0.85, vPos.y);
+    vec3 col = pick(T, k);
+    // (The belt's webbing: a paler thread along each edge.)
+    if (id == ${M_BELT}) col *= 1.0 + 0.9 * stroke(abs(b.x - 0.5) - 0.4, fwidth(b.x), line * 0.8);
+    col = mix(col, inkOn(id == ${M_SKIN} ? 0.0 : 1.0), ink) * light;
+    #endif
+    col = toLinear(clamp(col, 0.0, 1.0)) * uDim;
     outA = vec4(0.0);
     outB = vec4(col, 1.0);
     outC = vec4(0.0);
@@ -850,6 +826,7 @@ export class Body3D {
   readonly root = new THREE.Group();
   readonly mesh: THREE.Mesh;
   readonly mat: THREE.ShaderMaterial;
+  readonly inkMat: THREE.ShaderMaterial;
   private bind = newBind();
   private nV = 0;
   private beltStart = 0;
@@ -935,13 +912,19 @@ export class Body3D {
       }
       g0.dispose();
     }
+    // (Evened out a little, so a tone's edge runs over a fold or a knee in one line.)
+    {
+      const n = new Float32Array(B.nrm);
+      smoothNormals(n, B.idx, (v) => (B.bnd[v * 4 + 3] === P_TORSO ? 5 : B.bnd[v * 4 + 3] === P_LEG ? 2 : 0), (v) => B.bnd[v * 4 + 3]);
+      for (let k = 0; k < n.length; k++) B.nrm[k] = n[k];
+    }
     this.beltStart = B.pos.length / 3;
     // The belt: a ribbon of BELT_N pairs (shoulder strap and lap strap), posed each frame.
     for (let i = 0; i < BELT_N; i++)
       for (let s = 0; s < 2; s++) {
         B.pos.push(0, 0, 0);
         B.nrm.push(0, 1, 0);
-        B.bnd.push(0, 0, 0, P_OTHER);
+        B.bnd.push(s, 0, 0, P_OTHER);
         B.b0.push(-1);
         B.b1.push(-1);
         B.w1.push(0);
@@ -1031,10 +1014,17 @@ export class Body3D {
         uNight: shared.uNight,
         uBend: { value: 0 },
         uTun: { value: new THREE.Color(0, 0, 0) },
+        ...INK,
       },
     });
     this.mesh = new THREE.Mesh(g, this.mat);
     this.mesh.frustumCulled = false;
+    // (The outline: the same surface inside out, a line's width bigger; hidden with the mesh.)
+    this.inkMat = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader: FRAG, side: THREE.BackSide, defines: { INK: 1 } });
+    this.inkMat.uniforms = this.mat.uniforms;
+    const outline = new THREE.Mesh(g, this.inkMat);
+    outline.frustumCulled = false;
+    this.mesh.add(outline);
     this.root.add(this.mesh);
     this.wan = Array.from({ length: 8 }, (_, i) => new Wander(((seed * 31 + i * 7919) % 2147483646) + 1));
   }

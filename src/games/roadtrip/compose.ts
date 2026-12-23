@@ -14,6 +14,7 @@ import { GRADE, GRADE_GLSL } from './grade';
 import { Glass, WIPE_BINS } from './glass';
 import { ViewWarp } from './view-warp';
 import { lowerFeather } from './cabin-lower';
+import { INK, inkFor } from './ink';
 import { lap, now, passDrew, gpuBegin, gpuEnd } from './perf';
 
 const MAXP = 10;
@@ -776,6 +777,10 @@ export class Compose {
     this.lastScene = scene;
     const info = r.info.render;
     r.info.reset();
+    // (The child's paint takes the painting's light and the line weight of the picture it is drawn into, ink.ts.)
+    INK.uCabin.value.copy(this.u.tint.value);
+    if (this.outside) inkFor(this.target.width, this.target.height, this.target.height);
+    else inkFor(vw, vh, h);
     let pt = now();
     gpuBegin('world');
     r.setRenderTarget(this.target);

@@ -1,21 +1,19 @@
-// The child's skin (and T-shirt sleeve), lit by the same sun and sky as the world.
+// The child's arm and T-shirt sleeve as paint and ink (ink.ts): flat tones the sun chooses between, a
+// stippled seam where they meet, an ink outline, and a few drawn lines: a crease across each joint, one round
+// a bent wrist or elbow, the nails' rims, the sleeve's stitched hem and the folds that fall from it.
 //
-// No outlines: the form is all light. Skin in layers: diffuse wraps a little further
-// round in red than in blue and a warm band runs along the shadow line (light scattered
-// under the skin), thin parts (fingers, the web of the thumb, the edges of the hand) glow
-// red with the sun behind them, a soft two-lobe sheen whose roughness varies (drier palm
-// and knuckles), fine relief (pores, wrinkles over the knuckles, a crease across each
-// joint's pad side, the palm's lines) faded out where a pixel is too coarse to hold it,
-// a paler palm side, nails with a moon and a free edge, the sky on the rims tinted by the
-// skin, baked occlusion in the creases, and a darker cabin:
-// inside the car the sun only gets in through the windows (an analytic test of the
-// window openings), the sky only partly. At night the dash and the tablet light it.
+// Inside the car the sun only gets in through the windows (an analytic test of the openings). At
+// night the dash and the tablet light it a little.
 //
 // It writes two pictures at once: the parts of the arm beyond the window plane
 // (drawn over the world, under the painted cabin) and the parts inside the car (drawn
-// over the cabin), premultiplied, already in display colour.
+// over the cabin), premultiplied, in linear light: compose.ts grades it as it grades the world.
+//
+// Two materials over one mesh (its two groups, hand3d-mesh.ts): the paint, and the outline
+// (inkMaterial): a thinned shell of the arm, inside out and a line's width bigger.
 import * as THREE from 'three';
-import { ELBOW_X } from './hand3d-mesh';
+import { ELBOW_X, NAIL_EDGE, SLEEVE_HEM } from './hand3d-mesh';
+import { INK, INK_FRAG, INK_VERT } from './ink';
 
 export interface SkinUniforms {
   [k: string]: THREE.IUniform;
@@ -70,8 +68,7 @@ const VERT = /* glsl */ `
   #include <common>
   #include <skinning_pars_vertex>
   in float aAO;
-  in vec4 aMat;
-  in vec2 aSide;
+  in vec2 aMat;
   in vec4 aSkin;
   // The forearm's twist (radians, from the elbow's hinge to the wrist): the radius turning about the
   // ulna. The forearm's bones all hold the untwisted frame, and each point of the forearm is turned
@@ -99,10 +96,18 @@ const VERT = /* glsl */ `
   out vec3 vN;
   out vec3 vBind;
   out float vAO;
-  out vec4 vMat;
-  out vec2 vSide;
+  out vec2 vMat;
+  // Which way the wrist and the elbow are folded (the hollow's side, round the arm: y, z in bind space), as long as the bend's sine.
+  flat out vec4 vFold;
+  ${INK_VERT}
+  // The hollow of a joint between two bones: where the one before it goes, seen from the one after.
+  vec2 hollow(mat4 a, mat4 b) {
+    vec3 x = normalize(a[0].xyz);
+    return -vec2(dot(normalize(b[1].xyz), x), dot(normalize(b[2].xyz), x));
+  }
   void main() {
     #include <skinbase_vertex>
+    vFold = vec4(hollow(getBoneMatrix(4.0), getBoneMatrix(5.0)), hollow(getBoneMatrix(0.0), getBoneMatrix(1.0)));
     {
       float tw = uTwist * twistShare(position.x);
       float c = cos(tw), s = sin(tw);
@@ -125,10 +130,10 @@ const VERT = /* glsl */ `
     }
     #include <skinnormal_vertex>
     #include <begin_vertex>
-    if (uFlap > 0.001 && aMat.w > 0.01) {
+    if (uFlap > 0.001 && aMat.y > 0.01) {
       float a = atan(position.z, position.y);
       float w = sin(position.x * 70.0 + uTime * (18.0 + 14.0 * uFlap) + a * 2.0) * 0.6 + sin(position.x * 43.0 - uTime * 23.0 + a * 3.0 + 1.3) * 0.4;
-      transformed += normal * (aMat.w * uFlap * (0.0012 + 0.0026 * uFlap) * w);
+      transformed += normal * (aMat.y * uFlap * (0.0012 + 0.0026 * uFlap) * w);
     }
     #include <skinning_vertex>
     vBind = position;
@@ -136,9 +141,16 @@ const VERT = /* glsl */ `
     vN = normalize(objectNormal);
     vAO = aAO;
     vMat = aMat;
-    vSide = aSide;
     vSkin = aSkin;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(transformed, 1.0);
+    #ifdef INK
+      // (No outline down in the hollow of a fold: the skin closes on itself there, and the line would come
+      // through in dashes. The paint draws the fold's one line, below.)
+      vec2 r = normalize(position.yz + 1e-6);
+      float k = 1.0 - smoothstep(0.1, 0.4, dot(r, vFold.xy)) * (1.0 - smoothstep(0.018, 0.03, abs(position.x)));
+      k *= 1.0 - smoothstep(0.3, 0.55, dot(r, vFold.zw)) * (1.0 - smoothstep(0.016, 0.03, abs(position.x - ${ELBOW_X.toFixed(4)})));
+      gl_Position = inkOut(gl_Position, projectionMatrix * modelViewMatrix * vec4(vN, 0.0), k);
+    #endif
   }`;
 
 const FRAG = /* glsl */ `
@@ -147,8 +159,8 @@ const FRAG = /* glsl */ `
   in vec3 vN;
   in vec3 vBind;
   in float vAO;
-  in vec4 vMat;
-  in vec2 vSide;
+  in vec2 vMat;
+  flat in vec4 vFold;
   in vec4 vSkin;
   layout(location = 0) out vec4 outA;
   layout(location = 1) out vec4 outB;
@@ -168,25 +180,13 @@ const FRAG = /* glsl */ `
   uniform float uGlow;
   uniform float uTab;
   uniform vec3 uTabPos;
-  uniform float uTogether[4];
-  uniform float uWarm;
   uniform float uDim;
   uniform float uAll;
   uniform float uFade;
   const float PI = 3.14159265;
 
-  float hash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
-  float vnoise(vec3 p) {
-    vec3 i = floor(p), f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(mix(hash(i), hash(i + vec3(1,0,0)), f.x), mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
-               mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x), mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);
-  }
   ${WINDOW_SUN_GLSL}
-  vec3 toSRGB(vec3 c) {
-    c = clamp(c, 0.0, 1.0);
-    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
-  }
+  ${INK_FRAG}
   void main() {
     // Seen from outside, the part of the arm in the car below the glass's edge is behind the door:
     // hidden, since the outside body's door and the painted cabin's don't sit exactly together.
@@ -211,116 +211,91 @@ const FRAG = /* glsl */ `
     // (Blended across the glass, never switched at it: a hand resting on the window line would
     // otherwise flash light and dark as it rocks in and out.)
     float sunVis = mix(sunIn, sunOut, smoothstep(uWinZ - 0.03, uWinZ + 0.05, vPos.z));
-    // ---- Material ----
-    float nail = vMat.x, flush = vMat.y, thin = vMat.z, cloth = vMat.w;
-    float palm = vSkin.z * (1.0 - cloth);
-    // How big a pixel is on the skin (m): detail finer than about two pixels fades out, so nothing shimmers.
-    float px = length(fwidth(vBind));
-    float fine = 1.0 - smoothstep(0.0007, 0.0016, px);
-    float mid = 1.0 - smoothstep(0.0016, 0.004, px);
-    // A child's skin: an even tone with soft, warm mottling (a little rosier, a little sallower), not a texture.
-    float mott = vnoise(vBind * 260.0) * 0.6 + vnoise(vBind * 900.0) * 0.4;
-    float blot = vnoise(vBind * 70.0 + 3.1);
-    vec3 skin = uSkin * (0.95 + 0.08 * mott) * mix(vec3(1.0, 0.97, 0.98), vec3(1.03, 0.96, 0.93), blot);
-    skin = mix(skin, skin * vec3(1.0, 0.8, 0.8), flush * 0.55);
-    // The palm side: paler and pinker (less pigment, more blood near the surface).
-    skin = mix(skin, skin * vec3(1.1, 0.93, 0.88) + vec3(0.03, 0.01, 0.005), palm * 0.75);
-    // ---- The skin's own relief: pores and fine lines, the creases at the finger joints ----
+    float nail = vMat.x, cloth = smoothstep(0.4, 0.6, vMat.y);
+    #ifdef INK
+      vec3 col = inkOn(cloth) * paintLight(open, 0.0);
+    #else
+    float palm = smoothstep(0.1, 0.9, vSkin.z) * (1.0 - cloth);
+    // How big a pixel is on the skin (m).
+    float px = max(length(fwidth(vBind)) * 0.7, 1e-6);
+    float near = 1.0 - smoothstep(0.0011, 0.0026, px);
+    // Round the arm in bind space: 0 its back.
+    float ang = atan(vBind.z, vBind.y);
+    vec2 round_ = normalize(vBind.yz + 1e-6);
+    // ---- The tones ----
+    // (Just past the sleeve's hem the skin is in its shade.)
+    float past = vBind.x - ${SLEEVE_HEM.toFixed(4)};
+    float under = (1.0 - cloth) * (1.0 - step(0.0, past - 0.006 - 0.003 * dot(round_, vec2(-0.6, 0.8))));
+    vec2 k = tones(N, V, L, sunVis, mix(vAO, 1.0, cloth), open) * (1.0 - under);
+    mat3 T = skinTones(uSkin, palm);
+    // The nail: a paler, pinker oval, its free edge paler still.
+    float rim = nail - ${NAIL_EDGE.toFixed(2)};
+    float onNail = smoothstep(-0.5, 0.5, rim / max(fwidth(rim), 1e-5)) * (1.0 - cloth);
+    vec3 nailC = mix(T[0], vec3(1.0, 0.89, 0.85), 0.62);
+    nailC = mix(nailC, vec3(1.0, 0.95, 0.90), smoothstep(0.80, 0.84, vSkin.w) * 0.6);
+    T = mat3(mix(T[0], nailC, onNail), mix(T[1], nailC * vec3(0.90, 0.84, 0.83), onNail), mix(T[2], nailC * vec3(0.74, 0.63, 0.62), onNail));
+    mat3 C = clothTones(uCloth);
+    T = mat3(mix(T[0], C[0], cloth), mix(T[1], C[1], cloth), mix(T[2], C[2], cloth));
+    // ---- The ink ----
+    float line = uInk.z;
+    float ink = 0.0;
+    // A joint's crease: across the pad side one clean line, across the back a short one, each thinning out to its ends.
+    // (Halfway between two joints the distance to the nearer one jumps from one to the other: no line there.)
     float jd = vSkin.x;
-    float back = max(vSkin.y, 0.0);
-    float front = max(-vSkin.y, 0.0);
-    // Over the knuckles a few soft wrinkles across the finger; on the pad side one clean line a joint.
-    // (Each line at least a pixel and a half wide, fainter as it widens: a line finer than a pixel is caught
-    // by some pixels and missed by the next, a dotted seam along the joint. The wrinkles, 1.9 mm apart,
-    // fade before a pixel is a third of that.)
-    float cw = max(0.0007, px * 1.5);
-    // (Halfway between two joints the distance to the nearer one jumps from one joint to the other, and the
-    // triangles across the jump blend through 0: a false joint line, broken up along their edges. There the
-    // distance changes many times faster than the skin itself: no lines there.)
-    float jumpK = 1.0 - smoothstep(2.5, 5.0, fwidth(jd) / max(px, 1e-6));
-    float wrinkle = cos(jd * 6.2832 / 0.0019) * exp(-(jd * jd) / (0.0032 * 0.0032)) * back * (1.0 - smoothstep(0.0003, 0.0007, px)) * jumpK;
-    float crease = exp(-(jd * jd) / (cw * cw)) * front * (0.0007 / cw) * jumpK;
-    // The palm's own lines (in the hand's rest shape: across under the fingers, and round the thumb's heel).
-    float pl = 0.0;
-    if (palm > 0.01) {
-      float l1 = abs(vBind.x - (0.054 - 0.12 * (vBind.z - 0.01) * (vBind.z - 0.01) * 10.0));
-      float l2 = abs(length(vBind.xz - vec2(0.012, -0.03)) - 0.034);
-      float w1 = max(0.0009, px * 1.5), w2 = max(0.0008, px * 1.5);
-      pl = (exp(-l1 * l1 / (w1 * w1)) * (0.0009 / w1) * step(-0.018, vBind.z) + exp(-l2 * l2 / (w2 * w2)) * (0.0008 / w2) * step(vBind.x, 0.05)) * palm;
+    float gj = fwidth(jd);
+    float steady = 1.0 - smoothstep(2.0, 4.0, gj / px);
+    float pad = smoothstep(0.15, 0.75, -vSkin.y), back = smoothstep(0.55, 0.95, vSkin.y);
+    ink = stroke(jd, gj, line * 0.62 * max(pad, back * 0.85)) * steady * smoothstep(0.12, 0.3, dot(N, V)) * (1.0 - cloth) * (1.0 - onNail) * near * 0.8;
+    // The nail's rim.
+    ink = max(ink, stroke(rim, fwidth(rim), line * 0.62) * step(0.001, nail) * (1.0 - cloth) * near * 0.85);
+    // The palm's two lines: across under the fingers, and round the thumb's heel.
+    if (palm > 0.5) {
+      float l1 = vBind.x - (0.054 - 1.2 * (vBind.z - 0.01) * (vBind.z - 0.01));
+      float l2 = length(vBind.xz - vec2(0.012, -0.03)) - 0.034;
+      float e1 = smoothstep(-0.02, -0.008, vBind.z) * (1.0 - smoothstep(0.018, 0.027, vBind.z));
+      float e2 = 1.0 - smoothstep(0.03, 0.048, vBind.x);
+      e2 *= smoothstep(-0.004, 0.012, vBind.x) * smoothstep(-0.03, -0.018, vBind.z);
+      ink = max(ink, max(stroke(l1, fwidth(l1), line * 0.55 * e1), stroke(l2, fwidth(l2), line * 0.6 * e2)) * near * 0.65);
     }
-    float pores = (vnoise(vBind * 1500.0) - 0.5) * fine + (vnoise(vBind * vec3(380.0, 1700.0, 1700.0)) - 0.5) * 0.6 * fine;
-    // (A child's skin is smooth: the pores barely break the light, the creases do.)
-    float h = pores * 0.22 + wrinkle * 0.45 * mid - (crease * 1.3 + pl * 1.0) * mid;
-    h *= (1.0 - cloth) * (1.0 - nail);
-    // Bumped through the screen's derivatives (no tangents needed): a few tenths of a millimetre.
-    {
-      vec3 dpx = dFdx(vPos), dpy = dFdy(vPos);
-      float hb = h * 0.00025;
-      float dhx = dFdx(hb), dhy = dFdy(hb);
-      vec3 r1 = cross(dpy, N), r2 = cross(N, dpx);
-      float det = dot(dpx, r1);
-      if (abs(det) > 1e-12) N = normalize(abs(det) * N - sign(det) * (dhx * r1 + dhy * r2));
+    // One line round the hollow of the wrist, and of the elbow, once it is folded.
+    float fw = smoothstep(0.28, 0.75, dot(round_, vFold.xy)) * (1.0 - cloth);
+    ink = max(ink, stroke(vBind.x + 0.001, fwidth(vBind.x), line * 0.75 * fw) * 0.8);
+    float fe = smoothstep(0.45, 0.95, dot(round_, vFold.zw)) * (1.0 - cloth);
+    ink = max(ink, stroke(vBind.x - ${ELBOW_X.toFixed(4)}, fwidth(vBind.x), line * 0.75 * fe) * 0.75);
+    if (cloth > 0.01) {
+      // The hem: its edge, the fold's line a centimetre and a half up, and a row of stitches between.
+      float gx = fwidth(vBind.x);
+      float hem = stroke(past + 0.0155, gx, line * 0.6) * 0.75;
+      float st = step(fract(ang * 9.0), 0.62) * near;
+      hem = max(hem, stroke(past + 0.0115, gx, line * 0.5) * st * 0.55);
+      // A few folds, each a stroke that swells and thins: up from the hem, leaning round the arm.
+      float fo = 0.0;
+      for (int i = 0; i < 5; i++) {
+        float fi = float(i);
+        float up = -(past + 0.017);
+        float len = 0.030 + 0.022 * fract(fi * 0.618 + 0.3);
+        float s = up / len;
+        float a0 = -2.7 + fi * 1.27 + up * (7.0 - 14.0 * fract(fi * 0.5)) - up * up * 60.0;
+        float d = abs(mod(ang - a0 + PI, 2.0 * PI) - PI) * 0.039;
+        float w = s > 0.0 && s < 1.0 ? line * 0.95 * sin(PI * pow(s, 0.7)) : 0.0;
+        fo = max(fo, stroke(d, px, w));
+      }
+      ink = max(ink, max(hem, fo * 0.8) * cloth);
     }
-    // The nail: pink over the bed, a pale moon at its base, the free edge whiter, glossier than skin.
-    float nu = vSkin.w;
-    vec3 nailC = mix(skin * vec3(1.06, 0.86, 0.86), vec3(0.86, 0.74, 0.68), 0.35);
-    nailC = mix(nailC, vec3(0.9, 0.84, 0.8), (1.0 - smoothstep(0.08, 0.28, nu)) * 0.45 + smoothstep(0.86, 0.98, nu) * 0.5);
-    vec3 alb = mix(skin, nailC, nail);
-    // (A touch darker down in the creases.)
-    alb *= 1.0 - (crease * 0.16 + pl * 0.14) * mid;
-    alb = mix(alb, uCloth * (0.9 + 0.15 * vnoise(vBind * 1400.0)), cloth);
-    // Occlusion: baked, plus the sides of fingers closed up against their neighbours.
-    float ao = vAO;
-    // (Strongest right where a finger's side faces its neighbour: a dark line between the fingers.)
-    float side = clamp(vSide.x + vSide.y, 0.0, 1.0);
-    ao *= 1.0 - 0.62 * side * side;
-    float NL = dot(N, L);
-    // Diffuse wrapping further in red: the light scattered under the skin comes out past the shadow line.
-    vec3 wrap = mix(vec3(0.34, 0.14, 0.08), vec3(0.1), cloth);
-    vec3 dif = clamp((NL + wrap) / ((1.0 + wrap) * (1.0 + wrap)), 0.0, 1.0);
-    // Sky above, warm ground bounce below; dimmer in the car.
-    float up = N.y * 0.5 + 0.5;
-    vec3 hemi = uAmb * mix(vec3(0.5, 0.42, 0.34), vec3(1.0, 1.04, 1.12), up * up);
-    hemi *= mix(0.42 + 0.2 * up, 1.0, open);
-    vec3 light = uSunCol * dif * sunVis + hemi * ao;
-    // The cabin's own light at night: the dash ahead, the tablet's screen when it is awake (it lies on
-    // the seat: less of it reaches a hand out at the window).
+    // Where the sleeve ends on the arm.
+    ink = max(ink, stroke(vMat.y - 0.5, fwidth(vMat.y), line * 0.7) * 0.85);
+    // ---- The light on it ----
+    vec3 light = paintLight(open, k.x);
+    // The cabin's own light at night, in one flat step each: the tablet's screen when it is awake (it lies on
+    // the seat: less of it reaches a hand out at the window), and the dash ahead.
     vec3 toTab = uTabPos - vPos;
     float dTab = length(toTab);
-    light += vec3(0.5, 0.78, 1.0) * uTab * 0.25 * max(0.0, dot(N, toTab / dTab) * 0.7 + 0.3) / (1.0 + dTab * dTab * 6.0) * ao * mix(1.0, 0.45, open);
-    light += vec3(1.0, 0.62, 0.32) * uGlow * 0.05 * max(0.0, dot(N, normalize(vec3(1.0, -0.2, -0.55))) * 0.6 + 0.4) * ao;
-    vec3 col = alb * light / PI;
-    float skinK = (1.0 - cloth) * (1.0 - nail * 0.7);
-    // The warm band along the shadow line, where light that went in on the lit side comes back out.
-    float term = smoothstep(-0.38, 0.02, NL) * (1.0 - smoothstep(0.02, 0.5, NL));
-    col += uSunCol * sunVis * vec3(0.5, 0.12, 0.05) * term * 0.55 * skinK * alb / PI;
-    // Light through thin flesh against the sun (fingers, the web of the thumb, the edges of the hand):
-    // red, strongest looking toward the sun through them and at their edges.
-    vec3 Lt = normalize(L + N * 0.35);
-    float through_ = pow(clamp(dot(V, -Lt), 0.0, 1.0), 3.0);
-    float edge = pow(1.0 - max(dot(N, V), 0.0), 2.0);
-    float wrapB = clamp(-NL * 0.6 + 0.4, 0.0, 1.0);
-    col += uSunCol * sunVis * vec3(0.95, 0.33, 0.18) * thin * (through_ * (0.5 + 0.5 * edge) * 0.75 + wrapB * 0.1) * skinK * alb / PI;
-    // Sheen: two lobes (the oil on skin, broad and soft; a tight one on nails). The palm and the
-    // knuckles are drier; the sheen breaks up a little over the pores.
-    vec3 Hh = normalize(L + V);
-    float NH = max(dot(N, Hh), 0.0);
-    float NV = max(dot(N, V), 1e-3);
-    float NLc = max(NL, 0.0);
-    float rough = mix(0.44, 0.58, mott) + 0.1 * palm + 0.08 * (back + flush * 0.5);
-    rough = mix(mix(rough, 0.18, nail), 0.85, cloth);
-    float a = rough * rough;
-    float a2 = a * a;
-    float dd = NH * NH * (a2 - 1.0) + 1.0;
-    float D = a2 / (PI * dd * dd);
-    float F = 0.028 + 0.972 * pow(1.0 - max(dot(V, Hh), 0.0), 5.0);
-    float k = a * 0.5;
-    float Vis = 0.25 / ((NLc * (1.0 - k) + k) * (NV * (1.0 - k) + k));
-    col += uSunCol * sunVis * NLc * D * F * Vis * (1.0 - cloth * 0.8) * (0.75 + 0.25 * mott);
-    // The sky in the rims, coloured by the skin it lies on (not a grey outline).
-    float fr = pow(1.0 - NV, 3.0);
-    col += uAmb * mix(alb * 1.6, vec3(0.6), 0.25) * fr * 0.1 * ao * mix(0.4, 1.0, open) * (1.0 - cloth * 0.5);
-    col *= uDim;
+    light += vec3(0.5, 0.78, 1.0) * uTab * 0.3 * seam(dot(N, toTab / dTab) - 0.25) / (1.0 + dTab * dTab * 6.0) * mix(1.0, 0.45, open);
+    light += vec3(0.62, 0.9, 0.72) * uGlow * 0.07 * seam(dot(N, normalize(vec3(1.0, -0.1, -0.55))) - 0.35) * mix(1.0, 0.4, open);
+    vec3 col = pick(T, k);
+    col = mix(col, inkOn(cloth), ink) * light;
+    #endif
+    col = toLinear(clamp(col, 0.0, 1.0)) * uDim;
     // Linear light, premultiplied; compose.ts grades it as it grades the world. (In the view from
     // outside the car the arm is in the world itself, all of it in the first output.)
     outA = vec4(col, 1.0) * max(outside, uAll) * uFade;
@@ -348,14 +323,20 @@ export function skinMaterial(): THREE.ShaderMaterial {
       uGlow: { value: 0 },
       uTab: { value: 0 },
       uTabPos: { value: new THREE.Vector3(-0.4, 0.78, 0.3) },
-      uTogether: { value: [1, 1, 1, 1] },
-      uWarm: { value: 0.3 },
       uDim: { value: 1 },
       uAll: { value: 0 },
       uTwist: { value: 0 },
       uFlap: { value: 0 },
       uTime: { value: 0 },
       uFade: { value: 1 },
+      ...INK,
     },
   });
+}
+
+/** The arm's outline (see the top): the mesh's second group, over the paint's own uniforms. */
+export function inkMaterial(paint: THREE.ShaderMaterial): THREE.ShaderMaterial {
+  const m = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader: FRAG, side: THREE.BackSide, defines: { INK: 1 } });
+  m.uniforms = paint.uniforms;
+  return m;
 }

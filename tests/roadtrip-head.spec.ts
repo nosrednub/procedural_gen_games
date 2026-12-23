@@ -56,7 +56,8 @@ const ITEMS = ['Tablet', 'Map', 'Radio: music / stories', 'Wind the window up', 
 /** Brings the corner button and opens its quick menu (a tap on the picture under a finger; a desktop is made to act as touch). */
 async function openMenu(page: Page, info: Parameters<Parameters<typeof test>[2]>[1]) {
   if (isTouchProject(info)) {
-    await page.locator('#view').tap({ position: { x: 20, y: 200 }, force: true });
+    // (On the screen, not from the canvas's own corner: on a phone the canvas is wider than the screen and starts off its left.)
+    await page.touchscreen.tap(20, 200);
   } else {
     // (On a desktop the corner button opens the tablet; the quick menu is the touch layout, so ask for it.)
     await page.mouse.move(300, 300);

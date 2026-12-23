@@ -214,7 +214,7 @@ test('no shader compiles mid-ride: the arm, the legs, the lower cabin and the gl
       const rt = (window as any).__rt;
       const R = rt.pass.renderer;
       const g = rt.pass.glass;
-      const mats: Record<string, any> = { arm: rt.arm.mat, legs: rt.arm.body3d.mat, lowerCabin: rt.arm.lower.mat, drops: g.dropMat, finger: g.stampMat, fogBack: g.decayMat };
+      const mats: Record<string, any> = { arm: rt.arm.mat, armInk: rt.arm.mesh.material[1], legs: rt.arm.body3d.mat, legsInk: rt.arm.body3d.inkMat, lowerCabin: rt.arm.lower.mat, drops: g.dropMat, finger: g.stampMat, fogBack: g.decayMat };
       const out: Record<string, string> = {};
       for (const k in mats) out[k] = [...(R.properties.get(mats[k]).programs?.values() ?? [])].map((p: any) => p.id).join(',');
       return out;
@@ -253,9 +253,9 @@ test('no shader compiles mid-ride: the arm, the legs, the lower cabin and the gl
   const after = await programs();
   console.log(`${info.project.name}: programs at the title card ${JSON.stringify(ready)}, after the ride ${JSON.stringify(after)}; arm pass riding ${JSON.stringify(riding)}, looking down ${JSON.stringify(looking)}`);
   expect(after, 'none of their shaders compiled mid-ride').toEqual(ready);
-  // Riding along the painting covers the whole picture: the lower cabin is left out too (only the view grid and the arm).
-  expect(riding.calls, 'the arm pass riding along: the view grid and the arm, not the legs or the lower cabin').toBe(2);
-  expect(looking.calls, '...and the lower cabin, the legs and chest when looking down').toBe(4);
+  // Riding along the painting covers the whole picture: the lower cabin is left out too (only the view grid, the arm and its ink line).
+  expect(riding.calls, 'the arm pass riding along: the view grid, the arm and its ink line, not the legs or the lower cabin').toBe(3);
+  expect(looking.calls, '...and the lower cabin, the legs and chest and their ink line when looking down').toBe(6);
   // The arm's layers: on the top rungs all half floats (exactly as before); a rung lower the lower cabin's is 8 bits,
   // 120 bytes a pixel with the depth where it was 140.
   const arm = (p: number) =>

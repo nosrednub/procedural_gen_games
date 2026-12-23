@@ -24,7 +24,7 @@ const NORMAL_BITS = 9;
 /** Attributes whose quantized values are delta-coded along the vertices (measured: none of these gain from it). */
 const ATTR_DELTA = new Set<string>([]);
 /** Bits per component of the other float attributes (default 16): what the shader does with each is smooth masks and crease distances, no finer than this. */
-const ATTR_BITS: Record<string, number | number[]> = { aAO: 7, aMat: 7, aSide: 7, aSkin: [12, 7, 7, 7] };
+const ATTR_BITS: Record<string, number | number[]> = { aAO: 7, aMat: [9, 7], aSkin: [12, 8, 7, 7] };
 /** What the bake may differ from the sculpted mesh by (checked by tests; compareGeometry reports the actual numbers). */
 export const TOLERANCE = { position: 2.5e-5, normalDeg: 0.4, attr: 0.005 };
 
