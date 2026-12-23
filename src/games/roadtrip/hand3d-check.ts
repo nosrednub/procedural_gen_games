@@ -215,7 +215,7 @@ export function stress(h: Hand3D, n: number, seed: number, o: { tilt?: boolean }
   const w = {
     elbowMin: 1e9, elbowMax: -1e9, hingeOff: 0, elbowRoll: 0, bendMin: 1e9, bendMax: -1e9,
     extMin: 1e9, extMax: -1e9, devMax: 0, wristRoll: 0, fingerOff: 0, fingerBelow: 0, fingerAbove: 0,
-    pointUp: -1e9, pointFlip: 0, elbowJump: 0, ms: 0, msMax: 0, frames: n, eyeFlips: 0, eyeNeg: 0, penMax: 0, penFrames: 0, fwdIn: 0, fwd: 0, penDown: 0, penDownBig: 0, downFrames: 0,
+    pointUp: -1e9, pointFlip: 0, elbowJump: 0, ms: 0, msMax: 0, frames: n, eyeFlips: 0, eyeNeg: 0, penMax: 0, penFrames: 0, fwdIn: 0, fwd: 0, penDown: 0, penDownBig: 0, penDownSecs: 0, downSecs: 0, downFrames: 0,
   };
   let seg = 0;
   let to: Pt = [700, 380];
@@ -233,6 +233,8 @@ export function stress(h: Hand3D, n: number, seed: number, o: { tilt?: boolean }
   const times: number[] = [];
   /** Where the elbow pointed forward and in (window down): the spot, the pose, the palm's roll, the bend. */
   const fwdAt: (number | string)[][] = [];
+  /** Where the arm was over 15 mm into the door or the frame (window down): frame, spot, pose, roll, tilt, palm, mm, step time. */
+  const penAt: (number | string)[][] = [];
   const work = { place: 0, solve: 0, cost: 0, maxSolve: 0 };
   const slow = { ms: 0, frame: -1, place: 0, solve: 0, cost: 0 };
   const flips: { frame: number; win: number; glass: number; at: Pt; pose: string; roll: number | null; bend: number; side: number }[] = [];
@@ -290,8 +292,13 @@ export function stress(h: Hand3D, n: number, seed: number, o: { tilt?: boolean }
     const glass = (h as unknown as { glassG: number }).glassG;
     if (win === 0 && glass === 0 && !raw && outK === 0) {
       w.downFrames++;
+      w.downSecs += dtK;
       if (pen > 0.006) w.penDown++;
-      if (pen > 0.015) w.penDownBig++;
+      if (pen > 0.015) {
+        w.penDownBig++;
+        w.penDownSecs += dtK;
+        if (penAt.length < 400) penAt.push([i, Math.round(at[0]), Math.round(at[1]), pose, roll === null ? -1 : +roll.toFixed(1), +tilt.toFixed(1), palm, Math.round(pen * 1000), +(1 / dtK).toFixed(0)]);
+      }
       if (j.bend > 30 && j.point.x > 0.3 && j.point.z < -0.1) {
         w.fwdIn++;
         if (fwdAt.length < 400) fwdAt.push([Math.round(at[0]), Math.round(at[1]), pose, roll === null ? -1 : +roll.toFixed(1), Math.round(j.bend)]);
@@ -342,7 +349,7 @@ export function stress(h: Hand3D, n: number, seed: number, o: { tilt?: boolean }
   const p99 = rd(times[Math.min(times.length - 1, Math.floor(times.length * 0.99))] ?? 0);
   const over1 = times.filter((x) => x > 1).length;
   const perFrame = { place: rd(work.place / n), solve: rd(work.solve / n), cost: rd(work.cost / n), maxSolve: work.maxSolve };
-  return { ...Object.fromEntries(Object.entries(w).map(([k, v]) => [k, rd(k === 'ms' ? v / n : v)])), p99, over1, perFrame, slow, worst, wrist, flips, fwdAt };
+  return { ...Object.fromEntries(Object.entries(w).map(([k, v]) => [k, rd(k === 'ms' ? v / n : v)])), p99, over1, perFrame, slow, worst, wrist, flips, fwdAt, penAt };
 }
 
 function inPoly(poly: readonly Pt[], x: number, y: number) {
@@ -417,7 +424,7 @@ export function coverage(h: Hand3D, o: { step?: number; tol?: number; raw?: bool
       return view;
     };
     D.tip(pts[0]);
-    for (let i = 0; i < 120; i++) step(h, (t += 1 / 60), { speed: 0, outsideK: 0, view: at() });
+    for (let i = 0; i < 120; i++) step(h, (t += 1 / 60), { speed: 0, outsideK: 0, tilt: 0, palm: 0, view: at() });
     let ok = 0, okQ = 0, nQ = 0, seen = 0;
     const miss: [number, number, number][] = [];
     for (const p of pts) {
@@ -427,7 +434,7 @@ export function coverage(h: Hand3D, o: { step?: number; tol?: number; raw?: bool
       const lastB = new THREE.Vector3();
       let still = 0;
       for (let i = 0; i < 240 && still < 10; i++) {
-        step(h, (t += 1 / 60), { speed: 0, outsideK: 0, view: at() });
+        step(h, (t += 1 / 60), { speed: 0, outsideK: 0, tilt: 0, palm: 0, view: at() });
         ms += R.ms;
         frames++;
         const a = anchorAt(h);
