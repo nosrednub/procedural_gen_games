@@ -80,6 +80,8 @@ const VERT = /* glsl */ `
   // ripples, small waves running up the sleeve from its hem, quicker and deeper the harder it blows.
   uniform float uFlap;
   uniform float uTime;
+  // 1 a right arm, -1 a left: the same mesh in a mirror (arm-rig.ts), so its points are turned back to the car's.
+  uniform float uSide;
   const float TW_X0 = ${(ELBOW_X + 0.016).toFixed(4)};
   const float TW_L = ${(-(ELBOW_X + 0.016)).toFixed(4)};
   float twistShare(float x) {
@@ -137,8 +139,9 @@ const VERT = /* glsl */ `
     }
     #include <skinning_vertex>
     vBind = position;
-    vPos = transformed;
+    vPos = vec3(transformed.xy, transformed.z * uSide);
     vN = normalize(objectNormal);
+    vN.z *= uSide;
     vAO = aAO;
     vMat = aMat;
     vSkin = aSkin;
@@ -149,7 +152,7 @@ const VERT = /* glsl */ `
       vec2 r = normalize(position.yz + 1e-6);
       float k = 1.0 - smoothstep(0.1, 0.4, dot(r, vFold.xy)) * (1.0 - smoothstep(0.018, 0.03, abs(position.x)));
       k *= 1.0 - smoothstep(0.3, 0.55, dot(r, vFold.zw)) * (1.0 - smoothstep(0.016, 0.03, abs(position.x - ${ELBOW_X.toFixed(4)})));
-      gl_Position = inkOut(gl_Position, projectionMatrix * modelViewMatrix * vec4(vN, 0.0), k);
+      gl_Position = inkOut(gl_Position, projectionMatrix * modelViewMatrix * vec4(vN.xy, vN.z * uSide, 0.0), k);
     #endif
   }`;
 
@@ -325,6 +328,7 @@ export function skinMaterial(): THREE.ShaderMaterial {
       uTabPos: { value: new THREE.Vector3(-0.4, 0.78, 0.3) },
       uDim: { value: 1 },
       uAll: { value: 0 },
+      uSide: { value: 1 },
       uTwist: { value: 0 },
       uFlap: { value: 0 },
       uTime: { value: 0 },
