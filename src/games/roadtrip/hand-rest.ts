@@ -100,7 +100,7 @@ export class Rest {
       this.fan = this.span(-0.01, 0.03);
     } else {
       this.x0 = this.span(-0.32, -0.26);
-      this.z = this.span(0.03, 0.042);
+      this.z = this.span(0.038, 0.048);
       this.pitch = this.span(-0.5, -0.16);
       this.roll = this.span(-0.02, 0.1);
       this.yaw = this.span(-0.08, 0.12);

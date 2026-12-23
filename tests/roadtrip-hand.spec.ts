@@ -417,6 +417,20 @@ test('the thumb lies beside the index, crosses a fist, folds over the curled fin
   expect(r.turned, 'the most the thumb turned in a frame (degrees)').toBeLessThan(35);
 });
 
+/** The same dice and a calm child, whatever ran on the shared page before. */
+const evenHand = (page: Page, mood: object = {}) =>
+  page.evaluate((mood) => {
+    const w = window as any;
+    const h = w.__hand.hand;
+    w.__head.mood({ excite: 0, bored: 0, sleepy: 0, ...mood });
+    w.__rt.run(300);
+    let s = 12345;
+    h.motion.rand = () => (s = (s * 16807) % 2147483647) / 2147483647;
+    h.motion.idle = null;
+    h.motion.last1 = h.motion.last2 = null;
+    h.rest.seed = 12345;
+  }, mood);
+
 // The arm at rest on the door (hand-rest.ts). The arm is stepped by itself, with what the game last told it, so a
 // minute of riding takes a moment and nothing out there interrupts.
 const restRun = (page: Page) =>
@@ -481,6 +495,7 @@ const restRun = (page: Page) =>
 
 test('Ride along: with nothing to reach for, the forearm comes to rest on the door, touching it, and lifts at once for a line, a key or a gesture', async ({ trip: page }) => {
   await ready(page, 'ride');
+  await evenHand(page);
   const r = await restRun(page);
   expect(r.seen).toBeGreaterThan(300);
   // It neither sinks into the door's top nor floats over it (m).
@@ -537,8 +552,9 @@ test('the arm rests only as drawn, and only riding along: the game says there is
 });
 
 // Fidgets (hand-motion.ts): the arm stepped by itself as above, the mood and the weather set.
-test('fidgets suit the moment: on the door they walk and tap, bored they pick, in the wet they flick, in autumn they snatch at leaves; each begins and ends gently', async ({ trip: page }) => {
+test('fidgets suit the moment: on the door they walk and tap, in the wet they flick, in the cold they shiver, in autumn they snatch at leaves; each begins and ends gently', async ({ trip: page }) => {
   await ready(page, 'ride');
+  await evenHand(page);
   const r = await page.evaluate(() => {
     const w = window as any;
     w.__rt.run(30);
@@ -566,6 +582,7 @@ test('fidgets suit the moment: on the door they walk and tap, bored they pick, i
       air: tally(false, {}, 240, { speed: 20 }),
       top: tally('top', {}, 240),
       wet: tally(false, { wet: 1 }, 120),
+      cold: tally(false, { snowCover: 1 }, 120),
       autumn: tally(false, { season: 2.1 }, 120, { speed: 20 }),
       line: tally(false, {}, 90, { onLine: 1, free: false }),
       steer: tally(false, {}, 90, { steer: true, auto: false, free: false }),
@@ -612,6 +629,7 @@ test('fidgets suit the moment: on the door they walk and tap, bored they pick, i
   expect(n(r.top, 'walk', 'tap', 'stroke'), JSON.stringify(r.top)).toBeGreaterThan(5);
   expect(n(r.top, 'dolphin', 'gust', 'stretch', 'wave', 'catch')).toBe(0);
   expect(n(r.wet, 'flick'), JSON.stringify(r.wet)).toBeGreaterThan(1);
+  expect(n(r.cold, 'shiver'), JSON.stringify(r.cold)).toBeGreaterThan(1);
   expect(n(r.autumn, 'snatch'), JSON.stringify(r.autumn)).toBeGreaterThan(1);
   // On a line or steered: only what leaves the fingertip where it is.
   for (const c of [r.line, r.steer]) for (const k of Object.keys(c)) expect(['ripple', 'drum', 'trail', 'pinky']).toContain(k);
@@ -620,7 +638,7 @@ test('fidgets suit the moment: on the door they walk and tap, bored they pick, i
   expect(new Set(r.lens.map((v) => v.toFixed(2))).size).toBeGreaterThan(2);
 });
 
-test('the body leads the hand riding along, and never when it is steered', async ({ trip: page }) => {
+test('the body leads the hand riding along, and never when it is steered or on camera', async ({ trip: page }) => {
   await ready(page, 'ride');
   const r = await page.evaluate(() => {
     const w = window as any;
@@ -640,12 +658,14 @@ test('the body leads the hand riding along, and never when it is steered', async
       }
       return ahead;
     };
-    const out = { auto: go({ auto: true, steer: false }), steer: go({ auto: false, steer: true }) };
+    const live = { ch: Float32Array.from(h.motion.draw), k: 1 };
+    const out = { auto: go({ auto: true, steer: false }), steer: go({ auto: false, steer: true }), camera: go({ auto: true, steer: false, live }) };
     w.__hand.rest(null);
     return out;
   });
   expect(r.auto).toBeGreaterThan(0.002);
   expect(r.steer).toBeLessThan(1e-4);
+  expect(r.camera, 'followed on camera').toBeLessThan(1e-4);
 });
 
 test('walking and stroking along the door, the arm lies on it without a jerk and without rolling over', async ({ trip: page }) => {
@@ -686,13 +706,14 @@ test('walking and stroking along the door, the arm lies on it without a jerk and
 
 test('Play: letting go of a gesture, the wrist and the elbow never jerk', async ({ trip: page }) => {
   await ready(page, 'play');
+  await evenHand(page);
   const r = await page.evaluate(() => {
     const w = window as any;
     const h = w.__hand.hand;
     const out: Record<string, number> = {};
     for (const pose of ['pinch', 'fist', 'point']) {
-      // (From a clear spot in the middle of the window, held still.)
-      w.__hand.tip([820, 330]);
+      // (Held still at a spot where the elbow has only one good place: higher up it sometimes shifts by itself, by 6 or 7 mm.)
+      w.__hand.tip([700, 440]);
       w.__hand.force({ pose: 'flat', strength: 1 });
       w.__rt.run(90);
       w.__hand.force({ pose, strength: 1 });
@@ -711,4 +732,35 @@ test('Play: letting go of a gesture, the wrist and the elbow never jerk', async 
     return out;
   });
   for (const [pose, most] of Object.entries(r)) expect(most, `${pose} let go: change of step (m)`).toBeLessThan(0.007);
+});
+
+test('a bored child picks and stretches, an excited one wriggles', async ({ trip: page }) => {
+  await ready(page, 'ride');
+  const tally = async (mood: object) => {
+    await evenHand(page, mood);
+    return page.evaluate(() => {
+      const w = window as any;
+      const h = w.__hand.hand;
+      w.__hand.rest(false);
+      w.__hand.env({ window: 0, windowWant: 0, rain: 0, snow: 0, snowCover: 0, wet: 0, season: 1 });
+      const base = { ...h.lastIn, auto: true, steer: false, onLine: 0, vy: 0, intent: undefined, live: undefined, free: true, tip: [700, 380] };
+      const c: Record<string, number> = {};
+      let t = base.t, last = null, all = 0;
+      for (let i = 0; i < 240 * 60; i++) {
+        h.update({ ...base, t: (t += 1 / 60) });
+        const k = h.motion.idleKind;
+        if (k && k !== last) (c[k] = (c[k] ?? 0) + 1), all++;
+        last = k;
+      }
+      w.__hand.rest(null);
+      w.__hand.env(null);
+      return { c, all };
+    });
+  };
+  const share = (r: { c: Record<string, number>; all: number }, ...k: string[]) => k.reduce((a, b) => a + (r.c[b] ?? 0), 0) / r.all;
+  const calm = await tally({});
+  const bored = await tally({ bored: 1 });
+  const excited = await tally({ excite: 1 });
+  expect(share(bored, 'pick', 'stretch', 'drum'), JSON.stringify([calm, bored])).toBeGreaterThan(share(calm, 'pick', 'stretch', 'drum') + 0.1);
+  expect(share(excited, 'wriggle', 'wave', 'dolphin'), JSON.stringify([calm, excited])).toBeGreaterThan(share(calm, 'wriggle', 'wave', 'dolphin') + 0.1);
 });
