@@ -177,7 +177,8 @@ test('fist, open, point and pinch reach the fingers, and count in Play as their 
   expect(open.ch[10] - open.ch[7], 'fingers spread').toBeGreaterThan(0.4);
   expect(await pose()).toBe('open');
 
-  const fist = await shown(page, { curl: [1, 1, 1, 1], thumb: 'tuck' });
+  // (Not so long that it opens the menu.)
+  const fist = await shown(page, { curl: [1, 1, 1, 1], thumb: 'tuck' }, 0.8);
   for (let k = 0; k < 4; k++) expect(bent(fist.ch, k), `finger ${k} closed`).toBeGreaterThan(3.2);
   expect(['fist', 'grip']).toContain(await pose());
 
@@ -268,7 +269,7 @@ test('a left hand works too: same way round, its palm the right way', async ({ t
   expect(mid.ch[ROLL]).toBeLessThan(0.1);
   const right = await shown(page, { left: true, x: 0.38 });
   expect(right.tip[0]).toBeGreaterThan(mid.tip[0] + 50);
-  const fist = await shown(page, { left: true, x: 0.38, curl: [1, 1, 1, 1], thumb: 'tuck' });
+  const fist = await shown(page, { left: true, x: 0.38, curl: [1, 1, 1, 1], thumb: 'tuck' }, 0.8);
   for (let k = 0; k < 4; k++) expect(bent(fist.ch, k)).toBeGreaterThan(3.2);
 });
 
@@ -354,6 +355,107 @@ test('keeps to the hand in use when another comes into view', async ({ trip: pag
     return r;
   });
   expect(Math.abs(two.tip[0] - mid.tip[0])).toBeLessThan(10);
+});
+
+// ---- The menu a held fist opens ----
+const FIST = { curl: [1, 1, 1, 1], thumb: 'tuck' };
+const quick = (page: Page) => page.locator('.rtui-quick');
+const lit = (page: Page) => page.locator('.rtui-quick button.lit');
+/** An open hand, then a fist held long enough. */
+async function fistMenu(page: Page) {
+  await shown(page, {}, 0.8);
+  await shown(page, FIST, 1.4);
+  await expect(quick(page)).toHaveClass(/open/);
+}
+/** Moves the open hand (over the camera's own picture, unmirrored) until this button is lit. */
+async function pointAt(page: Page, text: string) {
+  for (const y of [0.25, 0.35, 0.42, 0.46, 0.5, 0.54, 0.58, 0.62, 0.66, 0.7, 0.8])
+    for (const x of [0.5, 0.3]) {
+      await shown(page, { x, y }, 0.6);
+      if ((await lit(page).textContent())?.includes(text)) return { x, y };
+    }
+  throw new Error(`the hand never reached "${text}"`);
+}
+
+test('a fist held for a moment opens the menu, a short one does not, and it opens once a fist', async ({ trip: page }) => {
+  await follow(page, 'ride');
+  await shown(page, {}, 0.8);
+  await shown(page, FIST, 0.7);
+  expect(await page.evaluate(() => (window as any).__cam.menu.hold), 'the ring fills').toBeGreaterThan(0.2);
+  await shown(page, {}, 0.5);
+  expect(await page.evaluate(() => (window as any).__cam.menu.hold)).toBe(0);
+  await expect(quick(page)).not.toHaveClass(/open/);
+  await shown(page, FIST, 1.4);
+  await expect(quick(page)).toHaveClass(/open/);
+  // Still closed: nothing is pressed, and once put away it stays away until the hand has opened.
+  await shown(page, FIST, 1);
+  await expect(quick(page)).toHaveClass(/open/);
+  await page.locator('.rtui-quick button', { hasText: 'Close' }).click();
+  await expect(quick(page)).not.toHaveClass(/open/);
+  await shown(page, FIST, 2);
+  await expect(quick(page)).not.toHaveClass(/open/);
+  await shown(page, {}, 0.5);
+  await shown(page, FIST, 1.4);
+  await expect(quick(page)).toHaveClass(/open/);
+});
+
+test('the hand points at the menu and presses by closing: Close, and a thing to do', async ({ trip: page }) => {
+  await follow(page, 'ride');
+  await fistMenu(page);
+  let at = await pointAt(page, 'Close');
+  await shown(page, { ...at, curl: [0.45, 0.15, 0.1, 0.1], thumb: 'pinch' }, 0.5);
+  await expect(quick(page)).not.toHaveClass(/open/);
+  // The hand is the child's again.
+  await shown(page, {}, 1.5);
+  expect(await page.evaluate(() => (window as any).__cam.cam.live.k)).toBe(1);
+
+  await fistMenu(page);
+  const label = (await page.locator('.rtui-quick button', { hasText: 'Wind the window' }).textContent())!;
+  at = await pointAt(page, 'Wind the window');
+  await shown(page, { ...at, ...FIST }, 0.5);
+  await expect(quick(page)).not.toHaveClass(/open/);
+  await shown(page, {}, 4);
+  await fistMenu(page);
+  expect(await page.locator('.rtui-quick button', { hasText: 'Wind the window' }).textContent()).not.toBe(label);
+});
+
+test('in Play the fist and pinch for the menu are no gestures, and a fist on a line opens nothing', async ({ trip: page }) => {
+  await follow(page, 'play');
+  await fistMenu(page);
+  const pose = () => page.evaluate(() => (window as any).__cam.cam.pose);
+  expect(await pose()).toBeNull();
+  const at = await pointAt(page, 'Close');
+  await shown(page, { ...at, curl: [0.45, 0.15, 0.1, 0.1], thumb: 'pinch' }, 0.5);
+  await expect(quick(page)).not.toHaveClass(/open/);
+  expect(await pose(), 'the pinch that pressed').toBeNull();
+  // Something under the hand, all the while.
+  await shown(page, {}, 0.5);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__rt.play.update = () => ({ intent: undefined, prompt: '' });
+    w.__rt.play.targets = [{ err: 0, reach: 20 }];
+  });
+  await shown(page, FIST, 2.5);
+  await expect(quick(page)).not.toHaveClass(/open/);
+  expect(await pose()).toBe('fist');
+  await page.evaluate(() => {
+    const play = (window as any).__rt.play;
+    delete play.update;
+    play.targets = [];
+  });
+});
+
+test('Escape puts the menu away first, and it goes with the camera', async ({ trip: page }, info) => {
+  test.skip(isTouchProject(info), 'a keyboard');
+  await follow(page, 'ride');
+  await fistMenu(page);
+  await page.keyboard.press('Escape');
+  await expect(quick(page)).not.toHaveClass(/open/);
+  expect(await page.evaluate(() => (window as any).__rt.hand.mode), 'still on the trip').toBe('ride');
+  await fistMenu(page);
+  await page.locator('.rtui-quick button', { hasText: 'Stop following' }).click();
+  await expect(quick(page)).not.toHaveClass(/open/);
+  expect(await page.evaluate(() => [(window as any).__cam.menu.open, (window as any).__cam.cam.on])).toEqual([false, false]);
 });
 
 test('H turns it on and off, off stops the camera, and so does going back to the title', async ({ trip: page }, info) => {

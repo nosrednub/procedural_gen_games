@@ -17,7 +17,7 @@ import { installStart } from './ui-start';
 import type { Route } from './route';
 import { inWindow } from './sight';
 import { prefs, WORDS_LABEL } from './ui-prefs';
-import { cam } from './cam-input';
+import { cam, camMenu } from './cam-input';
 import { installCamChip } from './ui-cam';
 
 const REF_W = 1344;
@@ -127,7 +127,7 @@ function install(): typeof ui {
     { passive: true },
   );
 
-  // ---- The quick menu (touch): a short list under the corner button ----
+  // ---- The quick menu: a short list under the corner button (touch), or in the middle, opened by a fist on camera ----
   const quick = document.createElement('div');
   quick.className = 'rtui-quick';
   quick.setAttribute('role', 'menu');
@@ -137,6 +137,7 @@ function install(): typeof ui {
   const press = (key: string) => dispatchEvent(new KeyboardEvent('keydown', { key }));
   const outsideNow = () => document.body.classList.contains('outside') || !!document.querySelector('#rt-out-btn.show[data-k="inside"]');
   const QUICK: { label: () => string; act: () => void }[] = [
+    { label: () => '✕  Close', act: () => {} },
     { label: () => 'Tablet', act: () => toggle(true) },
     { label: () => 'Map', act: () => openMap() },
     { label: () => 'Radio: music / stories', act: () => press('r') },
@@ -165,14 +166,58 @@ function install(): typeof ui {
     quick.appendChild(b);
     return b;
   });
+  const how = document.createElement('div');
+  how.className = 'rtui-how';
+  how.textContent = 'Point at one, then close your hand to choose it.';
+  quick.appendChild(how);
   function quickDraw() {
     QUICK.forEach((q, i) => (qbtns[i].textContent = q.label()));
   }
-  function quickToggle(open = !quick.classList.contains('open')) {
+  /** `byHand`: opened by a fist on camera. The hand then points at the buttons, so they are larger and in the middle. */
+  function quickToggle(open = !quick.classList.contains('open'), byHand = false) {
     if (open) quickDraw();
     quick.classList.toggle('open', open);
+    quick.classList.toggle('hand', open && byHand);
+    camMenu.open = open && byHand;
+    point(-1);
     quickT = 10;
-    if (open) cornerT = Math.max(cornerT, 10);
+    if (open && !byHand) cornerT = Math.max(cornerT, 10);
+  }
+  // The hand on camera (cam-input.ts): the button nearest to where it points is lit; closing the hand presses it.
+  let lit = -1;
+  function point(i: number) {
+    if (i === lit) return;
+    qbtns[lit]?.classList.remove('lit');
+    qbtns[(lit = i)]?.classList.add('lit');
+  }
+  camMenu.act = (what) => {
+    if (what === 'open') return tablet.open || mode() === 'title' ? undefined : quickToggle(true, true);
+    if (what === 'pick') return qbtns[lit]?.click();
+    quickT = 10;
+    // (The middle of the hand's box covers the whole menu: no need to stretch for the corners.)
+    const box = quick.getBoundingClientRect();
+    const mid = (k: number) => Math.min(1, Math.max(0, (k - 0.22) / 0.56));
+    const x = box.left + box.width * mid(camMenu.u);
+    const y = box.top + box.height * mid(camMenu.v);
+    const far = qbtns.map((b) => {
+      const r = b.getBoundingClientRect();
+      return Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom));
+    });
+    const near = far.indexOf(Math.min(...far));
+    // (A little past the edge before the next one lights: a trembling hand doesn't flicker between two.)
+    if (lit < 0 || far[lit] > far[near] + 7) point(near);
+  };
+  /** Fills round the child's hand while the fist is held. */
+  const ring = document.createElement('div');
+  ring.className = 'rtui-fist';
+  root.appendChild(ring);
+  function drawRing() {
+    const on = camMenu.hold > 0 && !quick.classList.contains('open');
+    ring.classList.toggle('on', on);
+    if (!on) return;
+    const at = handXY() ?? [frame.w / 2, frame.h * 0.6];
+    ring.style.transform = `translate(${at[0].toFixed(1)}px, ${at[1].toFixed(1)}px)`;
+    ring.style.setProperty('--p', `${(camMenu.hold * 360).toFixed(0)}deg`);
   }
   // A touch anywhere else puts it away.
   addEventListener(
@@ -189,7 +234,7 @@ function install(): typeof ui {
   function toggle(open = !tablet.open) {
     tablet.toggle(open);
     ui.paused = open;
-    if (open) quick.classList.remove('open');
+    if (open) quickToggle(false);
     root.classList.toggle('hush', open || mode() === 'title');
     corner.classList.toggle('on', !open && (corner.classList.contains('stay') || corner.classList.contains('on')));
   }
@@ -223,7 +268,8 @@ function install(): typeof ui {
       } else if (tablet.open) {
         if (k === 'Escape') toggle(false);
         else tablet.key(k);
-      } else return;
+      } else if (k === 'Escape' && quick.classList.contains('open') && e.isTrusted) quickToggle(false);
+      else return;
       e.preventDefault();
       e.stopImmediatePropagation();
     },
@@ -407,6 +453,7 @@ function install(): typeof ui {
     root.classList.toggle('hush', pops.quiet);
     pops.update(dt, handXY, frame);
     tablet.update(dt);
+    drawRing();
     // (The tablet put away by its own ✕ or a tap beside it: the trip goes on.)
     if (ui.paused && !tablet.open) toggle(false);
     if (quick.classList.contains('open') && (quickT -= dt) <= 0) quickToggle(false);

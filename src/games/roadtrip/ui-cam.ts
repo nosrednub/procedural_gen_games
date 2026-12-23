@@ -7,13 +7,13 @@ const SAY = {
   ask: 'Asking for the camera…',
   load: 'Getting ready…',
   seek: "Can't see your hand yet. Hold it up to the camera.",
-  follow: 'Following your hand',
+  follow: 'Following your hand. Hold a fist for the menu.',
   lost: "Can't see your hand",
   error: '',
 };
 const say = () => (cam.status === 'error' ? cam.error : SAY[cam.status]);
 const NOTE =
-  "Hold your hand up to the webcam and the child's hand follows it, every finger too. The picture stays on this device: it is never shown, saved or sent. The hand tracker is downloaded from Google and jsDelivr when you turn this on.";
+  "Hold your hand up to the webcam and the child's hand follows it, every finger too. Hold a fist for the menu. The picture stays on this device: it is never shown, saved or sent. The hand tracker is downloaded from Google and jsDelivr when you turn this on.";
 
 /** "Your hand on camera: On / Off", what it's doing, and the note about the picture; in step with cam-input.ts. `cls` as mountPrefs. */
 export function mountCam(host: HTMLElement, cls: string): void {
@@ -72,7 +72,7 @@ export function installCamChip(root: HTMLElement): void {
     chip.classList.toggle('on', cam.status !== 'off');
     chip.classList.remove('small');
     text.textContent = say();
-    if (cam.status === 'follow') timer = window.setTimeout(() => chip.classList.add('small'), 2500);
+    if (cam.status === 'follow') timer = window.setTimeout(() => chip.classList.add('small'), 5000);
     if (cam.status === 'error') timer = window.setTimeout(() => chip.classList.remove('on'), 12000);
   });
 }

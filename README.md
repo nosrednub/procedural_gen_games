@@ -57,7 +57,7 @@ Controls (keyboard; on a phone, drag a finger to move the hand and use the corne
 | K | Pixel-art look on or off |
 | Esc | Back to the title card |
 
-**Camera control** (H, or the switch on the title card and in the tablet's settings): hold a hand up to your webcam and the child's hand follows it, with your wrist and every finger. A pinch, fist, point, wave, spread hand or upturned palm made on camera counts in Play as its key does. The picture stays on your device and is never shown, saved or sent; the hand tracker (MediaPipe) is downloaded from Google and jsDelivr the first time you turn it on. It is off on every visit until you turn it on, and Esc back to the title card turns the camera off.
+**Camera control** (H, or the switch on the title card and in the tablet's settings): hold a hand up to your webcam and the child's hand follows it, with your wrist and every finger. A pinch, fist, point, wave, spread hand or upturned palm made on camera counts in Play as its key does. Hold a fist for a second and the menu opens: point at a button and close your hand to choose it, or click Close. The picture stays on your device and is never shown, saved or sent; the hand tracker (MediaPipe) is downloaded from Google and jsDelivr the first time you turn it on. It is off on every visit until you turn it on, and Esc back to the title card turns the camera off.
 
 On a phone it can be added to the home screen, and once visited it works offline.
 

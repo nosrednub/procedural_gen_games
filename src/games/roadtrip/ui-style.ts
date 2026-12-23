@@ -213,6 +213,20 @@ body.touch #rtui .rtui-corner .rtui-ico { width: 26px; height: 26px; }
 #rtui .rtui-quick button { font: inherit; font-size: 15px; font-weight: 600; color: #4b3a2a; text-align: left; min-height: 40px; padding: 0 14px; border: 0; border-radius: 11px;
   background: #fff7e2; box-shadow: 0 2px 0 rgba(90,67,48,.22); cursor: pointer; white-space: nowrap; touch-action: manipulation; }
 #rtui .rtui-quick button:active { background: #e3a24f; }
+#rtui .rtui-quick button:first-child { background: #e8745a; color: #fff8e8; text-align: center; }
+/* Opened by a fist on camera (cam-input.ts): in the middle, two across, the pointed-at one lit. */
+#rtui .rtui-quick.hand { left: 50%; top: 50%; transform: translate(-50%, -50%); grid-template-columns: 1fr 1fr; gap: 9px; padding: 13px; max-height: 96%; width: min(640px, 94%); box-sizing: border-box; }
+#rtui .rtui-quick.hand button { min-height: min(62px, 11vh); font-size: 17px; white-space: normal; }
+#rtui .rtui-quick.hand button:first-child { grid-column: 1 / -1; }
+#rtui .rtui-quick button.lit { outline: 4px solid #e3a24f; outline-offset: 1px; background: #ffe6ae; color: #4b3a2a; }
+#rtui .rtui-quick button.lit:first-child { background: #c9523a; color: #fff8e8; }
+#rtui .rtui-how { display: none; align-self: center; padding: 0 10px; font-size: 14px; font-weight: 600; line-height: 1.35; color: #6b563f; }
+#rtui .rtui-quick.hand .rtui-how { display: block; }
+#rtui .rtui-quick.hand.open ~ .rtui-cam[data-s="follow"] { display: none; }
+#rtui .rtui-fist { position: absolute; left: -42px; top: -42px; width: 84px; height: 84px; border-radius: 50%; display: none; pointer-events: none; z-index: 29;
+  background: conic-gradient(#e3a24f var(--p, 0deg), rgba(252,246,230,.55) 0); mask: radial-gradient(closest-side, transparent 78%, #000 80%); -webkit-mask: radial-gradient(closest-side, transparent 78%, #000 80%); }
+#rtui .rtui-fist.on { display: block; }
+@media (max-height: 520px) { #rtui .rtui-quick.hand { gap: 5px; padding: 8px; } #rtui .rtui-quick.hand button { font-size: 14px; min-height: 40px; } }
 @media (max-height: 520px) { #rtui .rtui-quick { grid-template-columns: 1fr 1fr; } }
 @media (prefers-reduced-motion: reduce) {
   #rtui *, #rtui *::before { animation-duration: .01s !important; transition-duration: .2s !important; }

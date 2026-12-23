@@ -549,7 +549,7 @@ function step(dt: number) {
   if (touch.down) idle = 0;
   // Camera control: the player's own hand steers while it is seen; a moment after it's gone the ride takes the hand back.
   const camHad = !!cam.target;
-  camStep(dt, env.window, play.holding);
+  camStep(dt, env.window, play.holding, mode === 'play' && play.targets.some((x) => x.err < x.reach));
   if (cam.target) idle = 0;
   else if (camHad) idle = Math.max(idle, 4);
   play.camPose = cam.pose;

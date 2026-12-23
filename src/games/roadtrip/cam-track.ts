@@ -4,7 +4,7 @@
 // points it answers become a reading of the hand (cam-hand.ts) and are dropped too. Nothing is kept or
 // sent. The approach (one frame in flight, the newest wins; the camera's own time stamps; GPU, then
 // CPU; the errors in plain words) is from the owner's Air Synth.
-import { cam, camClock, camRead, setCam } from './cam-input';
+import { cam, camClock, camMenu, camRead, setCam } from './cam-input';
 import { HandReader, type TrackResult } from './cam-hand';
 
 const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
@@ -230,4 +230,4 @@ function run(v: HTMLVideoElement, d: Detector, s: MediaStream): void {
 }
 
 // ---- Testing aids: window.__cam ----
-Object.assign(window, { __cam: { cam, clock: camClock, stats, reader } });
+Object.assign(window, { __cam: { cam, menu: camMenu, clock: camClock, stats, reader } });

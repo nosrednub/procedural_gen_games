@@ -7,7 +7,9 @@
 //   a comfortable box in the camera's view (cam-hand.ts), mirrored: right is right;
 // - `cam.live` is the hand itself, in the game's own joint channels (hand-motion.ts), laid over what
 //   the hand would do by itself with the eased `weight`;
-// - `cam.pose` is a gesture made on camera, which counts in Play as its key does (score.ts).
+// - `cam.pose` is a gesture made on camera, which counts in Play as its key does (score.ts);
+// - a fist held for a moment opens the menu (`camMenu`, ui.ts): the hand then points at its buttons,
+//   and closing it (a pinch or a fist) presses the one it is on.
 //
 // The camera's picture is never shown, saved or sent: frames go from the browser's camera to the
 // tracker in this page and are dropped, and only this moment's joint angles are kept.
@@ -65,6 +67,53 @@ export const cam: CamState = {
   grip: 0,
 };
 
+/** The menu a held fist opens. ui.ts shows it and says when it's `open` for the hand; what the hand does there is told to `act`. */
+export const camMenu = {
+  /** 0..1 how long the fist has been held, of what it takes. */
+  hold: 0,
+  open: false,
+  /** Where the hand points while it's open (0..1 of the comfortable box). */
+  u: 0.5,
+  v: 0.5,
+  act: null as ((what: 'open' | 'move' | 'pick') => void) | null,
+};
+/** Seconds: a fist this short is only a fist; then the ring fills for so long; a hand closed this long presses; open this long, it may close again. */
+const FIST_WAIT = 0.25;
+const FIST_FILL = 0.75;
+const PRESS = 0.12;
+const LET_GO = 0.12;
+/** The hand has been seen open since it last did something here. */
+let ready = false;
+/** That closed hand was for the menu: it is no gesture in the game until it opens. */
+let spent = false;
+let shutT = 0;
+let openT = 0;
+
+/** One step of the hand and the menu. `busy`: the hand is on something a fist holds (Play). */
+function menuStep(dt: number, r: HandReading, busy: boolean): void {
+  const M = camMenu;
+  if (r.pose === 'fist' || r.pose === 'space') {
+    openT = 0;
+    if (!ready) return;
+    if (M.open) {
+      if ((shutT += dt) < PRESS) return;
+      (ready = false), (spent = true);
+      M.act?.('pick');
+    } else if (r.pose === 'fist' && !busy) {
+      shutT += dt;
+      M.hold = Math.min(1, Math.max(0, (shutT - FIST_WAIT) / FIST_FILL));
+      if (M.hold < 1) return;
+      (ready = false), (spent = true), (M.hold = 0);
+      M.act?.('open');
+    } else shutT = M.hold = 0;
+    return;
+  }
+  shutT = M.hold = 0;
+  if ((openT += dt) >= LET_GO) (ready = true), (spent = false);
+  // (While the hand closes it stays on the button it was on.)
+  if (M.open) (M.u = r.u), (M.v = r.v), M.act?.('move');
+}
+
 /** Unseen this long (ms, by the pictures' own times), the hand is held where it was; after that it is let go. */
 const HOLD_MS = 300;
 /** No answer from the tracker at all for this long (ms): let go too. (Longer: a slow computer may take a while over each picture.) */
@@ -118,6 +167,8 @@ function forget(): void {
   cam.target = null;
   cam.pose = null;
   cam.confidence = 0;
+  camMenu.hold = shutT = openT = 0;
+  camMenu.open = ready = spent = false;
 }
 
 type Track = typeof import('./cam-track');
@@ -157,13 +208,18 @@ export function toggleCam(on = !cam.on): void {
 /**
  * Each step of the game. `up`: 0..1 the window's glass is up (the box then covers the whole pane).
  * `keys`: a gesture key is held: the key's pose shows, not the camera's.
+ * `busy`: the hand is on something a fist holds: a fist there opens no menu.
  */
-export function camStep(dt: number, up: number, keys: boolean): void {
+export function camStep(dt: number, up: number, keys: boolean, busy = false): void {
   const L = cam.live;
   if (!cam.on && L.k === 0) return;
   const seen = look();
   const age = last ? camClock.now() - last.t : 0;
-  if (seen && last) {
+  if (seen && last) menuStep(dt, last, busy);
+  else shutT = openT = camMenu.hold = 0;
+  // (With the menu open the hand is the menu's: the ride has the child's.)
+  const mine = seen && !camMenu.open;
+  if (mine && last) {
     // Where the hand is now, not where it was when the picture was taken.
     const a = Math.min(Math.max(0, age), AHEAD_MS) / 1000 * AHEAD_K;
     const at = (p: number, v: number) => Math.min(1, Math.max(0, p + v * a));
@@ -172,7 +228,7 @@ export function camStep(dt: number, up: number, keys: boolean): void {
     const e = (i: number) => OPEN[i] + (SHUT[i] - OPEN[i]) * up;
     (cam.target ??= [REF_W / 2, 0])[0] = e(0) + (e(2) - e(0)) * x;
     cam.target[1] = e(1) + (e(3) - e(1)) * y;
-    cam.pose = last.pose;
+    cam.pose = spent ? null : last.pose;
     cam.confidence = last.confidence;
     // The joints: from one picture's to the next smoothly (the game draws more often than the camera looks).
     const k = shown ? 1 - Math.exp(-dt * 30) : 1;
@@ -183,9 +239,9 @@ export function camStep(dt: number, up: number, keys: boolean): void {
     cam.pose = null;
     cam.confidence = 0;
   }
-  cam.grip = seen ? Math.min(1, cam.grip + dt * 1.8) : 0;
+  cam.grip = mine ? Math.min(1, cam.grip + dt * 1.8) : 0;
   // In over a third of a second, out over two thirds.
-  const want = seen && !keys ? 1 : 0;
+  const want = mine && !keys ? 1 : 0;
   L.k = want > L.k ? Math.min(want, L.k + dt * 3) : Math.max(want, L.k - dt * 1.5);
   if (L.k === 0) shown = false;
 }
