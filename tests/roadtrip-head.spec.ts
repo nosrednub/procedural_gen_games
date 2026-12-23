@@ -33,9 +33,9 @@ test('a bored child still does not look at his feet by himself in the first 100 
     let peak = 0;
     let glances = 0;
     let steps = 0;
-    // (The head moves in draw(), which step() runs once at its end: 100 frames of 50 ms, 20 times, is 100 s.)
+    // (100 frames of 50 ms, 20 times, is 100 s: the head is posed every frame, and nothing is drawn, which is slow on GitHub.)
     for (let i = 0; i < 20; i++) {
-      w.__rt.step(100, 0.05);
+      w.__rt.run(100, 0.05);
       steps += 100;
       peak = Math.max(peak, w.__head.state().look);
       if (head.lookUntil > head.lastT) glances++;
@@ -44,6 +44,7 @@ test('a bored child still does not look at his feet by himself in the first 100 
     return { peak, glances, t: head.lastT as number, stepped: steps * 0.05 };
   });
   expect(r.stepped).toBe(100);
+  expect(r.t, 'the head itself lived through it').toBeGreaterThan(95);
   expect(r.t, 'game time still inside the quiet first two minutes').toBeLessThan(119);
   expect(r.glances, 'automatic glances down').toBe(0);
   expect(r.peak).toBeLessThan(0.05);

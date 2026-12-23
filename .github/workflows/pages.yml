@@ -71,10 +71,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: chromium 1/4, project: chromium, shard: 1/4, browser: chromium }
-          - { name: chromium 2/4, project: chromium, shard: 2/4, browser: chromium }
-          - { name: chromium 3/4, project: chromium, shard: 3/4, browser: chromium }
-          - { name: chromium 4/4, project: chromium, shard: 4/4, browser: chromium }
+          - { name: chromium 1/8, project: chromium, shard: 1/8, browser: chromium }
+          - { name: chromium 2/8, project: chromium, shard: 2/8, browser: chromium }
+          - { name: chromium 3/8, project: chromium, shard: 3/8, browser: chromium }
+          - { name: chromium 4/8, project: chromium, shard: 4/8, browser: chromium }
+          - { name: chromium 5/8, project: chromium, shard: 5/8, browser: chromium }
+          - { name: chromium 6/8, project: chromium, shard: 6/8, browser: chromium }
+          - { name: chromium 7/8, project: chromium, shard: 7/8, browser: chromium }
+          - { name: chromium 8/8, project: chromium, shard: 8/8, browser: chromium }
           - { name: chromium-mobile 1/2, project: chromium-mobile, shard: 1/2, browser: chromium }
           - { name: chromium-mobile 2/2, project: chromium-mobile, shard: 2/2, browser: chromium }
           # The iPhone (real Safari engine) runs the tests tagged @webkit: loads, Road Trip card and ride, touch drag, offline cache, Ski touch.
