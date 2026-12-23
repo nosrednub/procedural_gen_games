@@ -8,7 +8,12 @@ const PORT = Number(process.env.PW_PORT ?? 5190); // (PW_PORT: a port of its own
 const SLOW = process.env.CI ? 3 : 1;
 
 /** On GitHub, Chromium is told outright to allow its software WebGL (SwiftShader), in case a newer version stops falling back to it by itself. */
-const GL = process.env.CI ? { launchOptions: { args: ['--enable-unsafe-swiftshader'] } } : {};
+const GL = process.env.CI
+  ? { launchOptions: { args: ['--enable-unsafe-swiftshader'] } }
+  : // (On a Mac, headless still, but drawn by its own graphics chip: several times quicker than in software.)
+    process.platform === 'darwin'
+    ? { launchOptions: { args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'] } }
+    : {};
 
 export default defineConfig({
   testDir: 'tests',

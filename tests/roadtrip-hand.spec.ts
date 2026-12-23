@@ -154,11 +154,11 @@ test('arm limits: no joint bends past its limit (when the arm has a stress test)
 test('window down: the arm stays out of the door and the frame, and the elbow out of the chest', async ({ trip: page }) => {
   await ready(page, 'ride');
   // 4000 random frames (hand3d-check.ts stress), counted with the window down and the hand where the
-  // game lets it go: the arm more than 15 mm into the door or the frame (124 before the arm learned to
-  // keep out; about 20 now), and the point of the elbow forward and in across the child (355 before,
-  // about 300 now).
+  // game lets it go: how long the arm is more than 15 mm into the door or the frame, of some 21 s (in
+  // seconds, the frames being anything from 7 to 100 ms: 1.6 s before the child sat by the posture
+  // table, about 0.6 now).
   const r = await page.evaluate(() => (window as any).__hand.stress(4000, 7));
-  expect(r.penDownBig, 'frames with the arm in the door or the frame').toBeLessThanOrEqual(45);
+  expect(r.penDownSecs, 'seconds with the arm in the door or the frame').toBeLessThanOrEqual(0.95);
   // The elbow never swung in toward the child's middle (past 35° from straight down about the
   // shoulder-to-wrist line), the forearm folded back up across the chest: the arm bent the wrong way
   // round, as the player saw it. (Before the limit: about 1 in 9 bent poses across the window.)
@@ -178,6 +178,79 @@ test('window down: the elbow never bends the wrong way where the player saw it (
       if (r.inboard > 35) bad.push(`${pose} at ${tip}: ${r.inboard}° in`);
     }
   expect(bad, 'elbow swung in toward the child').toEqual([]);
+});
+
+// ---- The arm as drawn: a wrist that follows the forearm, an easy elbow, no jerks ----
+
+test('X really turns the hand over on the forearm, as drawn', async ({ trip: page }, info) => {
+  test.skip(isTouchProject(info), 'keyboard');
+  await ready(page, 'ride');
+  // (The hand's own turn was once computed and then thrown away: the pose said palm up, the hand never moved.)
+  const turned = await page.evaluate(() => {
+    const w = window as any;
+    const h = w.__hand.hand;
+    w.__hand.env({ window: 0 });
+    w.__hand.tip([760, 300]);
+    w.__rt.run(120);
+    const q = h.handQ.clone();
+    dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true }));
+    w.__rt.run(80);
+    const a = q.angleTo(h.handQ) * 57.2958;
+    dispatchEvent(new KeyboardEvent('keyup', { key: 'x', bubbles: true }));
+    return a;
+  });
+  expect(turned, 'degrees the drawn hand turned').toBeGreaterThan(40);
+});
+
+test('window down: across the window the wrist is nearly straight and the elbow gently bent', async ({ trip: page }) => {
+  await ready(page, 'ride');
+  const r = await page.evaluate(() => {
+    const w = window as any;
+    const h = w.__hand.hand;
+    w.__hand.env({ window: 0 });
+    w.__hand.force({ pose: 'flat', strength: 1 });
+    const out: { at: string; wrist: number; elbow: number }[] = [];
+    for (const [x, y] of [[640, 300], [700, 190], [700, 390], [760, 300], [780, 440], [840, 200], [840, 340], [900, 280], [900, 400]]) {
+      w.__hand.tip([x, y]);
+      w.__rt.run(150);
+      const fore = h.W.clone().sub(h.E);
+      const palm = h.W.clone().set(1, 0, 0).applyQuaternion(h.handQ);
+      out.push({ at: `${x},${y}`, wrist: Math.round(palm.angleTo(fore) * 57.2958), elbow: Math.round(h.E.clone().sub(h.S).angleTo(fore) * 57.2958) });
+    }
+    return out;
+  });
+  expect(r.filter((p) => p.wrist > 30), 'wrist bent (degrees) with a flat hand').toEqual([]);
+  expect(r.filter((p) => p.elbow > 65), 'elbow folded up (degrees)').toEqual([]);
+});
+
+test('Ride along: the elbow and the wrist never jerk', async ({ trip: page }) => {
+  await ready(page, 'ride');
+  // 25 s of riding at 60 frames a second: how much each joint's step changes from one frame to the next.
+  const r = await page.evaluate(() => {
+    const w = window as any;
+    const h = w.__hand.hand;
+    w.__hand.env({ window: 0 });
+    w.__rt.run(60);
+    const P: any[][] = [];
+    const own = h.update;
+    h.update = function (...a: unknown[]) {
+      const v = own.apply(this, a);
+      P.push([h.E.clone(), h.W.clone()]);
+      return v;
+    };
+    try {
+      w.__rt.run(1500);
+    } finally {
+      delete h.update;
+    }
+    const d: number[] = [];
+    for (let i = 2; i < P.length; i++) d.push(1000 * Math.max(...[0, 1].map((k) => P[i][k].clone().sub(P[i - 1][k]).sub(P[i - 1][k].clone().sub(P[i - 2][k])).length())));
+    d.sort((a, b) => a - b);
+    return { frames: d.length, p99: d[Math.floor(d.length * 0.99)], jerks: d.filter((v) => v > 6).length, max: d[d.length - 1] };
+  });
+  expect(r.frames).toBeGreaterThan(1000);
+  expect(r.p99, 'change of step, 99th percentile (mm)').toBeLessThan(6);
+  expect(r.jerks, `frames with a jerk over 6 mm (most ${r.max.toFixed(1)})`).toBeLessThanOrEqual(8);
 });
 
 // ---- The hand in the air (hand3d.ts aero): lift from the tilt, drag with the speed squared ----
