@@ -239,6 +239,29 @@ test('turning the forearm over turns the palm up; leaning the hand swings the wr
   expect(left.ch[YAW]).toBeLessThan(-0.12);
 });
 
+test('a wave on camera waves; a hand only moved along does not', async ({ trip: page }) => {
+  await follow(page, 'play');
+  const poses = (wave: boolean) =>
+    page.evaluate((wave) => {
+      const w = window as any;
+      const seen = new Set<string>();
+      for (let i = 0; i < 12; i++) {
+        w.__show((u: number) => (wave ? { lean: 0.4 * Math.sin((i + u) * 0.2 * 2 * Math.PI * 2) } : { x: 0.45 - (i + u) * 0.012 }), 0.2);
+        seen.add(w.__rt.hand.pose);
+      }
+      return [...seen];
+    }, wave);
+  expect(await poses(false)).not.toContain('wave');
+  expect(await poses(true)).toContain('wave');
+});
+
+test('a half-closed hand at rest is not a pinch', async ({ trip: page }) => {
+  await follow(page, 'play');
+  const h = await shown(page, { curl: [0.45, 0.45, 0.45, 0.45] }, 2);
+  expect(h.ch[PINCH]).toBeLessThan(0.3);
+  expect(await page.evaluate(() => (window as any).__rt.hand.pose)).toBe('flat');
+});
+
 test('a left hand works too: same way round, its palm the right way', async ({ trip: page }) => {
   await follow(page, 'play');
   const mid = await shown(page, { left: true, x: 0.5 }, 2);
@@ -286,6 +309,34 @@ test('a jittery tracker does not make the fingers or the hand flicker', async ({
   const late = log.slice(30);
   expect(leap(late.map((f: any) => f.tip[0]))).toBeLessThan(3);
   expect(leap(late.map((f: any) => f.ch[FLEX + 1]))).toBeLessThan(0.05);
+});
+
+test('the window up: a finger pointed on camera goes to the glass and draws', async ({ trip: page }) => {
+  await follow(page, 'play');
+  await page.evaluate(() => {
+    const rt = (window as any).__rt;
+    rt.env.windowUser = 1;
+    for (let i = 0; i < 60 && rt.env.window < 0.98; i++) rt.run(15, 1 / 30);
+  });
+  const r = await page.evaluate(() => {
+    const w = window as any;
+    const point = { curl: [0, 1, 1, 1], thumb: 'tuck' };
+    w.__show({ x: 0.4, y: 0.5 }, 1);
+    const open = !!w.__rt.pass.glass.lastTip;
+    w.__show({ ...point, x: 0.4, y: 0.5 }, 1.5);
+    const from = [...w.__rt.pass.glass.lastTip];
+    w.__show((u: number) => ({ ...point, x: 0.4 - u * 0.1, y: 0.5 }), 1.5);
+    return { open, from, to: [...w.__rt.pass.glass.lastTip], point: w.__hand.state().w.point };
+  });
+  // (The window down again for the next test: they share the page.)
+  await page.evaluate(() => {
+    const rt = (window as any).__rt;
+    rt.env.windowUser = 0;
+    for (let i = 0; i < 80 && rt.env.window > 0.01; i++) rt.run(15, 1 / 30);
+  });
+  expect(r.open, 'an open hand draws nothing').toBe(false);
+  expect(r.point).toBeGreaterThan(0.8);
+  expect(r.to[0], 'the line runs with the hand').toBeGreaterThan(r.from[0] + 60);
 });
 
 test('keeps to the hand in use when another comes into view', async ({ trip: page }) => {

@@ -47,8 +47,10 @@ export const TUNE = {
   fan0: [-0.07, -0.05, 0.04, 0.11],
   /** The thumb's angle out from the index finger, held loosely by it. */
   thumb0: 0.35,
-  /** Thumb tip to index tip, in palm lengths: together, and apart. */
+  /** Thumb tip to index tip, in palm lengths: together, and apart; and the same for a hand with all its fingers half
+   * closed, where the thumb lies near the index finger anyway and only a touch is a pinch. (Measured as above.) */
   pinch: [0.34, 0.62] as [number, number],
+  pinchHalf: [0.14, 0.3] as [number, number],
   /** The tracker's word for a right hand in the camera's own, unmirrored picture (checked on a render of one). */
   right: 'Right',
   /** A hand seen this close (picture widths) to where the followed one should be is that hand. */
@@ -176,10 +178,12 @@ export function readShape(world: Pt3[], left: boolean, flat: number): Shape {
   // Thumb and index tips together. (Whichever of the picture and the 3D points says they're further
   // apart is believed. In a fist they're close too, but that's no pinch.)
   const gap = Math.max(flat, (len(sub(p[4], p[8])) / palm) * 0.9);
-  ch[PINCH] = (1 - smooth(TUNE.pinch[0], TUNE.pinch[1], gap)) * (1 - smooth(0.62, 0.8, curl[0]));
+  const loose = smooth(0.18, 0.42, len(sub(p[4], p[12])) / palm - (curl[1] + curl[2]) / 2);
+  const near = (i: 0 | 1) => TUNE.pinchHalf[i] + (TUNE.pinch[i] - TUNE.pinchHalf[i]) * loose;
+  ch[PINCH] = (1 - smooth(near(0), near(1), gap)) * (1 - smooth(0.62, 0.8, curl[0]));
   // (The child's fingers are shorter than the tracker's idea of a hand: the index finger bends at least
   // as far as it must for the thumb to reach it, as in the game's own pinch.)
-  [0.5, 0.7, 0.45].forEach((least, j) => (ch[FLEX + j] += Math.max(0, least - ch[FLEX + j]) * ch[PINCH]));
+  [0.5, 0.7, 0.45].forEach((least, j) => (ch[FLEX + j] += Math.max(0, least - ch[FLEX + j]) * smooth(0.5, 1, ch[PINCH])));
   ch[KNUCKLE] = fist * smooth(0.35, 0.7, curl[0]);
   // The forearm's turn: the palm's side against where it faces with the forearm turned right in,
   // for a hand pointing this way (down for one pointing ahead or across, at the camera for one held up).
@@ -385,7 +389,7 @@ export class HandReader {
     let g: HandPose | 'space' | null = null;
     if (Math.min(i, least) > (is('fist') ? 0.42 : 0.55)) g = 'fist';
     else if (i < (is('point') ? 0.4 : 0.28) && least > (is('point') ? 0.35 : 0.48)) g = 'point';
-    else if (ch[PINCH] > (is('space') ? 0.35 : 0.8)) g = 'space';
+    else if (ch[PINCH] > (is('space') ? 0.55 : 0.8)) g = 'space';
     else if (this.swings.length >= (is('wave') ? 1 : 3)) g = 'wave';
     else if (ch[ROLL] > (is('palmUp') ? 0.6 : 0.75)) g = 'palmUp';
     else if (Math.max(i, m, r, l) < 0.2 && s.spread > (is('open') ? 0.25 : 0.4)) g = 'open';

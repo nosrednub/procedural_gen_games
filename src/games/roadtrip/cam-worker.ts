@@ -5,6 +5,7 @@
 // hands it over as it is, and a classic worker can't read one. The braces keep its names its own.)
 {
 interface Tracker {
+  close(): void;
   detectForVideo(image: ImageBitmap | ImageData, ts: number): { landmarks: unknown; worldLandmarks: unknown; handedness?: unknown; handednesses?: unknown };
 }
 let tracker: Tracker | null = null;
@@ -41,7 +42,8 @@ async function init(d: { bundle: string; wasm: string; model: string }): Promise
   if (tracker && gpu < 60) return 'GPU';
   // (No GPU, or one only in name, drawn in software: the plain processor is quicker.)
   const cpu: Tracker = await make('CPU');
-  if (time(cpu) >= gpu) return 'GPU';
+  if (time(cpu) >= gpu) return cpu.close(), 'GPU';
+  tracker?.close();
   tracker = cpu;
   return 'CPU';
 }
