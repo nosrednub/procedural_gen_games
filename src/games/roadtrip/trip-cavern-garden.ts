@@ -7,7 +7,7 @@ import type { RNG } from '../../engine/rng';
 import { HALO, SPARK, type Solid, type V3 } from './trip-geo';
 import type { CavernPlan, Place } from './trip-cavern-plan';
 import type { Part, RoadLamp } from './trip-cavern-piece';
-import { roofAt } from './trip-cavern-rock';
+import { lump, roofAt } from './trip-cavern-rock';
 
 const CAPS = [0x4fd8c0, 0xf08a5a, 0x9a7cf0, 0xe8c860, 0x5fb8f0].map((h) => new THREE.Color(h));
 const STEM = new THREE.Color(0xd8d0c0);
@@ -63,12 +63,6 @@ export function fern(solid: Solid, r: RNG, x: number, y: number, z: number, size
       prev = [a, b];
     }
   }
-}
-
-/** A cushion of moss, or a boulder: a low lump. */
-export function lump(solid: Solid, r: RNG, x: number, y: number, z: number, rad: number, h: number, c: THREE.Color): void {
-  const ph = r.range(0, 6);
-  solid.lathe(x, y - h * 0.25, z, [[rad, 0], [rad * 0.98, h * 0.45], [rad * 0.72, h * 0.9], [rad * 0.3, h * 1.18], [0.02, h * 1.25]], 9, c, 0, (i, a) => 1 + 0.16 * Math.sin(a * 2 + ph + i) + 0.1 * Math.sin(a * 5 + ph));
 }
 
 interface Shroom { s: number; d: number; h: number; hue: number }

@@ -58,7 +58,7 @@ export const lake: Part = {
       const R = r.range(3, 7);
       const v = r.range(0.5, 1) / R * (r.chance(0.5) ? 1 : -1);
       const m = r.int(1, 4);
-      for (let k = 0; k < m; k++) glow.dot(q[0], q[1], q[2], r.range(0.9, 1.9), PALE, r.range(0.55, 0.9), FISH, r.next() * 0.2 + k * 0.07, v, R + k * 1.3, 0);
+      for (let k = 0; k < m; k++) glow.dot(q[0], q[1], q[2], r.range(0.7, 1.4), PALE, r.range(0.22, 0.42), FISH, r.next() * 0.2 + k * 0.07, v, R + k * 1.3, 0);
     }
     for (let i = 0; i < 12; i++) {
       const s = r.range(s0, s1), d = r.chance(0.75) ? r.range(8, 70) : -r.range(10, 60);

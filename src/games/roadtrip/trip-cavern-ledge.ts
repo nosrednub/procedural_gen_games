@@ -3,9 +3,9 @@
 // what goes past closest, so there is always something between the hand and the drop.
 import * as THREE from 'three';
 import type { Part } from './trip-cavern-piece';
-import { fern, lump } from './trip-cavern-garden';
+import { fern } from './trip-cavern-garden';
 import { cluster } from './trip-cavern-crystal';
-import { boulder, rockOf, spike } from './trip-cavern-rock';
+import { boulder, lump, rockOf, spike } from './trip-cavern-rock';
 import { edge } from './trip-cavern-road';
 import { bridgeAt } from './trip-cavern-plan';
 

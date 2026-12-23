@@ -7,7 +7,7 @@ import type { RNG } from '../../engine/rng';
 import { HALO, SPARK, type Solid, type V3 } from './trip-geo';
 import type { CavernPlan, Place } from './trip-cavern-plan';
 import type { Part, RoadLamp } from './trip-cavern-piece';
-import { boulder, roofAt, rockOf, spike, wallAt } from './trip-cavern-rock';
+import { lump, roofAt, rockOf, spike, wallAt } from './trip-cavern-rock';
 
 const HUES = [0x5fe0e8, 0x8f7cf0, 0xe07ad8, 0x6fa8ff, 0x7af0c0].map((h) => new THREE.Color(h));
 /** Metres between the clusters by the road. */
@@ -132,7 +132,7 @@ export const crystals: Part = {
       const c = HUES[(Math.floor(plan.noise(s * 0.012, 9.5 + (pl.seed % 13)) * 4.99) + (r.chance(0.3) ? 1 : 0)) % 5];
       const n = r.int(4, 7), L = r.range(2.5, 6.5);
       const k0 = p.at(s, wd - 0.6, y - 2.6);
-      boulder(solid, r, k0[0], k0[1], k0[2], 3.8, 4.6, RK);
+      lump(solid, r, k0[0], k0[1], k0[2], 3.6, 4.4, RK);
       for (let k = 0; k < n; k++) {
         const w: V3 = [v[0] / l + r.range(-0.5, 0.5), v[1] / l + r.range(-0.5, 0.6), v[2] / l + r.range(-0.5, 0.5)];
         const m = Math.hypot(...w);

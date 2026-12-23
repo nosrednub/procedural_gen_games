@@ -229,6 +229,12 @@ export function boulder(solid: Solid, r: RNG, x: number, y: number, z: number, r
   for (let i = 0; i < n; i++) solid.face3(T[(i + 1) % n], T[i], m, A);
 }
 
+/** A cushion of moss, or a knob of worn rock: a low lump. */
+export function lump(solid: Solid, r: RNG, x: number, y: number, z: number, rad: number, h: number, c: THREE.Color): void {
+  const ph = r.range(0, 6);
+  solid.lathe(x, y - h * 0.25, z, [[rad, 0], [rad * 0.98, h * 0.45], [rad * 0.72, h * 0.9], [rad * 0.3, h * 1.18], [0.02, h * 1.25]], 9, c, 0, (i, a) => 1 + 0.16 * Math.sin(a * 2 + ph + i) + 0.1 * Math.sin(a * 5 + ph));
+}
+
 /** A spike of dripstone: rings swelling and pinching from the root to the tip. `h` < 0 hangs down. */
 export function spike(solid: Solid, r: RNG, x: number, y: number, z: number, rad: number, h: number, c: THREE.Color, sides = 7): void {
   const n = Math.abs(h) > 14 ? 7 : 5;

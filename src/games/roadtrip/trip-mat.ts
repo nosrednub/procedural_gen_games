@@ -161,6 +161,13 @@ const SOLID_FRAG = /* glsl */ `
       ink = hair * 0.4 * step(0.4, big.g);
       ink = max(ink, (1.0 - smoothstep(0.0, 0.16, fine.b)) * 0.42 * near * step(0.53, big.g));
       alb *= 0.9 + 0.2 * step(0.5, fine.r) * near + 0.1 * (1.0 - near);
+      // Underfoot and close by: grit and small stones, each with its dark side.
+      if (an.y > 0.75 && dist < 26.0) {
+        float a = texture2D(uNoise, uv / 3.1).g, b = texture2D(uNoise, (uv + vec2(0.05, 0.035)) / 3.1).g;
+        float w = fwidth(a) + 0.01, k = 1.0 - smoothstep(9.0, 26.0, dist);
+        float stone = smoothstep(0.63 - w, 0.63 + w, a), shade = smoothstep(0.63 - w, 0.63 + w, b) * (1.0 - stone);
+        alb *= 1.0 + k * (0.3 * stone - 0.38 * shade) - k * 0.12 * step(0.62, fine.g);
+      }
     } else {
       // A face of something built: an ink line round it, a little under two pixels at any distance.
       vec2 e = min(vFace.xy, vFace.zw - vFace.xy);
