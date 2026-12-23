@@ -186,6 +186,10 @@ const FRAG = /* glsl */ `
   uniform float uDim;
   uniform float uAll;
   uniform float uFade;
+  // 1 for an arm down in the lap: the door and the seat in front shade it as they do the legs (body3d.ts), and a
+  // tunnel's lamps sweep over it as over them. (The arm at the window has the window's light, compose.ts.)
+  uniform float uLap;
+  uniform vec3 uTun;
   const float PI = 3.14159265;
 
   ${WINDOW_SUN_GLSL}
@@ -214,9 +218,11 @@ const FRAG = /* glsl */ `
     // (Blended across the glass, never switched at it: a hand resting on the window line would
     // otherwise flash light and dark as it rocks in and out.)
     float sunVis = mix(sunIn, sunOut, smoothstep(uWinZ - 0.03, uWinZ + 0.05, vPos.z));
+    sunVis *= mix(1.0, smoothstep(0.35, 0.6, vPos.y), uLap);
+    float low = mix(1.0, mix(0.74, 1.0, smoothstep(0.3, 0.8, vPos.y)), uLap);
     float nail = vMat.x, cloth = smoothstep(0.4, 0.6, vMat.y);
     #ifdef INK
-      vec3 col = inkOn(cloth) * paintLight(open, 0.0);
+      vec3 col = inkOn(cloth) * paintLight(open, 0.0) * low;
     #else
     float palm = smoothstep(0.1, 0.9, vSkin.z) * (1.0 - cloth);
     // How big a pixel is on the skin (m).
@@ -288,7 +294,8 @@ const FRAG = /* glsl */ `
     // Where the sleeve ends on the arm.
     ink = max(ink, stroke(vMat.y - 0.5, fwidth(vMat.y), line * 0.7) * 0.85);
     // ---- The light on it ----
-    vec3 light = paintLight(open, k.x);
+    vec3 light = paintLight(open, k.x) * low;
+    light += uTun * 0.5 * uLap * seam(N.z * 0.6 + N.y * 0.3 - 0.1) * smoothstep(0.35, 0.85, vPos.y);
     // The cabin's own light at night, in one flat step each: the tablet's screen when it is awake (it lies on
     // the seat: less of it reaches a hand out at the window), and the dash ahead.
     vec3 toTab = uTabPos - vPos;
@@ -329,6 +336,8 @@ export function skinMaterial(): THREE.ShaderMaterial {
       uDim: { value: 1 },
       uAll: { value: 0 },
       uSide: { value: 1 },
+      uLap: { value: 0 },
+      uTun: { value: new THREE.Color(0, 0, 0) },
       uTwist: { value: 0 },
       uFlap: { value: 0 },
       uTime: { value: 0 },

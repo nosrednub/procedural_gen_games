@@ -45,6 +45,7 @@ import type { HandIntent } from './hand-intent';
 import { HandMotion, type MotionIn, type IdleKind, PITCH, ROLL, YAW, TFAN, TH, FAN, FLEX, PINCH, OX, OY, TUCK, POSES } from './hand-motion';
 import { buildArmGeometry, FINGERS, UPPER, FORE, foreSize, B_FINGER } from './hand3d-mesh';
 import { skinMaterial } from './hand3d-mat';
+import { LapArm, type LapInput, type LapPlace } from './hand3d-lap';
 import { ArmRig, DEG, V, clamp, smooth, span, FLEX_MIN, FLEX_MAX, TW_MIN, TW_MAX, WG_EXT } from './arm-rig';
 import { LAYOUT } from './interior';
 import { GLASS_TOP } from './cabin-side';
@@ -364,6 +365,10 @@ export interface Hand3DInput {
   free?: boolean;
   /** The player's own hand on camera (cam-input.ts), laid over the hand's motion. */
   live?: MotionIn['live'];
+  /** For the other arm (hand3d-lap.ts): how hard the car swings sideways (m/s²), something great just came by, the music's beat (below 0: none). */
+  swing?: number;
+  event?: boolean;
+  beat?: number;
 }
 
 // ---- Testing aids: window.__hand ----
@@ -397,6 +402,10 @@ if (typeof window !== 'undefined') {
     /** Rest the arm on the door this way ('hang', 'top', 'chin'), keep it up (false), or null to hand it back. */
     rest(k: RestKind | false | null) {
       if (current) current.rest.force = k;
+    },
+    /** Hold the other hand somewhere ('thigh', 'knee', ...), or null to hand it back. */
+    lap(k: LapPlace | null) {
+      if (current) current.left.force = k;
     },
     /** Force the forearm's roll asked (0 palm down .. 1 palm up), or null to hand it back. */
     roll(k: number | null) {
@@ -513,6 +522,8 @@ export class Hand3D extends ArmRig {
   /** The child's legs, torso and belt (body3d.ts), and the lower cabin below the painting (cabin-lower.ts). */
   readonly body3d: Body3D;
   readonly lower: CabinLower;
+  /** The other arm, in the lap (hand3d-lap.ts). */
+  readonly left: LapArm;
   readonly motion = new HandMotion();
   /** The arm let down to rest on the door (hand-rest.ts). */
   readonly rest: Rest;
@@ -635,7 +646,8 @@ export class Hand3D extends ArmRig {
     // The rest of the child (the legs, the torso, the belt) and the lower cabin, drawn in the same pass.
     this.body3d = new Body3D(seed, this.mat.uniforms);
     this.lower = new CabinLower(this.mat.uniforms);
-    this.root.add(this.body3d.root, this.lower.mesh);
+    this.left = new LapArm(geometry, this.mat.uniforms, this.body3d, seed);
+    this.root.add(this.body3d.root, this.lower.mesh, this.left.root);
     this.root.traverse((o) => o.layers.set(HAND_LAYER));
     this.S.copy(SHOULDER);
     this.handQ.identity();
@@ -1142,7 +1154,30 @@ export class Hand3D extends ArmRig {
     bi.t = o.t;
     bi.view = o.view ?? null;
     this.body3d.update(bi);
+    this.lap(o);
     this.ms = performance.now() - t0;
+  }
+  /** What the other arm is told each frame (one object, filled in again). */
+  private lapIn: LapInput = { t: 0, speed: 0, swing: 0, event: false, beat: -1, other: false, glass: 0, lean: 0, arm: new Float64Array(12), view: null };
+  /** The other arm, after the body it lies on: it is told what this one is doing, and keeps out of its way. */
+  private lap(o: Hand3DInput): void {
+    const l = this.lapIn;
+    l.t = o.t;
+    l.speed = o.speed;
+    l.swing = o.swing ?? 0;
+    l.event = !!o.event;
+    l.beat = o.beat ?? -1;
+    l.other = this.motion.idleKind !== null || (this.rest.arm > 0.02 && this.rest.arm < 0.98);
+    l.glass = this.glassG;
+    l.lean = this.torso.length();
+    l.view = o.view ?? null;
+    const a = l.arm;
+    const tip = this.uAw.set(0.12, 0, 0).applyQuaternion(this.handQ).add(this.W);
+    this.S.toArray(a as unknown as number[], 0);
+    this.E.toArray(a as unknown as number[], 3);
+    this.W.toArray(a as unknown as number[], 6);
+    tip.toArray(a as unknown as number[], 9);
+    this.left.update(l);
   }
   /**
    * The body's lean (car space, m): where the torso has moved the shoulder, eased (0 with the window
@@ -2493,6 +2528,7 @@ export class Hand3D extends ArmRig {
     // (Seen from outside only the arm is drawn: the rest of the child and the lower cabin are the back seat's.)
     this.body3d.root.visible = !cam;
     this.lower.mesh.visible = !cam;
+    this.left.root.visible = !cam;
     if (!cam || !win) {
       this.root.position.set(0, 0, 0);
       U.uAll.value = 0;

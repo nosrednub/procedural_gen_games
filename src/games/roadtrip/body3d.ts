@@ -381,9 +381,11 @@ const adiff = (a: number, b: number) => {
  * 1 shin, 2 foot. A child's leg: a soft round thigh, a small kneecap standing proud, the shin's
  * ridge down the front, the calf full behind and a little inside, the ankle bones each side. Shorts
  * to above the knee, their hem rolled and hanging lower behind, folds falling from it; a sock with a
- * folded cuff; a trainer with a rubber sole and toe cap, two straps and a heel tab.
+ * folded cuff; a trainer with a rubber sole and toe cap, two straps and a heel tab. (Returns how many rings the leg has.)
  */
-function legBind(B: Bind, bone0: number, inner: number): void {
+const LEG_SEG = 22;
+const TORSO_SEG = 48;
+function legBind(B: Bind, bone0: number, inner: number): number {
   const K = L1;
   const A = L1 + L2;
   // [x, half depth (front/back), half width]
@@ -453,8 +455,9 @@ function legBind(B: Bind, bone0: number, inner: number): void {
   // (Close together at the hem: its roll, and its edge between two rings a millimetre apart.)
   const hemRings = [-0.028, -0.022, -0.016, -0.011, -0.007, -0.0035, -0.0006, 0.0006, 0.0012, 0.004, 0.009, 0.015, 0.022, 0.03].map((d) => HEM_U + d);
   const xs = [...range(-0.08, 0.2, 0.028), ...hemRings, ...range(0.285, K + 0.25, 0.017), ...range(K + 0.255, A + 0.02, 0.007)];
-  sweep(B, xs, 22, ring, what, (u, v, w, a) => [at(u, a), v, w], P_LEG, [true, false]);
+  sweep(B, xs, LEG_SEG, ring, what, (u, v, w, a) => [at(u, a), v, w], P_LEG, [true, false]);
   shoeBind(B, bone0 + 2, A);
+  return xs.length;
 }
 
 /**
@@ -682,7 +685,7 @@ function torsoHit(p: V3, d: V3): V3 {
   const t = (lo + hi) / 2;
   return [p[0] + d[0] * t, p[1] + d[1] * t, p[2] + d[2] * t];
 }
-function torsoBind(B: Bind, lower: number, upper: number): void {
+function torsoBind(B: Bind, lower: number, upper: number): number {
   // (Rings closer together up at the shoulders, and more of each ring's points round the sides, where the
   // shoulders' balls are.)
   const lin = (a: number, b: number, n: number) => Array.from({ length: n }, (_, i) => a + ((b - a) * i) / (n - 1));
@@ -690,7 +693,7 @@ function torsoBind(B: Bind, lower: number, upper: number): void {
   sweep(
     B,
     xs,
-    48,
+    TORSO_SEG,
     (x, a) => {
       const th = a + 0.2 * Math.sin(2 * a);
       const t = torsoRay(x, th);
@@ -701,6 +704,53 @@ function torsoBind(B: Bind, lower: number, upper: number): void {
     P_TORSO,
     [true, true],
   );
+  return xs.length;
+}
+
+// ---- Where the child's own skin and clothes are, for the arm that lies on them (hand3d-lap.ts) ----
+/** The legs' and the torso's thickness round their bones, read off the bind shapes: rows along the bone every GRID m, GRID_A round. */
+const GRID = 0.01;
+const GRID_A = 48;
+interface Round {
+  x0: number;
+  rows: number;
+  /** Across (y): where the middle is that the radius is measured from. */
+  y0: number;
+  r: Float64Array;
+}
+/** The table for one swept part: its rings from vertex `from`, `rings` of them, `seg` points a ring. */
+function roundOf(B: Bind, from: number, rings: number, seg: number, y0: number): Round {
+  // (A ring's points aren't all at one x, near the shorts' hem, nor evenly round: each column is read along x, then across.)
+  const x0 = B.pos[from * 3];
+  const x1 = B.pos[(from + (rings - 1) * seg) * 3];
+  const rows = Math.floor((x1 - x0) / GRID) + 1;
+  const r = new Float64Array(rows * GRID_A);
+  const ang = new Float64Array(seg);
+  const col = new Float64Array(seg);
+  for (let n = 0; n < rows; n++) {
+    const x = x0 + n * GRID;
+    for (let i = 0; i < seg; i++) {
+      let k = from + i;
+      for (let j = 0; j < rings - 2 && B.pos[(k + seg) * 3] < x; j++) k += seg;
+      const a = B.pos[k * 3];
+      const b = B.pos[(k + seg) * 3];
+      const t = b > a ? clamp((x - a) / (b - a), 0, 1) : 0;
+      const y = B.pos[k * 3 + 1] + (B.pos[(k + seg) * 3 + 1] - B.pos[k * 3 + 1]) * t - y0;
+      const z = B.pos[k * 3 + 2] + (B.pos[(k + seg) * 3 + 2] - B.pos[k * 3 + 2]) * t;
+      const an = Math.atan2(z, y);
+      ang[i] = an < -1e-9 ? an + Math.PI * 2 : Math.max(0, an);
+      col[i] = Math.hypot(y, z);
+    }
+    for (let q = 0; q < GRID_A; q++) {
+      const a = (q / GRID_A) * Math.PI * 2;
+      let i = 0;
+      while (i < seg - 1 && ang[i + 1] <= a) i++;
+      const j = (i + 1) % seg;
+      const d = (j === 0 ? Math.PI * 2 : ang[j]) - ang[i];
+      r[n * GRID_A + q] = col[i] + (col[j] - col[i]) * clamp((a - ang[i]) / (d || 1), 0, 1);
+    }
+  }
+  return { x0, rows, y0, r };
 }
 
 /** A slow random walk, eased (calm fidgets). */
@@ -893,10 +943,13 @@ export class Body3D {
 
   constructor(seed: number, shared: Record<string, THREE.IUniform>) {
     const B = this.bind;
-    legBind(B, 0, 1);
+    const legN = legBind(B, 0, 1);
+    this.legR = [roundOf(B, 0, legN, LEG_SEG, 0)];
+    const leg1 = B.pos.length / 3;
     legBind(B, 3, -1);
+    this.legR.push(roundOf(B, leg1, legN, LEG_SEG, 0));
     const torso0 = B.pos.length / 3;
-    torsoBind(B, 6, 7);
+    this.torsoR = roundOf(B, torso0, torsoBind(B, 6, 7), TORSO_SEG, 0.01);
     const torso1 = B.pos.length / 3;
     // Smooth normals for the bind shapes, from the faces.
     {
@@ -1030,6 +1083,97 @@ export class Body3D {
   }
   private buckleStart = 0;
   private buckleN = 0;
+  /** The legs' (right, left) and the torso's thickness round their bones. */
+  private legR: Round[];
+  private torsoR: Round;
+
+  /** The left shoulder joint as posed (car space): the mirror of the right one on the chest, which no reach has carried off. */
+  leftShoulder(out: THREE.Vector3): THREE.Vector3 {
+    return out.set(SH_X, SH_Y, -SH_Z).applyMatrix4(this.mats[7]);
+  }
+
+  /**
+   * A spot on a leg's top (0 the right leg, 1 the left), `u` m down it from the hip (past the knee: on the shin) and `a`
+   * radians round it from its front (toward the child's right): into `o`, the point, the way out of the skin there, and
+   * the way down the leg along the skin (three numbers each, car space).
+   */
+  legSpot(leg: number, u: number, a: number, o: Float64Array): void {
+    const T = this.legR[leg];
+    const e = this.mats[leg * 3 + (u > L1 ? 1 : 0)].elements;
+    const g = clamp((u - T.x0) / GRID, 0, T.rows - 1.001);
+    const n = Math.floor(g);
+    const f = g - n;
+    let q = (a / (Math.PI * 2)) * GRID_A;
+    q -= Math.floor(q / GRID_A) * GRID_A;
+    const i = Math.floor(q) % GRID_A;
+    const j = (i + 1) % GRID_A;
+    const h = q - Math.floor(q);
+    const at = (row: number) => T.r[row * GRID_A + i] * (1 - h) + T.r[row * GRID_A + j] * h;
+    const r = at(n) * (1 - f) + at(n + 1) * f;
+    // (The skin's slope along the leg, over a hand's breadth: the palm bridges the small folds.)
+    const lo = Math.max(0, n - 3);
+    const hi = Math.min(T.rows - 1, n + 4);
+    const sl = (at(hi) - at(lo)) / ((hi - lo) * GRID);
+    const c = Math.cos(a);
+    const s = Math.sin(a);
+    const x = u - (u > L1 ? L1 : 0);
+    const k = 1 / Math.sqrt(1 + sl * sl);
+    for (let m = 0; m < 3; m++) {
+      const X = e[m];
+      const R = e[4 + m] * c + e[8 + m] * s;
+      o[m] = e[12 + m] + X * x + R * r;
+      o[3 + m] = (R - X * sl) * k;
+      o[6 + m] = (X + R * sl) * k;
+    }
+  }
+
+  /**
+   * How far clear of the child's own body each of `n` balls is (m; below 0 inside it): `P` holds five numbers a ball, its
+   * middle (car space), its radius, and 0 where the torso isn't to be asked about (the top of the arm comes out of it);
+   * the gaps go into `out`. (All at once and in and out through arrays: numbers handed over one at a time make garbage.)
+   */
+  gaps(P: Float64Array, n: number, out: Float64Array): void {
+    for (let i = 0; i < n; i++) out[i] = 9;
+    for (let part = 0; part < 6; part++) {
+      const torso = part > 3;
+      const T = torso ? this.torsoR : this.legR[part >> 1];
+      const e = this.mats[torso ? part + 2 : (part >> 1) * 3 + (part & 1)].elements;
+      const x0 = torso ? (part === 4 ? TORSO_BOT : CHEST_X) : part & 1 ? L1 : T.x0;
+      const x1 = torso ? (part === 4 ? CHEST_X : TORSO_TOP) : part & 1 ? L1 + L2 : L1;
+      const off = part === 1 || part === 3 ? L1 : 0;
+      // (The tummy's bone is stretched along itself.)
+      const sx = e[0] * e[0] + e[1] * e[1] + e[2] * e[2];
+      const str = Math.sqrt(sx);
+      for (let i = 0; i < n; i++) {
+        const b = i * 5;
+        if (torso && P[b + 4] === 0) continue;
+        const dx = P[b] - e[12];
+        const dy = P[b + 1] - e[13];
+        const dz = P[b + 2] - e[14];
+        const x = (dx * e[0] + dy * e[1] + dz * e[2]) / sx + off;
+        const y = dx * e[4] + dy * e[5] + dz * e[6] - T.y0;
+        const z = dx * e[8] + dy * e[9] + dz * e[10];
+        const rho = Math.sqrt(y * y + z * z);
+        const past = (x < x0 ? x0 - x : x > x1 ? x - x1 : 0) * str;
+        if (rho - 0.17 - P[b + 3] > out[i] || past - P[b + 3] > out[i]) continue;
+        const cx = x < x0 ? x0 : x > x1 ? x1 : x;
+        let g = (cx - T.x0) / GRID;
+        g = g < 0 ? 0 : g > T.rows - 1.001 ? T.rows - 1.001 : g;
+        const m = Math.floor(g);
+        const f = g - m;
+        let q = (Math.atan2(z, y) / (Math.PI * 2)) * GRID_A;
+        if (q < 0) q += GRID_A;
+        const j = Math.floor(q) % GRID_A;
+        const j1 = (j + 1) % GRID_A;
+        const h = q - Math.floor(q);
+        const r =
+          (T.r[m * GRID_A + j] * (1 - h) + T.r[m * GRID_A + j1] * h) * (1 - f) + (T.r[(m + 1) * GRID_A + j] * (1 - h) + T.r[(m + 1) * GRID_A + j1] * h) * f;
+        const d = rho - r;
+        const gap = (past > 0 ? (d > 0 ? Math.sqrt(d * d + past * past) : past) : d) - P[b + 3];
+        if (gap < out[i]) out[i] = gap;
+      }
+    }
+  }
   /** The belt's points in the torso's bind space (constructor). */
   private beltOver: V3 = [0, 0, 0];
   private beltChest: number[] = [];
@@ -1320,6 +1464,8 @@ export class Body3D {
     }
   }
 
+  /** The left arm is in the picture. */
+  withArm = false;
   private pv = new THREE.Vector3();
   private pm = new THREE.Matrix4();
   private seen(view: THREE.PerspectiveCamera, S: THREE.Vector3): boolean {
@@ -1330,6 +1476,8 @@ export class Body3D {
     // (The toes, the chest's front.)
     for (let leg = 2; leg < 6; leg += 3) if (this.inPicture(this.pv.set(0.02, 0.17, 0).applyMatrix4(this.mats[leg]))) return true;
     if (this.inPicture(this.torsoPoint(0.25, 0.08, 0, this.pc))) return true;
+    // (And wherever some of the left arm shows, so it never comes out of nothing: hand3d-lap.ts asks.)
+    if (this.withArm) return true;
     // (The shoulder: where the arm's joint is in the picture, the sleeve's end would be, so the shoulder it
     // comes out of is drawn. Nearer the edge than that, the sleeve itself hides it.)
     const q = this.pc.copy(S).applyMatrix4(this.pm);

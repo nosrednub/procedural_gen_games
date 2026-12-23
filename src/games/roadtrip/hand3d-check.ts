@@ -555,7 +555,8 @@ export function picture(h: Hand3D, cam: THREE.Camera, W: number, H: number, o: {
     o.extra.traverse((x) => x.layers.set(HAND_LAYER));
     R.root.add(o.extra);
   }
-  const rt = new THREE.WebGLRenderTarget(W, H, { type: THREE.FloatType, depthBuffer: true });
+  // (Two layers, as in the game's pass: the arm goes in the first here, the body and the lower cabin in the second.)
+  const rt = new THREE.WebGLRenderTarget(W, H, { type: THREE.FloatType, depthBuffer: true, count: 2 });
   const prevRT = ren.getRenderTarget();
   const prevClear = ren.getClearColor(new THREE.Color());
   const prevAlpha = ren.getClearAlpha();
@@ -577,6 +578,9 @@ export function picture(h: Hand3D, cam: THREE.Camera, W: number, H: number, o: {
   cam.updateMatrixWorld(true);
   const buf = new Float32Array(W * H * 4);
   ren.readRenderTargetPixels(rt, 0, 0, W, H, buf);
+  const under = new Float32Array(W * H * 4);
+  ren.readRenderTargetPixels(rt, 0, 0, W, H, under, undefined, 1);
+  for (let i = 0; i < buf.length; i++) buf[i] += under[i];
   ren.setRenderTarget(prevRT);
   ren.setClearColor(prevClear, prevAlpha);
   rt.dispose();
