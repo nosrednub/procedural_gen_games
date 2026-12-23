@@ -683,3 +683,32 @@ test('walking and stroking along the door, the arm lies on it without a jerk and
   expect(r.most, 'change of step (m)').toBeLessThan(0.006);
   expect(r.low, 'how deep the forearm goes in the door (m)').toBeGreaterThan(-0.012);
 });
+
+test('Play: letting go of a gesture, the wrist and the elbow never jerk', async ({ trip: page }) => {
+  await ready(page, 'play');
+  const r = await page.evaluate(() => {
+    const w = window as any;
+    const h = w.__hand.hand;
+    const out: Record<string, number> = {};
+    for (const pose of ['pinch', 'fist', 'point']) {
+      // (From a clear spot in the middle of the window, held still.)
+      w.__hand.tip([820, 330]);
+      w.__hand.force({ pose: 'flat', strength: 1 });
+      w.__rt.run(90);
+      w.__hand.force({ pose, strength: 1 });
+      w.__rt.run(90);
+      w.__hand.force({ pose: 'flat', strength: 1 });
+      const P: any[] = [];
+      let most = 0;
+      for (let i = 0; i < 60; i++) {
+        w.__rt.run(1);
+        P.push([h.E.clone(), h.W.clone()]);
+        if (P.length > 2) for (const k of [0, 1]) most = Math.max(most, P[i][k].clone().sub(P[i - 1][k]).sub(P[i - 1][k].clone().sub(P[i - 2][k])).length());
+      }
+      out[pose] = most;
+    }
+    w.__hand.release();
+    return out;
+  });
+  for (const [pose, most] of Object.entries(r)) expect(most, `${pose} let go: change of step (m)`).toBeLessThan(0.007);
+});

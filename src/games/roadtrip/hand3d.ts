@@ -252,6 +252,8 @@ const REST_CURL = [
 const X_REST = [-0.332, -0.242];
 /** How far a resting forearm presses into the door's top (m, negative: skin and rubber give). */
 const REST_GIVE = -0.002;
+/** Where the pads meet in a pinch, from the index finger's tip (m, the hand's frame). */
+const PINCH_AT = [-0.0005, 0.0025, 0.0005];
 const ONE = new THREE.Vector3(1, 1, 1);
 const POINT = POSES.indexOf('point');
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
@@ -2828,38 +2830,38 @@ export class Hand3D {
   private tcRes = V();
   private tWas = new Float64Array(5);
   private tSeen = false;
-  private thumbChain(ch: Float32Array, out: THREE.Matrix4[] | null, res: THREE.Vector3 = this.tcRes, dt = 0): THREE.Vector3 {
+  private thumbChain(ch: Float32Array, out: THREE.Matrix4[], res: THREE.Vector3, dt: number): THREE.Vector3 {
     this.thumbAngles(ch);
     const ang = this.tAng;
     // (As drawn, no joint turns faster than a quick thumb can: fingers snapping open all at once can ask for it.)
-    if (out) {
-      const was = this.tWas;
-      const most = this.tSeen ? THUMB_RATE * dt : 9;
-      this.tSeen = true;
-      for (let i = 0; i < 5; i++) was[i] = ang[i] = was[i] + clamp(ang[i] - was[i], -most, most);
-    }
+    const was = this.tWas;
+    const most = this.tSeen ? THUMB_RATE * dt : 9;
+    this.tSeen = true;
+    for (let i = 0; i < 5; i++) was[i] = ang[i] = was[i] + clamp(ang[i] - was[i], -most, most);
     const fwd = ang[0], opp = ang[1], f0 = ang[2];
     const q = this.tcQ.copy(this.qX.setFromAxisAngle(this.Xax, -opp)).multiply(this.qY.setFromAxisAngle(this.Yax, -fwd)).multiply(this.thumbRot).multiply(this.qR.setFromAxisAngle(this.Xax, -THUMB_ROLL * Math.max(0, opp))).multiply(this.qZ.setFromAxisAngle(this.Zax, -f0));
     const p = res.set(THUMB.cmc[0], THUMB.cmc[1], THUMB.cmc[2]);
     for (let j = 0; j < 3; j++) {
       if (j > 0) q.multiply(this.qZ.setFromAxisAngle(this.Zax, -ang[2 + j]));
-      if (out) out[j].compose(p, q, ONE);
+      out[j].compose(p, q, ONE);
       p.add(this.tcV.set(THUMB.len[j], 0, 0).applyQuaternion(q));
     }
     return p;
   }
 
   private alIdx = V();
-  private alTh = V();
   private alOut = V();
   private alA = V();
   private alB = V();
-  /** The base pose's anchor in the hand's frame, blended as the poses blend (as the painted hand did). */
+  /**
+   * The base pose's anchor in the hand's frame, blended as the poses blend (as the painted hand did).
+   * (A pinch's is where the pads meet, from the index alone: the thumb is found by trial, and as the fingers open
+   * its tip wanders by a centimetre a frame, which moved the whole hand.)
+   */
   private anchorLocal(): THREE.Vector3 {
     const M = this.motion;
     const ch = M.base;
     const idx = this.fingerChain(ch, 0, null, this.alIdx);
-    const th = this.thumbChain(ch, null, this.alTh);
     const out = this.alOut.set(0, 0, 0);
     let sum = 0;
     for (let i = 0; i < POSES.length; i++) {
@@ -2867,7 +2869,7 @@ export class Hand3D {
       if (w < 1e-4) continue;
       const p = POSES[i];
       const mcp = FINGERS[0].mcp;
-      const a = p === 'pinch' ? this.alA.copy(idx).add(th).multiplyScalar(0.5) : p === 'fist' ? this.alA.set(mcp[0], mcp[1], mcp[2]).add(this.alB.set(0.008, 0, 0)) : idx;
+      const a = p === 'pinch' ? this.alA.set(idx.x + PINCH_AT[0], idx.y + PINCH_AT[1], idx.z + PINCH_AT[2]) : p === 'fist' ? this.alA.set(mcp[0], mcp[1], mcp[2]).add(this.alB.set(0.008, 0, 0)) : idx;
       out.addScaledVector(a, w);
       sum += w;
     }
