@@ -4,10 +4,11 @@
 // slab and pads for the palm, a lofted oval forearm, the upper arm in a T-shirt
 // sleeve), blended where flesh joins flesh, then meshed with surface nets on a
 // 1.2 mm grid (a coarse pass first, exact values only near the surface) and given
-// smooth normals from the field's gradient. Each vertex also gets skin weights
+// normals from the field's gradient, smoothed for the flat painted tones (hand3d-ink.ts). Each vertex also gets skin weights
 // (by which part of the body it belongs to and where along that part's bones),
-// baked ambient occlusion, and a few masks the skin shader uses: nails, flushed
-// skin (knuckles, fingertips, palm), thin parts that glow against the light, cloth.
+// baked ambient occlusion, and a few masks the paint uses: nails, joints, the palm's
+// side, cloth. The triangles come in two groups: the arm, and a thinned shell of it that
+// the ink outline is drawn from.
 //
 // Bind space: the wrist joint at the origin, the hand along +x, the back of the hand
 // +y, the little finger's side +z (a right hand, palm down: the thumb is at -z), the
@@ -15,6 +16,7 @@
 // pose (more than any pose spreads them) so no finger is meshed fused to the next.
 import * as THREE from 'three';
 import { CHILD } from './child-body';
+import { smoothNormals, thinShell } from './hand3d-ink';
 
 type V3 = [number, number, number];
 
@@ -27,7 +29,7 @@ const GIRTH = CHILD.armGirth;
 export const ELBOW_X = -FORE;
 export const SHOULDER_X = -FORE - UPPER;
 /** Where the T-shirt's sleeve ends: a little over half way down the upper arm. */
-const SLEEVE_HEM = SHOULDER_X + UPPER * 0.57;
+export const SLEEVE_HEM = SHOULDER_X + UPPER * 0.57;
 export interface FingerDef {
   /** The knuckle (MCP joint). */
   mcp: V3;
@@ -181,9 +183,19 @@ function prof(t: number): [number, number] {
   let i = 0;
   while (i < PROF.length - 2 && t > PROF[i + 1][0]) i++;
   const a = PROF[i], b = PROF[i + 1];
-  let f = (t - a[0]) / (b[0] - a[0]);
-  f = f * f * (3 - 2 * f);
-  return [a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
+  // (A smooth curve through the rows, its slope at each the average of the two sides': an eased step from
+  // row to row stood still at every one, and the forearm came out in soft lumps.)
+  const h = b[0] - a[0];
+  const f = (t - a[0]) / h;
+  const f2 = f * f, f3 = f2 * f;
+  const at = (c: 1 | 2) => {
+    const slope = (j: number) => {
+      const p = PROF[Math.max(0, j - 1)], q = PROF[Math.min(PROF.length - 1, j + 1)];
+      return (q[c] - p[c]) / (q[0] - p[0]);
+    };
+    return (2 * f3 - 3 * f2 + 1) * a[c] + (f3 - 2 * f2 + f) * h * slope(i) + (3 * f2 - 2 * f3) * b[c] + (f3 - f2) * h * slope(i + 1);
+  };
+  return [at(1), at(2)];
 }
 function dForearm(px: number, py: number, pz: number): number {
   const t = (px - FA0) / (FA1 - FA0);
@@ -354,6 +366,8 @@ export interface ArmGeometry {
 }
 
 const H = 0.0012;
+/** The nail mask's value at the nail's rim. */
+export const NAIL_EDGE = 0.4;
 
 export function buildArmGeometry(): ArmGeometry {
   const t0 = performance.now();
@@ -453,11 +467,14 @@ export function buildArmGeometry(): ArmGeometry {
   const SI = new Uint16Array(nv * 4);
   const SW = new Float32Array(nv * 4);
   const AO = new Float32Array(nv);
-  const MAT = new Float32Array(nv * 4); // nail, flush, thin, cloth
-  const SIDE = new Float32Array(nv * 2); // finger side facing a neighbour (k-1, k+1 sides), palm side
-  // Skin detail: distance along the bone to the nearest finger joint (m, its creases), which face of
-  // the joint (+ back, - palm), the palm-side mask (its paler, rougher skin), where along the nail.
+  const MAT = new Float32Array(nv * 2); // nail, cloth
+  // For the ink and the tones: distance along the bone to the nearest finger joint (m, its crease), how far
+  // round to its back (+1) or its pad side (-1) the point faces, the palm-side mask (paler), where along the nail.
   const SKIN = new Float32Array(nv * 4);
+  /** Passes of smoothing the shading normals take (hand3d-ink.ts). */
+  const soft = new Uint8Array(nv);
+  /** 1 at the nail's middle to 0 well outside it, NAIL_EDGE at its rim: even steps outward, so the rim is a clean oval however the triangles fall. */
+  const nailAt = (u: number, w: number) => Math.max(0, 1 - Math.hypot(u, w) * (1 - NAIL_EDGE));
   const e = 0.0004;
   const frames = bindFrames();
   const inv = frames.map((m) => m.clone().invert());
@@ -514,8 +531,9 @@ export function buildArmGeometry(): ArmGeometry {
     };
     /** Distance along a bone (in its bind frame) and across it. */
     const local = (b: number) => tmp.set(x, y, z).applyMatrix4(inv[b]);
-    let nail = 0, flush = 0, thin = 0.12, cloth = 0, sideA = 0, sideB = 0;
-    let jd = 0.02, jside = 0, palmSide = 0, nailU = 0;
+    let nail = 0, cloth = 0, root = false;
+    // (Off the fingers, as if well short of the first joint: no line where their skin begins.)
+    let jd = -0.02, jside = 0, palmSide = 0, nailU = 0;
     if (region === R_ARM || region === R_SLEEVE) {
       if (x < ELBOW_X + 0.016) {
         const a = ss(ELBOW_X - 0.016, ELBOW_X + 0.016, x);
@@ -534,8 +552,8 @@ export function buildArmGeometry(): ArmGeometry {
         add(B_HAND, hw);
       }
       cloth = region === R_SLEEVE ? 1 : 0;
-      // The elbow flushes a little.
-      flush = Math.max(0, 1 - Math.abs(x - ELBOW_X) / 0.03) * 0.5;
+      // (The palm's paler skin runs out over the wrist, not to a line.)
+      palmSide = ss(-0.15, -0.55, ny_) * ss(-0.05, 0.012, x);
     } else if (region === R_PALM) {
       const hw = ss(-0.012, 0.012, x);
       add(B_FA + 3, 1 - hw);
@@ -564,9 +582,7 @@ export function buildArmGeometry(): ArmGeometry {
       add(B_THUMB, near);
       used += near;
       add(B_HAND, hw - used);
-      flush = (ny_ < -0.4 ? 0.55 : 0) + Math.max(0, 1 - Math.min(...FINGERS.map((f) => Math.hypot(x - f.mcp[0], y - f.mcp[1] - 0.009, z - f.mcp[2]))) / 0.007) * 0.6;
-      palmSide = ss(-0.15, -0.55, ny_);
-      thin = 0.18 + 0.3 * Math.max(0, Math.abs(z) / 0.03 - 0.7);
+      palmSide = ss(-0.15, -0.55, ny_) * ss(-0.05, 0.012, x);
     } else if (region === R_THUMB) {
       const l = local(B_THUMB);
       const s = l.x;
@@ -578,19 +594,17 @@ export function buildArmGeometry(): ArmGeometry {
       add(B_THUMB, base * (1 - a1));
       add(B_THUMB + 1, base * a1 * (1 - a2));
       add(B_THUMB + 2, base * a2);
-      thin = 0.35 + 0.65 * ss(j1 - 0.01, j2, s);
-      flush = ss(j2, j2 + 0.015, s) * 0.7;
       // The nail: on the thumb's back, over the last bone.
       const ld = tmp.set(x, y, z).applyMatrix4(inv[B_THUMB + 2]);
       const nl = THUMB.len[2];
       const u = (ld.x - nl * 0.58) / (nl * 0.42);
       const r = THUMB.r[3] * 0.98;
       const nb = new THREE.Vector3(nx_, ny_, nz_).transformDirection(inv[B_THUMB + 2]);
-      if (nb.y > 0.25) nail = Math.max(0, 1 - Math.hypot(u, ld.z / (r * 0.95)) ** 6) * ss(0.25, 0.55, nb.y);
+      if (nb.y > 0.25) nail = nailAt(u, ld.z / (r * 0.95));
       nailU = Math.min(1, Math.max(0, (u + 1) / 2));
       // The thumb's two joints: creases across the back, one deep line across the pad side.
       const jt = Math.abs(s - j1) < Math.abs(s - j2) ? j1 : j2;
-      if (s > 0.01) (jd = s - jt), (jside = nb.y > 0.15 ? 1 : nb.y < -0.15 ? -1 : 0);
+      if (s > 0.01) (jd = s - jt), (jside = nb.y);
       palmSide = ss(-0.15, -0.55, nb.y);
     } else {
       // A finger.
@@ -598,6 +612,7 @@ export function buildArmGeometry(): ArmGeometry {
       const f = FINGERS[k];
       const s = local(B_FINGER + k * 3).x;
       const j1 = f.len[0], j2 = j1 + f.len[1];
+      root = s < 0.007;
       // (The back of the finger's root, over the knuckle, stays with the hand a little longer: see the palm's.)
       const kb = ss(0.2, 0.6, ny_) * ss(f.mcp[1], f.mcp[1] + 0.004, y);
       const base = ss(-0.007, 0.006, s) * (1 - kb) + ss(0.0, 0.009, s) * kb;
@@ -607,25 +622,18 @@ export function buildArmGeometry(): ArmGeometry {
       add(B_FINGER + k * 3, base * (1 - a1));
       add(B_FINGER + k * 3 + 1, base * a1 * (1 - a2));
       add(B_FINGER + k * 3 + 2, base * a2);
-      thin = 0.55 + 0.45 * ss(0.005, j1, s);
       const ld = tmp.set(x, y, z).applyMatrix4(inv[B_FINGER + k * 3 + 2]);
       const nl = f.len[2];
-      flush = ss(nl * 0.25, nl * 0.9, ld.x) * (ld.x > 0 ? 0.8 : 0);
-      // Joints flush a touch on the back.
       const nb = new THREE.Vector3(nx_, ny_, nz_).transformDirection(inv[B_FINGER + k * 3 + 2]);
-      if (ny_ > 0.3) flush = Math.max(flush, (Math.max(0, 1 - Math.abs(s - j1) / 0.0045) * 0.45 + Math.max(0, 1 - Math.abs(s - j2) / 0.0035) * 0.3) * ny_);
       // The nail: an oval on the back of the last bone, out to the tip.
       const u = (ld.x - nl * 0.55) / (nl * 0.47);
       const r = f.r[3];
-      if (nb.y > 0.2) nail = Math.max(0, 1 - Math.hypot(u, ld.z / (r * 0.86)) ** 6) * ss(0.2, 0.55, nb.y);
+      if (nb.y > 0.2) nail = nailAt(u, ld.z / (r * 0.86));
       nailU = Math.min(1, Math.max(0, (u + 1) / 2));
-      // Sides that face a neighbour (darkened when the fingers close up).
       const ln = new THREE.Vector3(nx_, ny_, nz_).transformDirection(inv[B_FINGER + k * 3]);
-      if (k > 0) sideA = Math.max(0, -ln.z);
-      if (k < 3) sideB = Math.max(0, ln.z);
-      // The knuckle, the middle and the last joint: creases across the back, lines across the pad side.
+      // The knuckle, the middle and the last joint: lines across the pad side, and across the back but for the knuckle.
       const jt = [0, j1, j2].reduce((a, b) => (Math.abs(s - b) < Math.abs(s - a) ? b : a));
-      if (s > -0.004) (jd = s - jt), (jside = ln.y > 0.15 ? 1 : ln.y < -0.15 ? -1 : 0);
+      if (s > -0.004) (jd = s - jt), (jside = jt === 0 ? Math.min(0, ln.y) : ln.y);
       palmSide = ss(-0.15, -0.55, ln.y);
     }
     // Keep the four strongest weights.
@@ -636,12 +644,10 @@ export function buildArmGeometry(): ArmGeometry {
       SI[v * 4 + i] = list[i]?.[0] ?? 0;
       SW[v * 4 + i] = list[i] ? list[i][1] / sum : 0;
     }
-    MAT[v * 4] = nail;
-    MAT[v * 4 + 1] = Math.min(1, flush);
-    MAT[v * 4 + 2] = Math.min(1, thin);
-    MAT[v * 4 + 3] = cloth;
-    SIDE[v * 2] = sideA;
-    SIDE[v * 2 + 1] = sideB;
+    MAT[v * 2] = nail;
+    MAT[v * 2 + 1] = cloth;
+    // How much of the sculpt's lumps the shading may keep: the fingers a little, the hand and the arm hardly any.
+    soft[v] = region === R_FINGER ? (root ? 80 : 7) : region === R_THUMB ? 12 : region === R_PALM ? 80 : 80;
     SKIN[v * 4] = Math.max(-0.02, Math.min(0.02, jd));
     SKIN[v * 4 + 1] = jside;
     SKIN[v * 4 + 2] = palmSide;
@@ -653,9 +659,15 @@ export function buildArmGeometry(): ArmGeometry {
   geo.setAttribute('skinIndex', new THREE.BufferAttribute(SI, 4));
   geo.setAttribute('skinWeight', new THREE.BufferAttribute(SW, 4));
   geo.setAttribute('aAO', new THREE.BufferAttribute(AO, 1));
-  geo.setAttribute('aMat', new THREE.BufferAttribute(MAT, 4));
-  geo.setAttribute('aSide', new THREE.BufferAttribute(SIDE, 2));
+  geo.setAttribute('aMat', new THREE.BufferAttribute(MAT, 2));
   geo.setAttribute('aSkin', new THREE.BufferAttribute(SKIN, 4));
-  geo.setIndex(nv > 65535 ? new THREE.Uint32BufferAttribute(index, 1) : new THREE.Uint16BufferAttribute(index, 1));
+  // The ink outline's shell (hand3d-ink.ts): a second, far shorter list of triangles over the same vertices.
+  const cloth = (v: number) => MAT[v * 2 + 1];
+  const shell = thinShell(P, N, index, cloth, -0.02);
+  smoothNormals(N, index, (v) => soft[v], cloth);
+  const all = index.concat(shell);
+  geo.addGroup(0, index.length, 0);
+  geo.addGroup(index.length, shell.length, 1);
+  geo.setIndex(nv > 65535 ? new THREE.Uint32BufferAttribute(all, 1) : new THREE.Uint16BufferAttribute(all, 1));
   return { geometry: geo, ms: performance.now() - t0 };
 }
