@@ -250,7 +250,7 @@ export const wreck: Part = function* (p) {
   const rng = p.rng(800);
   if (Math.max(plan.amount(p.s0, 'wreck'), plan.amount(p.s1, 'wreck'), plan.amount(p.s0 + 40, 'wreck')) <= 0) return;
   for (let i = 0; i < 44; i++) {
-    const s = rng.range(p.s0, p.s1), d = rng.chance(0.3) ? -rng.range(7.4, 40) : rng.range(5.6, 60), z = rng.next();
+    const s = rng.range(p.s0, p.s1), d = rng.chance(0.3) ? -rng.range(8.2, 40) : rng.range(6.9, 60), z = rng.next();
     if (rng.next() > plan.amount(s, 'wreck')) continue;
     if (Math.abs(s - wreckAt(pl)) < 30 && d > 9 && d < 28) continue;
     if (i % 4 === 0) rock(solid, p.on(s, d, -0.4), 0.7 + z * 2.4, 0.6 + z * 2.2, rng, hex(0x6c7480), MOSS);
@@ -305,7 +305,7 @@ export const wreck: Part = function* (p) {
   const mast = (x: number, h: number, r: number) => (solid.bar(W(x, 5, 0), W(x, h, 0), r, OAK, 8, r * 0.6), W(x, h, 0));
   mast(-7, 21, 0.38);
   mast(8, 12.5, 0.4);
-  solid.bar(W(9, 13, 0), W(17, 1.5, -11), 0.34, OAK, 7, 0.2);
+  solid.bar(W(9, 13, 0), W(17, 1.2, -8.2), 0.34, OAK, 7, 0.2);
   solid.bar(W(L / 2 - 1, 8.6, 0), W(L / 2 + 9, 12.8, 0), 0.26, OAK, 6, 0.12);
   for (const [y, w, h] of [[17.6, 5.2, 4.6], [11.6, 6.4, 5]] as const) {
     solid.bar(W(-7, y, -w), W(-7, y, w), 0.15, OAK, 5);

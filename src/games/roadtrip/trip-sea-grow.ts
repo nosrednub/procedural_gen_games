@@ -164,7 +164,7 @@ export function kelp(g: Solid, at: V3, h: number, rng: RNG, c: THREE.Color, ligh
   const m = Math.round((h / 0.5) * leaf);
   for (let i = 1; i <= m; i++) {
     const u = (i + rng.range(-0.3, 0.3)) / (m + 0.4);
-    const q = p(Math.min(1, u)), a = i * 2.4 + ph, len = rng.range(1.2, 2.1) * (0.7 + 0.5 * Math.sin(u * 3)) * (leaf < 0.5 ? 1.4 : 1), w = len * 0.13;
+    const q = p(Math.min(1, u)), a = i * 2.4 + ph, len = rng.range(1.2, 2.1) * (0.7 + 0.5 * Math.sin(u * 3)) * (leaf < 0.5 ? 1.4 : leaf > 0.9 ? 0.8 : 1), w = len * 0.13;
     const dx = Math.cos(a), dz = Math.sin(a), k = give(u), col = t.copy(c).lerp(light, 0.25 + 0.75 * rng.next() * u).clone();
     const b = g.count;
     const S = [[0, 0.25, 0], [0.3, 1, 0.1], [0.68, 0.85, 0.02], [1, 0.05, -0.2]];

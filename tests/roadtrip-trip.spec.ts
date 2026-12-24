@@ -37,7 +37,7 @@ test('the start card: "Under the mountain" is chosen and put back, and the rows 
   const under = page.getByRole('button', { name: 'Under the mountain' });
   await expect(under).toBeVisible();
   await expect(page.getByText('Season', { exact: true })).toBeVisible();
-  expect(asked.filter((u) => /trip-(cavern|mat|geo)/.test(u)), 'the open road fetches none of the trip').toEqual([]);
+  expect(asked.filter((u) => /\/trip-[a-z]/.test(u)), 'the open road fetches none of the trip').toEqual([]);
   expect(await page.evaluate(() => (window as any).__rtCavern), 'and runs none of it').toBeUndefined();
   await tap(page, under);
   await page.waitForURL(/trip=cavern/);

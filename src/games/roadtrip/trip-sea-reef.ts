@@ -324,13 +324,13 @@ export const forest: Part = function* (p) {
   const rng = p.rng(300);
   for (let i = 0; i < 170; i++) {
     const s = rng.range(p.s0, p.s1), near = i < 20;
-    const d = near ? rng.range(4.5, 7.5) : i % 4 === 0 ? -rng.range(7.5, 40) : 7 + Math.pow(rng.next(), 1.4) * 62;
+    const d = near ? rng.range(4.9, 7.6) : i % 4 === 0 ? -rng.range(7.5, 40) : 7 + Math.pow(rng.next(), 1.4) * 62;
     // (In groves, with glades of light between them.)
     const grove = plan.noise(s / 24 + 11, d / 20 + 7);
     if (rng.next() > plan.amount(s, 'kelp') * 1.5 || (!near && grove < 0.43)) continue;
     const at = p.on(s, d, -0.1), h = (p.top(s) - (at[1] - p.at(s, 0, 0)[1])) * rng.range(0.62, 1.04);
     const c = KELP.clone().lerp(WEED, rng.next() * 0.35);
-    kelp(solid, at, h, rng, c, KELP2, near ? 1 : Math.abs(d) > 34 ? 0.42 : 0.72);
+    kelp(solid, at, h, rng, c, KELP2, near ? 0.99 : Math.abs(d) > 34 ? 0.42 : 0.72);
     if (i % 3 === 0) rock(solid, p.on(s, d, -0.15), rng.range(0.4, 0.9), rng.range(0.3, 0.7), rng, STONE, MOSS);
     if (near) p.thing('kelp', s, [at[0], p.at(s, 0, 1.3)[1], at[2]], i);
     if (i % 10 === 9) yield;

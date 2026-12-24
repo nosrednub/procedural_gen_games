@@ -153,33 +153,34 @@ export class Guests {
     const g = this.list.find((q) => q.id === id)!;
     return g.on ? g.p : null;
   }
-  private place: Place | null = null;
+  private last = 0;
   /** The road position where a guest's visit in place `p` begins. */
   begins(g: Guest, p: Place): number {
     return p.s0 + (p.s1 - p.s0) * g.from;
   }
   update(dt: number, car: CarView): void {
     const R = this.c.route;
-    this.place = this.plan.placeAt(car.s);
     for (const g of this.list) {
       g.on = false;
-      const p = this.place;
+      const p = this.plan.placeAt(car.s);
       if (p.kind === g.kind) {
         const b = this.begins(g, p);
-        if (car.s < b) g.shy = g.want = 0;
+        // (Before it, or put somewhere else along the road: as if it had never been touched.)
+        if (car.s < b || Math.abs(car.s - this.last) > 40) g.shy = g.want = 0;
         g.shy += clamp(g.want - g.shy, 0, dt * 38);
         const u = (car.s - b + (car.s > b ? g.shy : 0)) / g.long;
         if (u > 0 && u < 1) {
           g.on = true;
           this.o.roll = 0;
-          const at = (q: number, out: THREE.Vector3) => {
+          // (Its course is against the car: touched, it gets on with leaving, and is not further along the road for it.)
+          const at = (q: number, go: number, out: THREE.Vector3) => {
             g.course(q, this.o);
-            const s = Math.max(0, b + q * g.long + this.o.a);
+            const s = Math.max(0, car.s + go + this.o.a);
             R.worldOf(s, this.o.d, this.w);
             return out.set(this.w.x, R.roadY(car.s) + this.o.y, this.w.z);
           };
-          at(u, this.p0);
-          at(Math.min(1, u + 0.012), this.p1);
+          at(Math.min(1, u + 0.012), 0.012 * g.long, this.p1);
+          at(u, 0, this.p0);
           g.p.copy(this.p0);
           this.dir.subVectors(this.p1, this.p0);
           const L = Math.max(1e-3, Math.hypot(this.dir.x, this.dir.z));
@@ -193,6 +194,7 @@ export class Guests {
       }
       if (g.mesh.visible !== g.on) g.mesh.visible = g.on;
     }
+    this.last = car.s;
   }
   private dir = new THREE.Vector3();
   private q = new THREE.Quaternion();

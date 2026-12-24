@@ -973,7 +973,7 @@ Object.assign(window, {
       return hits;
     },
     get hand() {
-      return { handX, handY, tilt: handTilt, palm: handPalm, air: { buffet: handAir.buffet, gust: handAir.gust, tunnel: handAir.tunnel, bridge: handAir.bridge, k: arm.airK }, tip: [...handTip], drawn: arm.tipAt, ms: arm.ms, outside: arm.outside, gesture: (k: 'spread' | 'wave') => arm.poke(k), following, score: play.score, mode, intent, pose: play.pose, targets: play.targets.map((x) => `${x.name}:${Math.round(x.err)}`) };
+      return { handX, handY, tilt: handTilt, palm: handPalm, air: { buffet: handAir.buffet, gust: handAir.gust, tunnel: handAir.tunnel, bridge: handAir.bridge, water: handAir.water, k: arm.airK }, tip: [...handTip], drawn: arm.tipAt, ms: arm.ms, outside: arm.outside, gesture: (k: 'spread' | 'wave') => arm.poke(k), following, score: play.score, mode, intent, pose: play.pose, targets: play.targets.map((x) => `${x.name}:${Math.round(x.err)}`) };
     },
     step(n: number, dt = 1 / 60) {
       for (let k = 0; k < n; k++) (step(dt), k < n - 1 && pose());
