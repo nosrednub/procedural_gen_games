@@ -151,7 +151,7 @@ export function drawMap(cv: HTMLCanvasElement, d: MapData, u: number): void {
   // Landscape names, on alternating sides of the road, with a leader tick.
   g.font = `700 ${Math.max(11, 13 * u + 3)}px ui-rounded, "Avenir Next", "Trebuchet MS", system-ui, sans-serif`;
   g.textBaseline = 'middle';
-  let side = 1;
+  let side = seat.dir(1);
   const placed: { x: number; y: number }[] = [];
   const nx = (q: number) => {
     const p = route.at(q);
