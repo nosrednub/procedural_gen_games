@@ -38,13 +38,13 @@ const LIT: Record<PlaceKind, Lit> = {
 const DUSK = { horizon: c(0xf0a884), overhead: c(0x35407c), glow: c(0xffc078), cloud: c(0xecd2d0), key: c(0xffb884), up: c(0xb0a4cc), down: c(0xa88894) };
 /** How the Earth and the moon stand on the way up: at road position s, how wide (half, degrees) and how high (degrees). */
 type Key = [number, number][];
-const EARTH_A: Key = [[340, 88], [420, 78], [520, 55], [600, 30], [680, 20], [760, 16], [960, 13]];
-const EARTH_E: Key = [[340, -90], [420, -78], [520, -46], [600, -17], [680, 3], [760, 10], [960, 17]];
-const EARTH_Z: Key = [[340, 75], [600, 62], [960, 50]];
+const EARTH_A: Key = [[340, 88], [420, 78], [520, 55], [600, 30], [680, 20], [760, 16], [960, 12.5]];
+const EARTH_E: Key = [[340, -90], [420, -78], [520, -46], [600, -17], [680, 3], [760, 10], [960, 15]];
+const EARTH_Z: Key = [[340, 75], [600, 64], [960, 60]];
 const MOON_A: Key = [[0, 5], [340, 7], [480, 14], [600, 26], [680, 45], [760, 72], [900, 88.5]];
 const MOON_E: Key = [[0, 24], [200, 19], [340, 14], [480, 8], [600, -13], [680, -38], [760, -68], [900, -90]];
 const MOON_Z: Key = [[0, 46], [200, 38], [340, 25], [480, 24]];
-const HIGH = 17;
+const HIGH = 15;
 
 export class MoonLight {
   private o: Indoors = { horizon: c(0), overhead: c(0), glow: c(0), glowAmount: 0, glowX: 1, glowZ: 0, clear: 400, far: 9000, mist: 0, mistHeight: 30, mistY: -60, key: c(0), keyDir: new THREE.Vector3(0, 1, 0), fill: c(0), night: 0 };

@@ -17,13 +17,15 @@ import { TripStream, warmOf, type Built } from './trip-stream';
 import { stillWeather } from './trip-hand';
 import { AIR } from './trip-moon-air';
 import { CLOUD, DOWN, MoonPlan } from './trip-moon-plan';
-import { Piece, type Part } from './trip-moon-piece';
+import { CAR, Piece, type Part } from './trip-moon-piece';
 import { moonMats } from './trip-moon-mat';
 import { MoonLight, shell, stars } from './trip-moon-light';
 import { cloud, ground, mountain } from './trip-moon-ground';
 import { ramp } from './trip-moon-way';
+import { boulders, cable, landing, plain, stones } from './trip-moon-plain';
+import { Dust, falling, LIFE_U, lives, warmLife } from './trip-moon-life';
 
-const PARTS: Part[] = [ground, mountain, cloud, ramp];
+const PARTS: Part[] = [ground, mountain, cloud, ramp, boulders, cable, stones, plain, landing];
 
 class MoonGround extends TripStream<Piece> {
   constructor(readonly route: Route, readonly plan: MoonPlan) {
@@ -53,8 +55,9 @@ class MoonGround extends TripStream<Piece> {
     if (p.shade.count) add(p.shade.geometry(), M.shade, 1.2);
     if (p.glass.count) add(p.glass.geometry(), M.glass, 2.5);
     if (p.glow.count) add(p.glow.geometry(), M.glow, 3);
+    for (const m of lives(p)) root.add(m);
     yield;
-    const movers = p.movers.map((m) => ({ m, meshes: [add(m.solid.geometry(), M.solid, 0), ...(m.glow.count ? [add(m.glow.geometry(), M.glow, 3)] : [])] }));
+    const movers = p.movers.map((m) => ({ m, meshes: [m.id.startsWith('shade') ? add(m.solid.geometry(), M.shade, 1.2) : add(m.solid.geometry(), M.solid, 0), ...(m.glow.count ? [add(m.glow.geometry(), M.glow, 3)] : [])] }));
     root.matrixAutoUpdate = false;
     root.updateMatrix();
     // (The ground curves away: what is far off is drawn lower than it stands.)
@@ -79,7 +82,9 @@ export const trip: TripMaker = {
     const land = land0 as MoonGround;
     const light = new MoonLight(plan);
     const M = moonMats();
-    c.scene.add(shell(), stars());
+    c.scene.add(shell(), stars(), falling(plan.mean));
+    const dust = new Dust();
+    c.world.add(dust.mesh);
     (window as unknown as Record<string, unknown>).__rtMoon = { plan, land, light, air: AIR };
     return {
       aim: () => null,
@@ -92,15 +97,23 @@ export const trip: TripMaker = {
       decor: {
         update(dt, t, car) {
           stillWeather(dt, car.speed, 0.12 * (1 - light.space));
+          CAR.s = car.s;
+          CAR.x = car.x;
+          CAR.z = car.z;
           land.move(t);
+          dust.flush();
           if (car.s > CLOUD.from && car.s < DOWN) limitSpeed('among the stars', 13, 0.5, 3);
           else if (car.s >= DOWN) limitSpeed('on the moon', 12.5, 0.5, 3);
         },
         tracks: () => [],
-        warm: () => warmOf([M.solid, M.shade, M.glass, M.glow], ['normal', 'aCol', 'aLit', 'aFace', 'aTag', 'aMove']),
+        warm: () => {
+          const w = warmOf([M.solid, M.shade, M.glass, M.glow], ['normal', 'aCol', 'aLit', 'aFace', 'aTag', 'aMove']), more = warmLife();
+          return { roots: [...w.roots, ...more], done: () => (w.done(), more.forEach((m) => (m.removeFromParent(), (m as THREE.Mesh).geometry.dispose()))) };
+        },
       },
       light(sky, car, t) {
         light.apply(sky, car, t, land.wide);
+        LIFE_U.uFall.value = 0;
       },
     };
   },

@@ -85,13 +85,13 @@ export class MoonPlan extends Places<PlaceKind> implements RoadPlan {
     this.noise = makeNoise2D(new RNG(hash3(seed, 1911, 2)));
   }
 
-  /** The places in the order they come: the first time round as a story, then shuffled (never the way up again, never one twice running). */
+  /** The places in the order they come: the first time round as a story, then shuffled (never the way up again, never one again so soon). */
   private next(): PlaceKind {
     if (!this.queue.length) {
-      const last = this.places[this.places.length - 1]?.kind;
+      const n = this.places.length, last = [this.places[n - 1]?.kind, this.places[n - 2]?.kind];
       const rest: PlaceKind[] = ['plain', 'landing', 'town', 'canyon', 'far'];
       while (rest.length) {
-        const from = rest.filter((k) => this.queue.length || k !== last);
+        const from = rest.filter((k) => this.queue.length || !last.includes(k));
         const k = from[Math.floor(this.rng.next() * from.length) % from.length];
         rest.splice(rest.indexOf(k), 1);
         this.queue.push(k);
@@ -203,6 +203,18 @@ export class MoonPlan extends Places<PlaceKind> implements RoadPlan {
       h += c.rise * (1 + 0.7 * swell) * smoothstep(c.from, c.from + 90, x);
     } else h += c.bank * smoothstep(0, 13, x) + c.hill * (1 + 0.6 * swell) * smoothstep(14, 110, x);
     if (c.pits > 0.03) h += this.bowls(s, d) * smoothstep(0, 1.5, x);
+    if (right && d < 9) {
+      // The soft bank of dust, as high as the hand.
+      const b = this.bank(s);
+      if (b > 0) h = Math.max(h, b * (0.92 + 0.1 * Math.sin(s / 4.7)) * smoothstep(4.5, 5.3, d) * (1 - 0.75 * smoothstep(5.5, 9, d)));
+    }
+    if (right && c.rise && s > DOWN) {
+      const m = this.placeAt(s);
+      if (m.kind === 'far') {
+        const k = this.peak(m), q = Math.hypot(s - k.s, d - k.d) / 58;
+        if (q < 1.3) h += k.h * Math.pow(Math.max(0, 1 - q / 1.3), 1.5) * (0.85 + 0.3 * n(s / 11, d / 11));
+      }
+    }
     if (c.wall > 0.001) {
       // The canyon: two walls, in buttresses and ledges, the near one leaning back out of the window's way.
       const b = n(s / 17 + 200, right ? 3 : 8), e = n(s / 5.5 + 300, d / 9);
@@ -221,6 +233,32 @@ export class MoonPlan extends Places<PlaceKind> implements RoadPlan {
   /** The road's height on the way up, and the moon's ground over the road at s: under the ramp it lies where the moon is. */
   over(s: number, d: number): number {
     return s < DOWN ? MOON - through(RISE, s) + this.rel(s, d) : this.rel(s, d);
+  }
+
+  /** Where in its place s is (0..1). */
+  part(s: number): { kind: PlaceKind; u: number; p: Place } {
+    const p = this.placeAt(s);
+    return { kind: p.kind, u: (s - p.s0) / (p.s1 - p.s0), p };
+  }
+  /** What lies along the road for the hand at s: the lamp cable, the town's rail, the soft bank of dust, the floating stones, or nothing. */
+  along(s: number): 'cable' | 'rail' | 'dust' | 'stones' | '' {
+    const { kind, u } = this.part(s);
+    if (s < DOWN + 40) return '';
+    if (kind === 'plain') return u < 0.4 ? 'cable' : u > 0.47 && u < 0.64 ? 'dust' : u > 0.7 && u < 0.96 ? 'stones' : '';
+    if (kind === 'landing') return u > 0.05 && u < 0.3 ? 'stones' : u > 0.36 && u < 0.94 ? 'cable' : '';
+    if (kind === 'town') return u > 0.06 && u < 0.95 ? 'rail' : '';
+    if (kind === 'far') return u > 0.05 && u < 0.22 ? 'dust' : u > 0.28 && u < 0.94 ? 'cable' : '';
+    return '';
+  }
+  /** How much of the dust bank there is at s: it swells up and dies away. */
+  bank(s: number): number {
+    const { kind, u } = this.part(s);
+    const [a, b] = kind === 'plain' ? [0.46, 0.65] : kind === 'far' ? [0.04, 0.23] : [9, 10];
+    return smoothstep(a, a + 0.03, u) * smoothstep(b, b - 0.03, u);
+  }
+  /** The highest hill of the far side: where she sleeps (trip-moon-far.ts). */
+  peak(p: Place): { s: number; d: number; h: number } {
+    return { s: p.s0 + (p.s1 - p.s0) * 0.56, d: 128, h: 30 };
   }
 
   /** The mountain the road starts on: over the road at s, d across; past its top it falls away under the ramp. */

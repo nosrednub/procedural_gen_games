@@ -24,13 +24,36 @@ export interface Float {
   size: number;
   phase: number;
   c: THREE.Color;
-  /** Its number on the road, the same for the one that draws it and the one that flicks it. */
-  id: number;
 }
+/** A glass lamp on the cable: dark until it is touched (or `lit` from the start). */
+export interface Bud {
+  at: V3;
+  size: number;
+  c: THREE.Color;
+  s: number;
+  lit: boolean;
+}
+/** A small moth going round a lamp: how far out, how fast (radians a second, signed). */
+export interface Moth {
+  at: V3;
+  size: number;
+  phase: number;
+  round: number;
+  speed: number;
+  c: THREE.Color;
+}
+/** Where the car is, for what turns to look after it (set every frame). */
+export const CAR = { s: 0, x: 0, z: 0 };
 
 export class Piece extends RoadPiece {
   readonly things: Thing[] = [];
   readonly floats: Float[] = [];
+  readonly buds: Bud[] = [];
+  readonly moths: Moth[] = [];
+  /** Their draws, once built (trip-moon-life.ts): a hand changes them. */
+  stones: THREE.Mesh | null = null;
+  lampsOn: THREE.Mesh | null = null;
+  halos: THREE.Mesh | null = null;
   /** Lamps, whose light is baked into what stands round them. */
   readonly lamps: Lamp[] = [];
   /** Shadows lying on the ground, and glass. */

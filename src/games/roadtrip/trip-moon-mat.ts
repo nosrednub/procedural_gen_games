@@ -369,9 +369,10 @@ ${POCK_GLSL}
         float e = 0.016 / F * 2.0;
         #define HILL(q) ((0.052 - 0.03 * k) * smoothstep(0.38, 0.78, nz(vec2((q) * F, 0.21 + 0.4 * k)).r) + 0.012 * nz(vec2((q) * F * 4.0, 0.6)).r + 0.004 - 0.02 * (1.0 - hk) * 4.0)
         float h = HILL(a), h1 = HILL(a + e), g = fwidth(rd.y);
-        // Lit on the slopes that face the sun; the ridges' lines run down their faces.
-        float fold = nz(vec2(a * F * 9.0 + rd.y * 3.0, rd.y * 4.0)).r - 0.5;
-        float lit = seam((h1 - h) * side * -90.0 + fold * 1.3 + 0.3, 0.08);
+        // Lit on the slopes that face the sun: spurs run down from the ridge, each with its shaded side.
+        float w = a + side * (h - rd.y) * 0.13;
+        float spur = nz(vec2(w * F * 7.0, 0.35 + 0.3 * k)).r * 0.7 + nz(vec2(w * F * 23.0, 0.8)).r * 0.3;
+        float lit = seam(spur - 0.45 + (h1 - h) * side * -20.0, 0.02);
         vec3 m = uHills * (0.86 + 0.12 * k) * mix(vec3(0.17, 0.16, 0.33), vec3(1.0), lit);
         c = mix(c, m, smoothstep(h + g, h - g, rd.y));
       }

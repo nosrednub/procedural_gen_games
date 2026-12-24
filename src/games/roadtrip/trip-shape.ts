@@ -73,3 +73,31 @@ export function rock(g: Solid, at: V3, r: number, h: number, rng: RNG, c: THREE.
   skin(g, r > 2.5 ? 7 : 5, n, (u, v) => on((0.02 + 0.98 * u) * 1.75, v * TAU), (u) => t.copy(top).lerp(c, Math.min(1, u * 1.7)), kind, () => [x, 0]);
   return on;
 }
+
+const ICO = new THREE.IcosahedronGeometry(1, 1).attributes.position as THREE.BufferAttribute;
+/** A broken rock: `r` wide, `h` high about its middle, all flat faces, a few of them sheared right off. */
+export function crag(g: Solid, at: V3, r: number, h: number, rng: RNG, c: THREE.Color, top = c, kind: number = ROCK): void {
+  const cuts = Array.from({ length: 5 }, () => {
+    const a = rng.range(0, TAU), y = rng.range(-0.1, 0.9), q = Math.sqrt(1 - y * y);
+    return [Math.cos(a) * q, y, Math.sin(a) * q, rng.range(0.55, 0.85)] as const;
+  });
+  const w = wobble(rng, 0.22), sq = rng.range(0.75, 1.15), p = new THREE.Vector3();
+  const on = (i: number): [number, number, number] => {
+    p.fromBufferAttribute(ICO, i).normalize();
+    p.multiplyScalar(w(p.x, p.y, p.z));
+    for (const [x, y, z, d] of cuts) {
+      const o = p.x * x + p.y * y + p.z * z - d;
+      if (o > 0) (p.x -= x * o), (p.y -= y * o), (p.z -= z * o);
+    }
+    return [at[0] + p.x * r, at[1] + p.y * h, at[2] + p.z * r * sq];
+  };
+  for (let i = 0; i < ICO.count; i += 3) {
+    const a = on(i), b = on(i + 1), d = on(i + 2);
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = d[0] - a[0], vy = d[1] - a[1], vz = d[2] - a[2];
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    if (Math.max(a[1], b[1], d[1]) < at[1] - h * 0.6) continue;
+    const k = g.count, l = Math.hypot(nx, ny, nz) || 1;
+    for (const q of [a, b, d]) g.vert(q[0], q[1], q[2], nx, ny, nz, ny / l > 0.55 ? top : c, 0, 0, 0, 0, kind);
+    g.tri(k, k + 1, k + 2);
+  }
+}
