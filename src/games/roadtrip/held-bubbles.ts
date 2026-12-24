@@ -7,7 +7,7 @@
 // On the moon there is no air to blow one: they come off by the hand's own motion, freeze at once, and float beside
 // the car, which nothing slows them against, glittering, until they shatter.
 import * as THREE from 'three';
-import { Build, heldGlaze, heldMaterials, rgb, type Uniforms } from './held-mat';
+import { Build, heldGlaze, heldMaterials, len, rgb, type Uniforms } from './held-mat';
 import type { Hum } from './held-sound';
 import type { Thing, World } from './held';
 
@@ -312,7 +312,7 @@ export class Bubbles implements Thing {
     b[k + 9] = 1e-6;
     this.ends[end]++;
     // (Heard only near by, and not each of a stream of them.)
-    const near = 1 - Math.hypot(b[k] + 0.5, b[k + 1] - 1.2, b[k + 2] - 0.5) / 2.2;
+    const near = 1 - len(b[k] + 0.5, b[k + 1] - 1.2, b[k + 2] - 0.5) / 2.2;
     if (near > 0) W.snap('pop', near * (end === 'ring' ? 0.35 : 0.8));
   }
   /** Those in the air. */

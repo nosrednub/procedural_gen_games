@@ -19,7 +19,7 @@ import type { AirNow } from './hand-air';
 import type { HandIntent } from './hand-intent';
 import { KNUCKLE, N, PITCH, POSES, ROLL, TABLE_OF, TFAN, TUCK, YAW } from './hand-motion';
 import { HAND_LAYER, WIN_Z, type Grip, type Hand3D, type Hand3DInput } from './hand3d';
-import { heldUniforms, type Uniforms } from './held-mat';
+import { heldUniforms, len, type Uniforms } from './held-mat';
 import { Pinwheel } from './held-pinwheel';
 import { Bubbles } from './held-bubbles';
 import { Ribbon } from './held-ribbon';
@@ -652,7 +652,7 @@ export class Held implements Grip, World {
       dx = p.x - ex - k * dx;
       dy = p.y - ey - k * dy;
       dz = p.z - ez - k * dz;
-      const d = Math.hypot(dx, dy, dz);
+      const d = len(dx, dy, dz);
       const r = 0.05 - 0.006 * k;
       if (d < r && d > 1e-6) {
         const f = r / d - 1;

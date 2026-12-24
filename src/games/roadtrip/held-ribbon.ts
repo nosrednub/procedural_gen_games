@@ -7,7 +7,7 @@
 // slips by. What makes it ripple is the air rolling off its two sides in turn: a wave that runs down it at most of the
 // air's own speed, wider toward the free end.
 import * as THREE from 'three';
-import { Build, heldMaterials, rgb, type Uniforms } from './held-mat';
+import { Build, heldMaterials, len, rgb, type Uniforms } from './held-mat';
 import type { Hum } from './held-sound';
 import type { Thing, World } from './held';
 
@@ -141,7 +141,7 @@ export class Ribbon implements Thing {
       vy -= g * h;
       // Which way it runs here (from the last step's points).
       let dx = x - p[k - 3], dy = y - p[k - 2], dz = z - p[k - 1];
-      let d = Math.hypot(dx, dy, dz) || 1;
+      let d = len(dx, dy, dz) || 1;
       dx /= d;
       dy /= d;
       dz /= d;
@@ -154,7 +154,7 @@ export class Ribbon implements Thing {
         air.y += amp * (1.15 * Math.sin(a) + 0.35 * Math.sin(a * 1.618 + 1)) - 0.09 * air.length();
         air.z += 0.6 * amp * Math.sin(a * 0.79 + 0.9);
         let rx = air.x - vx, ry = air.y - vy, rz = air.z - vz;
-        const r = Math.hypot(rx, ry, rz) * W.thick;
+        const r = len(rx, ry, rz) * W.thick;
         const n = rx * dx + ry * dy + rz * dz;
         const ka = 1 - Math.exp(-ALONG * r * h), kc = 1 - Math.exp(-ACROSS * wet * r * h);
         rx -= n * dx;
@@ -187,7 +187,7 @@ export class Ribbon implements Thing {
       dx = at.x - p[k - 3];
       dy = at.y - p[k - 2];
       dz = at.z - p[k - 1];
-      d = Math.hypot(dx, dy, dz);
+      d = len(dx, dy, dz);
       if (d < 1e-9) (dx = tx), (dy = ty), (dz = tz), (d = 1);
       tx = dx / d;
       ty = dy / d;
@@ -244,7 +244,7 @@ export class Ribbon implements Thing {
       let tx = da * p[a] + db * p[b] + dc * p[c] + dd * p[d];
       let ty = da * p[a + 1] + db * p[b + 1] + dc * p[c + 1] + dd * p[d + 1];
       let tz = da * p[a + 2] + db * p[b + 2] + dc * p[c + 2] + dd * p[d + 2];
-      let n = Math.hypot(tx, ty, tz) || 1;
+      let n = len(tx, ty, tz) || 1;
       tx /= n;
       ty /= n;
       tz /= n;
@@ -257,8 +257,8 @@ export class Ribbon implements Thing {
       bx -= k * tx;
       by -= k * ty;
       bz -= k * tz;
-      n = Math.hypot(bx, by, bz);
-      if (n < 1e-6) (bx = tz), (by = 0), (bz = -tx), (n = Math.hypot(bx, bz) || 1);
+      n = len(bx, by, bz);
+      if (n < 1e-6) (bx = tz), (by = 0), (bz = -tx), (n = len(bx, bz, 0) || 1);
       bx /= n;
       by /= n;
       bz /= n;

@@ -5,6 +5,9 @@ import * as THREE from 'three';
 import { INK_FRAG, INK_VERT } from './ink';
 import { WINDOW_SUN_GLSL } from './hand3d-mat';
 
+/** How long a way is. (Math.hypot leaves a scrap of memory behind at every call, and the ribbon asks some hundreds of times a frame.) */
+export const len = (x: number, y: number, z: number) => Math.sqrt(x * x + y * y + z * z);
+
 const VERT = /* glsl */ `
   in vec3 aCol;
   in vec3 aBack;
