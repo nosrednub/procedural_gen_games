@@ -157,8 +157,8 @@ test('words land on what earned them and the prompt beside the hand, reading for
   const off: Record<string, number> = {};
   for (const s of SIDES) {
     await sit(page, s);
-    // (In the window, well to one side of the middle.)
-    const at = [0.44, 0.3];
+    // (In the side window, where the same place turned over is no window: the seat back.)
+    const at = [0.8, 0.5];
     const got = await page.evaluate((at) => {
       const w = window as any;
       document.querySelectorAll('.rtui-toast').forEach((t) => t.remove());
@@ -198,6 +198,26 @@ test('words land on what earned them and the prompt beside the hand, reading for
   expect(Math.abs(off.left - off.right)).toBeLessThan(6);
 });
 
+test('a note rises from the front seat\'s back, on whichever side that is', async ({ trip: page }) => {
+  await start(page, 'play');
+  await page.evaluate(() => (window as any).__rt.stop());
+  await page.waitForFunction(() => !document.getElementById('rtui')!.classList.contains('hush'));
+  const at: Record<string, number> = {};
+  for (const s of SIDES) {
+    await sit(page, s);
+    await page.evaluate((s) => {
+      (window as any).__progress.emit({ kind: 'seen', id: `animal:test-${s}`, title: `test ${s}` });
+    }, s);
+    const get = (s: string) => {
+      const t = [...document.querySelectorAll<HTMLElement>('.rtui-toast.note')].find((e) => e.textContent!.includes(`test ${s}`));
+      return t ? parseFloat(t.style.left) / document.getElementById('rtui')!.clientWidth : null;
+    };
+    at[s] = (await (await page.waitForFunction(get, s, { timeout: limit(30_000) })).jsonValue()) as number;
+  }
+  expect(at.right).toBeLessThan(0.45);
+  expect(at.left + at.right).toBeCloseTo(1, 2);
+});
+
 test('what lies in the corners of the picture changes sides with it; none of it is mirrored', async ({ trip: page }) => {
   await start(page, 'play');
   const mid = () =>
@@ -207,6 +227,7 @@ test('what lies in the corners of the picture changes sides with it; none of it 
           const e = document.querySelector<HTMLElement>(q)!;
           const was = e.style.cssText;
           e.style.display = 'block';
+          e.style.transition = 'none';
           const b = e.getBoundingClientRect();
           const out = { x: (b.left + b.right) / 2 / innerWidth, a: new DOMMatrix(getComputedStyle(e).transform).a };
           e.style.cssText = was;
@@ -365,9 +386,10 @@ test('the player\'s left hand on camera moves the left hand as the right does th
         const n = Math.round(secs * 60);
         for (let i = 0; i < n; i++) {
           w.__sideNow += 1000 / 60;
-          const lean = wave ? Math.sin((i / 60) * 14) * 0.35 : 0;
-          const X = x + (wave ? Math.sin((i / 60) * 14) * 0.02 : 0);
-          const pts = P.map(([a, b]) => [a * Math.cos(lean) + b * Math.sin(lean), b * Math.cos(lean) - a * Math.sin(lean)]).map(([a, b]) => [left ? -a : a, b]);
+          // (A wave from the elbow: leaning a little and going across together.)
+          const lean = wave ? Math.sin((i / 60) * 14) * 0.09 : 0;
+          const X = x + (wave ? Math.sin((i / 60) * 14) * 0.06 : 0);
+          const pts = P.map(([a, b]) => [left ? -a : a, b]).map(([a, b]) => [a * Math.cos(lean) + b * Math.sin(lean), b * Math.cos(lean) - a * Math.sin(lean)]);
           if (i % 2 === 0)
             w.__camDetector.onresult(
               {
@@ -387,8 +409,9 @@ test('the player\'s left hand on camera moves the left hand as the right does th
     for (const s of SIDES) {
       await sit(page, s);
       const left = s === 'left';
-      // Held at the same place for the hand's own side, then moved to the player's right.
-      const from = left ? 0.42 : 0.52;
+      // Held up in the middle (as if for the first time since the page loaded), then moved to the player's right.
+      const from = 0.5;
+      await page.evaluate(() => ((window as any).__cam.reader.cx = NaN));
       await show(left, from, 1.2);
       const a = await show(left, from, 0.4);
       await show(left, from + 0.06, 1);
@@ -412,6 +435,7 @@ test('the player\'s left hand on camera moves the left hand as the right does th
       });
     }
     // The left hand on the left holds the child's as the right hand does on the right: every joint of it.
+    expect(Math.abs(got.left.at[0] - got.right.at[0]), 'and is as easily reached with').toBeLessThan(12);
     got.right.ch.forEach((v: number, i: number) => expect(Math.abs(v - got.left.ch[i]), `joint ${i}`).toBeLessThan(0.12));
   } finally {
     await page.evaluate(() => {
@@ -425,7 +449,7 @@ test('the player\'s left hand on camera moves the left hand as the right does th
 test('sounds with a place change ears on the left; speech does not, and nothing goes quiet in one ear', async ({ page }, info) => {
   test.skip(isTouchProject(info), 'the same on every device');
   // (The one test with the sound on: headless, so nothing is heard.)
-  await page.goto(`/roadtrip.html?sound&${QUERY}`);
+  await page.goto(`/roadtrip.html?sound&${QUERY}&side=left`);
   await page.waitForSelector('#ride');
   await worldReady(page);
   await start(page, 'ride');
@@ -464,15 +488,16 @@ test('sounds with a place change ears on the left; speech does not, and nothing 
       await new Promise((r) => setTimeout(r, 50));
       return db[1] - db[0];
     }, [bus, pan] as const);
-  for (const s of SIDES) {
+  // (The page loaded on the left, then the seats changed while it plays.)
+  for (const s of ['left', 'right'] as const) {
     await sit(page, s);
     const way = s === 'left' ? -1 : 1;
     for (const bus of ['sfxBus', 'dryBus', 'musicBus']) expect((await heard(bus, 1)) * way, `${bus}, panned right, sitting on the ${s}: right over left, dB`).toBeGreaterThan(6);
     expect(await heard('speech', 1), 'speech stays where it is').toBeGreaterThan(20);
     expect(Math.abs(await heard('dryBus', null)), 'a sound with one channel: both ears').toBeLessThan(1);
   }
-  await sit(page, 'right');
-  expect(await heard('dryBus', 1), 'and back').toBeGreaterThan(20);
+  await sit(page, 'left');
+  expect(await heard('dryBus', 1), 'and back').toBeLessThan(-20);
 });
 
 test('the game itself is the same from either side: the road, the hand, the points', async ({ browser }, info) => {
