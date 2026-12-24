@@ -59,18 +59,17 @@ const aids = (page: Page) =>
     };
   });
 
-test.beforeEach(async ({ trip }) => {
-  await start(trip, 'ride');
-  await aids(trip);
-});
-test.afterEach(async ({ trip }) => {
-  await sit(trip, 'right');
-  // (Back on the open road by the start: the next test on this page isn't left waiting at a crossing's gates.)
-  await trip.evaluate(() => (localStorage.removeItem('rt.side'), (window as any).__rt.goTo(300), (window as any).__rt.run(30)));
-});
+/** A page of its own for each test: they go to places far along the road, which the tests that share a trip needn't inherit. */
+const drive = async (page: Page, query = QUERY) => {
+  await openRoadTrip(page, query);
+  await worldReady(page);
+  await start(page, 'ride');
+  await aids(page);
+};
 
-test('the car drives in the right-hand lane of the picture, from either seat, on the straight and round bends', async ({ trip: page }, info) => {
+test('the car drives in the right-hand lane of the picture, from either seat, on the straight and round bends', async ({ page }, info) => {
   test.skip(isTouchProject(info), 'the same on every device');
+  await drive(page);
   for (const s of SIDES) {
     await sit(page, s);
     const got = await page.evaluate(() => {
@@ -94,8 +93,9 @@ test('the car drives in the right-hand lane of the picture, from either seat, on
   }
 });
 
-test('what comes the other way passes on the left of the car, and well clear of it and of the hand', async ({ trip: page }, info) => {
+test('what comes the other way passes on the left of the car, and well clear of it and of the hand', async ({ page }, info) => {
   test.skip(isTouchProject(info), 'the same on every device');
+  await drive(page);
   for (const s of SIDES) {
     await sit(page, s);
     const got = await page.evaluate(() => {
@@ -134,8 +134,9 @@ test('what comes the other way passes on the left of the car, and well clear of 
   }
 });
 
-test('stop lines, lights and signs for us are on our side and face us; theirs on theirs; so with a level crossing\'s gates', async ({ trip: page }, info) => {
+test('stop lines, lights and signs for us are on our side and face us; theirs on theirs; so with a level crossing\'s gates', async ({ page }, info) => {
   test.skip(isTouchProject(info), 'the same on every device');
+  await drive(page);
   test.setTimeout(limit(180_000));
   for (const s of SIDES) {
     await sit(page, s);
@@ -184,8 +185,9 @@ test('stop lines, lights and signs for us are on our side and face us; theirs on
   }
 });
 
-test('the wheel is on the car\'s left as seen, from outside and in the painted cabin', async ({ trip: page }, info) => {
+test('the wheel is on the car\'s left as seen, from outside and in the painted cabin', async ({ page }, info) => {
   test.skip(isTouchProject(info), 'the same on every device');
+  await drive(page);
   for (const s of SIDES) {
     await sit(page, s);
     const z = await page.evaluate(() => {
@@ -221,10 +223,7 @@ for (const trip of ['cavern', 'sea'])
   test(`the ${trip} trip keeps the lane by the sights; from the left seat its road is a one-way road`, async ({ page }, info) => {
     test.skip(isTouchProject(info), 'the same on every device');
     test.setTimeout(limit(180_000));
-    await openRoadTrip(page, `trip=${trip}&seed=744106&manual`);
-    await worldReady(page);
-    await start(page, 'ride');
-    await aids(page);
+    await drive(page, `trip=${trip}&seed=744106&manual`);
     const paint = () =>
       page.evaluate(() => {
         const w = window as any;
@@ -257,5 +256,4 @@ for (const trip of ['cavern', 'sea'])
     expect(left.d).toBeCloseTo(right.d, 2);
     await sit(page, 'right');
     expect((await paint()).yellow, 'and back').toBeGreaterThan(20);
-    await page.evaluate(() => localStorage.removeItem('rt.side'));
   });
