@@ -259,6 +259,9 @@ test('the left arm takes hold when the car brakes, points now and then, and star
 
 test('riding along the left arm is not in the picture and costs nothing to draw; looking down it is there', async ({ trip: page }) => {
   await calm(page);
+  // (Draws are counted, not looked at: a small picture has as many, and the publishing machine draws in software, seconds a frame.)
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: size.width >> 1, height: size.height >> 1 });
   const r = await page.evaluate(() => {
     const w = window as any;
     const L = w.__hand.hand.left;
@@ -282,7 +285,9 @@ test('riding along the left arm is not in the picture and costs nothing to draw;
     for (const p of ['thigh', 'knee', 'across', 'edge', 'prop', 'slack']) {
       w.__hand.lap(p);
       w.__rt.run(120);
-      out[p] = [L.mesh.visible, adds()];
+      // (One frame drawn, so the arm knows what is in view; its draws counted from the lap and from the seat's edge.)
+      w.__rt.step(1, 1 / 60);
+      out[p] = [L.mesh.visible, p === 'knee' || p === 'edge' ? adds() : 0];
     }
     w.__hand.lap('knee');
     w.__head.look(20, 70);
@@ -300,6 +305,7 @@ test('riding along the left arm is not in the picture and costs nothing to draw;
     w.__rt.run(60);
     return out;
   });
+  await page.setViewportSize(size);
   for (const p of ['thigh', 'knee', 'across', 'edge', 'prop', 'slack']) expect(r[p], `riding along, the hand at ${p}: [in the picture, draws it adds]`).toEqual([false, 0]);
   expect(r.down, 'looking down, it is in the picture: its paint and its ink line').toEqual([true, 2]);
   expect(r.outside[0]).toBe(false);

@@ -733,6 +733,11 @@ test('looking down at the feet with the arm on the door, the arm comes up and ne
     const w = window as any;
     const h = w.__hand.hand;
     w.__hand.env({ window: 0 });
+    // (No look down of the child's own while the arm is held on the door here: in the game it would have come up for it.)
+    const head = w.__head.head;
+    head.lookUntil = -1;
+    head.lookNext = head.lastT + 120;
+    w.__rt.run(120, 1 / 60);
     // (Nothing to reach for, whatever the shared trip is passing: the arm is free to lie there.)
     h.update = (o: object) => Object.getPrototypeOf(h).update.call(h, { ...o, auto: true, steer: false, onLine: 0, intent: undefined, live: undefined, free: true });
     let low = 1;
