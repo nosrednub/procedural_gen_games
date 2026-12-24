@@ -5,6 +5,8 @@ import type { Page } from '@playwright/test';
 const pick = (page: Page, id: string) => page.evaluate((k) => document.querySelector<HTMLButtonElement>(`[data-look="hold:${k}"]`)!.click(), id);
 /** The shared trip, riding along with a thing in the hand (nothing resting, no glance down, the window down). */
 async function ride(page: Page, id: string, mode: 'ride' | 'play' = 'ride') {
+  // (The test before may have told the arm of another window than the car's, a shut one.)
+  await page.evaluate(() => (window as any).__hand.env(null));
   await pick(page, id);
   await page.waitForFunction((id) => (window as any).__rt.hold.held?.want === id, id, { timeout: limit(30_000) });
   await start(page, mode);
@@ -15,7 +17,8 @@ async function ride(page: Page, id: string, mode: 'ride' | 'play' = 'ride') {
     w.__hand.rest(false);
     w.__hand.tip([760, 300]);
     w.__rt.run(150);
-    // (The test before may have left the car standing.)
+    // (The test before may have left the car standing, for hours of its time: only a jump along the road lets it go.)
+    if (w.__rt.drive.v < 1) w.__rt.jump(w.__rt.drive.s + 200);
     for (let i = 0; i < 40 && w.__rt.drive.v < 15; i++) w.__rt.run(30);
   });
 }
