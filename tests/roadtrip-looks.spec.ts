@@ -47,6 +47,13 @@ const pics = (page: Page) =>
       return s.map((v) => v / (d.length / 4));
     }),
   );
+/** A page of its own, always at noon: the shared one is at whatever hour the tests before it left, and at night every picture is dark. */
+async function noon(page: Page) {
+  const errors = watchErrors(page);
+  await openRoadTrip(page, `${QUERY}&time=0.12`);
+  await worldReady(page);
+  return errors;
+}
 const apart = (a: number[], b: number[]) => Math.hypot(...a.map((v, i) => v - b[i]));
 
 test('the card: folded away in the seats\' own line, then rows of named swatches, the chosen one ticked', async ({ trip: page }) => {
@@ -82,8 +89,9 @@ test('the card: folded away in the seats\' own line, then rows of named swatches
   await expect(page.locator('[data-look="skin:"]')).toHaveAttribute('aria-pressed', 'false');
 });
 
-test('each choice reaches every part it should, at once, and the small pictures show it', async ({ trip: page }) => {
+test('each choice reaches every part it should, at once, and the small pictures show it', async ({ page }) => {
   test.setTimeout(limit(120_000));
+  const errors = await noon(page);
   const was = await worn(page);
   await fold(page);
   const p0 = await pics(page);
@@ -108,6 +116,7 @@ test('each choice reaches every part it should, at once, and the small pictures 
   // Back as it comes, all as the seed gave it.
   for (const k of ['skin', 'cloth', 'paint']) await pick(page, `${k}:`);
   expect(await worn(page)).toEqual(was);
+  errors.check();
 });
 
 test('the skins: ten, evenly from very fair to very deep, and each drawn on the arm as its swatch', async ({ trip: page }) => {
@@ -377,8 +386,9 @@ const track = (page: Page) =>
   });
 
 for (const car of ['round', 'camper'] as const)
-  test(`the ${car} car: its own inside and outside, its paint, the window as open as ever; and the wagon back again`, async ({ trip: page }, info) => {
+  test(`the ${car} car: its own inside and outside, its paint, the window as open as ever; and the wagon back again`, async ({ page }, info) => {
     test.setTimeout(limit(150_000));
+    const errors = await noon(page);
     const was = await built(page);
     await fold(page);
     const p0 = await pics(page);
@@ -429,6 +439,7 @@ for (const car of ['round', 'camper'] as const)
     await pick(page, 'paint:');
     await drive(page, '');
     expect(await built(page), 'the wagon as it was').toEqual(was);
+    errors.check();
   });
 
 test('the arm moves the same whatever the car', async ({ browser }, info) => {
