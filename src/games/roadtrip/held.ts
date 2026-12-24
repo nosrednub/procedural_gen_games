@@ -135,7 +135,7 @@ const POCKET = (k: Kind) => {
   m.multiply(new THREE.Matrix4().makeRotationY(Math.PI / 2));
   return m.setPosition(PLACE[k], 0.43, WIN_Z - 0.065);
 };
-const WRIST = (k: Kind | '') => new THREE.Vector3(Math.min(-0.1, PLACE[k || 'pinwheel']), 0.75, WIN_Z - 0.15);
+const WRIST = (k: Kind | '', out: THREE.Vector3) => out.set(Math.min(-0.1, PLACE[k || 'pinwheel']), 0.75, WIN_Z - 0.15);
 /** The spot in the picture the hand goes in and out by: low in the middle of the opening, so nothing it holds meets the frame. */
 const BY: Pt = [800, 372];
 
@@ -174,7 +174,8 @@ export class Held implements Grip, World {
   inside = false;
   readonly by = BY;
   reach = 0;
-  readonly at = WRIST('');
+  readonly at = WRIST('', new THREE.Vector3());
+  private readonly to = new THREE.Vector3();
   twist = 0;
   // What the things read.
   readonly mount = new THREE.Matrix4();
@@ -387,13 +388,13 @@ export class Held implements Grip, World {
         else if (arm.motion.withdraw > 0.78 && !this.out()) go('down');
         break;
       case 'down':
-        this.at.lerp(WRIST(this.have || need), 1 - Math.exp(-dt * 9));
+        this.at.lerp(WRIST(this.have || need, this.to), 1 - Math.exp(-dt * 9));
         this.reach = Math.min(1, this.reach + dt / 0.5);
         if (this.reach >= 1 && (arm.W.distanceTo(this.at) < 0.045 || this.phaseT > 1.1) && (this.stow > 0.97 || !this.winds)) go('swap');
         break;
       case 'swap':
         // Let go of the one, then close on the other.
-        this.at.lerp(WRIST(need || this.have), 1 - Math.exp(-dt * 9));
+        this.at.lerp(WRIST(need || this.have, this.to), 1 - Math.exp(-dt * 9));
         if (this.dipping) {
           // (Down into the pot, and out again with soap on it.)
           this.inHand = Math.max(0, this.inHand - dt / 0.6);

@@ -369,24 +369,17 @@ export class Bubbles implements Thing {
 
   draw(W: World, held = true): void {
     const { b } = this;
-    const A = this.at.array as Float32Array;
-    const B = this.be.array as Float32Array;
     let n = 0;
-    const put = (x: number, y: number, z: number, r: number, seed: number, burst: number, stretch: number, film: number) => {
-      const o = n++ * 4;
-      (A[o] = x), (A[o + 1] = y), (A[o + 2] = z), (A[o + 3] = r);
-      (B[o] = seed), (B[o + 1] = burst), (B[o + 2] = stretch), (B[o + 3] = film);
-    };
     for (let k = 0; k < MANY * 12; k += 12)
-      if (b[k + 6] > 0) put(b[k], b[k + 1], b[k + 2], b[k + 6], b[k + 10], Math.min(1, b[k + 9]), (0.17 * b[k + 11] + 0.025) * Math.sin(b[k + 7] * (9 + 0.12 / b[k + 6]) + 1), 0);
+      if (b[k + 6] > 0) this.put(n++, b[k], b[k + 1], b[k + 2], b[k + 6], b[k + 10], Math.min(1, b[k + 9]), (0.17 * b[k + 11] + 0.025) * Math.sin(b[k + 7] * (9 + 0.12 / b[k + 6]) + 1), 0);
     if (held && this.soap > 0 && this.bare <= 0) {
       const at = W.point(0, RING, 0);
       const x = at.x, y = at.y, z = at.z;
-      put(x, y, z, HOOP, 0.3, 0, 0, 1);
+      this.put(n++, x, y, z, HOOP, 0.3, 0, 0, 1);
       if (this.swell > 0.02) {
         const r = this.size * Math.cbrt(this.swell);
         const s = this.behind(W) * r * 0.9;
-        put(x + W.ax.x * s, y + W.ax.y * s, z + W.ax.z * s, r, 0.37, 0, 0.06 * Math.sin(this.t * 31), 0);
+        this.put(n++, x + W.ax.x * s, y + W.ax.y * s, z + W.ax.z * s, r, 0.37, 0, 0.06 * Math.sin(this.t * 31), 0);
       }
     }
     this.geo.instanceCount = n;
@@ -396,6 +389,14 @@ export class Bubbles implements Thing {
     this.g.uT.value = this.t % 1000;
     this.g.uIce.value = W.thick > 0 ? 0 : 1;
     this.hum.level = held && W.thick > 0 ? 0.12 * Math.min(1, W.speed / 17) : 0;
+  }
+  /** One round thing for the card to draw. */
+  private put(n: number, x: number, y: number, z: number, r: number, seed: number, burst: number, stretch: number, film: number): void {
+    const A = this.at.array as Float32Array;
+    const B = this.be.array as Float32Array;
+    const o = n * 4;
+    (A[o] = x), (A[o + 1] = y), (A[o + 2] = z), (A[o + 3] = r);
+    (B[o] = seed), (B[o + 1] = burst), (B[o + 2] = stretch), (B[o + 3] = film);
   }
   /** Testing. */
   get state() {

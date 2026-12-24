@@ -514,7 +514,8 @@ test('the wand is dipped again when its soap is gone, in the pot in the door, an
       if (d < near) (near = d), (down = m[5]);
     }
     const made = th.made;
-    rt.run(120);
+    // (Two or more in the first two seconds, by how the air comes past the hand: the third a little later.)
+    for (let i = 0; i < 300 && th.made - made < 3; i++) rt.run(1);
     return { near, down, wait, seen: [...seen], soap: th.soap, have: h.have, more: th.made - made, heard: h.state.sound.heard.dip - dips };
   });
   expect(r.near, 'right down in it').toBeLessThan(0.05);
