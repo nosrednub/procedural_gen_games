@@ -25,6 +25,8 @@ export const env = {
   windowWant: 0,
   /** The player's own choice for the window (the touch menu): -1 the weather decides, 0 down, 1 up. */
   windowUser: -1,
+  /** Something held is still out of the window (held.ts): the glass waits for it to come in. */
+  windowWait: false,
   /** 0..1 how much the weather should slow the car (the driving reads this). */
   caution: 0,
   /** The weather state's name (clear, fair, overcast, drizzle, rain, storm, fog, snow, blizzard, clearing). */

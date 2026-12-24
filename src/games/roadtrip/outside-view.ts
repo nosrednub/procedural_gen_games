@@ -98,6 +98,8 @@ export class OutsideView {
   pull = 0;
   /** 0..1 the child's window wound up for the outside view. */
   win = 0;
+  /** How far up it goes (1: shut). Something held stands in it, over the edge of the glass (held.ts). */
+  stop = 1;
   private yaw = CHASE.yaw;
   private pitch = CHASE.pitch;
   private dist = CHASE.dist;
@@ -350,7 +352,7 @@ export class OutsideView {
     const e = smooth(this.k);
     this.body.setMode(e > 0.02 ? 'outside' : 'shadow');
     // In rain or snow the window's up anyway (the back seat's glass: env.window).
-    this.body.setWindow(Math.max(smooth(this.win), env.window));
+    this.body.setWindow(Math.max(smooth(this.win) * this.stop, env.window));
     // The arm is drawn only while it's out (the camera sees its layer).
     if (this.pull < 0.98) this.camera.layers.enable(HAND_LAYER);
     else this.camera.layers.disable(HAND_LAYER);

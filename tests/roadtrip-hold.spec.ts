@@ -1,0 +1,322 @@
+// Things held out of the window (hold.ts, held.ts): choosing them, the hand round them, the wind on them, the window.
+import { test, expect, openRoadTrip, worldReady, start, tap, limit, isTouchProject, watchErrors, QUERY } from './helpers';
+import type { Page } from '@playwright/test';
+
+const pick = (page: Page, id: string) => page.evaluate((k) => document.querySelector<HTMLButtonElement>(`[data-look="hold:${k}"]`)!.click(), id);
+/** The shared trip, riding along with a thing in the hand (nothing resting, no glance down, the window down). */
+async function ride(page: Page, id: string, mode: 'ride' | 'play' = 'ride') {
+  await pick(page, id);
+  await page.waitForFunction((id) => (window as any).__rt.hold.held?.want === id, id, { timeout: limit(30_000) });
+  await start(page, mode);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__head.head.lookUntil = -1;
+    w.__head.head.lookNext = w.__head.head.lastT + 900;
+    w.__hand.rest(false);
+    w.__hand.tip([760, 300]);
+    w.__rt.run(150);
+  });
+}
+/** Runs `n` frames and says how the thing is. */
+const go = (page: Page, n: number, dt = 1 / 60) =>
+  page.evaluate(([n, dt]) => {
+    const w = window as any;
+    w.__rt.run(n, dt);
+    return { ...w.__rt.hold.held.state, v: w.__rt.drive.v, window: w.__rt.env.window };
+  }, [n, dt] as const);
+
+test('chosen by key, card, menu and address; remembered; its files fetched only then', async ({ page }, info) => {
+  test.skip(isTouchProject(info), 'the same on every screen (the button under a thumb has its own test)');
+  test.setTimeout(limit(150_000));
+  const errors = watchErrors(page);
+  await openRoadTrip(page, `${QUERY}&hold=nonsense`);
+  await worldReady(page);
+  const held = () => page.evaluate(() => (window as any).__rt.hold.held?.have ?? null);
+  const fetched = () => page.evaluate(() => performance.getEntriesByType('resource').filter((r) => /\/held/.test(r.name)).length);
+  expect([await held(), await fetched()], 'nothing of it is fetched for an empty hand').toEqual([null, 0]);
+  await start(page, 'ride');
+  await page.keyboard.press('g');
+  await page.waitForFunction(() => (window as any).__rt.hold.held?.want === 'pinwheel');
+  expect(await fetched()).toBeGreaterThan(0);
+  expect(await held(), 'it has to be fetched from its place first').toBe('');
+  expect((await go(page, 260)).have).toBe('pinwheel');
+  // The menu's row says what it is, and goes on to the next.
+  const row = page.locator('.rtui-quick button', { hasText: 'In the hand' });
+  // (The corner button opens it on a touch layout.)
+  await page.evaluate(() => (document.body.classList.add('touch'), document.querySelector<HTMLElement>('.rtui-corner')!.click()));
+  await expect(row).toHaveText('In the hand: Pinwheel');
+  await row.evaluate((b: HTMLElement) => b.click());
+  await expect(row).not.toHaveText('In the hand: Pinwheel');
+  await page.evaluate(() => document.querySelector('.rtui-quick')!.classList.remove('open'));
+  // Round to an empty hand, which costs nothing again.
+  const all = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('[data-look^="hold:"]')].map((b) => b.dataset.look!.slice(5)));
+  for (let i = 0; i < all.length && (await page.evaluate(() => (window as any).__rt.hold.held.want)) !== ''; i++) await page.keyboard.press('g');
+  await go(page, 300);
+  expect(await page.evaluate(() => [(window as any).__rt.arm.grip, (window as any).__rt.env.windowWait])).toEqual([null, false]);
+  // On the card it is in the hand at once; the next visit has it still; the address wins over that.
+  await page.keyboard.press('Escape');
+  await pick(page, 'pinwheel');
+  expect(await held()).toBe('pinwheel');
+  await openRoadTrip(page, QUERY);
+  await worldReady(page);
+  await page.waitForFunction(() => (window as any).__rt.hold.held?.have === 'pinwheel');
+  await expect(page.locator('[data-look="hold:pinwheel"]')).toHaveAttribute('aria-pressed', 'true');
+  errors.check();
+});
+
+test('a button for a thumb: there while riding, big enough, goes to the next thing', async ({ trip: page }, info) => {
+  test.skip(!isTouchProject(info), 'touch screens');
+  const b = page.locator('#rt-hold');
+  await expect(b).toBeHidden();
+  await start(page, 'ride');
+  await page.evaluate(() => document.body.classList.add('touch'));
+  await expect(b).toBeVisible();
+  const q = await b.evaluate((e) => {
+    const r = e.getBoundingClientRect();
+    return { w: r.width, h: r.height, on: document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('#rt-hold') === e };
+  });
+  expect(Math.min(q.w, q.h)).toBeGreaterThanOrEqual(44);
+  expect(q.on, 'nothing lies over it').toBe(true);
+  await tap(page, b);
+  await page.waitForFunction(() => (window as any).__rt.hold.held?.want === 'pinwheel', null, { timeout: limit(30_000) });
+});
+
+test('with an empty hand the arm moves just as if there were nothing to hold', async ({ browser }, info) => {
+  test.skip(isTouchProject(info), 'the same on every screen');
+  test.setTimeout(limit(200_000));
+  // The same drive twice: once nothing was ever chosen, once a thing was, and was put away on the card.
+  const run = async (chosen: boolean) => {
+    const page = await (await browser.newContext()).newPage();
+    await openRoadTrip(page, `${QUERY}${chosen ? '&hold=pinwheel' : ''}`);
+    await worldReady(page);
+    if (chosen) {
+      await page.waitForFunction(() => (window as any).__rt.hold.held?.have === 'pinwheel', null, { polling: 100 });
+      await pick(page, '');
+    }
+    await page.evaluate(() => document.querySelector<HTMLButtonElement>('#ride')!.click());
+    const r = await page.evaluate(() => {
+      const { arm, run } = (window as any).__rt;
+      // (The fingers it closed round it on the card have opened by now.)
+      run(120);
+      const out: number[][] = [];
+      for (let i = 0; i < 12; i++) {
+        run(30);
+        out.push([...arm.W.toArray(), ...arm.handQ.toArray(), ...arm.bones[8].matrix.elements.slice(12, 15)]);
+      }
+      return { out, grip: arm.grip };
+    });
+    await page.context().close();
+    return r;
+  };
+  const a = await run(false);
+  const b = await run(true);
+  expect([a.grip, b.grip]).toEqual([null, null]);
+  // (Not to the last digit: the fidgets are drawn by lot, and on the card the hand had moved. A hand closed or turned is 7 cm off.)
+  a.out.forEach((f, i) => f.forEach((v, k) => expect(Math.abs(v - b.out[i][k]), `half second ${i}`).toBeLessThan(0.03)));
+});
+
+test('the pinwheel turns as the air that meets it: with the car, less edge on, and rocks to a stop', async ({ trip: page }) => {
+  test.setTimeout(limit(90_000));
+  await ride(page, 'pinwheel', 'play');
+  const fast = await go(page, 60);
+  expect(fast.v).toBeGreaterThan(10);
+  expect(fast.thing.spin, 'it whirrs').toBeGreaterThan(60);
+  expect(fast.thing.blur, 'and the vanes run together').toBe(1);
+  expect(fast.sound.level).toBeGreaterThan(0.4);
+  // The palm turned to the wind turns the wheel edge on.
+  await page.evaluate(() => dispatchEvent(new KeyboardEvent('keydown', { key: 'f' })));
+  const edge = await go(page, 180);
+  await page.evaluate(() => dispatchEvent(new KeyboardEvent('keyup', { key: 'f' })));
+  expect(Math.abs(edge.thing.spin)).toBeLessThan(0.45 * fast.thing.spin);
+  // A post ticks against it: it is held up a moment.
+  await go(page, 180);
+  const [was, is, ticks] = await page.evaluate(() => {
+    const { held } = (window as any).__rt.hold;
+    const a = held.state.thing.spin;
+    held.touched('wood');
+    (window as any).__rt.run(1);
+    return [a, held.state.thing.spin, held.state.sound.heard.tick];
+  });
+  expect(is).toBeLessThan(0.75 * was);
+  expect(ticks).toBeGreaterThan(0);
+  // The car slows: so does the wheel, in step with it, and it is still at the end.
+  const slow = await page.evaluate(() => {
+    const rt = (window as any).__rt;
+    rt.stop(22);
+    const out: number[][] = [];
+    for (let i = 0; i < 40; i++) {
+      rt.run(30);
+      out.push([rt.drive.v, rt.hold.held.state.thing.spin]);
+    }
+    return out;
+  });
+  const half = slow.find(([v]) => v < 0.55 * fast.v)!;
+  expect(half[1]).toBeGreaterThan(0.25 * fast.thing.spin);
+  expect(half[1]).toBeLessThan(0.75 * fast.thing.spin);
+  // (Coming to rest it goes back a little, the heavy vane down.)
+  expect(Math.min(...slow.map(([, w]) => w)), 'a little rock back').toBeLessThan(-0.05);
+  expect(Math.abs(slow.at(-1)![1])).toBeLessThan(1.5);
+});
+
+test('the hand stays closed round the stick, whatever it does and however far it reaches', async ({ trip: page }) => {
+  test.setTimeout(limit(90_000));
+  await ride(page, 'pinwheel');
+  const worst = await page.evaluate(() => {
+    const { arm, hold, run } = (window as any).__rt;
+    const hand = (window as any).__hand;
+    let far = 0;
+    let near = 9;
+    let off = 0;
+    const P = arm.W.clone(), Q = P.clone(), O = P.clone(), U = P.clone(), G = P.clone();
+    const look = (n: number) => {
+      for (let i = 0; i < n; i++) {
+        run(1);
+        const m = hold.held.mount;
+        O.setFromMatrixPosition(m);
+        m.extractBasis(P, U, Q);
+        // Where the stick crosses the palm, seen from the wrist: always the same place in the hand.
+        G.copy(O).sub(arm.W).applyQuaternion(arm.handQ.clone().invert());
+        off = Math.max(off, Math.hypot(G.x - 0.056, G.y + 0.025, G.z));
+        for (let b = 6; b < 18; b++) {
+          // (The middle of each of the four fingers' twelve bones: hand3d-mesh.ts B_FINGER.)
+          const e = arm.bones[b].matrix.elements;
+          P.set(e[12] + e[0] * 0.012, e[13] + e[1] * 0.012, e[14] + e[2] * 0.012).sub(O);
+          const d = P.addScaledVector(U, -P.dot(U)).length();
+          far = Math.max(far, d);
+          near = Math.min(near, d);
+        }
+      }
+    };
+    for (const tip of [[470, 110], [760, 60], [1060, 120], [1080, 360], [760, 380], [430, 370], [640, 240]]) {
+      hand.tip(tip);
+      look(40);
+    }
+    for (const pose of ['point', 'palmUp', 'wave', 'fist', 'open', 'pinch']) {
+      hand.force({ pose, strength: 1 });
+      look(40);
+    }
+    hand.release();
+    for (const k of ['hang', 'top']) {
+      hand.rest(k);
+      look(90);
+    }
+    return { far, near, off };
+  });
+  expect(worst.off, 'the stick never slides in the palm').toBeLessThan(0.002);
+  expect(worst.far, 'every finger is round it').toBeLessThan(0.024);
+  expect(worst.near, 'and not through it').toBeGreaterThan(0.006);
+});
+
+test('the window going up: the thing comes in first, and is fetched again when it is down', async ({ trip: page }) => {
+  test.setTimeout(limit(90_000));
+  await ride(page, 'pinwheel');
+  const r = await page.evaluate(() => {
+    const w = window as any;
+    const rt = w.__rt;
+    w.__hand.tip(null);
+    const h = rt.hold.held;
+    let through = 0;
+    const go = (n: number) => {
+      for (let i = 0; i < n; i++) {
+        rt.run(1);
+        const s = h.state;
+        // (Any glass showing while any of it is out past the pane.)
+        if (s.have && rt.env.window > 0.02 && s.bounds.some((p: number[]) => p[2] > 0.86)) through++;
+      }
+    };
+    rt.env.windowUser = 1;
+    go(420);
+    const up = { window: rt.env.window, have: h.have };
+    rt.env.windowUser = 0;
+    go(600);
+    return { through, up, down: { window: rt.env.window, have: h.have } };
+  });
+  expect(r).toEqual({ through: 0, up: { window: 1, have: '' }, down: { window: 0, have: 'pinwheel' } });
+});
+
+test('the same at 30 and 120 frames a second, and a long pause upsets nothing', async ({ trip: page }) => {
+  test.setTimeout(limit(90_000));
+  await ride(page, 'pinwheel');
+  // (From rest, a quarter of a second: how fast it gathers speed.)
+  const up = async (n: number, dt: number) => {
+    await page.evaluate(() => ((window as any).__rt.hold.held.things.get('pinwheel').spin = 0));
+    return (await go(page, n, dt)).thing.spin;
+  };
+  const a = await up(8, 1 / 30);
+  const b = await up(32, 1 / 120);
+  expect(a).toBeGreaterThan(30);
+  expect(Math.abs(a - b) / a).toBeLessThan(0.15);
+  const c = (await go(page, 3, 5)).thing.spin;
+  expect(Number.isFinite(c) && Math.abs(c) < 130).toBe(true);
+});
+
+test('seen from outside too: it stands in the window, the glass up to it, and is in the hand again after', async ({ trip: page }) => {
+  test.setTimeout(limit(120_000));
+  await ride(page, 'pinwheel');
+  const r = await page.evaluate(() => {
+    const rt = (window as any).__rt;
+    const key = () => dispatchEvent(new KeyboardEvent('keydown', { key: 'o' }));
+    key();
+    rt.run(200);
+    rt.step(2);
+    const h = rt.hold.held;
+    const out = { clip: h.clip, stop: rt.outside.stop, z: h.state.bounds[0][2], spin: h.state.thing.spin };
+    const mesh = h.arm.root.children.find((c: any) => c.userData.alone);
+    // (What the picture loses without it.)
+    const cv = document.querySelector<HTMLCanvasElement>('#view')!;
+    const c = document.createElement('canvas');
+    (c.width = cv.width), (c.height = cv.height);
+    const g = c.getContext('2d', { willReadFrequently: true })!;
+    const shot = () => (rt.step(1, 1e-6), g.drawImage(cv, 0, 0), g.getImageData(0, 0, c.width, c.height).data);
+    const a = shot();
+    mesh.visible = false;
+    const b = shot();
+    mesh.visible = true;
+    let seen = 0;
+    for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 60) seen++;
+    key();
+    rt.run(240);
+    rt.step(2);
+    return { ...out, seen: (seen / (c.width * c.height)) * 1e6, after: [h.clip, h.have, rt.outside.active] };
+  });
+  expect(r.clip).toBe(1);
+  expect(r.stop).toBeLessThan(1);
+  expect(r.z, 'out past the car').toBeGreaterThan(0.98);
+  expect(r.spin).toBeGreaterThan(20);
+  expect(r.seen, 'of a million parts of the picture').toBeGreaterThan(80);
+  expect(r.after).toEqual([0, 'pinwheel', false]);
+});
+
+test('on the moon no wind turns it, a flick of the hand does, and it goes on turning', async ({ page }, info) => {
+  test.skip(isTouchProject(info), 'the same on every screen');
+  test.setTimeout(limit(120_000));
+  await openRoadTrip(page, 'seed=744106&manual&trip=moon&hold=pinwheel&side=left');
+  await worldReady(page);
+  await start(page, 'ride');
+  await page.waitForFunction(() => (window as any).__rt.hold.held?.have === 'pinwheel');
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__rt.goTo(1500);
+    w.__hand.rest(false);
+    w.__hand.tip([760, 300]);
+    w.__rt.run(240);
+    // (Whatever turn it still has from the air it left.)
+    w.__rt.hold.held.things.get('pinwheel').spin = 0;
+  });
+  const still = await go(page, 240);
+  expect(still.v).toBeGreaterThan(5);
+  expect(Math.abs(still.thing.spin), 'it only rocks').toBeLessThan(7);
+  const spun = await page.evaluate(() => {
+    const w = window as any;
+    w.__hand.force({ pose: 'wave', strength: 1 });
+    w.__rt.run(60);
+    w.__hand.release();
+    w.__hand.tip([760, 300]);
+    w.__rt.run(20);
+    const a = Math.abs(w.__rt.hold.held.state.thing.spin);
+    w.__rt.run(120);
+    return [a, Math.abs(w.__rt.hold.held.state.thing.spin)];
+  });
+  expect(spun[0], 'waved about, it turns').toBeGreaterThan(12);
+  expect(spun[1], 'and coasts').toBeGreaterThan(0.5 * spun[0]);
+});

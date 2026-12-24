@@ -63,5 +63,5 @@ export function stillWeather(dt: number, speed: number, wind: number): void {
   env.weather = 'clear';
   const want = env.windowUser === 1 ? 1 : 0;
   env.windowWant = want;
-  env.window = clamp(env.window + clamp(want - env.window, -dt / 2.6, dt / 2.6), 0, 1);
+  if (!(env.windowWait && want > env.window)) env.window = clamp(env.window + clamp(want - env.window, -dt / 2.6, dt / 2.6), 0, 1);
 }

@@ -375,6 +375,27 @@ export interface Hand3DInput {
   beat?: number;
 }
 
+/**
+ * Something held in the hand (held.ts, its own chunk: fetched when a thing is chosen). None: the arm is as it always was.
+ * It says how the hand is held and when the arm goes in to fetch it or put it away; the arm carries it.
+ */
+export interface Grip {
+  /** Before the hand moves: what it does, given what the game asks of it. */
+  plan(o: Hand3DInput, asked: HandIntent | undefined, dt: number): HandIntent | undefined;
+  /** The joints as drawn: the hand closed on it, turned as it is held. */
+  lay(D: Float32Array): void;
+  /** The arm is in the car for it (or on its way), and where the fingertips go meanwhile (reference coordinates). */
+  readonly inside: boolean;
+  readonly by: Pt;
+  /** 0..1 the wrist down at the place it is kept, and where that is (car space). */
+  readonly reach: number;
+  readonly at: THREE.Vector3;
+  /** The hand bent back at the wrist, on top of what the pose asks (radians). */
+  readonly twist: number;
+  /** The arm is posed: the thing goes where the hand is, and the wind plays with it. */
+  carry(dt: number): void;
+}
+
 // ---- Testing aids: window.__hand ----
 const dbg: { intent?: HandIntent | null; tip?: Pt | null; roll?: number; raw?: boolean } = {};
 let current: Hand3D | null = null;
@@ -535,6 +556,8 @@ export class Hand3D extends ArmRig {
   readonly motion = new HandMotion();
   /** The arm let down to rest on the door (hand-rest.ts). */
   readonly rest: Rest;
+  /** What the hand holds (null: nothing). */
+  grip: Grip | null = null;
   /** 0..1 how far down on the door it is. */
   get restK(): number {
     return this.rest.arm;
@@ -756,6 +779,9 @@ export class Hand3D extends ArmRig {
     // ---- What the hand does ----
     let intent = 'intent' in dbg ? (dbg.intent ?? undefined) : o.intent;
     if (intent && o.auto) intent = this.rideSafe(intent);
+    const grip = this.grip;
+    const asks = intent;
+    if (grip) intent = grip.plan(o, intent, dt);
     const share = clamp(o.speed / CRUISE, 0, 1.4);
     const mi = this.motionIn;
     mi.t = o.t;
@@ -822,13 +848,14 @@ export class Hand3D extends ArmRig {
       this.mat.uniforms.uTime.value = o.t - this.slow * 1.35;
       this.drape(dt, clamp(o.air?.water ?? 0, 0, 1));
     }
-    this.restHand(o, dt, intent, E, wd, D);
+    this.restHand(o, dt, asks, E, wd, D);
+    if (grip) grip.lay(D);
     // ---- The wrist: its own model, from the channels, within its limits, smoothed ----
     this.wrist(D, dt);
 
     // ---- Where the fingertips go: on the eye's ray, as far out as the arm and the window allow ----
     // (Only where the arm reaches cleanly, whoever asks: main.ts stops the arrows there too.)
-    const asked = dbg.tip ?? o.tip;
+    const asked = grip?.inside ? grip.by : (dbg.tip ?? o.tip);
     const at = dbg.raw ? asked : this.clampTip(asked);
     // (Followed at most AIM_SLEW a frame: wherever the target jumps to, the arm is solved for a spot
     // near the one it has, so the guard below always has a whole pose close by to go to.)
@@ -1103,6 +1130,7 @@ export class Hand3D extends ArmRig {
     this.lean.subVectors(this.S, SHOULDER);
     // ---- Pose every bone ----
     this.pose(D, dt);
+    if (grip) grip.carry(dt);
     // Out in the air: how far past the window plane the hand is (the palm's middle).
     const palmMid = this.uPal.set(0.05, 0, 0).applyQuaternion(this.handQ).add(this.W);
     this.outK = smooth(WIN_Z - 0.01, WIN_Z + 0.07, palmMid.z);
@@ -1402,7 +1430,7 @@ export class Hand3D extends ArmRig {
     i.free = !!o.free;
     // (Looking down at the feet the child sits back, and the shoulder comes down with that: the arm is up first, or the
     // elbow would be drawn into the door.)
-    i.busy = o.steer || !o.auto || BODY_NOW.look > 0.02 || (o.live?.k ?? 0) > 0 || (!!intent && intent.pose !== 'flat' && (intent.strength ?? 1) > 0.15) || (o.outsideK ?? 0) > 0.01 || E.window > 0.02 || E.windowWant > 0.5 || wd > 0.02 || 'intent' in dbg || !!dbg.tip;
+    i.busy = o.steer || !o.auto || BODY_NOW.look > 0.02 || (o.live?.k ?? 0) > 0 || (!!intent && intent.pose !== 'flat' && (intent.strength ?? 1) > 0.15) || (o.outsideK ?? 0) > 0.01 || E.window > 0.02 || E.windowWant > 0.5 || wd > 0.02 || 'intent' in dbg || !!dbg.tip || !!this.grip?.inside;
     // (Snow and rain on the hand, and the wind's cold in winter.)
     i.harsh = clamp(Math.max(E.rain, E.snow, 0.6 * E.snowCover), 0, 1);
     R.update(i);
@@ -1620,7 +1648,7 @@ export class Hand3D extends ArmRig {
     const pitch = D[PITCH] + (this.th + TILT_PITCH * this.tiltS) * (1 - down) + PALM_PITCH * this.palmS;
     // (Lying on the door the wrist lets go: it hangs further than a hand held in the air is bent.)
     const wMin = W_FLEX + (W_HANG - W_FLEX) * down;
-    const ext = soft(W_REST + pitch * Math.cos(clamp(roll, 0, Math.PI)), wMin, W_EXT + (WG_EXT - 3 * DEG - W_EXT) * this.palmS);
+    const ext = soft(W_REST + pitch * Math.cos(clamp(roll, 0, Math.PI)) + (this.grip ? this.grip.twist : 0), wMin, W_EXT + (WG_EXT - 3 * DEG - W_EXT) * this.palmS);
     const dev = soft(D[YAW] * 0.9, -W_DEV, W_DEV, 0.3);
     const n = Math.max(1, Math.ceil(dt / (1 / 240)));
     const h = dt / n;
@@ -1667,6 +1695,8 @@ export class Hand3D extends ArmRig {
     this.W.copy(tip).sub(aw);
     // (Coming down to rest on the door: the wrist goes from where it is held in the air to where it lies.)
     if (keep && this.rest.arm > 0) tip.copy(this.W.lerp(this.restW, this.rest.arm)).add(aw);
+    // (Or in the car, down to where what it holds is kept.)
+    if (keep && this.grip && this.grip.reach > 0) tip.copy(this.W.lerp(this.grip.at, this.grip.reach)).add(aw);
     this.solveArm(keep);
     // (The window up, the hand turned to the glass, which it must point at: eased in as it comes up.)
     if (g > 0) {
@@ -2468,7 +2498,7 @@ export class Hand3D extends ArmRig {
       if (w < 1e-4) continue;
       const p = POSES[i];
       const mcp = FINGERS[0].mcp;
-      const a = p === 'pinch' ? this.alA.set(idx.x + PINCH_AT[0], idx.y + PINCH_AT[1], idx.z + PINCH_AT[2]) : p === 'fist' ? this.alA.set(mcp[0], mcp[1], mcp[2]).add(this.alB.set(0.008, 0, 0)) : idx;
+      const a = p === 'pinch' ? this.alA.set(idx.x + PINCH_AT[0], idx.y + PINCH_AT[1], idx.z + PINCH_AT[2]) : p === 'fist' || p === 'hold' ? this.alA.set(mcp[0], mcp[1], mcp[2]).add(this.alB.set(0.008, 0, 0)) : idx;
       out.addScaledVector(a, w);
       sum += w;
     }

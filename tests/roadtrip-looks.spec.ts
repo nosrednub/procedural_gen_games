@@ -75,9 +75,9 @@ test('the card: folded away in the seats\' own line, then rows of named swatches
       }),
     })),
   );
-  expect(rows.map((r) => r.name)).toEqual(['Skin', 'Sleeves', 'Colour', 'The car', 'Paint']);
+  expect(rows.map((r) => r.name)).toEqual(['Skin', 'Sleeves', 'Colour', 'In the hand', 'The car', 'Paint']);
   for (const r of rows) {
-    expect(r.buttons[0], `${r.name}: as it comes is first, and is how it starts`).toMatchObject({ name: 'As it comes', on: 'true' });
+    expect(r.buttons[0], `${r.name}: as it comes is first, and is how it starts`).toMatchObject({ name: r.name === 'In the hand' ? 'Nothing' : 'As it comes', on: 'true' });
     expect(r.buttons.filter((b) => b.on === 'true').length).toBe(1);
     expect(new Set(r.buttons.map((b) => b.name)).size, 'every one has its own name').toBe(r.buttons.length);
     expect(r.buttons.filter((b) => b.small || b.out || !b.name)).toEqual([]);
@@ -222,7 +222,7 @@ test('remembered on the device; the address wins; another season or trip keeps t
   await openRoadTrip(page, `${QUERY}&skin=8&paint=nonsense`);
   // (The card answers before the world is built.)
   const on = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('#looks .on')].map((b) => b.dataset.look));
-  expect(await on()).toEqual(['skin:8', 'sleeve:', 'cloth:', 'car:', 'paint:']);
+  expect(await on()).toEqual(['skin:8', 'sleeve:', 'cloth:', 'hold:', 'car:', 'paint:']);
   await worldReady(page);
   // (A long sleeve's shape is fetched only once one is worn.)
   const fetched = (what = 'roadtrip-sleeve') => page.evaluate((w) => performance.getEntriesByType('resource').filter((r) => r.name.includes(w)).length, what);
@@ -242,7 +242,7 @@ test('remembered on the device; the address wins; another season or trip keeps t
   await Promise.all([page.waitForNavigation(), page.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>('#start button')].find((b) => b.textContent === 'Winter')!.click())]);
   await page.waitForSelector('#ride', { state: 'visible' });
   expect(await page.evaluate(() => location.search)).toContain('season=3');
-  expect(await on()).toEqual(['skin:3', 'sleeve:long', 'cloth:navy', 'car:round', 'paint:mint']);
+  expect(await on()).toEqual(['skin:3', 'sleeve:long', 'cloth:navy', 'hold:', 'car:round', 'paint:mint']);
   await worldReady(page);
   const w = await worn(page);
   expect([w.cloth[2], w.paint[0], w.paint[1]]).toEqual(['34456e', '86bfa2', '86bfa2']);

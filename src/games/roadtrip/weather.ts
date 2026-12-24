@@ -286,7 +286,7 @@ export class Weather {
     // A power window: steady speed (about 3 s end to end), easing at the ends.
     const d = this.winTarget - env.window;
     const v = (1 / 3) * clamp(Math.abs(d) * 14, 0.25, 1);
-    env.window = clamp(env.window + Math.sign(d) * Math.min(Math.abs(d), v * dt), 0, 1);
+    if (!(env.windowWait && d > 0)) env.window = clamp(env.window + Math.sign(d) * Math.min(Math.abs(d), v * dt), 0, 1);
     this.caution();
   }
 

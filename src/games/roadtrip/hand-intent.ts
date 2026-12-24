@@ -11,7 +11,8 @@ export type HandPose =
   | 'open' // fingers spread wide
   | 'palmUp' // the hand turned over, palm to the sky (catching rain, snow, light)
   | 'wave' // waving at someone (an animal, a passing car)
-  | 'grip'; // fingers curled as if holding a rail
+  | 'grip' // fingers curled as if holding a rail
+  | 'hold'; // closed round the stick of something held out of the window (held.ts); not asked by the game
 
 export interface HandIntent {
   pose: HandPose;

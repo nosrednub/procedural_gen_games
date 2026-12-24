@@ -1,9 +1,9 @@
 // What the player has chosen of the child and the car, on the title card (ui-looks.ts): the skin, the
-// sleeves and the top's colour, the car and its paint. '' is "as it comes": what the trip's seed gives, the same as if
-// there were nothing to choose. `?skin= ?sleeve= ?cloth= ?car= ?paint=` in the address win; otherwise the last choice is
+// sleeves and the top's colour, what the hand holds, the car and its paint. '' is "as it comes": what the trip's seed gives, the same as if
+// there were nothing to choose. `?skin= ?sleeve= ?cloth= ?hold= ?car= ?paint=` in the address win; otherwise the last choice is
 // remembered on the device (as the seat is: side.ts). No imports, so anything may use it.
 
-export type Look = 'skin' | 'sleeve' | 'cloth' | 'car' | 'paint';
+export type Look = 'skin' | 'sleeve' | 'cloth' | 'hold' | 'car' | 'paint';
 /** A choice: its name in the address, its name in words, its colour as drawn in full light (-1: it isn't a colour). */
 export type Choice = readonly [id: string, name: string, colour: number];
 
@@ -44,6 +44,10 @@ export const CLOTHS: readonly Choice[] = [
   ['pink', 'Pink', 0xe6a4b4],
   ['navy', 'Navy', 0x34456e],
 ];
+/** What the child holds out of the window (held.ts); '' is an empty hand. */
+export const HOLDS: readonly Choice[] = [
+  ['pinwheel', 'Pinwheel', -1],
+];
 /** The car (cars.ts): the first is what every seed has had. */
 export const CARS: readonly Choice[] = [
   ['wagon', 'Family wagon', -1],
@@ -63,7 +67,7 @@ export const PAINTS: readonly Choice[] = [
   ['mint', 'Mint', 0x86bfa2],
   ['black', 'Charcoal', 0x33363d],
 ];
-export const LOOKS: Record<Look, readonly Choice[]> = { skin: SKINS, sleeve: SLEEVES, cloth: CLOTHS, car: CARS, paint: PAINTS };
+export const LOOKS: Record<Look, readonly Choice[]> = { skin: SKINS, sleeve: SLEEVES, cloth: CLOTHS, hold: HOLDS, car: CARS, paint: PAINTS };
 const KEYS = Object.keys(LOOKS) as Look[];
 const is = (k: Look, v: string | null): v is string => v !== null && LOOKS[k].some((c) => c[0] === v);
 

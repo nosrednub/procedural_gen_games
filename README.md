@@ -36,6 +36,7 @@ The scene menu is at the [main page](https://nosrednub.com/procedural_gen_games/
 
 - You are a child in the back seat, on the right or the left (choose on the title card, or add `&side=left`), with your hand out of the window riding the lines going by, or drawing in the fog on the glass when the window is up. The car keeps to the right-hand side of the road from either seat.
 - "You and the car" on the title card (beside the seats) chooses the child's skin, the top (T-shirt, long sleeves, stripes, jumper, rain jacket) and its colour, the car (family wagon, little round car, camper van; each with an inside of its own) and its paint; "As it comes" leaves them to the seed, and the sleeve to the weather the trip starts in. Remembered on the device, or in the address: `&skin=1..10 &sleeve=jumper &cloth=navy &car=round &paint=yellow`.
+- The child can hold something out of the window for the wind to play with: a pinwheel that whirrs with the car, slows edge on and rocks to a stop when the car does. It is kept in the door's pocket, comes in as the window goes up, and stands in the window when you step outside. G, the pinwheel button on a phone, "In the hand" on the title card, or `&hold=pinwheel`.
 - There are sixteen landscapes (farmland, prairie, pine woods, lakeside, coast, desert, canyon, mountain pass, vineyards, rice terraces, bamboo groves and more) in regions from New England to the Alps and southern China. Each has its own geology, towns, trains, tunnels, bridges, traffic, wildlife and weather through day and night.
 - Three special trips leave the open road: under the mountain (`?trip=cavern`), under the sea (`?trip=sea`) and on the moon (`?trip=moon`), chosen from the "Special trip" row on the title card.
 - **Ride along** is a screensaver: the hand moves on its own. **Play** scores you for staying on the line.
@@ -51,6 +52,7 @@ Controls (keyboard; on a phone, drag a finger to move the hand and use the corne
 | F | Turn the palm to the wind |
 | Z / X / C / V | Point / turn the hand over / make a fist / wave |
 | Space | Pinch, or grip a rail |
+| G | The next thing to hold out of the window, then an empty hand |
 | L | Look down at your feet |
 | O | Step outside the car |
 | N | Next landscape |

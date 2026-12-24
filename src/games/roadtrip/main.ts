@@ -62,6 +62,7 @@ import { coarse } from '../../engine/mobile';
 import { tripChosen, stretchKey, stretchName, type Ground, type TripWorld } from './trips';
 import { side } from './side';
 import { looks } from './looks';
+import { Hold, holdNext } from './hold';
 import { cars } from './cars';
 import { loadCar } from './cars-load';
 import { looksDraw, looksReady } from './ui-looks';
@@ -338,7 +339,7 @@ let idle = 99;
 const held = new Set<string>();
 const play = new Play();
 /** What the fingertips feel on the lines (feedback.ts): the plucked wire, the posts ticking past, the light on the rail. */
-const feel = new Feedback({ route, world, play, sound: (k, pan) => audio.sfx(k, pan) });
+const feel = new Feedback({ route, world, play, sound: (k, pan) => (audio.sfx(k, pan), hold.held?.touched(k)) });
 let best = 0;
 let prompt = '';
 try {
@@ -502,6 +503,7 @@ addEventListener('keydown', (e) => {
   if (k === 'escape' && mode !== 'title') showCard();
   if (k === 'n' && mode !== 'title' && !e.repeat) skipLandscape();
   if (k === 'l' && mode !== 'title' && !e.repeat) head.glance(); // a look down at the legs, when asked (they come by themselves only rarely)
+  if (k === 'g' && mode !== 'title' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) holdNext(); // the next thing to hold out of the window
   if (k === 'r' && !e.repeat) radio.toggle();
   if (k === 'h' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) toggleCam(); // your own hand, on camera
   if (radio.choice === 'stories' && (k === ',' || k === '.') && !e.repeat) k === ',' ? radio.prev() : radio.next();
@@ -526,13 +528,14 @@ function begin(m: Mode) {
   waitNote.style.opacity = '0';
   audio.start().catch((e: unknown) => console.warn('audio start failed', e));
   mode = m;
+  hold.held?.now();
   $('card').classList.add('gone');
   $('hud').classList.toggle('gone', m !== 'play');
   document.body.classList.toggle('riding', true);
   if (m === 'play') play.reset();
   styleDue = true;
-  if (document.body.classList.contains('touch')) return void tipFor(m === 'play' ? 'drag to move your hand · drag up or down to surf the wind · two fingers wave' : 'the hand follows on its own; drag to take it, up and down to surf the wind', 9);
-  tipFor(m === 'play' ? 'arrows move your hand · Q E tilt it into the wind · F palm to the wind · space pinch or grip · Z point · X turn over · C fist · V wave · L look down' : 'the hand follows on its own; arrow keys to take it · Q E tilt into the wind · F palm to the wind · Z point · X turn over · C fist · V wave · L look down', 9);
+  if (document.body.classList.contains('touch')) return void tipFor(m === 'play' ? 'drag to move your hand · drag up or down to surf the wind · two fingers wave' : 'the hand follows on its own; drag to take it, up and down to surf the wind · the pinwheel button gives you something to hold', 9);
+  tipFor(m === 'play' ? 'arrows move your hand · Q E tilt it into the wind · F palm to the wind · space pinch or grip · Z point · X turn over · C fist · V wave · G hold something · L look down' : 'the hand follows on its own; arrow keys to take it · Q E tilt into the wind · F palm to the wind · Z point · X turn over · C fist · V wave · G hold something · L look down', 9);
 }
 function showCard() {
   if (mode === 'play') saveBest();
@@ -822,6 +825,8 @@ side.on(() => (ready && settleSeat(), looksDraw()));
 looks.on((k) => {
   // (A long sleeve's shape is fetched the first time.)
   if (k === 'sleeve') return void arm.wear().then(looksDraw);
+  // (So are the things to hold: on the card in the hand at once, on the way fetched from the door's pocket.)
+  if (k === 'hold') return void hold.sync(() => (mode === 'title' && ready && (atTitle(), hold.held?.settle()), looksDraw()));
   // (So is another car.)
   if (k === 'car') return void otherCar();
   if (k === 'paint') {
@@ -840,6 +845,11 @@ async function otherCar() {
 }
 // (One chosen while the world was still being built.)
 void otherCar();
+/** What the hand holds (hold.ts): nothing of it is here until something is chosen. */
+const hold = new Hold(arm, seed, () => pass.warmArm(car.view), () => audio.scapeRig());
+/** Behind the title card things change hands at once. */
+const atTitle = () => hold.held && (hold.held.atOnce = mode === 'title');
+void hold.sync();
 /**
  * The title card's two pictures (ui-looks.ts): from the seat, and of the car from outside; then the card's own frame again.
  * By the light of noon, whatever the hour of the ride: at night there was hardly a colour to see. (A special trip has a light of its own.)
@@ -882,6 +892,7 @@ function frame(now: number) {
     firstFrameMs = Math.round(performance.now() - f0);
     setTimeout(paintBare, 300);
     if (pending) begin(pending);
+    hold.held?.settle();
     looksReady({ skin: SKIN_LIT, cloth: arm.clothComes, paint: car.paintComes }, showLooks);
   }
 }
@@ -893,6 +904,8 @@ const carQ = new THREE.Quaternion();
 /** The child's arm and head posed for this moment (each drawn frame; and each step of __rt.step, so a
  * test running many steps at once sees the arm follow as it would frame by frame). */
 function pose() {
+  atTitle();
+  hold.held?.from(outside);
   const n = sky.night;
   arm.update({ t, tip: handTip, lift: aim(handLift), speed: drive.v, vy: handV, onLine: handOn, steer: mode === 'play' || idle < 5, auto: mode === 'ride' && idle >= 5 && !play.holding, intent, night: n, glow: pass.u.glowK.value, tab: pass.u.tabK.value, sun: sky.light.sun, ambient: sky.light.ambient, camera: car.camera, view: car.view, outsideK: outside.reachK, tilt: handTilt, palm: handPalm, air: handAir, free: handFree, live: cam.live, swing: carCurve(route, drive.s) * drive.v * drive.v, event: awarded, beat: audio.beatNow });
   head.update({ t, body: arm.body, reach: arm.reachEye, lean: arm.lean, glass: arm.glassG, tip: arm.tipAt, event: awarded, busy: idle < 5, streak: play.mult > 1, night: n, outside: outside.active });
@@ -934,6 +947,7 @@ function draw() {
   pass.outside = outside.active;
   arm.viewFrom(outside.active ? outside.camera : null, outside.body.window);
   outside.tuck(arm.root);
+  hold.held?.drawn(outside);
   const fx = document.getElementById('rtfx');
   if (fx) fx.style.visibility = outside.active ? 'hidden' : '';
   // (And the points and notes over the picture: seen from outside they'd sit on the car's glass.)
@@ -1010,6 +1024,7 @@ Object.assign(window, {
     pass,
     arm,
     outside,
+    hold,
     land,
     strips,
     sky,

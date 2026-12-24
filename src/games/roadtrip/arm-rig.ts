@@ -73,8 +73,8 @@ export class ArmRig {
   // The joints (the arm's own space): shoulder, elbow, wrist, and how the hand is turned.
   protected S = V();
   protected E = V();
-  protected W = V();
-  protected handQ = new THREE.Quaternion();
+  W = V();
+  handQ = new THREE.Quaternion();
   /** The forearm's twist as drawn (radians). */
   protected twC = 0;
   /** Where the elbow points, about the shoulder-to-wrist line, at swivel 0. */

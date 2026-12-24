@@ -49,7 +49,7 @@ export function looksReady(as: Partial<Record<Look, number>>, draw: NonNullable<
   looksDraw();
 }
 
-const HEAD: Record<Look, string> = { skin: 'Skin', sleeve: 'Sleeves', cloth: 'Colour', car: 'The car', paint: 'Paint' };
+const HEAD: Record<Look, string> = { skin: 'Skin', sleeve: 'Sleeves', cloth: 'Colour', hold: 'In the hand', car: 'The car', paint: 'Paint' };
 function row(k: Look): HTMLElement {
   const r = document.createElement('div');
   r.className = 'srow';
@@ -60,7 +60,7 @@ function row(k: Look): HTMLElement {
   c.className = 'chips';
   c.setAttribute('role', 'group');
   c.setAttribute('aria-labelledby', h.id);
-  const bs = [['', 'As it comes', 0] as const, ...LOOKS[k]].map(([id, name, colour]) => {
+  const bs = [['', k === 'hold' ? 'Nothing' : 'As it comes', 0] as const, ...LOOKS[k]].map(([id, name, colour]) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.dataset.look = `${k}:${id}`;

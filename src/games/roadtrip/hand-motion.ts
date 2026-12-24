@@ -41,7 +41,7 @@ export const OY = 26;
 export const TUCK = 27;
 export const N = 28;
 
-export const POSES: readonly HandPose[] = ['flat', 'point', 'pinch', 'fist', 'open', 'palmUp', 'wave', 'grip'];
+export const POSES: readonly HandPose[] = ['flat', 'point', 'pinch', 'fist', 'open', 'palmUp', 'wave', 'grip', 'hold'];
 export const poseIndex = (p: HandPose) => POSES.indexOf(p);
 
 /** Fidgets, by name (for testing: `__hand.idle(name)`), and about how long each takes (seconds). */
@@ -93,6 +93,9 @@ const TABLE: Record<HandPose, Table> = {
   wave: { roll: 0.12, pitch: 0.3, tfan: 0.15, th: [-0.05, 0, 0], fan: [-0.18, -0.05, 0.08, 0.2], flex: [[-0.05, -0.03, 0], [-0.05, -0.03, 0], [-0.04, -0.02, 0], [-0.03, -0.02, 0]] },
   // Curled as if round a rail: a hook, the thumb opposite.
   grip: { tfan: 0.15, th: [0.3, 0.6, 0.45], tuck: 1, fan: [0, 0.02, 0.04, 0.06], flex: [[0.85, 1.15, 0.8], [0.9, 1.15, 0.8], [0.95, 1.15, 0.8], [1.0, 1.1, 0.75]], knuckle: 0.5 },
+  // Round a stick no thicker than a pencil, lying aslant across the fingers (held.ts HAND_TO_STICK), the thumb over them:
+  // each finger as far round as its skin just touches the stick.
+  hold: { roll: 0.5, tfan: 0.2, th: [0.1, 0.4, 0.35], tuck: 1, fan: [0, 0, 0, 0], flex: [[0.7, 1.34, 1.3], [1.02, 1.7, 1.0], [1.2, 1.42, 1.38], [1.24, 0.88, 1.5]], knuckle: 0.6 },
 };
 function tableTo(p: HandPose, out: Float32Array): Float32Array {
   const T = TABLE[p];
@@ -111,6 +114,8 @@ function tableTo(p: HandPose, out: Float32Array): Float32Array {
   return out;
 }
 const POSE_T: Float32Array[] = POSES.map((p) => tableTo(p, new Float32Array(N)));
+/** A pose's joints, by channel. */
+export const TABLE_OF = (p: HandPose): Readonly<Float32Array> => POSE_T[poseIndex(p)];
 
 // ---- Springs: stiffness and damping per channel (distal joints softer, so they trail and overshoot) ----
 const K = new Float32Array(N);
@@ -186,6 +191,8 @@ export class HandMotion {
   withdraw = 0;
   private withdrawV = 0;
   private wantIn = false;
+  /** Something is being fetched or put away in the car (held.ts): the arm comes in for it, quicker than for the glass. */
+  comeIn = false;
   /** Overrides of the shared weather, for testing. */
   envOverride: Partial<typeof env> | null = null;
 
@@ -278,7 +285,7 @@ export class HandMotion {
     // pointing with the window up: then the arm brings the fingertip to the glass, hand3d.ts.)
     const intent = o.intent;
     const lk = o.live ? Math.min(1, Math.max(0, o.live.k)) : 0;
-    const str = intent ? Math.min(1, Math.max(0, intent.strength ?? 1)) * (intent.pose === 'point' && E.window > 0.5 ? 1 : 1 - lk) : 0;
+    const str = intent ? Math.min(1, Math.max(0, intent.strength ?? 1)) * ((intent.pose === 'point' && E.window > 0.5) || intent.pose === 'hold' ? 1 : 1 - lk) : 0;
     const pi = intent ? Math.max(0, poseIndex(intent.pose)) : 0;
     /** How strongly a pose other than the flat hand is asked for (a flat intent leaves the hand free for idles). */
     const strP = pi > 0 ? str : 0;
@@ -296,7 +303,7 @@ export class HandMotion {
     // edge never crosses the arm; go back out once it is wanted down and mostly open.
     const win = E.window;
     const wantUp = (E as { windowWant?: number }).windowWant ?? (win > 0.3 ? 1 : 0);
-    if (wantUp > 0.5 || win > 0.3) this.wantIn = true;
+    if (wantUp > 0.5 || win > 0.3 || this.comeIn) this.wantIn = true;
     else if (win < 0.2) this.wantIn = false;
     // Springs, in small steps so a long frame can't make them ring.
     const steps = Math.max(1, Math.ceil(dt / (1 / 120)));
@@ -314,7 +321,8 @@ export class HandMotion {
         this.w[i] += this.wv[i] * h;
       }
       // (Quick enough that the arm is in well before the glass, which starts 2.5 s after the first drops.)
-      const wa = 10 * ((this.wantIn ? 1 : 0) - this.withdraw) - 2 * 1.0 * Math.sqrt(10) * this.withdrawV;
+      const wk = this.comeIn ? 26 : 10;
+      const wa = wk * ((this.wantIn ? 1 : 0) - this.withdraw) - 2 * 1.0 * Math.sqrt(wk) * this.withdrawV;
       this.withdrawV += wa * h;
       this.withdraw += this.withdrawV * h;
     }

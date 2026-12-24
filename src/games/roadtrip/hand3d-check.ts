@@ -252,7 +252,7 @@ export function stress(h: Hand3D, n: number, seed: number, o: { tilt?: boolean }
       D.env({ window: win });
       raw = r() < 0.5;
       D.raw(raw);
-      pose = r() < 0.15 ? 'game' : r() < 0.2 ? 'fist' : POSES[Math.floor(r() * POSES.length)];
+      pose = r() < 0.15 ? 'game' : r() < 0.2 ? 'fist' : POSES[Math.floor(r() * 8)];
       D.force(pose === 'game' ? null : { pose: pose as HandPose, strength: 0.5 + r() * 0.5 });
       roll = r() < 0.6 ? null : r() < 0.5 ? Math.round(r()) : r();
       D.roll(roll);

@@ -233,10 +233,10 @@ export class Play {
     return tg.once ? tg.auto : b === 'flat' && tg.auto !== 'flat' ? tg.auto : b;
   }
   private keyFor(p: HandPose): string {
-    return { grip: 'space', pinch: 'space', point: 'Z', palmUp: 'X', fist: 'C', wave: 'V', open: 'B', flat: '' }[p];
+    return { grip: 'space', pinch: 'space', point: 'Z', palmUp: 'X', fist: 'C', wave: 'V', open: 'B', flat: '', hold: '' }[p];
   }
   private verb(p: HandPose): string {
-    return { grip: 'grip', pinch: 'pluck', point: 'point', palmUp: 'turn over', fist: 'fist', wave: 'wave', open: 'spread', flat: 'ride' }[p];
+    return { grip: 'grip', pinch: 'pluck', point: 'point', palmUp: 'turn over', fist: 'fist', wave: 'wave', open: 'spread', flat: 'ride', hold: '' }[p];
   }
 
   /** Rate of scoring now: 1 in play, RIDE_K riding along, 0 otherwise. */

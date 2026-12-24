@@ -7,6 +7,7 @@
 
 import { progress, type GameEvent } from './progress';
 import { env } from './env';
+import { holdName, holdNext } from './hold';
 import { ACHIEVEMENTS, BIOMES, type AchievementDef } from './ui-achievements';
 import { stretchName, stretchKey, tripChosen } from './trips';
 import { store } from './ui-store';
@@ -146,6 +147,7 @@ function install(): typeof ui {
     { label: () => (env.window > 0.5 ? 'Wind the window down' : 'Wind the window up'), act: () => (env.windowUser = env.window > 0.5 ? 0 : 1) },
     { label: () => (outsideNow() ? 'Back inside the car' : 'Step outside the car'), act: () => press('o') },
     { label: () => (cam.on ? 'Stop following your hand' : 'Follow your hand on camera'), act: () => press('h') },
+    { label: () => `In the hand: ${holdName()}`, act: holdNext },
     { label: () => 'Next landscape', act: () => press('n') },
     { label: () => 'Look down at your feet', act: () => press('l') },
     { label: () => (localStorage.getItem('rt.pixel') === '1' ? 'Full resolution look' : 'Pixel art look'), act: () => press('k') },
@@ -161,8 +163,8 @@ function install(): typeof ui {
     b.setAttribute('role', 'menuitem');
     b.addEventListener('click', () => {
       q.act();
-      // (Words cycle in place; the rest close the menu.)
-      if (q.label().startsWith('Words')) return void quickDraw();
+      // (Words, and what the hand holds, cycle in place; the rest close the menu.)
+      if (/^(Words|In the hand)/.test(q.label())) return void quickDraw();
       quickToggle(false);
     });
     quick.appendChild(b);
