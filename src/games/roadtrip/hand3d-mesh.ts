@@ -30,6 +30,10 @@ export const ELBOW_X = -FORE;
 export const SHOULDER_X = -FORE - UPPER;
 /** Where the T-shirt's sleeve ends: a little over half way down the upper arm. */
 export const SLEEVE_HEM = SHOULDER_X + UPPER * 0.57;
+/** Where a long sleeve ends: its cuff, just short of the wrist (which bends at 0, the hand's skin from -0.012). */
+export const CUFF_X = -0.021;
+/** How far either side of the elbow (m) a long sleeve goes round the bend with it (hand3d-mat.ts turns it there). */
+export const CLOTH_BEND = 0.036;
 export interface FingerDef {
   /** The knuckle (MCP joint). */
   mcp: V3;
@@ -220,11 +224,12 @@ export function foreSize(s: number, w: 0 | 1): number {
   const i = Math.floor(f);
   return FORE_SIZE[i][w] + (FORE_SIZE[i + 1][w] - FORE_SIZE[i][w]) * (f - i);
 }
-function dForearm(px: number, py: number, pz: number): number {
+/** (`over`: this much bigger all round, m: a sleeve over it.) */
+function dForearm(px: number, py: number, pz: number, over = 0): number {
   const t = (px - FA0) / (FA1 - FA0);
   const [A0, B0] = prof(t);
   const gk = girthAt(t);
-  const A = A0 * gk, Bt = B0 * gk;
+  const A = A0 * gk + over, Bt = B0 * gk + over;
   // A slight flattening of the back (the radius and ulna side by side), offset a touch toward the palm.
   const yc = -0.0015 * Math.min(1, Math.max(0, t));
   const y = py - yc, z = pz;
@@ -238,6 +243,9 @@ function dForearm(px: number, py: number, pz: number): number {
 export const R_ARM = 0, R_PALM = 1, R_THUMB = 2, R_FINGER = 3, R_SLEEVE = 7;
 
 interface Field {
+  /** A long sleeve, down to the wrist (else the T-shirt's). */
+  long: boolean;
+  longUp: Cone;
   upper: Cone;
   sleeve: Cone;
   sleeveIn: Cone;
@@ -253,7 +261,7 @@ interface Field {
   handHi: V3;
 }
 
-function buildField(): Field {
+function buildField(long: boolean): Field {
   const fingers = FINGERS.map((f) => {
     const d = [Math.cos(f.bindFan), 0, Math.sin(f.bindFan)];
     const pts: V3[] = [f.mcp];
@@ -278,6 +286,9 @@ function buildField(): Field {
   const thumb = [0, 1, 2].map((j) => cone(tp[j], tp[j + 1], THUMB.r[j], THUMB.r[j + 1]));
   const mc = FINGERS.map((f) => cone([0.01, 0.0015, f.mcp[2] * 0.55], [f.mcp[0] - 0.004, f.mcp[1] + 0.001, f.mcp[2]], 0.0074, f.r[0] * 0.92));
   return {
+    long,
+    // (The same as the T-shirt's at the shoulder, where the body's own mesh joins it; narrowing to the elbow.)
+    longUp: cone([SHOULDER_X, 0.002, 0.0], [ELBOW_X, 0.0005, 0.0], 0.042 * GIRTH, 0.0375 * GIRTH),
     upper: cone([SHOULDER_X + 0.02, 0.0, 0.0], [ELBOW_X, 0.0, 0.0], 0.033 * GIRTH, 0.0265 * GIRTH),
     sleeve: cone([SHOULDER_X + 0.0, 0.002, 0.0], [SLEEVE_HEM - 0.003, 0.002, 0.0], 0.042 * GIRTH, 0.0405 * GIRTH),
     sleeveIn: cone([SHOULDER_X - 0.03, 0.002, 0.0], [SLEEVE_HEM + 0.007, 0.002, 0.0], 0.0395 * GIRTH, 0.0385 * GIRTH),
@@ -312,6 +323,16 @@ function dSlab(px: number, py: number, pz: number): number {
   return Math.hypot(ox, oy, oz) + Math.min(Math.max(qx, qy, qz), 0) - r;
 }
 
+/**
+ * A long sleeve: over the upper arm and the elbow and down the forearm, loose at the elbow, close at the cuff.
+ * (Solid, as the T-shirt's is: the arm inside it has no surface of its own, so no skin can come through it.)
+ */
+function dLongSleeve(F: Field, x: number, y: number, z: number): number {
+  const u = Math.min(1, Math.max(0, (x - ELBOW_X) / (CUFF_X - ELBOW_X)));
+  const loose = 0.0088 - 0.0052 * u * u * (3 - 2 * u);
+  return smax(smin(dCone(F.longUp, x, y, z), dForearm(x, y, z, loose), 0.014), x - CUFF_X, 0.0035);
+}
+
 const out = { d: 0, region: 0, sub: 0 };
 /** The field at a point; `out.region`/`out.sub` say which part is nearest (sub: finger index or bone). */
 function field(F: Field, x: number, y: number, z: number, cut = 1e9): number {
@@ -325,7 +346,7 @@ function field(F: Field, x: number, y: number, z: number, cut = 1e9): number {
     const up = dCone(F.upper, x, y, z);
     arm = smin(fa, up, 0.012);
     // The sleeve: a loose solid tube with a rounded hem over the upper arm.
-    const sl = smax(dCone(F.sleeve, x, y, z), x - SLEEVE_HEM, 0.004);
+    const sl = F.long ? dLongSleeve(F, x, y, z) : smax(dCone(F.sleeve, x, y, z), x - SLEEVE_HEM, 0.004);
     if (sl < arm) (arm = sl), (region = R_SLEEVE);
   }
   if (boxLB(F.handLo, F.handHi, x, y, z) > Math.min(arm, cut) + 0.012) {
@@ -392,9 +413,10 @@ const H = 0.0012;
 /** The nail mask's value at the nail's rim. */
 export const NAIL_EDGE = 0.4;
 
-export function buildArmGeometry(): ArmGeometry {
+/** The arm in its T-shirt, or in a long sleeve (`long`; every kind of one is this shape, hand3d-mat.ts makes the rest). */
+export function buildArmGeometry(long = false): ArmGeometry {
   const t0 = performance.now();
-  const F = buildField();
+  const F = buildField(long);
   const lo: V3 = [SHOULDER_X - 0.05, -0.056, -0.09];
   const hi: V3 = [0.152, 0.054, 0.062];
   const nx = Math.ceil((hi[0] - lo[0]) / H) + 1;

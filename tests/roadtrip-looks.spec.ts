@@ -17,6 +17,12 @@ const worn = (page: Page) =>
       paint: [car.paint.toString(16), ...paint],
     };
   });
+/** Another top, its shape there and on both arms. */
+async function wear(page: Page, sleeve: string) {
+  await pick(page, `sleeve:${sleeve}`);
+  const kind = ['tee', 'long', 'striped', 'jumper', 'jacket'].indexOf(sleeve || 'tee');
+  await page.waitForFunction((k) => (window as any).__rt.arm.mat.uniforms.uKind.value === k, kind, { timeout: limit(20_000) });
+}
 const all = (v: string, n = 3) => Array(n).fill(v);
 /** The middling colour of the card's two small pictures. */
 const pics = (page: Page) =>
@@ -49,7 +55,7 @@ test('the card: folded away in the seats\' own line, then rows of named swatches
       }),
     })),
   );
-  expect(rows.map((r) => r.name)).toEqual(['Skin', 'Top', 'Paint']);
+  expect(rows.map((r) => r.name)).toEqual(['Skin', 'Sleeves', 'Colour', 'Paint']);
   for (const r of rows) {
     expect(r.buttons[0], `${r.name}: as it comes is first, and is how it starts`).toMatchObject({ name: 'As it comes', on: 'true' });
     expect(r.buttons.filter((b) => b.on === 'true').length).toBe(1);
@@ -133,7 +139,13 @@ test('remembered on the device; the address wins; another season or trip keeps t
   await openRoadTrip(page, `${QUERY}&skin=8&paint=nonsense`);
   // (The card answers before the world is built.)
   const on = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('#looks .on')].map((b) => b.dataset.look));
-  expect(await on()).toEqual(['skin:8', 'cloth:', 'paint:']);
+  expect(await on()).toEqual(['skin:8', 'sleeve:', 'cloth:', 'paint:']);
+  await worldReady(page);
+  // (A long sleeve's shape is fetched only once one is worn.)
+  const fetched = () => page.evaluate(() => performance.getEntriesByType('resource').filter((r) => /roadtrip-sleeve/.test(r.name)).length);
+  expect(await fetched()).toBe(0);
+  await wear(page, 'long');
+  expect(await fetched()).toBe(1);
   await pick(page, 'cloth:navy');
   await pick(page, 'paint:mint');
   await pick(page, 'skin:3');
@@ -142,11 +154,12 @@ test('remembered on the device; the address wins; another season or trip keeps t
   await Promise.all([page.waitForNavigation(), page.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>('#start button')].find((b) => b.textContent === 'Winter')!.click())]);
   await page.waitForSelector('#ride', { state: 'visible' });
   expect(await page.evaluate(() => location.search)).toContain('season=3');
-  expect(await on()).toEqual(['skin:3', 'cloth:navy', 'paint:mint']);
+  expect(await on()).toEqual(['skin:3', 'sleeve:long', 'cloth:navy', 'paint:mint']);
   await worldReady(page);
   const w = await worn(page);
   expect([w.cloth[2], w.paint[0], w.paint[1]]).toEqual(['34456e', '86bfa2', '86bfa2']);
   expect(w.skin[0]).not.toBe('0.7,0.38,0.25');
+  expect(await page.evaluate(() => (window as any).__rt.arm.mat.uniforms.uKind.value)).toBe(1);
   errors.check();
 });
 
@@ -157,3 +170,166 @@ test('chosen while riding, the arm changes and the ride goes on', async ({ trip:
   await frames(page, 2);
   expect(await page.evaluate(() => (window as any).__rt.hand.mode)).toBe('ride');
 });
+
+/** The arm somewhere, settled, and drawn. */
+const settle = (page: Page, how: { tip?: [number, number]; pose?: string; roll?: number; rest?: string; shut?: boolean }) =>
+  page.evaluate((h) => {
+    const w = window as any;
+    w.__hand.release();
+    w.__hand.env({ window: h.shut ? 1 : 0, windowWant: h.shut ? 1 : 0 });
+    if (h.pose) w.__hand.force({ pose: h.pose, strength: 1 });
+    if (h.roll !== undefined) w.__hand.roll(h.roll);
+    if (h.tip) w.__hand.tip(h.tip);
+    w.__hand.rest(h.rest ?? false);
+    w.__rt.run(h.rest ? 260 : 130);
+    w.__rt.step(2);
+  }, how);
+
+test('a long sleeve covers the arm to the wrist however it bends and turns: no skin through it, no gap at the cuff', async ({ trip: page }, info) => {
+  test.skip(isTouchProject(info), 'most of the arm is off a phone\'s screen');
+  test.setTimeout(limit(180_000));
+  await start(page, 'ride');
+  await wear(page, 'jumper');
+  // Pure colours for the arm: green skin, magenta cloth.
+  await page.evaluate(() => {
+    const u = (window as any).__rt.arm.mat.uniforms;
+    u.uSkin.value.setRGB(0.02, 0.9, 0.02);
+    u.uCloth.value.setRGB(0.9, 0.0, 0.9);
+    u.uCloth2.value.setRGB(0.9, 0.0, 0.9);
+  });
+  for (const how of [{ tip: [640, 260] }, { tip: [900, 330] }, { tip: [760, 480] }, { tip: [700, 400], pose: 'palmUp', roll: 1 }, { rest: 'top' }, { rest: 'hang' }, { tip: [760, 300], pose: 'point', shut: true }] as const) {
+    await settle(page, how as any);
+    const r = await page.evaluate(() => {
+      const { arm, car } = (window as any).__rt;
+      const view = document.querySelector<HTMLCanvasElement>('#view')!;
+      const c = document.createElement('canvas');
+      (c.width = view.width), (c.height = view.height);
+      const g = c.getContext('2d', { willReadFrequently: true })!;
+      (window as any).__rt.step(1, 1e-6);
+      g.drawImage(view, 0, 0);
+      const px = g.getImageData(0, 0, c.width, c.height);
+      const at = (b: number, along = 0) => {
+        const e = arm.bones[b].matrixWorld.elements;
+        const p = car.view.position.clone().set(e[12] + e[0] * along, e[13] + e[1] * along, e[14] + e[2] * along).project(car.view);
+        return [((p.x + 1) / 2) * c.width, ((1 - p.y) / 2) * c.height];
+      };
+      const E = at(1), K = at(5, -0.021), T = at(5, 0.03);
+      const is = (x: number, y: number) => {
+        const i = (Math.round(y) * c.width + Math.round(x)) * 4;
+        if (x < 1 || y < 1 || x >= c.width - 1 || y >= c.height - 1) return 'off';
+        const [r, gr, b] = [px.data[i], px.data[i + 1], px.data[i + 2]];
+        return gr > 1.6 * Math.max(r, b) && gr > 25 ? 'skin' : r > 1.6 * gr && b > 1.6 * gr ? 'cloth' : r + gr + b < 190 ? 'ink' : 'other';
+      };
+      const count: Record<string, number> = { skin: 0, cloth: 0, ink: 0, other: 0, off: 0 };
+      // Down the forearm from the elbow to the cuff, and either side of its middle.
+      const dx = K[0] - E[0], dy = K[1] - E[1], l = Math.hypot(dx, dy);
+      const side = Math.min(14, l * 0.1);
+      for (let t = 0.04; t < 0.9; t += 0.01) for (const s of [-1, 0, 1]) count[is(E[0] + dx * t - (dy / l) * side * s, E[1] + dy * t + (dx / l) * side * s)]++;
+      // Over the cuff to the back of the hand: cloth, then skin, and nothing else between.
+      const over: string[] = [];
+      for (let t = 0; t <= 1; t += 0.02) over.push(is(K[0] - dx * 0.12 + (T[0] - K[0] + dx * 0.12) * t, K[1] - dy * 0.12 + (T[1] - K[1] + dy * 0.12) * t));
+      return { count, over };
+    });
+    const said = JSON.stringify(how);
+    expect(r.count.cloth, `${said}: the forearm is in the sleeve ${JSON.stringify(r.count)}`).toBeGreaterThan(40);
+    expect(r.count.skin, `${said}: skin above the cuff`).toBe(0);
+    // (Up to the skin; past it the line may run on off the hand's edge.)
+    expect(r.over.slice(0, r.over.indexOf('skin') + 3).filter((k) => k === 'other').length, `${said}: something through the cuff: ${r.over}`).toBe(0);
+  }
+});
+
+test('a sleeve lies on the door and against the glass, never through them; and changing it moves nothing of the arm', async ({ trip: page }, info) => {
+  test.skip(isTouchProject(info), 'the same shader on every screen');
+  test.setTimeout(limit(180_000));
+  await start(page, 'ride');
+  await settle(page, { rest: 'hang' });
+  const bones = () => page.evaluate(() => ((window as any).__rt.step(1, 0), (window as any).__rt.arm.bones.flatMap((b: any) => [...b.matrix.elements]) as number[]));
+  const was = await bones();
+  await wear(page, 'jacket');
+  const now = await bones();
+  expect(Math.max(...now.map((v, i) => Math.abs(v - was[i]))), 'the same arm in another sleeve').toBeLessThan(1e-4);
+  // Paint red what of the cloth is inside the door's section, or out through the glass when it is up.
+  await page.evaluate(() => {
+    const m = (window as any).__rt.arm.mat;
+    (window as any).__frag = m.fragmentShader;
+    m.fragmentShader = m.fragmentShader.replace(
+      'col = toLinear(clamp(col, 0.0, 1.0)) * uDim;',
+      `float inDoor = step(uWinZ - 0.037, vPos.z) * step(vPos.z, uWinZ + 0.027) * step(vPos.y, uWinY.z + uWinY.w * vPos.x - 0.018);
+      float out_ = step(uWinZ + 0.0005, vPos.z) * uTestGlass;
+      col = vMat.y > 0.5 ? mix(vec3(0.0, 0.0, 1.0), vec3(1.0, 0.0, 0.0), max(inDoor * (1.0 - uTestGlass), out_)) : vec3(0.0, 1.0, 0.0);
+      col = toLinear(clamp(col, 0.0, 1.0)) * uDim;`,
+    ).replace('uniform float uWinZ;', 'uniform float uWinZ; uniform float uTestGlass;');
+    m.uniforms.uTestGlass = { value: 0 };
+    m.needsUpdate = true;
+  });
+  /** Red pixels of the arm's own (not the scenery's): fewer with the arm hidden. `puff`: the sleeve blown up this much (m). */
+  const red = (puff?: number) =>
+    page.evaluate((puff) => {
+      const rt = (window as any).__rt;
+      const u = rt.arm.mat.uniforms.uPuff;
+      const keep = u.value;
+      if (puff !== undefined) u.value = puff;
+      const view = document.querySelector<HTMLCanvasElement>('#view')!;
+      const c = document.createElement('canvas');
+      (c.width = view.width), (c.height = view.height);
+      const g = c.getContext('2d', { willReadFrequently: true })!;
+      const shot = (on: boolean) => {
+        rt.arm.mesh.visible = on;
+        rt.step(1, 1e-6);
+        g.drawImage(view, 0, 0);
+        return g.getImageData(0, 0, c.width, c.height).data;
+      };
+      const a = shot(true), b = shot(false);
+      rt.arm.mesh.visible = true;
+      u.value = keep;
+      const is = (d: Uint8ClampedArray, i: number, k: number) => d[i + k] > 90 && d[i + k] > 2.6 * d[i + ((k + 1) % 3)] && d[i + k] > 2.6 * d[i + ((k + 2) % 3)];
+      let n = 0, blue = 0;
+      for (let i = 0; i < a.length; i += 4) {
+        if (is(a, i, 0) && !is(b, i, 0)) n++;
+        if (is(a, i, 2)) blue++;
+      }
+      return { n, blue };
+    }, puff);
+  try {
+    for (const how of [{ rest: 'hang' }, { rest: 'top' }, { tip: [900, 470] }, { tip: [700, 520] }] as const) {
+      await settle(page, how as any);
+      const r = await red();
+      expect(r.blue, 'the sleeve is in the picture').toBeGreaterThan(300);
+      expect(r.n, `${JSON.stringify(how)}: cloth in the door`).toBeLessThan(10);
+      // (And cloth that is in the door is seen by this: a sleeve far too wide for the arm.)
+      if ('rest' in how && how.rest === 'hang') expect((await red(0.05)).n).toBeGreaterThan(60);
+    }
+    await settle(page, { tip: [760, 300], pose: 'point', shut: true });
+    await page.evaluate(() => ((window as any).__rt.arm.mat.uniforms.uTestGlass.value = 1));
+    expect((await red()).n, 'cloth out through the glass').toBeLessThan(10);
+  } finally {
+    await page.evaluate(() => {
+      const m = (window as any).__rt.arm.mat;
+      m.fragmentShader = (window as any).__frag;
+      delete m.uniforms.uTestGlass;
+      m.needsUpdate = true;
+    });
+  }
+});
+
+test('the cuff rides up as the arm reaches, and settles back', async ({ trip: page }) => {
+  await start(page, 'ride');
+  await wear(page, 'long');
+  const ride = () => page.evaluate(() => (window as any).__rt.arm.mat.uniforms.uRide.value * 1000);
+  await settle(page, { tip: [760, 480] });
+  const near = await ride();
+  await settle(page, { tip: [600, 230] });
+  expect(await ride(), 'mm').toBeGreaterThan(near + 2);
+  await settle(page, { tip: [760, 480] });
+  expect(await ride()).toBeLessThan(near + 0.5);
+});
+
+for (const [weather, top, kind] of [['heavyrain', 'a rain jacket', 4], ['snow', 'a jumper', 3]] as const)
+  test(`as it comes, a trip that starts in ${weather} starts in ${top}, in the seed's colour`, async ({ page }, info) => {
+    test.skip(isTouchProject(info), 'the same on every screen');
+    test.setTimeout(limit(120_000));
+    await openRoadTrip(page, `seed=744106&weather=${weather}&manual`);
+    await worldReady(page);
+    expect(await page.evaluate(() => (window as any).__rt.arm.mat.uniforms.uKind.value)).toBe(kind);
+    expect((await worn(page)).cloth).toEqual(all('e8e4dc'));
+  });

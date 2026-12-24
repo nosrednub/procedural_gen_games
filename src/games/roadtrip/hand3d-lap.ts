@@ -164,13 +164,19 @@ export class LapArm extends ArmRig {
   constructor(geometry: THREE.BufferGeometry, shared: Record<string, THREE.IUniform>, private body: Body3D, seed: number) {
     // (The other arm's light, colours and window, by reference: only what is this arm's own is its own.)
     const mat = skinMaterial();
-    for (const k in shared) if (k !== 'uTwist' && k !== 'uFlap' && k !== 'uSide' && k !== 'uLap' && k !== 'uTun') mat.uniforms[k] = shared[k];
+    for (const k in shared) if (k !== 'uTwist' && k !== 'uFlap' && k !== 'uSide' && k !== 'uLap' && k !== 'uTun' && k !== 'uRide') mat.uniforms[k] = shared[k];
     mat.uniforms.uTun = body.mat.uniforms.uTun;
     mat.uniforms.uLap.value = 1;
     super(geometry, mat, -1);
     this.seed = ((Math.abs(seed) * 48271 + 11) % 2147483646) + 1;
     this.poleV.set(-0.45, -0.62, 0.64).normalize();
     this.mesh.visible = false;
+    this.pads = padsOf(geometry);
+  }
+
+  /** Another sleeve: the same hand, its pads found again. */
+  wear(geometry: THREE.BufferGeometry): void {
+    this.mesh.geometry = geometry;
     this.pads = padsOf(geometry);
   }
 

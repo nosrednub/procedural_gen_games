@@ -12,7 +12,7 @@
 // Two materials over one mesh (its two groups, hand3d-mesh.ts): the paint, and the outline
 // (inkMaterial): a thinned shell of the arm, inside out and a line's width bigger.
 import * as THREE from 'three';
-import { ELBOW_X, NAIL_EDGE, SLEEVE_HEM } from './hand3d-mesh';
+import { CLOTH_BEND, ELBOW_X, NAIL_EDGE, SHOULDER_X, SLEEVE_HEM } from './hand3d-mesh';
 import { INK, INK_FRAG, INK_VERT } from './ink';
 
 export interface SkinUniforms {
@@ -64,6 +64,50 @@ export const WINDOW_SUN_GLSL = /* glsl */ `
   }
 `;
 
+/**
+ * What the top is made of, for the sleeve and the body alike (body3d.ts): `uKind` 0 plain jersey, 1 a long sleeve of
+ * it, 2 striped, 3 a knitted jumper, 4 a rain jacket. `p` is a place on the cloth (m: along it, across it), `up` how far (m)
+ * up from its cuff or hem, `px` a pixel's size there. Gives the colour, and in `o` the drawn lines (x), whether the hem is
+ * stitched like a T-shirt's (y), and how much the cloth hides folds (z).
+ */
+export const CLOTH_FRAG = /* glsl */ `
+  uniform float uKind;
+  uniform vec3 uCloth2;
+  float stroke(float c, float g, float w);
+  float turn(float a, float b);
+  vec3 clothAt(vec2 p, float up, float px, out vec3 o) {
+    o = vec3(0.0, 1.0, 0.0);
+    if (uKind < 1.5) return uCloth;
+    float fine = 1.0 - smoothstep(0.0007, 0.0016, px);
+    if (uKind < 2.5) {
+      // Stripes across, evenly, from above the hem.
+      float s = abs(mod(up - 0.012, 0.021) - 0.0105) - 0.0046;
+      return mix(uCloth, uCloth2, step(0.0, -s) * step(0.02, up));
+    }
+    if (uKind < 3.5) {
+      // Knitted: the cuff's ribs, a rolled edge where they end, then rows of stitches, small slanted pairs.
+      float rib = smoothstep(0.0, 0.0008, 0.036 - up);
+      float r = stroke(turn(p.y * 1570.0, 0.0), 1570.0 * px, 1.1) * rib * (1.0 - smoothstep(0.0012, 0.0024, px)) * 0.42;
+      float row = p.x / 0.0052, col = p.y / 0.0058;
+      vec2 c = vec2(fract(row + 0.5 * mod(floor(col), 2.0)) - 0.5, fract(col) - 0.5);
+      float v = abs(c.x - 0.42 * abs(c.y) + 0.1) * 0.0052;
+      float st = stroke(v, px, 0.9) * step(abs(c.y), 0.40) * step(0.09, abs(c.y)) * (1.0 - rib) * fine * 0.34;
+      o = vec3(max(max(r, st), stroke(up - 0.036, px, 1.3) * 0.7), 0.0, 0.6);
+      // (Two bands of the second colour above the ribs.)
+      return mix(uCloth, uCloth2, step(abs(up - 0.052), 0.0042) + step(abs(up - 0.066), 0.0022));
+    }
+    // Waterproof: a cuff band drawn in with a tab, a taped seam along it, and one pale band that shines.
+    float band = stroke(up - 0.027, px, 1.3) * 0.8;
+    float seam = stroke(turn(p.y / 0.036, -2.2) * 0.036, px, 1.0) * step(0.027, up) * 0.6;
+    float seam2 = stroke(turn(p.y / 0.036, -2.2) * 0.036 - 0.0035, px, 0.7) * step(0.027, up) * 0.35 * fine;
+    vec2 t = vec2(up - 0.0135, turn(p.y / 0.036, 0.5) * 0.036);
+    float tab = max(abs(t.x) - 0.0065, abs(t.y) - 0.016);
+    float shine = step(abs(up - 0.074), 0.0095);
+    o = vec3(max(max(max(band * step(0.0, tab), seam), max(seam2, stroke(tab, px, 1.2) * 0.8)), stroke(abs(up - 0.074) - 0.0095, px, 1.0) * 0.5), 0.0, 0.0);
+    return mix(mix(uCloth, uCloth * 0.72, step(tab, 0.0)), uCloth2, shine);
+  }
+`;
+
 const VERT = /* glsl */ `
   #include <common>
   #include <skinning_pars_vertex>
@@ -82,6 +126,13 @@ const VERT = /* glsl */ `
   uniform float uTime;
   // 1 a right arm, -1 a left: the same mesh in a mirror (arm-rig.ts), so its points are turned back to the car's.
   uniform float uSide;
+  // A long sleeve (hand3d.ts wear): 1 when it is one; how far (m) its cuff has ridden up the arm; how much (m) it stands
+  // off the arm between cuff and shoulder; how much it is under water (0..1).
+  uniform float uLong;
+  uniform float uRide;
+  uniform float uPuff;
+  uniform float uSea;
+  uniform float uHem;
   const float TW_X0 = ${(ELBOW_X + 0.016).toFixed(4)};
   const float TW_L = ${(-(ELBOW_X + 0.016)).toFixed(4)};
   float twistShare(float x) {
@@ -119,6 +170,20 @@ const VERT = /* glsl */ `
       if (skinIndex.z > 0.5 && skinIndex.z < 4.5) boneMatZ = boneMatZ * R;
       if (skinIndex.w > 0.5 && skinIndex.w < 4.5) boneMatW = boneMatW * R;
     }
+    if (uLong > 0.5 && abs(position.x - ${ELBOW_X.toFixed(4)}) < ${CLOTH_BEND.toFixed(4)}) {
+      // Round the elbow the cloth is turned about the joint by its share of the bend, exactly, as a sleeve
+      // goes round a corner: full over the point of the elbow (a blend of the two bones would cave in), folded into the crook.
+      mat4 U = getBoneMatrix(0.0);
+      vec3 fx = normalize(getBoneMatrix(1.0)[0].xyz);
+      float bend = atan(dot(fx, normalize(U[1].xyz)), dot(fx, normalize(U[0].xyz)));
+      float k = bend * smoothstep(-${CLOTH_BEND.toFixed(4)}, ${CLOTH_BEND.toFixed(4)}, position.x - ${ELBOW_X.toFixed(4)});
+      float c = cos(k), s = sin(k), ex = ${ELBOW_X.toFixed(4)};
+      float tw = uTwist * twistShare(position.x);
+      float ct = cos(tw), st = sin(tw);
+      mat4 B = U * mat4(c, s, 0.0, 0.0, -s, c, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, ex - c * ex, -s * ex, 0.0, 1.0)
+        * mat4(1.0, 0.0, 0.0, 0.0, 0.0, ct, st, 0.0, 0.0, -st, ct, 0.0, 0.0, 0.0, 0.0, 1.0);
+      boneMatX = boneMatY = boneMatZ = boneMatW = B;
+    }
     #include <beginnormal_vertex>
     {
       // (A twist that grows along the arm leans the surface a little, not only turns it: the
@@ -132,7 +197,19 @@ const VERT = /* glsl */ `
     }
     #include <skinnormal_vertex>
     #include <begin_vertex>
-    if (uFlap > 0.001 && aMat.y > 0.01) {
+    if (uLong > 0.5) {
+      float up = uHem - position.x;
+      // The cuff rides up the arm as it reaches, taking the skin just past it along (the skin is all one colour there).
+      transformed.x -= uRide * (up > 0.0 ? smoothstep(0.13, 0.0, up) : smoothstep(-0.019, 0.0, up));
+      // Between the cuff and the shoulder the cloth stands off the arm, not quite evenly.
+      float a = atan(position.z, position.y);
+      float off = smoothstep(0.022, 0.05, up) * smoothstep(${SHOULDER_X.toFixed(4)}, ${(SHOULDER_X + 0.07).toFixed(4)}, position.x);
+      transformed += normal * aMat.y * off * uPuff * (0.75 + 0.35 * sin(position.x * 88.0 + a * 2.0) * sin(position.x * 37.0 - a));
+      // The air ripples it from the cuff up; under water it swells and sinks instead, slow and wide.
+      float w = mix(sin(position.x * 70.0 + uTime * (18.0 + 14.0 * uFlap) + a * 2.0) * 0.6 + sin(position.x * 43.0 - uTime * 23.0 + a * 3.0 + 1.3) * 0.4,
+        sin(position.x * 26.0 + uTime * 1.9 + a) * 0.7 + sin(position.x * 41.0 - uTime * 1.3 + a * 2.0) * 0.3 + 0.35, uSea);
+      transformed += normal * (aMat.y * off * mix(uFlap * (0.0010 + 0.0026 * uFlap), 0.0034, uSea) * w);
+    } else if (uFlap > 0.001 && aMat.y > 0.01) {
       float a = atan(position.z, position.y);
       float w = sin(position.x * 70.0 + uTime * (18.0 + 14.0 * uFlap) + a * 2.0) * 0.6 + sin(position.x * 43.0 - uTime * 23.0 + a * 3.0 + 1.3) * 0.4;
       transformed += normal * (aMat.y * uFlap * (0.0012 + 0.0026 * uFlap) * w);
@@ -175,6 +252,9 @@ const FRAG = /* glsl */ `
   uniform vec3 uAmb;
   uniform vec3 uSkin;
   uniform vec3 uCloth;
+  uniform float uHem;
+  uniform float uLong;
+  ${CLOTH_FRAG}
   uniform float uWinZ;
   // The window opening on its plane: x of its rear and front edges (a line each: x = a + b*y), y of its top, its sill line (y = c + d*x).
   uniform vec4 uWinX;
@@ -233,7 +313,7 @@ const FRAG = /* glsl */ `
     vec2 round_ = normalize(vBind.yz + 1e-6);
     // ---- The tones ----
     // (Just past the sleeve's hem the skin is in its shade.)
-    float past = vBind.x - ${SLEEVE_HEM.toFixed(4)};
+    float past = vBind.x - uHem;
     float under = (1.0 - cloth) * (1.0 - step(0.0, past - 0.006 - 0.003 * dot(round_, vec2(-0.6, 0.8))));
     vec2 k = tones(N, V, L, sunVis, mix(vAO, 1.0, cloth), open) * (1.0 - under);
     mat3 T = skinTones(uSkin, palm);
@@ -245,8 +325,11 @@ const FRAG = /* glsl */ `
     vec3 nailC = mix(T[0], vec3(1.0, 0.89, 0.85), 0.62 * dk);
     nailC = mix(nailC, vec3(1.0, 0.95, 0.90), smoothstep(0.80, 0.84, vSkin.w) * 0.6 * dk);
     T = mat3(mix(T[0], nailC, onNail), mix(T[1], nailC * vec3(0.90, 0.84, 0.83), onNail), mix(T[2], nailC * vec3(0.74, 0.63, 0.62), onNail));
-    mat3 C = clothTones(uCloth);
+    vec3 knit = vec3(0.0);
+    mat3 C = clothTones(clothAt(vec2(vBind.x, ang * 0.036), -past, px, knit));
     T = mat3(mix(T[0], C[0], cloth), mix(T[1], C[1], cloth), mix(T[2], C[2], cloth));
+    // (A rain jacket shines: one hard-edged streak where it turns to the light.)
+    if (uKind > 3.5) T[0] = mix(T[0], vec3(1.0), 0.42 * cloth * seam(dot(N, normalize(V * 0.8 + L * 0.6 + vec3(0.0, 0.7, 0.0))) - 0.955));
     // ---- The ink ----
     float line = uInk.z;
     float ink = 0.0;
@@ -281,7 +364,24 @@ const FRAG = /* glsl */ `
       hem = max(hem, stroke(past + 0.0115, gx, line * 0.5) * st * 0.55);
       // A few folds, each a stroke that swells and thins: up from the hem, leaning round the arm.
       float fo = 0.0;
-      for (int i = 0; i < 5; i++) {
+      if (uLong > 0.5) {
+        // (A long sleeve's: they gather in the crook of the elbow and fan out round it, the more it bends.)
+        float c = dot(round_, normalize(vFold.zw + 1e-6));
+        float much = smoothstep(0.12, 0.7, length(vFold.zw));
+        for (int i = 0; i < 6; i++) {
+          float fi = float(i) - 2.5;
+          float d = vBind.x - ${ELBOW_X.toFixed(4)} - fi * (0.0045 + 0.013 * (1.0 - c) * (0.8 + 0.4 * fract(fi * 0.618))) - 0.004 * sin(fi * 2.4);
+          float w = smoothstep(-0.15 + 0.4 * fract(fi * 0.382 + 0.2), 0.75, c) * (0.35 + 0.65 * much);
+          fo = max(fo, stroke(d, fwidth(d), line * 0.95 * w));
+        }
+        // Down the arm one long soft fold or two where the cloth hangs from it.
+        for (int i = 0; i < 2; i++) {
+          float s = (vBind.x + 0.128 - 0.056 * float(i)) / 0.044;
+          float d = turn(ang, 2.1 - 3.4 * float(i) + (s - 0.5) * 0.9) * 0.034;
+          fo = max(fo, stroke(d, px, s > 0.0 && s < 1.0 ? line * 0.85 * sin(PI * s) : 0.0) * (1.0 - knit.z));
+        }
+        hem *= knit.y;
+      } else for (int i = 0; i < 5; i++) {
         float fi = float(i);
         float up = -(past + 0.017);
         float len = 0.030 + 0.022 * fract(fi * 0.618 + 0.3);
@@ -291,7 +391,7 @@ const FRAG = /* glsl */ `
         float w = s > 0.0 && s < 1.0 ? line * 0.95 * sin(PI * pow(s, 0.7)) : 0.0;
         fo = max(fo, stroke(d, px, w));
       }
-      ink = max(ink, max(hem, fo * 0.8) * cloth);
+      ink = max(ink, max(max(hem, knit.x), fo * 0.8) * cloth);
     }
     // Where the sleeve ends on the arm.
     ink = max(ink, stroke(vMat.y - 0.5, fwidth(vMat.y), line * 0.7) * 0.85);
@@ -341,6 +441,13 @@ export function skinMaterial(): THREE.ShaderMaterial {
       uLap: { value: 0 },
       uTun: { value: new THREE.Color(0, 0, 0) },
       uTwist: { value: 0 },
+      uKind: { value: 0 },
+      uCloth2: { value: new THREE.Color(1, 1, 1) },
+      uHem: { value: +SLEEVE_HEM.toFixed(4) },
+      uLong: { value: 0 },
+      uRide: { value: 0 },
+      uPuff: { value: 0 },
+      uSea: { value: 0 },
       uFlap: { value: 0 },
       uTime: { value: 0 },
       uFade: { value: 1 },

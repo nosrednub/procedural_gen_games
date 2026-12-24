@@ -16,7 +16,7 @@
 // the shoulder girdle carrying the ball of the shoulder the last few centimetres to the arm's; the belt
 // a ribbon laid over the chest).
 import * as THREE from 'three';
-import { WINDOW_SUN_GLSL } from './hand3d-mat';
+import { CLOTH_FRAG, WINDOW_SUN_GLSL } from './hand3d-mat';
 import { smoothNormals } from './hand3d-ink';
 import { INK, INK_FRAG, INK_VERT } from './ink';
 import { BODY_NOW } from './head';
@@ -110,6 +110,7 @@ const FRAG = /* glsl */ `
   uniform vec3 uAmb;
   uniform vec3 uSkin;
   uniform vec3 uCloth;
+  ${CLOTH_FRAG}
   uniform vec3 uShorts;
   uniform vec3 uShoe;
   uniform vec3 uTrim;
@@ -158,6 +159,7 @@ const FRAG = /* glsl */ `
     // line, not the mesh's rings. Down the leg, the rings carry the shorts' hem and the
     // sock's top.)
     float waistUnder = 0.0;
+    vec3 cloth = uCloth;
     if (part == ${P_TORSO}) {
       float at = atan(b.z, b.y - 0.01);
       float gx = fwidth(b.x);
@@ -168,7 +170,15 @@ const FRAG = /* glsl */ `
         waistUnder = step(-0.012, wx);
       } else {
         // The T-shirt's hem: its edge and the stitches above it.
-        ink = max(ink, stroke(wx - 0.011, gx, line * 0.5) * step(fract(at * 18.0), 0.62) * near * 0.55);
+        // (Longer sleeves come with their own cloth, ribs, zip: hand3d-mat.ts CLOTH_FRAG.)
+        vec3 knit;
+        // (Over the shoulders, which face up, it lies the other way; and stripes stop short of them, at a plain yoke.)
+        float yoke = step(0.285, b.x);
+        cloth = clothAt(mix(vec2(b.x, at * 0.105), b.yz, yoke), wx, px, knit);
+        if (uKind > 1.5 && uKind < 2.5) cloth = mix(cloth, uCloth, yoke);
+        ink = max(ink, knit.x * 0.7 * (1.0 - step(3.5, uKind)));
+        if (uKind > 3.5) cloth = uCloth, ink = max(ink, step(0.0, b.y) * (stroke(abs(b.z - 0.004) - 0.0035, fwidth(b.z), line * 0.7) + stroke(b.z - 0.026, fwidth(b.z), line * 0.6) * 0.6) * step(0.001, wx));
+        ink = max(ink, stroke(wx - 0.011, gx, line * 0.5) * step(fract(at * 18.0), 0.62) * near * 0.55 * knit.y);
         // Bent forward, the T-shirt folds over the belly in a line or two across it; the arm's pull drags two or three
         // long ones down from the right shoulder: each a stroke that swells and thins.
         float front = smoothstep(0.0, 0.05, b.y);
@@ -208,7 +218,7 @@ const FRAG = /* glsl */ `
     // ---- What it is ----
     mat3 T;
     if (id == ${M_SKIN}) T = skinTones(uSkin, 0.0);
-    else if (id == ${M_SHIRT}) T = clothTones(uCloth);
+    else if (id == ${M_SHIRT}) T = clothTones(cloth);
     else if (id == ${M_SHORTS}) T = clothTones(uShorts);
     else if (id == ${M_SHOE}) T = clothTones(uShoe);
     else if (id == ${M_TRIM}) T = clothTones(uTrim);
@@ -1058,6 +1068,8 @@ export class Body3D {
         uAmb: shared.uAmb,
         uSkin: shared.uSkin,
         uCloth: shared.uCloth,
+        uKind: shared.uKind,
+        uCloth2: shared.uCloth2,
         uWinX: shared.uWinX,
         uWinY: shared.uWinY,
         uWinZ: shared.uWinZ,

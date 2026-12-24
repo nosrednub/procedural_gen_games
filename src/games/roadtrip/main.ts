@@ -224,6 +224,10 @@ await flora.done;
 const decorCtx = { route, land: land as Land, strips, scene, world, car, rng: rng.fork(), sound: (k: Sfx, pan: number) => audio.sfx(k, pan), cue: (c: Cue) => audio.cue(c, 0.5) };
 const tripWorld: TripWorld | null = trip?.build(decorCtx, land) ?? null;
 const extra = await decorations(decorCtx, breathe, tripWorld?.decor);
+// The top, left as it comes, is what a child would be put in for the weather the trip starts in (weather.ts has just
+// set it): a jumper if there is snow, a jacket if it rains, else the T-shirt. It stays on whatever the sky does later.
+if (!trip) arm.sleeveComes = env.snow > 0.05 || env.snowCover > 0.3 ? 'jumper' : env.rain > 0.05 ? 'jacket' : 'tee';
+await arm.wear();
 // How much each frame draws, kept to what the device manages (quality.ts): ?quality=high|med|low|auto.
 const quality = new Quality({ level: params.get('quality'), coarse: coarse(), manual: params.has('manual') });
 /** ms of each frame the land may build in (the work's rung; more when the ground near the car is behind). */
@@ -811,6 +815,8 @@ function settleSeat() {
 side.on(() => (ready && settleSeat(), looksDraw()));
 // Another skin, top or paint (looks.ts): on at once, and the title card's small pictures of them drawn again.
 looks.on((k) => {
+  // (A long sleeve's shape is fetched the first time.)
+  if (k === 'sleeve') return void arm.wear().then(looksDraw);
   if (k === 'paint') {
     car.paint = looks.colour('paint', car.paintComes);
     outside.body.setPaint(car.paint);

@@ -42,14 +42,14 @@ export function looksDraw(): void {
 }
 
 /** The world is built: the pictures can be drawn, and "as it comes" has its colours. */
-export function looksReady(as: Record<Look, number>, draw: NonNullable<typeof show>): void {
+export function looksReady(as: Partial<Record<Look, number>>, draw: NonNullable<typeof show>): void {
   Object.assign(comes, as);
   show = draw;
   for (const f of redraw) f();
   looksDraw();
 }
 
-const HEAD: Record<Look, string> = { skin: 'Skin', cloth: 'Top', paint: 'Paint' };
+const HEAD: Record<Look, string> = { skin: 'Skin', sleeve: 'Sleeves', cloth: 'Colour', paint: 'Paint' };
 function row(k: Look): HTMLElement {
   const r = document.createElement('div');
   r.className = 'srow';
@@ -64,13 +64,14 @@ function row(k: Look): HTMLElement {
     const b = document.createElement('button');
     b.type = 'button';
     b.dataset.look = `${k}:${id}`;
-    if (id) {
+    if (id && colour < 0) b.textContent = name;
+    else if (id) {
       b.className = 'swatch';
       b.style.background = css(colour);
       b.title = name;
       b.setAttribute('aria-label', name);
       b.innerHTML = TICK;
-    } else b.innerHTML = `<i></i>${name}`;
+    } else b.innerHTML = LOOKS[k][0][2] < 0 ? name : `<i></i>${name}`;
     b.addEventListener('click', () => looks.set(k, id));
     c.appendChild(b);
     return [id, b] as const;
@@ -81,8 +82,8 @@ function row(k: Look): HTMLElement {
       b.classList.toggle('on', on);
       b.setAttribute('aria-pressed', String(on));
     }
-    const dot = bs[0][1].querySelector('i')!;
-    if (comes[k] !== undefined) dot.style.background = css(comes[k]!);
+    const dot = bs[0][1].querySelector('i');
+    if (dot && comes[k] !== undefined) dot.style.background = css(comes[k]!);
   };
   mark();
   redraw.push(mark);
@@ -99,7 +100,7 @@ const STYLE = `
 #start #looks .swatch.on { border-color: #fff; box-shadow: 0 0 0 2px #1a1c2c, 0 0 0 4px #e3a24f; }
 #looks .swatch svg { position: absolute; right: -3px; bottom: -3px; width: 17px; height: 17px; display: none; } #looks .swatch.on svg { display: block; }
 #looks .chips { gap: 7px; } #start #looks .chips button:not(.swatch) { min-height: 40px; }
-#looks i { display: inline-block; width: 13px; height: 13px; border-radius: 50%; margin-right: 6px; vertical-align: -3px; border: 1px solid rgba(238, 242, 255, 0.6); }
+#looks .chips button.on:not(.swatch)::before { content: '\\2713\\00a0'; } #looks i { display: inline-block; width: 13px; height: 13px; border-radius: 50%; margin-right: 6px; vertical-align: -3px; border: 1px solid rgba(238, 242, 255, 0.6); }
 #start #looks button:focus-visible, #looks-fold:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
 `;
 

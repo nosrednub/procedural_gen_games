@@ -40,11 +40,11 @@
 // crosswind (hand-air.ts). All of it through a soft spring, the child's arm: the hand rises, dives and
 // is pushed back, the elbow and shoulder giving with it; nothing at a standstill. The fingers flutter
 // and spread in strong air and the sleeve ripples (airK).
-import { looks, skinLinear } from './looks';
+import { SLEEVES, looks, skinLinear } from './looks';
 import * as THREE from 'three';
 import type { HandIntent } from './hand-intent';
 import { HandMotion, type MotionIn, type IdleKind, PITCH, ROLL, YAW, TFAN, TH, FAN, FLEX, PINCH, OX, OY, TUCK, POSES } from './hand-motion';
-import { buildArmGeometry, FINGERS, UPPER, FORE, foreSize, B_FINGER } from './hand3d-mesh';
+import { buildArmGeometry, CUFF_X, SLEEVE_HEM, FINGERS, UPPER, FORE, foreSize, B_FINGER } from './hand3d-mesh';
 import { skinMaterial } from './hand3d-mat';
 import { LapArm, type LapInput, type LapPlace } from './hand3d-lap';
 import { ArmRig, DEG, V, clamp, smooth, span, FLEX_MIN, FLEX_MAX, TW_MIN, TW_MAX, WG_EXT } from './arm-rig';
@@ -569,6 +569,8 @@ export class Hand3D extends ArmRig {
    */
   static async preload(): Promise<void> {
     const t0 = performance.now();
+    // (A long sleeve chosen: fetched alongside, and on from the first frame.)
+    if (!['', 'tee'].includes(looks.get('sleeve'))) void Hand3D.sleeve();
     const geo = await loadBakedArm();
     Hand3D.bakeMs = performance.now() - t0;
     if (geo) Hand3D.bakedGeo = geo;
@@ -650,6 +652,7 @@ export class Hand3D extends ArmRig {
     this.buildMs = ms;
     this.poleV.copy(POLE);
     this.clothComes = SLEEVE[Math.abs(seed) % SLEEVE.length];
+    this.shapes = [geometry, null];
     this.dress();
     this.mat.uniforms.uWinZ.value = WIN_Z;
     // The rest of the child (the legs, the torso, the belt) and the lower cabin, drawn in the same pass.
@@ -817,6 +820,7 @@ export class Hand3D extends ArmRig {
       // The sleeve ripples in the air coming in at the window (hand3d-mat.ts).
       this.mat.uniforms.uFlap.value = a;
       this.mat.uniforms.uTime.value = o.t - this.slow * 1.35;
+      this.drape(dt, clamp(o.air?.water ?? 0, 0, 1));
     }
     this.restHand(o, dt, intent, E, wd, D);
     // ---- The wrist: its own model, from the channels, within its limits, smoothed ----
@@ -2543,12 +2547,53 @@ export class Hand3D extends ArmRig {
    * drawn in the world pass and moved onto the body's open window (`win`: its plane and sill), which
    * sits further out than the painted cabin's window this arm is posed in.
    */
+  /** The arm's two shapes: as it was built, and in a long sleeve (fetched the first time one is worn: arm-bake.ts). */
+  private shapes: [THREE.BufferGeometry, THREE.BufferGeometry | null];
+  private static sleeveGeo: Promise<THREE.BufferGeometry | null> | null = null;
+  private static sleeve(): Promise<THREE.BufferGeometry | null> {
+    return (this.sleeveGeo ??= loadBakedArm(true));
+  }
+  /** The top this trip starts in when it is left as it comes (main.ts: by the weather it starts in). */
+  sleeveComes = 'tee';
+  /** The top worn: a T-shirt, or a long sleeve of some kind. Ready at once but for the first long one. */
+  async wear(): Promise<void> {
+    const want = () => looks.get('sleeve') || this.sleeveComes;
+    // (Without the ready-made one it is sculpted here: most of a second, once.)
+    if (want() !== 'tee' && !this.shapes[1]) this.shapes[1] = (await Hand3D.sleeve()) ?? buildArmGeometry(true).geometry;
+    const kind = SLEEVES.findIndex((s) => s[0] === want());
+    const long = kind > 0 ? 1 : 0;
+    const U = this.mat.uniforms;
+    U.uKind.value = kind;
+    U.uLong.value = long;
+    U.uHem.value = +(long ? CUFF_X : SLEEVE_HEM).toFixed(4);
+    U.uPuff.value = [0, 0.0004, 0.0004, 0.0034, 0.0042][kind];
+    this.dress();
+    const g = this.shapes[long]!;
+    if (this.mesh.geometry === g) return;
+    this.mesh.geometry = g;
+    this.left.wear(g);
+  }
+  /** What a long sleeve does with the arm in it (hand3d-mat.ts): the cuff's ride, and the sea's hold on it. */
+  private drape(dt: number, wet: number): void {
+    const U = this.mat.uniforms;
+    if (!U.uLong.value) return;
+    // (Straightened, the arm draws the cuff up it a little; the cloth takes a moment to follow, longer in water.)
+    const far = this.S.distanceTo(this.W) / (UPPER + FORE);
+    const to = 0.0085 * smooth(0.8, 0.985, far);
+    U.uRide.value += (to - U.uRide.value) * Math.min(1, dt * (7 - 4.5 * wet));
+    U.uSea.value = wet;
+  }
+
   /** The top's colour this trip's seed gives. */
   readonly clothComes: number;
   /** The skin and the top as chosen (looks.ts); the legs, the body and the left arm share these colours. */
   dress(): void {
     const U = this.mat.uniforms;
     (U.uCloth.value as THREE.Color).setHex(looks.colour('cloth', this.clothComes));
+    // The second colour, for stripes and bands: cream on a dark cloth, navy on a pale one; a jacket's is its shining band.
+    const c = looks.colour('cloth', this.clothComes);
+    const pale = ((c >> 16) * 0.3 + ((c >> 8) & 255) * 0.59 + (c & 255) * 0.11) > 185;
+    (U.uCloth2.value as THREE.Color).setHex(U.uKind.value === 4 ? 0xe4e8e2 : pale ? 0x3d5480 : 0xf1e9da);
     if (looks.get('skin')) (U.uSkin.value as THREE.Color).setRGB(...skinLinear(looks.colour('skin', 0)), THREE.LinearSRGBColorSpace);
     else (U.uSkin.value as THREE.Color).setRGB(...SKIN_COMES, THREE.LinearSRGBColorSpace);
   }

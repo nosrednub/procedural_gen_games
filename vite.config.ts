@@ -16,12 +16,14 @@ const input = Object.fromEntries(
 // Road Trip's arm mesh, sculpted once here instead of on every visit (src/games/roadtrip/arm-bake.ts).
 // The build writes it as roadtrip-arm-<hash>.bin; the dev server bakes it again whenever the
 // sculpting code has changed. The page finds the name in import.meta.env.VITE_ARM_BAKE.
+// The same arm in a long sleeve is a second file, roadtrip-sleeve-<hash>.bin (VITE_SLEEVE_BAKE), fetched
+// only by a visit that wears one.
 function armBake(): Plugin {
   const MESH = root + 'src/games/roadtrip/hand3d-mesh.ts';
   const PACK = root + 'src/games/roadtrip/arm-bake.ts';
-  const DEV_NAME = 'roadtrip-arm.bin';
+  const NAMES = ['roadtrip-arm', 'roadtrip-sleeve'];
   let files = [MESH, PACK];
-  let last: { key: string; bytes: Buffer } | null = null;
+  let last: { key: string; bytes: Buffer[] } | null = null;
   // The source of everything the bake runs (three included, by its version).
   const sourceKey = () => {
     const h = createHash('sha256');
@@ -29,7 +31,7 @@ function armBake(): Plugin {
     h.update(JSON.parse(readFileSync(root + 'node_modules/three/package.json', 'utf8')).version);
     return h.digest('hex');
   };
-  const bake = async (): Promise<Buffer> => {
+  const bake = async (): Promise<Buffer[]> => {
     const key = sourceKey();
     if (last?.key === key) return last.bytes;
     const opts = { configFile: false as const, logLevel: 'silent' as const };
@@ -38,31 +40,31 @@ function armBake(): Plugin {
       runnerImport<typeof import('./src/games/roadtrip/arm-bake')>(PACK, opts),
     ]);
     files = [...new Set([MESH, PACK, ...mesh.dependencies, ...pack.dependencies].filter((f) => f.startsWith(root + 'src/')))];
-    const geo = mesh.module.buildArmGeometry().geometry;
-    const bytes = gzipSync(pack.module.packGeometry(geo), { level: 9 });
+    const bytes = NAMES.map((_, long) => gzipSync(pack.module.packGeometry(mesh.module.buildArmGeometry(!!long).geometry), { level: 9 }));
     last = { key: sourceKey(), bytes };
     return bytes;
   };
-  let bytes: Buffer | null = null;
-  let name = DEV_NAME;
+  let bytes: Buffer[] = [];
+  let names = NAMES.map((n) => `${n}.bin`);
   return {
     name: 'arm-bake',
     async config(_, { command }) {
       if (command === 'build') {
         bytes = await bake();
-        name = `roadtrip-arm-${createHash('sha256').update(bytes).digest('hex').slice(0, 10)}.bin`;
+        names = NAMES.map((n, i) => `${n}-${createHash('sha256').update(bytes[i]).digest('hex').slice(0, 10)}.bin`);
       }
-      return { define: { 'import.meta.env.VITE_ARM_BAKE': JSON.stringify(name) } };
+      return { define: { 'import.meta.env.VITE_ARM_BAKE': JSON.stringify(names[0]), 'import.meta.env.VITE_SLEEVE_BAKE': JSON.stringify(names[1]) } };
     },
     generateBundle() {
-      if (bytes) this.emitFile({ type: 'asset', fileName: name, source: bytes });
+      bytes.forEach((source, i) => this.emitFile({ type: 'asset', fileName: names[i], source }));
     },
     configureServer(server) {
       // Baked on request (only Road Trip asks), again whenever the sculpting code changed; never cached.
       server.middlewares.use(async (req, res, next) => {
-        if (req.url?.split('?')[0] !== server.config.base + DEV_NAME) return next();
+        const i = names.findIndex((n) => req.url?.split('?')[0] === server.config.base + n);
+        if (i < 0) return next();
         try {
-          const b = await bake();
+          const b = (await bake())[i];
           res.setHeader('Content-Type', 'application/octet-stream');
           res.setHeader('Cache-Control', 'no-store');
           res.end(b);

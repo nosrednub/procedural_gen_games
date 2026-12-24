@@ -1,10 +1,10 @@
 // What the player has chosen of the child and the car, on the title card (ui-looks.ts): the skin, the
-// top's colour and the car's paint. '' is "as it comes": what the trip's seed gives, the same as if
-// there were nothing to choose. `?skin= ?cloth= ?paint=` in the address win; otherwise the last choice is
+// sleeves and the top's colour, and the car's paint. '' is "as it comes": what the trip's seed gives, the same as if
+// there were nothing to choose. `?skin= ?sleeve= ?cloth= ?paint=` in the address win; otherwise the last choice is
 // remembered on the device (as the seat is: side.ts). No imports, so anything may use it.
 
-export type Look = 'skin' | 'cloth' | 'paint';
-/** A choice: its name in the address, its name in words, its colour as drawn in full light. */
+export type Look = 'skin' | 'sleeve' | 'cloth' | 'paint';
+/** A choice: its name in the address, its name in words, its colour as drawn in full light (-1: it isn't a colour). */
 export type Choice = readonly [id: string, name: string, colour: number];
 
 /**
@@ -23,7 +23,15 @@ export const SKINS: readonly Choice[] = [
   ['9', 'Deep brown, warm', 0x6a4433],
   ['10', 'Very deep brown', 0x523a2d],
 ];
-/** Tops: the seed's own six (hand3d.ts SLEEVE), and more. */
+/** The top (hand3d.ts wear; the order is hand3d-mat.ts `uKind`'s). */
+export const SLEEVES: readonly Choice[] = [
+  ['tee', 'T-shirt', -1],
+  ['long', 'Long sleeves', -1],
+  ['striped', 'Striped', -1],
+  ['jumper', 'Knitted jumper', -1],
+  ['jacket', 'Rain jacket', -1],
+];
+/** Tops' colours: the seed's own six (hand3d.ts SLEEVE), and more. */
 export const CLOTHS: readonly Choice[] = [
   ['blue', 'Blue', 0x4a7ab0],
   ['coral', 'Coral', 0xd86a5a],
@@ -49,7 +57,7 @@ export const PAINTS: readonly Choice[] = [
   ['mint', 'Mint', 0x86bfa2],
   ['black', 'Charcoal', 0x33363d],
 ];
-export const LOOKS: Record<Look, readonly Choice[]> = { skin: SKINS, cloth: CLOTHS, paint: PAINTS };
+export const LOOKS: Record<Look, readonly Choice[]> = { skin: SKINS, sleeve: SLEEVES, cloth: CLOTHS, paint: PAINTS };
 const KEYS = Object.keys(LOOKS) as Look[];
 const is = (k: Look, v: string | null): v is string => v !== null && LOOKS[k].some((c) => c[0] === v);
 

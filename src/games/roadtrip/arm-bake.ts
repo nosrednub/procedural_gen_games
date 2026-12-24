@@ -267,8 +267,8 @@ export function unpackGeometry(buf: Uint8Array): THREE.BufferGeometry {
 }
 
 /** Fetch and unpack the baked arm; null when there is none or anything fails (build it instead). */
-export async function loadBakedArm(): Promise<THREE.BufferGeometry | null> {
-  const name = import.meta.env.VITE_ARM_BAKE as string | undefined;
+export async function loadBakedArm(long = false): Promise<THREE.BufferGeometry | null> {
+  const name = (long ? import.meta.env.VITE_SLEEVE_BAKE : import.meta.env.VITE_ARM_BAKE) as string | undefined;
   if (!name || typeof DecompressionStream === 'undefined') return null;
   try {
     const res = await fetch(import.meta.env.BASE_URL + name);
