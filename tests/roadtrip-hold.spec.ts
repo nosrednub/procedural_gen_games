@@ -17,9 +17,12 @@ async function ride(page: Page, id: string, mode: 'ride' | 'play' = 'ride') {
     w.__hand.rest(false);
     w.__hand.tip([760, 300]);
     w.__rt.run(150);
-    // (The test before may have left the car standing, for hours of its time: only a jump along the road lets it go.)
-    if (w.__rt.drive.v < 1) w.__rt.jump(w.__rt.drive.s + 200);
-    for (let i = 0; i < 40 && w.__rt.drive.v < 15; i++) w.__rt.run(30);
+    // (The test before may have left the car standing, for hours of its time: only a jump along the road lets it go. So
+    // does one past a red light, a level crossing or road works, where the car is right to be slow.)
+    for (let go = 0; go < 6 && w.__rt.drive.v < 15; go++) {
+      if (go || w.__rt.drive.v < 1) w.__rt.jump(w.__rt.drive.s + 300);
+      for (let i = 0; i < 40 && w.__rt.drive.v < 15; i++) w.__rt.run(30);
+    }
   });
 }
 /** Runs `n` frames and says how the thing is. */

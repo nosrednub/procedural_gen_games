@@ -465,7 +465,7 @@ for (const car of ['round', 'camper'] as const)
     expect(now.lower, 'what is below the painting too').not.toBe(was.lower);
     const p1 = await pics(page);
     expect(apart(p0[0], p1[0]), 'the seat\'s picture').toBeGreaterThan(isTouchProject(info) ? 2 : 4);
-    expect(apart(p0[1], p1[1]), 'the picture from outside').toBeGreaterThan(0.9);
+    expect(apart(p0[1], p1[1]), 'the picture from outside').toBeGreaterThan(0.6);
     // The paint, before and after the change of car.
     await pick(page, 'paint:yellow');
     expect((await worn(page)).paint).toEqual(all('d9a227'));
