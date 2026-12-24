@@ -48,6 +48,7 @@ export const CLOTHS: readonly Choice[] = [
 export const HOLDS: readonly Choice[] = [
   ['pinwheel', 'Pinwheel', -1],
   ['ribbon', 'Ribbon', -1],
+  ['bubbles', 'Bubbles', -1],
 ];
 /** The car (cars.ts): the first is what every seed has had. */
 export const CARS: readonly Choice[] = [

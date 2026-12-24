@@ -21,6 +21,7 @@ import { KNUCKLE, N, PITCH, POSES, ROLL, TABLE_OF, TFAN, TUCK, YAW } from './han
 import { HAND_LAYER, WIN_Z, type Grip, type Hand3D, type Hand3DInput } from './hand3d';
 import { heldUniforms, type Uniforms } from './held-mat';
 import { Pinwheel } from './held-pinwheel';
+import { Bubbles } from './held-bubbles';
 import { Ribbon } from './held-ribbon';
 import { HeldSound, type Hum, type Snap } from './held-sound';
 import type { Pt } from './paint';
@@ -40,13 +41,15 @@ export interface World {
   point(x: number, y: number, z: number): THREE.Vector3;
   /** The air at a point in the car, as the car and the hand holding the thing go through it (m/s). */
   airAt(p: THREE.Vector3, out: THREE.Vector3): THREE.Vector3;
-  /** ...and as only the car does. */
+  /** ...and as only the car does. (`out` another vector than `p`.) */
   windAt(p: THREE.Vector3, out: THREE.Vector3): THREE.Vector3;
   /** How the hand holding the thing goes (m/s). */
   vel: THREE.Vector3;
   /** How thick it is: 1 air, 0 none, more for water. And how much things weigh (1: as on earth). */
   thick: number;
   weight: number;
+  /** Where the window's glass is (the car's z): past it is all of the wind. */
+  plane: number;
   /** 0..1 how wet the thing is. */
   wet: number;
   /** Counts up as the hand jerks the thing about (radians), and by one at each post it ticks against. */
@@ -61,6 +64,8 @@ export interface World {
    * other it goes only by the opening. Called along a chain from the hand on (`first`: its first point).
    */
   keepOut(p: THREE.Vector3, first: boolean): void;
+  /** Something `r` big at x, y, gone from z0 to z, has come up against the car: its door, glass, frame or roof. */
+  blocks(x: number, y: number, z0: number, z: number, r: number): boolean;
   /** Seconds, by the steps. */
   t: number;
   /** The car's speed (m/s). */
@@ -81,12 +86,23 @@ export interface Thing {
   bringIn?(z: number): void;
   /** It is wound up before it is put away. */
   readonly winds?: boolean;
+  /** What belongs to it and stays in the pocket (the bubbles' pot). */
+  readonly stays?: THREE.Object3D;
+  /** How it stands there, if not as it is held. */
+  readonly stands?: THREE.Matrix4;
+  /** It has to be dipped again there; and it is. */
+  readonly dry?: boolean;
+  dip?(W: World): void;
+  /** Some of it is still in the air, and goes on by itself when the rest is put away; and none is, at once. */
+  readonly left?: boolean;
+  fly?(h: number, W: World): void;
+  clear?(): void;
   /** The farthest points of what is stiff (its own frame). */
   readonly bounds: readonly THREE.Vector3[];
   /** Put down, or just taken up: at rest. */
   reset(W: World): void;
   step(h: number, W: World): void;
-  draw(W: World): void;
+  draw(W: World, held?: boolean): void;
   /** The noise it makes now. */
   readonly hum: Hum;
   readonly state: object;
@@ -109,13 +125,17 @@ export const HAND_TO_STICK = (() => {
 /** Turned in the fingers so that it faces the wind, and a little outward: the child, behind it, sees it nearly round. */
 const FACE = -1.07;
 
+type Kind = 'pinwheel' | 'ribbon' | 'bubbles';
+const ORDER: Kind[] = ['pinwheel', 'ribbon', 'bubbles'];
+/** How far along the pocket each stands (m, the car's x): the pot where the child can see it. */
+const PLACE: Record<Kind, number> = { pinwheel: -0.2, ribbon: -0.37, bubbles: -0.08 };
 /** The door's pocket (cabin-lower.ts): where each thing stands in it, leaning in under the armrest; and the wrist that takes it. */
-const POCKET = (slot: number) => {
+const POCKET = (k: Kind) => {
   const m = new THREE.Matrix4().makeRotationX(-0.34);
   m.multiply(new THREE.Matrix4().makeRotationY(Math.PI / 2));
-  return m.setPosition(-0.2 - 0.17 * slot, 0.43, WIN_Z - 0.065);
+  return m.setPosition(PLACE[k], 0.43, WIN_Z - 0.065);
 };
-const WRIST = new THREE.Vector3(-0.2, 0.75, WIN_Z - 0.15);
+const WRIST = (k: Kind | '') => new THREE.Vector3(Math.min(-0.1, PLACE[k || 'pinwheel']), 0.75, WIN_Z - 0.15);
 /** The spot in the picture the hand goes in and out by: low in the middle of the opening, so nothing it holds meets the frame. */
 const BY: Pt = [800, 372];
 
@@ -144,8 +164,6 @@ interface Outside {
   body: { window: { z: number } };
 }
 
-type Kind = 'pinwheel' | 'ribbon';
-const ORDER: Kind[] = ['pinwheel', 'ribbon'];
 const HOLD = POSES.indexOf('hold');
 const CLOSED = TABLE_OF('hold');
 
@@ -156,7 +174,7 @@ export class Held implements Grip, World {
   inside = false;
   readonly by = BY;
   reach = 0;
-  readonly at = WRIST;
+  readonly at = WRIST('');
   twist = 0;
   // What the things read.
   readonly mount = new THREE.Matrix4();
@@ -180,6 +198,9 @@ export class Held implements Grip, World {
   have: Kind | '' = '';
   phase: Phase = 'rest';
   private phaseT = 0;
+  /** On its way to the pocket and back only to be dipped, and how long it has been wanting to. */
+  private dipping = false;
+  private dryT = 0;
   /** Behind the title card, or the window shut in one go: things change hands at once. */
   atOnce = false;
   private sound: HeldSound;
@@ -205,7 +226,7 @@ export class Held implements Grip, World {
   /** The car as it is drawn has its window a little further out than the cabin the arm is posed in (hand3d.ts viewFrom): where the arm's own space sits in the car, as last posed and as drawn, and the window's plane there. */
   private base = V();
   private off = V();
-  private plane = WIN_Z;
+  plane = WIN_Z;
   private view: Outside | null = null;
   /** 0..1 stood in the window, seen from outside. */
   clip = 0;
@@ -236,13 +257,14 @@ export class Held implements Grip, World {
     if (this.have !== need) this.swap(need, 1);
     this.phase = 'rest';
     this.reach = this.clip = this.stow = 0;
-    this.inside = this.arm.motion.comeIn = env.windowWait = false;
+    this.inside = this.arm.motion.comeIn = env.windowWait = this.dipping = false;
+    for (const th of this.things.values()) th.clear?.();
     if (!this.want) this.arm.grip = null;
   }
   private thing(k: Kind): Thing {
     let th = this.things.get(k);
     if (!th) {
-      th = k === 'ribbon' ? new Ribbon(this.shared, this.colours) : new Pinwheel(this.shared, this.colours);
+      th = new KINDS[k](this.shared, this.colours);
       this.things.set(k, th);
       const m = th.mesh;
       m.matrixAutoUpdate = false;
@@ -257,9 +279,19 @@ export class Held implements Grip, World {
         this.arm.root.add(th.loose);
       }
       this.arm.root.add(m);
+      if (th.stays) {
+        th.stays.matrixAutoUpdate = false;
+        th.stays.matrix.copy(POCKET(k));
+        th.stays.layers.set(HAND_LAYER);
+        this.arm.root.add(th.stays);
+      }
       this.putBy(k);
     }
     return th;
+  }
+  private stood(k: Kind): THREE.Matrix4 {
+    const m = POCKET(k), s = this.things.get(k)!.stands;
+    return s ? m.multiply(s) : m;
   }
   /** Stood in its place in the pocket. */
   private putBy(k: Kind): void {
@@ -267,9 +299,9 @@ export class Held implements Grip, World {
     this.held = false;
     const s = this.stow;
     this.stow = 1;
-    this.setMount(POCKET(ORDER.indexOf(k)));
+    this.setMount(this.stood(k));
     th.reset(this);
-    th.draw(this);
+    th.draw(this, false);
     this.place(th, true);
     this.stow = s;
     this.seen = false;
@@ -288,7 +320,7 @@ export class Held implements Grip, World {
     if (th.loose) {
       th.loose.matrix.makeTranslation(-o.x, -o.y, -o.z);
       th.loose.matrixWorldNeedsUpdate = true;
-      th.loose.visible = !stowed;
+      th.loose.visible = !stowed || !!th.left;
     }
     if (m.userData.stowed !== stowed) m.traverse((o) => (o.frustumCulled = stowed));
     m.userData.stowed = stowed;
@@ -346,24 +378,32 @@ export class Held implements Grip, World {
     switch (this.phase) {
       case 'rest':
       case 'out':
-        if (this.have !== need) go('in');
+        if (this.have !== need) (this.dipping = false), go('in');
+        else if (this.dries(dt)) (this.dipping = true), go('in');
         else if (this.phase === 'out' && arm.motion.withdraw < 0.12) go('rest');
         break;
       case 'in':
-        if (this.have === need) go('out');
+        if (this.have === need && !this.dipping) go('out');
         else if (arm.motion.withdraw > 0.78 && !this.out()) go('down');
         break;
       case 'down':
+        this.at.lerp(WRIST(this.have || need), 1 - Math.exp(-dt * 9));
         this.reach = Math.min(1, this.reach + dt / 0.5);
-        if (this.reach >= 1 && (arm.W.distanceTo(WRIST) < 0.045 || this.phaseT > 1.1) && (this.stow > 0.97 || !this.winds)) go('swap');
+        if (this.reach >= 1 && (arm.W.distanceTo(this.at) < 0.045 || this.phaseT > 1.1) && (this.stow > 0.97 || !this.winds)) go('swap');
         break;
       case 'swap':
         // Let go of the one, then close on the other.
-        if (this.have !== need) {
-          this.inHand = Math.max(0, this.inHand - dt / 0.18);
+        this.at.lerp(WRIST(need || this.have), 1 - Math.exp(-dt * 9));
+        if (this.dipping) {
+          // (Down into the pot, and out again with soap on it.)
+          this.inHand = Math.max(0, this.inHand - dt / 0.6);
+          if (this.have !== need) this.dipping = false;
+          else if (this.inHand <= 0) (this.dipping = false), this.things.get(this.have as Kind)!.dip?.(this);
+        } else if (this.have !== need) {
+          this.inHand = Math.max(0, this.inHand - dt / (this.turns ? 0.5 : 0.18));
           if (!this.have || this.inHand <= 0) this.swap(need, 0);
         } else {
-          this.inHand = Math.min(1, this.inHand + dt / 0.22);
+          this.inHand = Math.min(1, this.inHand + dt / (this.turns ? 0.55 : 0.22));
           if (this.inHand >= 1 || !this.have) go('up');
         }
         break;
@@ -391,8 +431,19 @@ export class Held implements Grip, World {
     this.edge += (clamp(o.palm ?? 0, 0, 1) - this.edge) * (1 - Math.exp(-dt * 8));
     this.wave += ((p === 'wave' ? s : 0) - this.wave) * (1 - Math.exp(-dt * 5));
     this.twist = this.have ? 0.62 * this.edge : 0;
+    // (The fingers loosen as it is turned over in them.)
+    if (this.turns && this.phase === 'swap' && this.inHand < 0.95) return undefined;
     if (this.have || (this.phase === 'swap' && need)) return HOLDING;
     return this.phase === 'rest' || this.phase === 'out' ? asked : undefined;
+  }
+  /** It has to be dipped again: once the hand has nothing else to do, or it has waited long enough. */
+  private dries(dt: number): boolean {
+    const th = this.have ? this.things.get(this.have)! : null;
+    this.dryT = th?.dry ? this.dryT + dt : 0;
+    return !!th?.dry && !this.view && (this.dryT > 6 || (this.dryT > 0.8 && this.vel.length() < 0.12));
+  }
+  private get turns(): boolean {
+    return !!this.have && !!this.things.get(this.have)!.stands;
   }
   private get winds(): boolean {
     return !!this.have && !!this.things.get(this.have)!.winds;
@@ -441,22 +492,26 @@ export class Held implements Grip, World {
   carry(dt: number): void {
     const arm = this.arm;
     if (!this.have) {
-      if (!this.want && this.phase === 'rest' && arm.motion.w[HOLD] < 0.004) {
+      this.linger(dt);
+      if (!this.want && this.phase === 'rest' && arm.motion.w[HOLD] < 0.004 && !this.flying) {
         arm.grip = null;
         this.sound.update(null, 0);
         env.windowWait = false;
       }
       return;
     }
+    this.linger(dt);
     const th = this.things.get(this.have)!;
     // Where the hand has it, turned in the fingers; on its way from the pocket, between the two.
     this.m.compose(arm.W, arm.handQ, this.one).multiply(HAND_TO_STICK).multiply(this.mt.makeRotationY(FACE - 0.75 * this.edge));
     this.m.decompose(this.p1, this.q1, this.s1);
     if (this.inHand < 1) {
       const k = smoothstep(this.inHand, 0, 1);
-      POCKET(ORDER.indexOf(this.have)).decompose(this.pos0, this.q0, this.s1);
-      this.p1.lerpVectors(this.pos0, this.p1, k);
-      this.q1.slerpQuaternions(this.q0, this.dq.copy(this.q1), k);
+      this.stood(this.have).decompose(this.pos0, this.q0, this.s1);
+      // (What stands there the other way up is turned over in the fingers first, and then goes down.)
+      const over = !!th.stands;
+      this.p1.lerpVectors(this.pos0, this.p1, over ? smoothstep(this.inHand, 0, 0.55) : k);
+      this.q1.slerpQuaternions(this.q0, this.dq.copy(this.q1), over ? smoothstep(this.inHand, 0.45, 1) : k);
     }
     // (Seen from outside: left standing in the window as the arm goes in, taken again as it comes out.)
     const v = this.view;
@@ -482,14 +537,7 @@ export class Held implements Grip, World {
       th.reset(this);
       this.seen = true;
     }
-    const a = this.air;
-    // (The moon's trip moves as slowly as one under water, and says so with the same number: there is none there.)
-    const none = clamp(a?.rise ?? 0, 0, 1);
-    const water = (this.water = clamp(a?.water ?? 0, 0, 1) * (1 - none));
-    this.thick = (1 - none) * (1 + 7 * water);
-    this.weight = 1 - 0.84 * none - 0.8 * water;
-    this.wet += (Math.max(water, clamp(env.rain * 1.6, 0, 1) * (1 - env.window)) - this.wet) * (1 - Math.exp(-dt * 0.5));
-    this.shared.uWet.value = this.wet;
+    this.weather(dt);
     // (The glass there already, however that came about: nothing is left through it.)
     if (!v && env.window > 0.3) th.bringIn?.(this.plane - 0.02);
     // The steps, the hand's way since the last picture shared out over them.
@@ -517,6 +565,42 @@ export class Held implements Grip, World {
     th.draw(this);
     this.place(th, false);
     this.sound.update(th.hum, (1 - 0.8 * env.window) * (this.out() ? 1 : 0.3));
+  }
+
+  /** What the air and the wet are, here and now. */
+  private weather(dt: number): void {
+    const a = this.air;
+    // (The moon's trip moves as slowly as one under water, and says so with the same number: there is none there.)
+    const none = clamp(a?.rise ?? 0, 0, 1);
+    const water = (this.water = clamp(a?.water ?? 0, 0, 1) * (1 - none));
+    this.thick = (1 - none) * (1 + 7 * water);
+    this.weight = 1 - 0.84 * none - 0.8 * water;
+    this.wet += (Math.max(water, clamp(env.rain * 1.6, 0, 1) * (1 - env.window)) - this.wet) * (1 - Math.exp(-dt * 0.5));
+    this.shared.uWet.value = this.wet;
+  }
+  /** What is in the air still when its thing is put away: it goes on until it has ended. */
+  private flying = false;
+  private late = 0;
+  private linger(dt: number): void {
+    let any = false;
+    for (const [k, th] of this.things) {
+      if (k === this.have || !th.left) continue;
+      if (!any) {
+        any = true;
+        this.late = Math.min(this.late + dt, MOST * STEP);
+        if (!this.have) this.weather(dt);
+      }
+      let n = Math.floor(this.late / STEP + 1e-6);
+      this.late -= n * STEP;
+      for (; n > 0; n--) (this.have || (this.t += STEP)), th.fly!(STEP, this);
+      th.draw(this, false);
+      const l = th.loose!;
+      const o = this.arm.root.position;
+      l.matrix.makeTranslation(-o.x, -o.y, -o.z);
+      l.matrixWorldNeedsUpdate = true;
+      l.visible = !!th.left;
+    }
+    this.flying = any;
   }
 
   // ---- The world as the things have it ----
@@ -593,6 +677,18 @@ export class Held implements Grip, World {
     }
     if (this.inIt && p.y > 1.42) p.y = 1.42;
   }
+  blocks(x: number, y: number, z0: number, z: number, r: number): boolean {
+    const v = this.view;
+    const p = this.plane;
+    if (z < p && (y > 1.44 - r || y < 0.5)) return true;
+    const sill = v ? 1.02 : this.wy.z + this.wy.w * x;
+    if (y < sill + r) return z > p - 0.09 - r && z < p + 0.045;
+    if (z0 < p === z < p) return false;
+    const x0 = v ? -1.52 : this.wx.x + this.wx.y * y;
+    const x1 = v ? 0 : this.wx.z + this.wx.w * y;
+    // (From outside the glass is up as far as the thing.)
+    return env.window > 0.3 || x < x0 || x > x1 || y > (v ? 1.58 : this.wy.x) || (!!v && y < 1.02 + GAP * 0.56);
+  }
   airAt(p: THREE.Vector3, out: THREE.Vector3): THREE.Vector3 {
     return this.windAt(p, out).sub(this.vel);
   }
@@ -612,5 +708,6 @@ export class Held implements Grip, World {
     return { want: this.want, have: this.have, phase: this.phase, reach: this.reach, inHand: this.inHand, out: this.out(), mount: this.mount.toArray(), sound: { level: this.sound.level, heard: this.sound.heard }, bounds: this.have ? this.things.get(this.have)!.bounds.map((p) => p.clone().applyMatrix4(this.mount).toArray()) : [], thing: this.have ? this.things.get(this.have)!.state : null };
   }
 }
+const KINDS = { pinwheel: Pinwheel, ribbon: Ribbon, bubbles: Bubbles };
 const NONE = V();
 const HOLDING: HandIntent = { pose: 'hold', strength: 1 };

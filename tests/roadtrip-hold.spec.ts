@@ -209,7 +209,7 @@ test('the hand stays closed round the stick, whatever it does and however far it
   expect(worst.near, 'and not through it').toBeGreaterThan(0.006);
 });
 
-for (const id of ['pinwheel', 'ribbon'])
+for (const id of ['pinwheel', 'ribbon', 'bubbles'])
   test(`the window going up: the ${id} comes in first, and is fetched again when it is down`, async ({ trip: page }) => {
     test.setTimeout(limit(90_000));
     await ride(page, id);
@@ -242,6 +242,8 @@ for (const id of ['pinwheel', 'ribbon'])
 test('the same at 30 and 120 frames a second, and a long pause upsets nothing', async ({ trip: page }) => {
   test.setTimeout(limit(90_000));
   await ride(page, 'pinwheel');
+  // (A chime or a post touched in one of the two and not the other would hold it up.)
+  await page.evaluate(() => ((window as any).__rt.hold.held.touched = () => {}));
   // (From rest, a quarter of a second: how fast it gathers speed.)
   const up = async (n: number, dt: number) => {
     await page.evaluate(() => {
@@ -259,6 +261,7 @@ test('the same at 30 and 120 frames a second, and a long pause upsets nothing', 
   expect(Math.abs(a - b) / a).toBeLessThan(0.15);
   const c = (await go(page, 3, 5)).thing.spin;
   expect(Number.isFinite(c) && Math.abs(c) < 130).toBe(true);
+  await page.evaluate(() => delete (window as any).__rt.hold.held.touched);
 });
 
 test('seen from outside too: it stands in the window, the glass up to it, and is in the hand again after', async ({ trip: page }) => {
@@ -432,4 +435,167 @@ test('under the sea the ribbon goes slowly with the current; on the moon it hang
   expect(Math.abs(moon.m[0]), 'no wind to stream it').toBeLessThan(0.2);
   expect(moon.m[1], 'it hangs, lightly').toBeLessThan(-0.1);
   expect(moon.quick, 'and hardly moves with a hand that rests').toBeLessThan(1);
+});
+
+const sum = (o: Record<string, number>) => Object.values(o).reduce((a, b) => a + b, 0);
+
+test('bubbles: little ones fast, big ones slow, never too many, and every one comes to an end', async ({ trip: page }) => {
+  test.setTimeout(limit(120_000));
+  await ride(page, 'bubbles');
+  const r = await page.evaluate(() => {
+    const rt = (window as any).__rt;
+    const h = rt.hold.held;
+    const th = h.things.get('bubbles');
+    const mid = (a: number[]) => a.sort((x, y) => x - y)[a.length >> 1];
+    const watch = (n: number) => {
+      const size: number[] = [];
+      let most = 0, back = 0, made = th.made;
+      for (let i = 0; i < n; i++) {
+        rt.run(1);
+        const s = th.state;
+        most = Math.max(most, s.each.length);
+        if (s.made > made) size.push(s.size);
+        made = s.made;
+        for (const b of s.each) if (b[7] > 0.4 && b[3] < 0) back++;
+      }
+      return { size: mid(size), n: size.length, most, back };
+    };
+    th.dip(h);
+    // (No hedge along the way.)
+    h.touched = () => {};
+    const fast = watch(480);
+    delete h.touched;
+    // What the hand brushes goes on back through them.
+    const touch = th.ends.touch;
+    h.touched('tap');
+    rt.run(40);
+    const popped = th.ends.touch - touch;
+    rt.stop(22);
+    while (rt.drive.v > 6) rt.run(5);
+    const slow = watch(120);
+    // Put away: those in the air go on by themselves until they have ended, and then nothing of it runs.
+    h.want = '';
+    rt.run(170);
+    const st = th.state;
+    const later = { have: h.have, left: th.left };
+    rt.run(900);
+    return { fast, slow, popped, later, st, made: th.made, ends: { ...th.ends }, left: th.left, grip: rt.arm.grip };
+  });
+  expect(r.fast.n, 'one after another').toBeGreaterThan(16);
+  expect(r.slow.n).toBeGreaterThan(0);
+  // (Only a few, each its own size: the least of them is still a quarter bigger than most of the fast ones.)
+  expect(r.slow.size, 'bigger in a light wind').toBeGreaterThan(1.2 * r.fast.size);
+  expect(Math.max(r.fast.most, r.slow.most)).toBeLessThanOrEqual(40);
+  expect(r.fast.back, 'away behind').toBeGreaterThan(100);
+  expect(r.popped, 'on the wire').toBeGreaterThan(0);
+  expect(r.made).toBe(sum(r.ends));
+  expect([r.left, r.grip]).toEqual([false, null]);
+});
+
+test('the wand is dipped again when its soap is gone, in the pot in the door, and goes on', async ({ trip: page }) => {
+  test.setTimeout(limit(90_000));
+  await ride(page, 'bubbles');
+  const r = await page.evaluate(() => {
+    const rt = (window as any).__rt;
+    const h = rt.hold.held;
+    const th = h.things.get('bubbles');
+    const pot = th.stays.matrix.elements;
+    th.soap = 1e-4;
+    const dips = h.state.sound.heard.dip ?? 0;
+    let near = 9, down = 1, wait = 0;
+    const seen = new Set<string>();
+    for (let i = 0; i < 700 && !(seen.has('swap') && h.phase === 'rest'); i++) {
+      rt.run(1);
+      seen.add(h.phase);
+      if (th.dry) wait++;
+      // (The ring's middle, from the pot's.)
+      const m = h.mount.elements;
+      const d = Math.hypot(m[12] + m[4] * 0.158 - pot[12], m[13] + m[5] * 0.158 - pot[13], m[14] + m[6] * 0.158 - pot[14]);
+      if (d < near) (near = d), (down = m[5]);
+    }
+    const made = th.made;
+    rt.run(120);
+    return { near, down, wait, seen: [...seen], soap: th.soap, have: h.have, more: th.made - made, heard: h.state.sound.heard.dip - dips };
+  });
+  expect(r.near, 'right down in it').toBeLessThan(0.05);
+  expect(r.down, 'ring first').toBeLessThan(-0.8);
+  expect(r.seen).toEqual(expect.arrayContaining(['in', 'down', 'swap', 'up', 'out', 'rest']));
+  expect(r.wait, 'soon (frames)').toBeLessThan(600);
+  expect(r.soap).toBeGreaterThan(0.8);
+  expect([r.have, r.more > 2, r.heard]).toEqual(['bubbles', true, 1]);
+});
+
+test('bubbles are the same at 30 and 120 frames a second, and none goes through glass or door', async ({ trip: page }) => {
+  test.setTimeout(limit(90_000));
+  await ride(page, 'bubbles');
+  await page.evaluate(() => ((window as any).__rt.hold.held.touched = () => {}));
+  const blown = async (n: number, dt: number) => {
+    await page.evaluate(() => {
+      const h = (window as any).__rt.hold.held;
+      const th = h.things.get('bubbles');
+      th.clear();
+      th.reset(h);
+      th.lot = 7;
+      h.t = 10;
+      h.lag = 0;
+    });
+    const { thing } = await go(page, n, dt);
+    return [thing.made, thing.each.reduce((a: number, b: number[]) => a + b[0], 0) / thing.each.length, thing.ends.touch];
+  };
+  const a = await blown(60, 1 / 30);
+  const b = await blown(240, 1 / 120);
+  expect(a[0]).toBeGreaterThan(5);
+  expect(Math.abs(a[0] - b[0])).toBeLessThanOrEqual(2);
+  expect(Math.abs(a[1] - b[1]), 'how far back they are (m)').toBeLessThan(0.5);
+  expect([a[2], b[2]], 'none bursts on a thing that is not there').toEqual([0, 0]);
+  const at = await page.evaluate(() => {
+    delete (window as any).__rt.hold.held.touched;
+    const { hold, env } = (window as any).__rt;
+    const h = hold.held;
+    const open = h.blocks(-0.2, 1.3, 0.85, 0.89, 0.02);
+    const door = h.blocks(-0.5, 0.8, 0.8, 0.85, 0.02);
+    const roof = h.blocks(-0.5, 1.6, 0.6, 0.61, 0.02);
+    const was = env.window;
+    env.window = 1;
+    const glass = h.blocks(-0.2, 1.3, 0.85, 0.89, 0.02);
+    env.window = was;
+    return { open, door, roof, glass };
+  });
+  expect(at).toEqual({ open: false, door: true, roof: true, glass: true });
+});
+
+test('under the sea bubbles rise; on the moon they come off by the hand alone and float along with the car', async ({ page }, info) => {
+  test.skip(isTouchProject(info), 'the same on every screen');
+  test.setTimeout(limit(200_000));
+  const at = async (trip: string) => {
+    await openRoadTrip(page, `seed=744106&manual&trip=${trip}&hold=bubbles`);
+    await worldReady(page);
+    await start(page, 'ride');
+    await page.waitForFunction(() => (window as any).__rt.hold.held?.have === 'bubbles', null, { polling: 100 });
+    return page.evaluate(() => {
+      const w = window as any;
+      const th = w.__rt.hold.held.things.get('bubbles');
+      w.__rt.goTo(1500);
+      w.__hand.rest(false);
+      w.__hand.tip([760, 300]);
+      w.__rt.run(300);
+      th.clear();
+      if (w.__rt.hold.held.thick <= 0) w.__hand.force({ pose: 'wave', strength: 1 });
+      const old: number[][] = [];
+      for (let i = 0; i < 300; i++) {
+        w.__rt.run(1);
+        for (const b of th.state.each) if (b[7] > 0.8 && !b[9]) old.push(b);
+      }
+      const mean = (k: number) => old.reduce((a, b) => a + b[k], 0) / old.length;
+      return { n: old.length, vx: mean(3), vy: mean(4), v: w.__rt.drive.v };
+    });
+  };
+  const sea = await at('sea');
+  expect(sea.n).toBeGreaterThan(20);
+  expect(sea.vy, 'up (m/s)').toBeGreaterThan(0.35);
+  const moon = await at('moon');
+  expect(moon.n).toBeGreaterThan(20);
+  expect(moon.v).toBeGreaterThan(5);
+  expect(Math.abs(moon.vx), 'nothing holds them back').toBeLessThan(1);
+  expect(Math.abs(moon.vy)).toBeLessThan(0.7);
 });
