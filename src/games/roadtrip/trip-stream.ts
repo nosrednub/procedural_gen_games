@@ -26,6 +26,8 @@ export interface StreamOpts {
 export abstract class TripStream<P extends RoadPiece> implements Ground {
   readonly root = new THREE.Group();
   wide = false;
+  /** How far off (m) anything can still be told from the haze: whole pieces beyond it aren't drawn. */
+  reach = Infinity;
   private built = new Map<number, Built<P>>();
   private job: { i: number; g: Generator<void, Built<P>, void> } | null = null;
   private queued = 0;
@@ -133,7 +135,7 @@ export abstract class TripStream<P extends RoadPiece> implements Ground {
     this.frustum.setFromProjectionMatrix(this.m.copy(camWorld).invert().premultiply(proj));
     for (const q of this.built.values()) {
       this.ball.copy(q.sphere).applyMatrix4(q.root.matrixWorld);
-      q.root.visible = this.frustum.intersectsSphere(this.ball);
+      q.root.visible = this.ball.center.length() - this.ball.radius < this.reach && this.frustum.intersectsSphere(this.ball);
     }
   }
 }

@@ -141,7 +141,7 @@ ${SEAM_GLSL}
       alb *= 0.94 + 0.12 * step(0.5, fine.r) * near;
     } else if (kind > 6.5 && !built) {
       // A sea fan: lace, open between its threads (far off, whole).
-      if (dist < 45.0 && texture2D(uNoise, uv / 3.1).b > 0.3 + 0.012 * dist) discard;
+      if (dist < 24.0 && texture2D(uNoise, uv / 1.5).b > 0.36 + 0.02 * dist) discard;
       alb *= 0.9 + 0.2 * step(0.5, big.r);
     } else if (built) {
       // A face of something built: an ink line round it, a little under two pixels at any distance.
@@ -259,6 +259,8 @@ ${SEAM_GLSL}
         foam = max(foam, step(0.0, x) * step(x, wide * 4.5) * step(0.6, n2) * (1.0 - u * 0.5) * 0.7);
       }
       foam = max(foam, smoothstep(1.6, 0.4, abs(d + 0.4 + 1.6 * sin(run * 18.85 + n * 5.0) + (n2 - 0.5) * 2.0)) * 0.8);
+      // (Foam is bubbles: open in the middle, closed at its edge.)
+      foam *= 0.45 + 0.55 * step(0.5, texture2D(uNoise, p / 5.0 + vec2(0.0, t * 0.02)).g);
       c = mix(c, vec3(0.96, 0.98, 0.95), foam);
       float edge = d + 1.8 * sin(run * 18.85 + n * 5.0) + 2.2;
       if (edge < 0.0) discard;
@@ -322,6 +324,8 @@ export function seaMats(): SeaMats {
     far: mat('far', FAR_VERT, FAR_FRAG, {}, { depthWrite: false }),
   };
   made.glow.name = 'sea-glow';
+  // (Light far off is lost in water altogether: nothing may shine through to where the ground is no longer drawn.)
+  made.glow.fragmentShader = made.glow.fragmentShader.replace('air.a * 0.72', 'air.a');
   return made;
 }
 export { TRIP };

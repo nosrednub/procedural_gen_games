@@ -58,16 +58,17 @@ const wobble = (rng: RNG, k: number) => {
   return (x: number, y: number, z: number) => 1 + k * (Math.sin(x * 2.3 + a) * Math.cos(z * 2.9 + b) * 0.6 + Math.sin(y * 3.7 + c + x * 1.7) * 0.4);
 };
 
-/** A boulder, or a hump of coral rock: `r` wide, `h` high, sunk a little in the ground. */
-export function rock(g: Solid, at: V3, r: number, h: number, rng: RNG, c: THREE.Color, top = c, kind: number = KIND.ROCK, k = 0.24, x = 0): void {
+/** A boulder, or a hump of coral rock: `r` wide, `h` high, sunk a little in the ground. Gives back where on it a point is (`e` down from the top, `a` round it, radians). */
+export function rock(g: Solid, at: V3, r: number, h: number, rng: RNG, c: THREE.Color, top = c, kind: number = KIND.ROCK, k = 0.24, x = 0): (e: number, a: number) => V3 {
   const w = wobble(rng, k), sq = rng.range(0.75, 1.2), n = r > 2.5 ? 12 : 9;
   const t = new THREE.Color();
-  skin(g, r > 2.5 ? 7 : 5, n, (u, v) => {
-    const a = (0.02 + 0.98 * u) * 1.75, b = v * TAU;
+  const on = (a: number, b: number): V3 => {
     const X = Math.sin(a) * Math.cos(b), Y = Math.cos(a), Z = Math.sin(a) * Math.sin(b);
     const q = w(X, Y, Z);
     return [at[0] + X * r * q, at[1] + Y * h * q, at[2] + Z * r * sq * q];
-  }, (u) => t.copy(top).lerp(c, Math.min(1, u * 1.7)), kind, () => [x, 0]);
+  };
+  skin(g, r > 2.5 ? 7 : 5, n, (u, v) => on((0.02 + 0.98 * u) * 1.75, v * TAU), (u) => t.copy(top).lerp(c, Math.min(1, u * 1.7)), kind, () => [x, 0]);
+  return on;
 }
 /** A knob of young coral, for covering a lot of rock with little: six-sided, a bright top. */
 export function knob(g: Solid, at: V3, r: number, h: number, c: THREE.Color, top: THREE.Color): void {
@@ -83,7 +84,7 @@ export function knob(g: Solid, at: V3, r: number, h: number, c: THREE.Color, top
   }
 }
 /** A brain coral: a smooth dome with winding grooves. */
-export const brain = (g: Solid, at: V3, r: number, rng: RNG, c: THREE.Color) => rock(g, at, r, r * 0.82, rng, c, c.clone().multiplyScalar(1.18), KIND.CORAL, 0.07, 1);
+export const brain = (g: Solid, at: V3, r: number, rng: RNG, c: THREE.Color): unknown => rock(g, at, r, r * 0.82, rng, c, c.clone().multiplyScalar(1.18), KIND.CORAL, 0.07, 1);
 /** A table coral: a stalk and a wide flat top, a little tilted. */
 export function table(g: Solid, at: V3, r: number, h: number, rng: RNG, c: THREE.Color): void {
   const tilt = rng.range(-0.12, 0.12), w = wobble(rng, 0.16);

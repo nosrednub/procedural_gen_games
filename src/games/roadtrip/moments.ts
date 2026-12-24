@@ -45,4 +45,4 @@ export function takeMoments(): Moment[] {
  * What the line under the fingers is called right now, where its own module knows better than its kind
  * (train.ts: the car going by, "boxcars", "the engine"; a special trip: its lantern cables and rails).
  */
-export const rideWord = { train: 'train roof', wire: 'wire', lamps: 'tunnel lamps' };
+export const rideWord = { train: 'train roof', wire: 'wire', lamps: 'tunnel lamps', bridge: 'bridge rail' };

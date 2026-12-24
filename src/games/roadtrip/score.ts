@@ -70,7 +70,7 @@ export interface PlayOut {
 const NAME: Record<string, string> = { wire: 'power line', bridge: 'bridge', fence: 'fence', trees: 'tree tops', clouds: 'clouds', train: 'train roof', lamps: 'tunnel lamps' };
 /** The word shown under the points: what earned them. */
 const LABEL: Record<string, string> = { 'power line': 'wire', bridge: 'bridge rail', fence: 'fence', 'tree tops': 'treetops', clouds: 'clouds', water: 'water', 'tunnel lamps': 'tunnel lamps' };
-const labelOf = (tg: Target) => (tg.id.startsWith('post:') ? 'fence post' : tg.name === 'train roof' ? rideWord.train : tg.name === 'power line' ? rideWord.wire : tg.name === 'tunnel lamps' ? rideWord.lamps : LABEL[tg.name] ?? tg.name);
+const labelOf = (tg: Target) => (tg.id.startsWith('post:') ? 'fence post' : tg.name === 'train roof' ? rideWord.train : tg.name === 'power line' ? rideWord.wire : tg.name === 'tunnel lamps' ? rideWord.lamps : tg.name === 'bridge' ? rideWord.bridge : LABEL[tg.name] ?? tg.name);
 const W = new THREE.Vector3();
 const WAVES: Record<string, HandPose> = { cow: 'wave', sheep: 'wave', lamb: 'wave', horse: 'point', goat: 'point' };
 const P = new THREE.Vector3();

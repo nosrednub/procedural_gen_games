@@ -770,7 +770,7 @@ function sounds(_dt: number) {
   }
   audio.setIntensity(clamp(drive.v / CRUISE, 0, 1.2));
   // (The air on the hand out of the window: none when it's in, or the view is outside the car.)
-  audio.setHandAir(outside.active ? 0 : arm.airK, arm.buffetK);
+  audio.setHandAir(outside.active ? 0 : arm.airK * (1 - handAir.water), arm.buffetK);
   audio.setNight(sky.night);
   audio.setEnergy(0.25 + 0.2 * (drive.v / CRUISE));
 }

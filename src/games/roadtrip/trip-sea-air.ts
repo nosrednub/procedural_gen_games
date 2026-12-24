@@ -97,7 +97,7 @@ export const SEA_AIR_GLSL = /* glsl */ `
     float w = seaWet(cameraPosition, rd, t0);
     under = w;
     float g = fogAtmo[4].w;
-    return w > 8.0 ? 0.0 : smoothstep(-0.008 - 0.012 * g, 0.0, w) * (1.0 - smoothstep(0.012 + 0.05 * g, 0.02 + 0.11 * g, w));
+    return w > 8.0 ? 0.0 : smoothstep(-0.006 - 0.006 * g, 0.0, w) * (1.0 - smoothstep(0.01 + 0.02 * g, 0.015 + 0.045 * g, w));
   }`;
 
 /** The last step of every material: the net of light on it, then the water between, then the lip of the surface. */

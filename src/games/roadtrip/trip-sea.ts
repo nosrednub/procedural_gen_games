@@ -6,6 +6,13 @@
 //   trip-sea-mat.ts      what everything is painted with; the surface from above and below
 //   trip-sea-light.ts    each place's light, the cabin's too
 //   trip-sea-ground.ts   the sea bed
+//   trip-sea-reef.ts     what grows where: beach, coral, kelp, the drop's lip, the jellyfish valley
+//   trip-sea-ruins.ts    the sunken city and the wreck
+//   trip-sea-grow.ts     the shapes it is all made of
+//   trip-sea-life.ts     shoals, bubbles, jellyfish, motes: many of a kind in one draw
+//   trip-sea-whale.ts    the turtle, the ray, the whale and her calf
+//   trip-sea-touch.ts    what the hand meets
+//   trip-sea-sound.ts    what it sounds like
 //   trip-stream.ts, trip-piece.ts, trip-hand.ts, trip-geo.ts, trip-mat.ts   what every trip is built with
 import * as THREE from 'three';
 import type { DecorCtx } from './decor';
@@ -19,12 +26,14 @@ import { Piece, type Part } from './trip-sea-piece';
 import { seaMats } from './trip-sea-mat';
 import { FINISH, SeaLight } from './trip-sea-light';
 import { ground } from './trip-sea-ground';
-import { beach, coral, deep, forest, lip } from './trip-sea-reef';
+import { verge, beach, coral, deep, forest, lip } from './trip-sea-reef';
 import { city, wreck } from './trip-sea-ruins';
 import { Guests } from './trip-sea-whale';
-import { jellies, motes, shoals, vents, warmLife } from './trip-sea-life';
+import { SeaTouch } from './trip-sea-touch';
+import { SeaSound } from './trip-sea-sound';
+import { Stream, jellies, motes, shoals, vents, warmLife } from './trip-sea-life';
 
-const PARTS: Part[] = [ground, beach, coral, forest, lip, deep, city, wreck];
+const PARTS: Part[] = [ground, verge, beach, coral, forest, lip, deep, city, wreck];
 
 class SeaGround extends TripStream<Piece> {
   constructor(readonly route: Route, readonly plan: SeaPlan) {
@@ -83,9 +92,14 @@ export const trip: TripMaker = {
     for (const m of [top, far]) (m.frustumCulled = false), c.scene.add(m);
     c.scene.add(motes());
     const guests = new Guests(c, plan);
-    (window as unknown as Record<string, unknown>).__rtSea = { plan, land, light, guests };
+    const stream = new Stream();
+    c.world.add(stream.mesh);
+    const touch = new SeaTouch(c, plan, (s) => land.round(s), guests, stream);
+    const sound = new SeaSound(plan, guests);
+    touch.onTouch = (k, pan, n) => sound.touch(k, pan, n);
+    (window as unknown as Record<string, unknown>).__rtSea = { plan, land, light, guests, stream, touch, sound };
     return {
-      aim: () => null,
+      aim: () => touch.aim(),
       get water() {
         return light.under;
       },
@@ -94,12 +108,15 @@ export const trip: TripMaker = {
           stillWeather(dt, car.speed, 0.12);
           land.move(t);
           guests.update(dt, car);
+          touch.update(dt, t, car, light.under);
+          sound.update(dt, car, light.under, touch.tip ? Math.min(1, car.speed / 10) : 0);
           top.position.y = SEA - c.route.roadY(car.s);
           // (Slowly into the water: it is the best part.)
           if (car.s > SHORE - 40 && car.s < UNDER) limitSpeed('into the sea', 5.5, 0.2, 3);
           // (And no hurry anywhere after: water is heavy, and there is a lot to see.)
           else if (car.s >= UNDER) limitSpeed('under the sea', 12, 0.5, 3);
         },
+        tracks: (car) => touch.tracks(car),
         warm: () => {
           const w = warmOf([M.solid, M.glow], ['normal', 'aCol', 'aLit', 'aFace', 'aTag', 'aMove']), more = warmLife();
           return { roots: [...w.roots, ...more], done: () => (w.done(), more.forEach((m) => (m.removeFromParent(), (m as THREE.Mesh).geometry.dispose()))) };
@@ -107,6 +124,7 @@ export const trip: TripMaker = {
       },
       light(sky, car, t) {
         light.apply(sky, car, t, land.wide);
+        land.reach = light.reach;
       },
     };
   },

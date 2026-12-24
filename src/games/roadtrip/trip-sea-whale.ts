@@ -30,10 +30,10 @@ export function whaleBody(g: Solid): void {
   }, KIND.SWIM, (u) => [Math.max(0, 3 - R[Math.round(u * n)][0]), 0], true, 0.09);
   // Her mouth's long line, and an eye.
   for (const e of [-1, 1]) {
-    const m: V3[] = [[7.35, -0.02, 0.2], [6.2, -0.1, 1.17], [5, -0.3, 1.55], [4.2, -0.62, 1.64]];
+    const m: V3[] = [[7.35, -0.1, 0.22], [6.2, -0.42, 1.12], [5, -0.4, 1.56], [4.35, -0.12, 1.7]];
     for (let i = 0; i < 3; i++) g.bar([m[i][0], m[i][1], m[i][2] * e], [m[i + 1][0], m[i + 1][1], m[i + 1][2] * e], 0.045, hex(0x1c2c44), 4);
-    rock(g, [4.1, 0, 1.66 * e], 0.17, 0.17, EVEN, hex(0x101828), hex(0x101828), KIND.CORAL, 0, 2);
-    rock(g, [4.16, 0.07, 1.76 * e], 0.05, 0.05, EVEN, hex(0xffffff), hex(0xffffff), KIND.CORAL, 0, 2);
+    rock(g, [4, 0.2, 1.68 * e], 0.17, 0.17, EVEN, hex(0x101828), hex(0x101828), KIND.CORAL, 0, 2);
+    rock(g, [4.06, 0.27, 1.78 * e], 0.05, 0.05, EVEN, hex(0xffffff), hex(0xffffff), KIND.CORAL, 0, 2);
     // A long flipper, and half her tail.
     skin(g, 6, 3, (u, v) => {
       const c = 0.55 * Math.sin(Math.PI * Math.min(1, 0.22 + u * 0.8)) + 0.05;
@@ -81,7 +81,7 @@ export function rayBody(g: Solid): void {
 }
 
 /** Where an animal is against the car: metres ahead along the road, across it, and over the road; and how far through its visit (0..1). */
-type Course = (u: number, out: { a: number; d: number; y: number }) => void;
+type Course = (u: number, out: { a: number; d: number; y: number; roll: number }) => void;
 interface Guest {
   id: string;
   kind: PlaceKind;
@@ -105,7 +105,7 @@ export class Guests {
   private p0 = new THREE.Vector3();
   private p1 = new THREE.Vector3();
   private w = { x: 0, z: 0 };
-  private o = { a: 0, d: 0, y: 0 };
+  private o = { a: 0, d: 0, y: 0, roll: 0 };
   constructor(private c: DecorCtx, private plan: SeaPlan) {
     const add = (id: string, kind: PlaceKind, from: number, long: number, size: number, body: (g: Solid) => void, course: Course) => {
       const g = new Solid();
@@ -129,17 +129,19 @@ export class Guests {
       const near = ease(0, 0.3, u) * (1 - ease(0.6, 0.95, u));
       o.a = mix(u < 0.5 ? 42 : 30, 5, near);
       o.d = mix(u < 0.5 ? 30 : 46, 6.3, near) + 0.8 * Math.sin(u * 20);
-      o.y = mix(u < 0.5 ? 7 : 5, 1.9, near) + 0.5 * Math.sin(u * 17);
+      o.y = mix(u < 0.5 ? 7 : 5, 1.5, near) + 0.5 * Math.sin(u * 17);
+      // (It banks toward the car, so its back is seen.)
+      o.roll = -0.55 * near + 0.2 * Math.sin(u * 23);
     });
     const whale = (a: number, d: number, y: number, late: number): Course => (u0, o) => {
       const u = clamp(u0 - late, 0, 1);
       const near = ease(0.02, 0.42, u) * (1 - ease(0.68, 1, u));
       o.a = (u < 0.55 ? mix(74, 17, ease(0, 0.45, u)) : mix(17, 48, ease(0.6, 1, u))) + a;
-      o.d = mix(u < 0.5 ? 74 : 96, 23, near) + d;
+      o.d = mix(u < 0.5 ? 74 : 96, 22, near) + d;
       o.y = mix(u < 0.5 ? -26 : -13, 1.6, near) + y + 1.2 * Math.sin(u * 14 + late * 40);
     };
-    add('whale', 'edge', 0.2, 640, 1.25, whaleBody, whale(0, 0, 0, 0));
-    add('calf', 'edge', 0.2, 640, 0.5, whaleBody, whale(-4.5, -7, 1.9, 0.02));
+    add('whale', 'edge', 0.2, 640, 1.45, whaleBody, whale(0, 0, 0, 0));
+    add('calf', 'edge', 0.2, 640, 0.5, whaleBody, whale(3, -5, 5.4, 0.015));
   }
   /** Nothing is as shy of anything as a turtle is of a finger. */
   shoo(id: string): void {
@@ -169,6 +171,7 @@ export class Guests {
         const u = (car.s - b + (car.s > b ? g.shy : 0)) / g.long;
         if (u > 0 && u < 1) {
           g.on = true;
+          this.o.roll = 0;
           const at = (q: number, out: THREE.Vector3) => {
             g.course(q, this.o);
             const s = Math.max(0, b + q * g.long + this.o.a);
@@ -181,7 +184,7 @@ export class Guests {
           this.dir.subVectors(this.p1, this.p0);
           const L = Math.max(1e-3, Math.hypot(this.dir.x, this.dir.z));
           const yaw = Math.atan2(this.dir.z, this.dir.x), pitch = clamp(Math.atan2(this.dir.y, L), -0.6, 0.6);
-          this.q.setFromEuler(this.e.set(0, -yaw, pitch, 'YZX'));
+          this.q.setFromEuler(this.e.set(this.o.roll, -yaw, pitch, 'YZX'));
           // (It comes out of the haze small and faint, and is never there all at once.)
           const m = g.mesh;
           m.matrix.compose(this.p0, this.q, this.k.setScalar(g.size));

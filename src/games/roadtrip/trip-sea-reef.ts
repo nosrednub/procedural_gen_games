@@ -76,21 +76,23 @@ function bommie(p: Piece, rng: RNG, s: number, d: number, r: number, h: number, 
   const g = p.solid, at = p.on(s, d, -0.3);
   foot(p, s, d, r * 1.25, SHADE);
   const tint = STONE.clone().lerp(REEF[Math.floor(rng.next() * REEF.length)], 0.3);
-  rock(g, at, r, h, rng, tint, tint.clone().lerp(CREAM, 0.25), KIND.CORAL, 0.26);
+  const on = rock(g, at, r, h, rng, tint, tint.clone().lerp(CREAM, 0.25), KIND.CORAL, 0.26);
   // Knobs all over it in drifts of one colour, so no rock is bare; then the ones with a shape of their own.
   const drift = [0, 1, 2].map(() => REEF[Math.floor(rng.next() * REEF.length)]);
-  const m = Math.round((rich < 0.6 ? 11 : 30) * Math.min(2, r / 2));
+  const m = Math.round((rich < 0.6 ? 20 : 44) * Math.min(2, r / 2));
   for (let i = 0; i < m; i++) {
-    const a = i * 2.39996, e = 0.25 + 1.15 * Math.sqrt((i + 0.5) / m), z = rng.range(0.16, 0.34) * (0.5 + r * 0.32);
+    const a = i * 2.39996, e = 0.25 + 1.15 * Math.sqrt((i + 0.5) / m), z = rng.range(0.24, 0.6) * (0.5 + r * 0.34);
     const c = drift[Math.floor(plan01(p, at[0] + Math.cos(a) * e * r, at[2] + Math.sin(a) * e * r) * 3)];
-    knob(g, [at[0] + Math.cos(a) * Math.sin(e) * r * 0.98, at[1] + Math.cos(e) * h * 0.98, at[2] + Math.sin(a) * Math.sin(e) * r * 0.98], z, z * rng.range(0.7, 1.5), c, c.clone().lerp(CREAM, 0.35));
+    const q = on(e, a);
+    knob(g, [q[0], q[1] - z * 0.35, q[2]], z, z * rng.range(0.6, 1.1), c, c.clone().lerp(CREAM, 0.35));
   }
-  const n = Math.round(rich * (3 + r * 2.6));
+  const n = Math.round(rich < 0.6 ? 3 : rich * (4 + r * 3));
   const a0 = rng.range(0, 6);
   for (let i = 0; i < n; i++) {
     // (More on the side that faces the road.)
     const a = a0 + i * 2.4, e = Math.pow(rng.next(), 0.7) * 1.25;
-    const q: V3 = [at[0] + Math.cos(a) * Math.sin(e) * r * 0.93, at[1] + Math.cos(e) * h * 0.94, at[2] + Math.sin(a) * Math.sin(e) * r * 0.93];
+    const q = on(e, a);
+    (q as [number, number, number])[1] -= 0.12;
     const c = REEF[Math.floor(rng.next() * REEF.length)], k = rng.next(), z = rng.range(0.55, 1) * Math.min(1.5, 0.45 + r * 0.24);
     if (k < 0.2) brain(g, q, z * 0.62, rng, c);
     else if (k < 0.36) table(g, q, z * 1.05, z * 0.75, rng, c);
@@ -179,6 +181,21 @@ function boat(p: Piece, rng: RNG, s: number, d: number, c: THREE.Color, sail: bo
   p.movers.push({ id: 'boat', solid: g, glow: G, mirror: false, at: (t, o) => ((o.x = at[0]), (o.y = y0 + 0.08 * Math.sin(t * 0.9 + ph)), (o.z = at[2]), (o.yaw = h + 0.05 * Math.sin(t * 0.3 + ph)), (o.roll = 0.07 * Math.sin(t * 0.8 + ph)), (o.pitch = 0.03 * Math.sin(t * 0.63 + ph))) });
 }
 
+/** Small growth on the sand right by the road, all along the bottom of the sea: the nearest thing the window shows. */
+export const verge: Part = function* (p) {
+  const { plan, solid } = p;
+  const rng = p.rng(900);
+  for (let i = 0; i < 95; i++) {
+    const s = rng.range(p.s0, p.s1), d = rng.range(4.75, 8.5), kind = plan.placeAt(s).kind;
+    if (s < SHORE + 70 || plan.noise(s / 6 + 30, d / 3) < 0.45) continue;
+    const at = p.on(s, d, 0), k = rng.next(), z = rng.range(0.1, 0.26);
+    const c = REEF[Math.floor(plan01(p, s, d) * 8.9)];
+    if (k < 0.4) grass(solid, at, rng.range(0.25, 0.65), 6, 0.3, rng, kind === 'jelly' ? hex(0x7a6cc0) : i % 3 ? WEED : hex(0x8ab05c));
+    else if (k < 0.75) knob(solid, at, z, z * rng.range(0.7, 2), kind === 'coral' || kind === 'edge' ? c : c.clone().lerp(STONE, 0.55), CREAM);
+    else if (k < 0.95) rock(solid, p.on(s, d, -0.03), z * 1.2, z, rng, STONE, CREAM);
+    else star(solid, p.on(s, d, 0.05), z, rng, c);
+  }
+};
 export const beach: Part = function* (p) {
   const { plan, solid } = p;
   posts(p);
@@ -278,9 +295,9 @@ export const coral: Part = function* (p) {
     else if (plan.noise(s / 9, d / 8) > 0.5) grass(solid, p.on(s, d), rng.range(0.35, 0.8), 7, 0.5, rng, WEED);
   }
   yield;
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 5; i++) {
     const s = rng.range(p.s0, p.s1);
-    if (here(s)) shoal(p, rng, s, rng.range(7, 13), rng.range(1.1, 2.4), 26 + Math.floor(rng.next() * 30), { along: rng.range(8, 15) });
+    if (here(s)) shoal(p, rng, s, rng.range(6.5, 14), rng.range(1.2, 3), 26 + Math.floor(rng.next() * 30), { along: rng.range(8, 15) });
   }
   // A great silver school high over the reef.
   if (p.i % 2 === 0 && here(p.s0 + 40)) shoal(p, rng, p.s0 + 40, 30, 6.5, 130, { coat: 5, along: 26, across: 14, up: 1.5, speed: 0.09, room: 0.75, size: 0.5 });

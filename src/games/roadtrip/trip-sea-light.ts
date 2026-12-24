@@ -72,6 +72,8 @@ export class SeaLight {
   /** 0 on the beach .. 1 right under (the child's eye). */
   under = 0;
   private shore: { x: number; z: number; fx: number; fz: number };
+  /** How far off anything can still be told from the water (m). */
+  reach = 900;
   constructor(private plan: SeaPlan, private route: Route) {
     const p = route.at(SHORE);
     this.shore = { x: p.x, z: p.z, fx: Math.cos(p.h), fz: Math.sin(p.h) };
@@ -128,6 +130,8 @@ export class SeaLight {
     setAir(2, a.above, a.net * smoothstep(-0.5, 1.5, top));
     AIR[12] = ((car.x % NET_TILE) + NET_TILE) % NET_TILE;
     AIR[13] = ((car.z % NET_TILE) + NET_TILE) % NET_TILE;
+    // (Where trip-sea-air.ts atmoAir comes to 0.985. Over the water, the whole bay.)
+    this.reach = top > 4 ? a.clear + a.far * 1.55 : 900;
     AIR[14] = a.clear;
     AIR[15] = 1.2 / a.far;
     setAir(4, skyHor, clamp(car.speed / 9, 0.1, 1));
@@ -142,7 +146,8 @@ export class SeaLight {
     TRIP.uUp.value.copy(DAY.up).lerp(T.copy(a.up).multiplyScalar(0.8), u);
     TRIP.uDown.value.copy(DAY.down).lerp(a.down, u);
     TRIP.uKey.value.copy(DAY.key).lerp(a.key, u).multiplyScalar(0.75);
-    TRIP.uKeyDir.value.copy(o.keyDir);
+    // (Things are lit from over the child's shoulder, whatever side the water is golden on: it is their near side that is seen.)
+    TRIP.uKeyDir.value.set(fx * -0.22 + fz * 0.52, 0.76, fz * -0.22 - fx * 0.52).normalize();
     TRIP.uCar.value.set(fx, fz, 0);
     TRIP.uPx.value = 560;
     TRIP.uNear.value = wide ? 4.5 : 0;

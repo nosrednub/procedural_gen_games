@@ -11,14 +11,14 @@ const c = (h: number) => new THREE.Color(h);
 const SAND: Record<PlaceKind, [THREE.Color, THREE.Color]> = {
   beach: [c(0xe8d8b4), c(0xd2b88c)],
   coral: [c(0xe0d2ba), c(0xa88c94)],
-  kelp: [c(0xb4ac8c), c(0x6c8468)],
-  city: [c(0xdccfae), c(0x9fa08c)],
-  wreck: [c(0xcdbb92), c(0x7f8878)],
-  edge: [c(0xe6d6ac), c(0x8a7f8c)],
+  kelp: [c(0xb0b09c), c(0x6c8470)],
+  city: [c(0xccccbc), c(0x98a098)],
+  wreck: [c(0xbcb8a4), c(0x7c8880)],
+  edge: [c(0xd8d0b8), c(0x8a8494)],
   jelly: [c(0x9c96b0), c(0x6a6690)],
 };
 /** Across, from far left to far right: close together near the road. */
-const D = [-190, -130, -92, -66, -48, -36, -27, -20, -15, -11.5, -9, -7.4, -6.4, -5.7, -5.15, -1.4, 2.42, 3, 3.7, 4.5, 5.6, 7, 9, 11.5, 14.5, 18, 22.5, 28, 35, 44, 55, 69, 86, 108, 136, 172, 215, 270];
+const D = [-190, -130, -92, -66, -48, -36, -27, -20, -15, -11.5, -9, -7.4, -6.4, -5.7, -4.7, -1.4, 2.12, 3, 3.7, 4.5, 5.6, 7, 9, 11.5, 14.5, 18, 22.5, 28, 35, 44, 55, 69, 86, 108, 136, 172, 215, 270];
 const N = D.length;
 const STEP = 4;
 const A = new THREE.Color();
@@ -37,8 +37,8 @@ export const ground: Part = function* (p) {
     for (let j = 0; j < N; j++) {
       let d = D[j];
       let y: number;
-      if (j === 14) (d += (n(s / 7, 21) - 0.5) * 1.1), (y = 0.045);
-      else if (j === 16) (d += (n(s / 6, 33) - 0.5) * 0.8), (y = 0.045);
+      if (j === 14) (d += (n(s / 7, 21) - 0.5) * 1), (y = 0.045);
+      else if (j === 16) (d += (n(s / 6, 33) - 0.5) * 0.7), (y = 0.045);
       else if (j === 15) y = -0.12;
       else y = plan.rel(q, d) + (j < 14 || j > 16 ? 0.05 + (Math.abs(d) < 12 ? (n(s / 3.1, d / 2.2) - 0.5) * 0.16 * smoothstep(3.4, 6, Math.abs(d)) : 0) : 0);
       const v = p.at(s, d, y);

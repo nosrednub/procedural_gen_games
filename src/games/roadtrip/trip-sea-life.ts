@@ -262,7 +262,7 @@ const JELLY_FRAG = /* glsl */ `
     vec3 c = vC * (0.7 + 0.5 * vBeat) + vec3(1.0, 0.92, 0.85) * (0.6 * band + 0.3 * rim + 0.45 * spots + 0.35 * heart * vBeat);
     float a = vP.x <= 1.0 ? 0.5 + 0.4 * max(rim, max(band, spots)) + 0.25 * heart : 0.7 * (1.0 - (vP.x - 1.0) * 0.75);
     vec4 air = atmoAir(vFogW);
-    gl_FragColor = vec4(mix(c, air.rgb, air.a * 0.75), a * (1.0 - air.a * 0.8));
+    gl_FragColor = vec4(mix(c, air.rgb, air.a * 0.75), a * (1.0 - air.a));
   }`;
 function jellyBody(): THREE.BufferGeometry {
   const pos: number[] = [], nor: number[] = [], part: number[] = [], idx: number[] = [];

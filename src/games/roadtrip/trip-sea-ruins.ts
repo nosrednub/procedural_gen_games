@@ -171,17 +171,18 @@ export const city: Part = function* (p) {
   if (pl.kind !== 'city' && plan.placeAt(p.s0).kind !== 'city' && plan.placeAt(p.s1).kind !== 'city') return;
   const rng = p.rng(600);
   const mid = palaceAt(pl);
-  for (const [k, d0] of [17, 33, 52, 74, 100, 132].entries()) {
-    const step = [20, 20, 26, 26, 40, 40][k];
+  for (const [k, d0] of [19, 34, 52, 74, 100, 132].entries()) {
+    const step = [30, 22, 26, 26, 40, 40][k];
     for (let i = Math.ceil(p.s0 / step); i * step < p.s1; i++) {
       const r = p.rng(700 + k * 50 + (i % 40));
       const s = i * step + r.range(-3, 3), d = d0 + r.range(-3, 3);
-      if (r.next() > blocks(plan, s)) continue;
+      // (The first row is low and gappy: it is what lies beyond that the child is to see.)
+      if (r.next() > blocks(plan, s) * (k ? 1 : 0.62)) continue;
       if (pl.kind === 'city' && Math.abs(s - mid) < 34 && d0 > 60) continue;
       const roof = p.top(s) - plan.rel(s, d) - 3;
       let w: V3 | null = null;
       if (r.chance(0.2) || (k > 3 && r.chance(0.35))) w = tower(p, r, s, d, r.range(1.7, 2.6) * (1 + k * 0.09), Math.min(roof, r.range(9, 17) + k), r.next());
-      else if (k < 4 || r.chance(0.7)) w = house(p, r, s, d, r.range(8, 13), Math.min(roof, r.range(3.6, 7.6) + (k > 2 ? 2.5 : 0)), r.range(6.5, 10), 1.4).window;
+      else if (k < 4 || r.chance(0.7)) w = house(p, r, s, d, r.range(8, 13), Math.min(roof, k ? r.range(3.8, 7.6) + (k > 2 ? 2.5 : 0) : r.range(2.6, 3.7)), r.range(6.5, 10), 1.4).window;
       // In at one window, round the house and home.
       if (w && k < 4 && r.chance(0.6)) p.shoals.push({ home: w, along: r.range(5, 9), across: r.range(2, 4), up: r.range(1, 3), yaw: p.yaw(s), n: 22, size: 0.36, room: 0.5, speed: 0.16, phase: r.range(0, 6), c: hex(k % 2 ? 0xffc93c : 0xf27a2c), c2: hex(k % 2 ? 0x2f6fd0 : 0xfff6e8), look: k % 2 ? 0 : 1 });
       yield;
@@ -205,11 +206,11 @@ export const city: Part = function* (p) {
     if (k % 4 === 1) grass(solid, p.on(s + 3, RAIL.D + 0.5), 0.8, 8, 0.4, rng, WEED);
   }
   yield;
-  for (let i = 0; i < 10; i++) {
-    const s = p.s0 + ((i + rng.next()) / 10) * 80, left = i % 3 === 0, d = left ? -rng.range(8.4, 22) : rng.range(6.6, 11);
+  for (let i = 0; i < 13; i++) {
+    const s = p.s0 + ((i + rng.next()) / 13) * 80, left = i % 3 === 0, d = left ? -rng.range(8.4, 22) : rng.range(6.4, 10.5);
     if (rng.next() > blocks(plan, s)) continue;
     const broken = rng.chance(0.6);
-    if (i % 5 === 4 && !left) statue(p, rng, s, 8);
+    if (i === 7 && p.i % 2) statue(p, rng, s, 8);
     else if (rng.chance(0.75)) column(p, p.on(s, d, -0.3), 0.42, broken ? rng.range(1, 3.4) : 5.4, broken);
     else {
       // One that fell.
