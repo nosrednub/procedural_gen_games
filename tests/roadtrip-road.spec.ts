@@ -108,8 +108,9 @@ test('what comes the other way stops for a herd on the road, and goes on once it
   await drive(page, 744106);
   for (const s of SIDES) {
     await sit(page, s);
-    for (const kind of ['semi', 'sedan']) {
-      const r = await page.evaluate((kind) => {
+    // (Far enough off to come up to it while it is on the road: some have to stand, some only to slow.)
+    for (const [kind, from] of [['semi', 240], ['semi', 330], ['sedan', 240], ['sedan', 330]] as const) {
+      const r = await page.evaluate(([kind, from]) => {
         const w = window as any;
         const rt = w.__rt;
         const T = w.__rtTraffic;
@@ -120,13 +121,14 @@ test('what comes the other way stops for a herd on the road, and goes on once it
         rt.run(2);
         const h = T.active.find((x: any) => x.herd && Math.abs(x.s - S) < 2)?.herd;
         if (!h) return null;
-        const v = T.put(kind, S + 240);
+        const v = T.put(kind, S + from);
+        v.v = v.vt = 14;
         let least = 9;
-        let stood = 0;
+        let slow = 99;
         let by = false;
         for (let i = 0; i < 1500 && !by; i++) {
           rt.run(1, 1 / 30);
-          if (v.v < 0.2) stood += 1 / 30;
+          if (v.s > S) slow = Math.min(slow, v.v);
           by = v.s < S - 20;
           if (i % 2) continue;
           const B = w.__room.parts(v).map(w.__room.box);
@@ -137,13 +139,13 @@ test('what comes the other way stops for a herd on the road, and goes on once it
             for (const b of B) least = Math.min(least, w.__room.room(b, q));
           }
         }
-        return { least, stood, by, started: h.started };
-      }, kind);
-      const what = `a ${kind}, sitting on the ${s}`;
+        return { least, slow, by, started: h.started };
+      }, [kind, from] as const);
+      const what = `a ${kind} from ${from} m, sitting on the ${s}`;
       expect(r, 'the herd is there').not.toBeNull();
       expect(r!.started, `the herd crosses: ${what}`).toBe(true);
       expect(r!.least, `room left to the animals (m): ${what}`).toBeGreaterThan(1.5);
-      expect(r!.stood, `seconds it waits: ${what}`).toBeGreaterThan(1);
+      expect(r!.slow, `it slows right down for them, or stands (m/s): ${what}`).toBeLessThan(5);
       expect(r!.by, `it goes on: ${what}`).toBe(true);
     }
   }
@@ -234,6 +236,46 @@ test('where our road turns at a crossroads, a lorry and a van coming the other w
   }
 });
 
+test('on a side road, a bus behind a truck that brakes for its light stops behind it', async ({ page }, info) => {
+  test.skip(isTouchProject(info), 'the same on every device');
+  await drive(page, 7);
+  const r = await page.evaluate(() => {
+    const w = window as any;
+    const rt = w.__rt;
+    const T = w.__rtTraffic;
+    const R = rt.route;
+    R.ensure(120000);
+    const j = R.junctions.find((j: any) => j.kind === 'light');
+    rt.goTo(j.s - 60);
+    rt.run(3, 1 / 30);
+    const site = [...T.sites.values()].find((x: any) => x.j === j) as any;
+    const put = (kind: string, back: number) => {
+      const v = T.putCross(site, 0, 1, kind, 0);
+      v.u = v.path.stopU - back;
+      v.v = v.vt = 11;
+      return v;
+    };
+    for (const v of [...T.cross]) v.u = 0;
+    w.__room.alone();
+    const truck = put('truck', 60);
+    const bus = put('bus', 84);
+    let least = 9;
+    let slow = 99;
+    for (let i = 0; i < 600 && T.cross.includes(truck); i++) {
+      for (let k = T.cross.length; k--; ) if (T.cross[k] !== truck && T.cross[k] !== bus) (T.cross[k].obj.visible = false), T.cross.splice(k, 1);
+      // (It brakes as hard as any vehicle here does, whatever its light says.)
+      truck.vt = 0;
+      rt.run(1, 1 / 30);
+      slow = Math.min(slow, truck.v);
+      least = Math.min(least, truck.u - truck.len / 2 - (bus.u + bus.len / 2));
+    }
+    return { least, slow, bus: bus.v };
+  });
+  expect(r.slow, 'the truck stopped').toBeLessThan(0.1);
+  expect(r.bus, 'and the bus').toBeLessThan(0.2);
+  expect(r.least, 'the room left between them (m)').toBeGreaterThan(1);
+});
+
 test('from outside, a lorry passing close by the view never hides our car or fills the picture, and the view moves smoothly', async ({ page }, info) => {
   test.skip(isTouchProject(info), 'the same on every device');
   await drive(page, 744106);
@@ -316,8 +358,8 @@ test('from outside, a lorry passing close by the view never hides our car or fil
       );
       const what = `view ${key || 'behind'}, sitting on the ${s}`;
       expect(r.passed, `the lorry passed: ${what}`).toBe(true);
-      expect(r.most, `the most of the picture it takes: ${what}`).toBeLessThan(0.7);
-      expect(r.hidden, `seconds our car's roof is out of sight: ${what}`).toBeLessThan(0.5);
+      expect(r.most, `the most of the picture it takes: ${what}`).toBeLessThan(0.6);
+      expect(r.hidden, `seconds our car's roof is out of sight: ${what}`).toBeLessThan(0.4);
       expect(r.jerk, `the view's rise, change in a frame (m/s): ${what}`).toBeLessThan(2.5);
     }
   }

@@ -173,6 +173,11 @@ const PICK: Record<Zone, Record<'oncoming' | 'cross' | 'lead', VehicleKind[]>> =
  * on; round the corner where it turns (route.ts lays it 4 m on, a quarter round, of 7.2 m to the right or 14.4 to the left), never in the middle of it.
  */
 const farLine = (j: Junction) => (j.turn === 0 ? 17.1 : 5.8 + (Math.PI / 2) * (j.turn > 0 ? 7.2 : 14.4));
+/**
+ * How fast one may come up behind another at speed v with so much room (m) between: so that, if that one brakes
+ * to a stand, it can too. (The other's speed added on top was too much: a bus ran 2 m into a braking truck.)
+ */
+const behind = (v: number, room: number) => Math.sqrt(v * v + 2 * 1.6 * Math.max(0, room));
 /** Longer than this (m), a vehicle needs the whole width of a corner at a crossroads: it and our car go round it one at a time. */
 const LONG = 8;
 /** The sideways pull (m/s²) others take a bend at, and a long one, slower (our own car: drive.ts). */
@@ -548,7 +553,7 @@ export default function traffic(c: DecorCtx): Decor {
       if (Math.abs(o.d - v.d) > 1.6) continue;
       const gap = v.dir > 0 ? o.s - o.len / 2 - (v.s + v.len / 2) : v.s - v.len / 2 - (o.s + o.len / 2);
       if (gap < -1 || gap > 80) continue;
-      const a = o.v + stopSpeed(Math.max(0, gap - 6), 1.6);
+      const a = behind(o.v, gap - 6);
       if (a < allow) (allow = a), (why = 'queue');
     }
     return { v: allow, why };
@@ -643,7 +648,7 @@ export default function traffic(c: DecorCtx): Decor {
       v.u = v.path!.stopU - v.len / 2 - 0.6;
       v.v = 0;
       // (Nor close before one already on its way, which could not stop behind it.)
-      if (onAnother(v, 45)) drop(v), cross.pop();
+      if (onAnother(v)) drop(v), cross.pop();
     }
   }
   function spawnCross(site: Site, car: CarView, t: number): void {
@@ -669,10 +674,14 @@ export default function traffic(c: DecorCtx): Decor {
     const v = newCross(site, arms[0], arms[1], 0, t);
     if (onAnother(v)) drop(v), cross.pop();
   }
-  /** Would it pop up on top of another vehicle on the same arm? */
-  function onAnother(v: Veh, room = v.len + 8): boolean {
+  /** Would it pop up on top of another vehicle on the same arm, or too close for the one behind to slow down in time? */
+  function onAnother(v: Veh): boolean {
     const p = v.path!.pts[0];
-    return cross.some((o) => o !== v && o.site === v.site && o.path!.pts[0][0] === p[0] && o.path!.pts[0][1] === p[1] && Math.abs(o.u - v.u) < room);
+    return cross.some((o) => {
+      if (o === v || o.site !== v.site || o.path!.pts[0][0] !== p[0] || o.path!.pts[0][1] !== p[1]) return false;
+      const [back, front] = o.u > v.u ? [v, o] : [o, v];
+      return front.u - back.u < (v.len + o.len) / 2 + 4 + Math.max(0, back.v * back.v - front.v * front.v) / 3.2;
+    });
   }
 
   function updateCross(t: number, dt: number, night: number): void {
@@ -700,7 +709,7 @@ export default function traffic(c: DecorCtx): Decor {
         const same = Math.hypot(o.path!.pts[0][0] - p.pts[0][0], o.path!.pts[0][1] - p.pts[0][1]) < 1 && o.u > v.u;
         if (!same) continue;
         const gap = o.u - o.len / 2 - front;
-        if (gap < 30) allow = Math.min(allow, o.v + stopSpeed(Math.max(0, gap - 3), 1.6));
+        if (gap < 30) allow = Math.min(allow, behind(o.v, gap - 3));
       }
       v.brake += clamp((allow < v.v - 0.4 || (v.v < 0.3 && allow < 0.5) ? 1 : 0) - v.brake, -dt * 8, dt * 8);
       v.v += clamp(allow - v.v, -2.6 * dt, 1.6 * dt);
