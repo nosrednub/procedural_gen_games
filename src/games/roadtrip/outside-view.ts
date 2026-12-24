@@ -214,14 +214,15 @@ export class OutsideView {
    * How much higher (m) the view must be for what is on the road there, or soon will be (traffic.ts's
    * own list): over it, if it goes under the view; and high enough to see our car over its top, if it
    * goes between the two close by. (Only just above a lorry's roof, there was nothing but roof to see
-   * until it was past.) One that passes well off from the view is left to pass before our car.
+   * until it was past.) One that passes well off from the view is left to pass before our car. `back`: how
+   * many times further off the view stands on a narrow screen, where the same lorry fills it from as much further.
    */
-  private toClear(p: THREE.Vector3, s: number, speed: number, curve: number, tunnel: boolean): number {
+  private toClear(p: THREE.Vector3, s: number, speed: number, curve: number, tunnel: boolean, back: number): number {
     const road = (globalThis as unknown as { __rtTraffic?: { road?: Passing[] } }).__rtTraffic?.road;
     let y = p.y;
     if (road)
       for (const v of road) {
-        const close = Math.abs(v.v * v.dir - speed) * AHEAD + v.len / 2 + 2;
+        const close = Math.abs(v.v * v.dir - speed) * AHEAD * Math.sqrt(back) + v.len / 2 + 2;
         const at = v.s - s;
         if (at - close > Math.max(p.x, AIM.x) || at + close < Math.min(p.x, AIM.x)) continue;
         // Across the road from its middle to the view, away from our car (the lane bends with the road).
@@ -232,7 +233,7 @@ export class OutsideView {
         if (Math.abs(z - c) < HALF + 0.65 && at - close < p.x && at + close > p.x) y = Math.max(y, tall + 0.6);
         const inner = c - HALF;
         if (inner < 1 || z <= inner) continue;
-        const near = 1 - smooth(clamp((z - c - HALF - 4) / 4, 0, 1));
+        const near = 1 - smooth(clamp(((z - c - HALF) / back - 4) / 4, 0, 1));
         y = Math.max(y, p.y + near * (AIM.y + ((tall - AIM.y) * z) / inner - p.y));
       }
     // (Under a tunnel's crown there is only just room over a lorry.)
@@ -370,13 +371,14 @@ export class OutsideView {
     // ---- The camera: from the child's eye out to the orbit ----
     const cp = Math.cos(this.pitch);
     // (On a narrow, upright screen stand further back, so the whole car still fits across it.)
-    const dist = this.dist * clamp(0.95 / this.camera.aspect, 1, 2.4);
+    const back = clamp(0.95 / this.camera.aspect, 1, 2.4);
+    const dist = this.dist * back;
     this.orbitP.set(AIM.x + Math.cos(this.yaw) * cp * dist, AIM.y + Math.sin(this.pitch) * dist, AIM.z + Math.sin(this.yaw) * cp * dist);
     this.orbitP.y = Math.max(0.35, this.orbitP.y);
     // A lorry in the lane the view stands over goes under it, never through it, and doesn't hide our car.
-    const over = this.k > 0.5 ? this.toClear(this.orbitP, s, speed, curve, tunnel) : 0;
-    // (Up in good time and down at leisure, always from rest to rest: nothing starts with a jerk.)
-    const w = over > this.lift ? 3.2 : 1.5;
+    const over = this.k > 0.5 ? this.toClear(this.orbitP, s, speed, curve, tunnel, back) : 0;
+    // (Up in good time and down at leisure, always from rest to rest: nothing starts with a jerk. Further to go, more time for it.)
+    const w = (over > this.lift ? 3.2 : 1.5) / Math.sqrt(back);
     this.liftV += ((over - this.lift) * w * w - 2 * w * this.liftV) * Math.min(dt, 0.05);
     this.lift = Math.max(0, this.lift + this.liftV * Math.min(dt, 0.05));
     this.orbitP.y += this.lift;

@@ -240,7 +240,8 @@ test('from outside, a lorry passing close by the view never hides our car or fil
   for (const s of SIDES) {
     await sit(page, s);
     // (As the view steps out, from its set angles by the lane of those coming the other way, and from as far round the other side.)
-    for (const key of ['', '2', '3']) {
+    // (And on a phone held upright, where it stands further back.)
+    for (const key of ['', '2', '3', 'upright']) {
       const r = await page.evaluate(
         ([key, over]) => {
           const w = window as any;
@@ -250,7 +251,9 @@ test('from outside, a lorry passing close by the view never hides our car or fil
           rt.goTo(1000);
           o.toggle(true);
           rt.run(120, 1 / 30);
-          if (key) o.key(key, true);
+          const aspect = o.camera.aspect;
+          if (key === 'upright') o.resize(390 / 844);
+          else if (key) o.key(key, true);
           rt.run(120, 1 / 30);
           o.goal = null;
           if (over) o.yaw = -o.yaw;
@@ -304,6 +307,7 @@ test('from outside, a lorry passing close by the view never hides our car or fil
               if (covers(p.x, p.y)) hidden++;
             }
           }
+          o.resize(aspect);
           o.toggle(false);
           rt.run(150, 1 / 30);
           return { most, hidden: hidden / 30, jerk, passed };
