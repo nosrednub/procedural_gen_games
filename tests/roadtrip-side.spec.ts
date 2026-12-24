@@ -493,11 +493,12 @@ test('sounds with a place change ears on the left; speech does not, and nothing 
     await sit(page, s);
     const way = s === 'left' ? -1 : 1;
     for (const bus of ['sfxBus', 'dryBus', 'musicBus']) expect((await heard(bus, 1)) * way, `${bus}, panned right, sitting on the ${s}: right over left, dB`).toBeGreaterThan(6);
-    expect(await heard('speech', 1), 'speech stays where it is').toBeGreaterThan(20);
+    // (The road's own sounds can only fill the quiet ear, for a moment: listen again if they did.)
+    await expect.poll(() => heard('speech', 1), { message: 'speech stays where it is', timeout: limit(8000) }).toBeGreaterThan(20);
     expect(Math.abs(await heard('dryBus', null)), 'a sound with one channel: both ears').toBeLessThan(1);
   }
   await sit(page, 'left');
-  expect(await heard('dryBus', 1), 'and back').toBeLessThan(-20);
+  await expect.poll(() => heard('dryBus', 1), { message: 'and back', timeout: limit(8000) }).toBeLessThan(-20);
 });
 
 test('the world is the same from either side, and there is as much in it to touch', async ({ browser }, info) => {
