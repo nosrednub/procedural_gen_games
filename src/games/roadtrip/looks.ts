@@ -47,6 +47,7 @@ export const CLOTHS: readonly Choice[] = [
 /** What the child holds out of the window (held.ts); '' is an empty hand. */
 export const HOLDS: readonly Choice[] = [
   ['pinwheel', 'Pinwheel', -1],
+  ['ribbon', 'Ribbon', -1],
 ];
 /** The car (cars.ts): the first is what every seed has had. */
 export const CARS: readonly Choice[] = [

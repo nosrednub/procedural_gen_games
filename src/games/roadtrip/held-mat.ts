@@ -8,10 +8,11 @@ import { WINDOW_SUN_GLSL } from './hand3d-mat';
 const VERT = /* glsl */ `
   in vec3 aCol;
   in vec3 aBack;
-  // x how far in from the sheet's edge (m; 1: it has none), y 1 on what turns, z how it shines, w free.
+  // x how far in from the sheet's edge (m; 1: it has none), y 1 on what turns, z how it shines, w 1 on what is wound round the stick.
   in vec4 aHow;
   uniform float uTurn;
   uniform vec2 uHub;
+  uniform float uRoll;
   // Where the thing is in the car (the mesh's own matrix there).
   uniform mat4 uCar;
   out vec3 vPos;
@@ -29,6 +30,7 @@ const VERT = /* glsl */ `
       p.yz = R * (p.yz - uHub) + uHub;
       n.yz = R * n.yz;
     }
+    if (aHow.w > 0.5) p.xz *= uRoll;
     vCol = aCol;
     vBack = aBack;
     vHow = aHow;
@@ -142,7 +144,7 @@ export function heldUniforms(arm: Uniforms): Uniforms {
 }
 /** The paint and its outline, for a mesh of two groups. `own` are uniforms of this thing's (`uCar` must be the mesh's matrix). */
 export function heldMaterials(shared: Uniforms, own: Uniforms = {}): [THREE.ShaderMaterial, THREE.ShaderMaterial] {
-  const uniforms = { ...shared, uCar: { value: new THREE.Matrix4() }, uTurn: { value: 0 }, uHub: { value: new THREE.Vector2() }, uBlur: { value: 0 }, ...own };
+  const uniforms = { ...shared, uCar: { value: new THREE.Matrix4() }, uTurn: { value: 0 }, uHub: { value: new THREE.Vector2() }, uBlur: { value: 0 }, uRoll: { value: 1 }, ...own };
   const m = { glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader: FRAG, ...OVER };
   const paint = new THREE.ShaderMaterial({ ...m, side: THREE.DoubleSide });
   const ink = new THREE.ShaderMaterial({ ...m, side: THREE.BackSide, defines: { INK: 1 } });
@@ -172,12 +174,12 @@ export class Build {
   private solid = 0;
 
   /** A solid part (three's shapes, placed by `m`). */
-  add(g: THREE.BufferGeometry, col: RGB, o: { at?: THREE.Matrix4; turns?: boolean; shine?: number } = {}): this {
+  add(g: THREE.BufferGeometry, col: RGB, o: { at?: THREE.Matrix4; turns?: boolean; shine?: number; wound?: boolean } = {}): this {
     if (o.at) g.applyMatrix4(o.at);
     const at = this.p.length / 3;
     const P = g.getAttribute('position');
     const N = g.getAttribute('normal');
-    for (let k = 0; k < P.count; k++) this.point(P.getX(k), P.getY(k), P.getZ(k), N.getX(k), N.getY(k), N.getZ(k), col, col, 1, o.turns ? 1 : 0, o.shine ?? 0);
+    for (let k = 0; k < P.count; k++) this.point(P.getX(k), P.getY(k), P.getZ(k), N.getX(k), N.getY(k), N.getZ(k), col, col, 1, o.turns ? 1 : 0, o.shine ?? 0, o.wound ? 1 : 0);
     const I = g.index;
     for (let k = 0; k < (I ? I.count : P.count); k++) this.i.push(at + (I ? I.getX(k) : k));
     this.solid = this.i.length;

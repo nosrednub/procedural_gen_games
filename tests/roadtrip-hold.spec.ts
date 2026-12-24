@@ -15,6 +15,8 @@ async function ride(page: Page, id: string, mode: 'ride' | 'play' = 'ride') {
     w.__hand.rest(false);
     w.__hand.tip([760, 300]);
     w.__rt.run(150);
+    // (The test before may have left the car standing.)
+    for (let i = 0; i < 40 && w.__rt.drive.v < 15; i++) w.__rt.run(30);
   });
 }
 /** Runs `n` frames and says how the thing is. */
@@ -207,39 +209,48 @@ test('the hand stays closed round the stick, whatever it does and however far it
   expect(worst.near, 'and not through it').toBeGreaterThan(0.006);
 });
 
-test('the window going up: the thing comes in first, and is fetched again when it is down', async ({ trip: page }) => {
-  test.setTimeout(limit(90_000));
-  await ride(page, 'pinwheel');
-  const r = await page.evaluate(() => {
-    const w = window as any;
-    const rt = w.__rt;
-    w.__hand.tip(null);
-    const h = rt.hold.held;
-    let through = 0;
-    const go = (n: number) => {
-      for (let i = 0; i < n; i++) {
-        rt.run(1);
-        const s = h.state;
-        // (Any glass showing while any of it is out past the pane.)
-        if (s.have && rt.env.window > 0.02 && s.bounds.some((p: number[]) => p[2] > 0.86)) through++;
-      }
-    };
-    rt.env.windowUser = 1;
-    go(420);
-    const up = { window: rt.env.window, have: h.have };
-    rt.env.windowUser = 0;
-    go(600);
-    return { through, up, down: { window: rt.env.window, have: h.have } };
+for (const id of ['pinwheel', 'ribbon'])
+  test(`the window going up: the ${id} comes in first, and is fetched again when it is down`, async ({ trip: page }) => {
+    test.setTimeout(limit(90_000));
+    await ride(page, id);
+    const r = await page.evaluate(() => {
+      const w = window as any;
+      const rt = w.__rt;
+      w.__hand.tip(null);
+      const h = rt.hold.held;
+      let through = 0;
+      const go = (n: number) => {
+        for (let i = 0; i < n; i++) {
+          rt.run(1);
+          const s = h.state;
+          // (Any glass showing while any of it is out past the pane.)
+          if (s.have && rt.env.window > 0.02 && s.bounds.some((p: number[]) => p[2] > 0.86)) through++;
+          const p: number[] = s.thing?.points ?? [];
+          if (s.have && rt.env.window > 0.02) for (let k = 2; k < p.length; k += 3) if (p[k] > 0.872) through++;
+        }
+      };
+      rt.env.windowUser = 1;
+      go(420);
+      const up = { window: rt.env.window, have: h.have };
+      rt.env.windowUser = 0;
+      go(600);
+      return { through, up, down: { window: rt.env.window, have: h.have } };
+    });
+    expect(r).toEqual({ through: 0, up: { window: 1, have: '' }, down: { window: 0, have: id } });
   });
-  expect(r).toEqual({ through: 0, up: { window: 1, have: '' }, down: { window: 0, have: 'pinwheel' } });
-});
 
 test('the same at 30 and 120 frames a second, and a long pause upsets nothing', async ({ trip: page }) => {
   test.setTimeout(limit(90_000));
   await ride(page, 'pinwheel');
   // (From rest, a quarter of a second: how fast it gathers speed.)
   const up = async (n: number, dt: number) => {
-    await page.evaluate(() => ((window as any).__rt.hold.held.things.get('pinwheel').spin = 0));
+    await page.evaluate(() => {
+      const h = (window as any).__rt.hold.held;
+      h.things.get('pinwheel').spin = 0;
+      // (The same moment of the gusts for both.)
+      h.t = 10;
+      h.lag = 0;
+    });
     return (await go(page, n, dt)).thing.spin;
   };
   const a = await up(8, 1 / 30);
@@ -319,4 +330,106 @@ test('on the moon no wind turns it, a flick of the hand does, and it goes on tur
   });
   expect(spun[0], 'waved about, it turns').toBeGreaterThan(12);
   expect(spun[1], 'and coasts').toBeGreaterThan(0.5 * spun[0]);
+});
+
+test('the ribbon streams back along the car, ripples, never stretches, and hangs down when the car stands', async ({ trip: page }) => {
+  test.setTimeout(limit(120_000));
+  await ride(page, 'ribbon', 'play');
+  const r = await page.evaluate(() => {
+    const rt = (window as any).__rt;
+    const h = rt.hold.held;
+    const out = { ends: [] as number[][], stretch: 0, long: h.state.thing.long, snaps: 0, level: 0, rest: [] as number[][] };
+    const look = (n: number, to?: number[][]) => {
+      for (let i = 0; i < n; i++) {
+        rt.run(1);
+        const s = h.state.thing;
+        out.stretch = Math.max(out.stretch, s.most / s.least - 1);
+        to?.push(s.end);
+      }
+    };
+    look(150, out.ends);
+    out.snaps = h.state.sound.heard.snap;
+    out.level = h.state.sound.level;
+    // Rustling through leaves shakes it.
+    h.touched('leaf');
+    rt.run(1);
+    const stir = h.state.thing.stir;
+    // A pause of minutes, then as if nothing had been.
+    rt.run(3, 100);
+    look(60);
+    rt.stop(22);
+    look(700);
+    look(120, out.rest);
+    return { ...out, stir, rustle: h.state.sound.heard.rustle };
+  });
+  expect(r.stretch).toBeLessThan(0.001);
+  expect(r.long).toBeCloseTo(0.66, 2);
+  for (const [x] of r.ends) expect(x, 'it trails behind the hand').toBeLessThan(-0.5);
+  const ys = r.ends.map((e) => e[1]);
+  expect(Math.max(...ys) - Math.min(...ys), 'its end goes up and down').toBeGreaterThan(0.04);
+  expect(r.level).toBeGreaterThan(0.2);
+  expect([r.stir > 0.8, r.rustle > 0]).toEqual([true, true]);
+  for (const [x, y] of r.rest) {
+    expect(y, 'limp').toBeLessThan(-0.55);
+    expect(Math.abs(x)).toBeLessThan(0.2);
+  }
+});
+
+test('the ribbon is the same at 30 and 120 frames a second', async ({ trip: page }) => {
+  await ride(page, 'ribbon');
+  // (Let go from hanging, how far back it has blown soon after.)
+  const back = async (n: number, dt: number) => {
+    await page.evaluate(() => {
+      const h = (window as any).__rt.hold.held;
+      const r = h.things.get('ribbon');
+      r.reset(h);
+      r.speed = 17;
+      r.wave = 0;
+      h.t = 10;
+      h.lag = 0;
+    });
+    return (await go(page, n, dt)).thing.end as number[];
+  };
+  const a = await back(3, 1 / 30);
+  const b = await back(12, 1 / 120);
+  expect(a[0], 'on its way back').toBeLessThan(-0.3);
+  expect(Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]), 'the two ends (m)').toBeLessThan(0.12);
+});
+
+test('under the sea the ribbon goes slowly with the current; on the moon it hangs, and follows only the hand', async ({ page }, info) => {
+  test.skip(isTouchProject(info), 'the same on every screen');
+  test.setTimeout(limit(200_000));
+  const at = async (trip: string) => {
+    await openRoadTrip(page, `seed=744106&manual&trip=${trip}&hold=ribbon&side=left`);
+    await worldReady(page);
+    await start(page, 'ride');
+    await page.waitForFunction(() => (window as any).__rt.hold.held?.have === 'ribbon', null, { polling: 100 });
+    return page.evaluate(() => {
+      const w = window as any;
+      w.__rt.goTo(1500);
+      w.__hand.rest(false);
+      w.__hand.tip([760, 300]);
+      w.__rt.run(400);
+      const m = [0, 0, 0];
+      const quick: number[] = [];
+      let was: number[] | null = null;
+      for (let i = 0; i < 300; i++) {
+        w.__rt.run(1);
+        const e = w.__rt.hold.held.state.thing.end;
+        e.forEach((v: number, k: number) => (m[k] += v / 300));
+        if (was) quick.push(60 * Math.hypot(e[0] - was[0], e[1] - was[1], e[2] - was[2]));
+        was = e;
+      }
+      return { m, quick: quick.sort((a, b) => a - b)[150], v: w.__rt.drive.v };
+    });
+  };
+  const sea = await at('sea');
+  expect(sea.m[0], 'back along the car').toBeLessThan(-0.35);
+  // (How fast its end mostly goes, m/s: in the open air 3.)
+  expect(sea.quick, 'softly').toBeLessThan(1);
+  const moon = await at('moon');
+  expect(moon.v).toBeGreaterThan(5);
+  expect(Math.abs(moon.m[0]), 'no wind to stream it').toBeLessThan(0.2);
+  expect(moon.m[1], 'it hangs, lightly').toBeLessThan(-0.1);
+  expect(moon.quick, 'and hardly moves with a hand that rests').toBeLessThan(1);
 });

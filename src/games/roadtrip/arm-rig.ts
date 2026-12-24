@@ -72,7 +72,7 @@ export class ArmRig {
   protected bones: THREE.Bone[] = [];
   // The joints (the arm's own space): shoulder, elbow, wrist, and how the hand is turned.
   protected S = V();
-  protected E = V();
+  E = V();
   W = V();
   handQ = new THREE.Quaternion();
   /** The forearm's twist as drawn (radians). */
