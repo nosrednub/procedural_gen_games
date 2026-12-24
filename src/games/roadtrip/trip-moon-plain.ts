@@ -131,7 +131,7 @@ export function roverBody(g: Solid, w: Glow): void {
       const a = (i / n) * TAU, b = ((i + 1) / n) * TAU, r = 0.36;
       const P = (q: number, z: number): V3 => [x + Math.cos(q) * r, 0.36 + Math.sin(q) * r, e * (0.72 + z)];
       g.quad(P(a, 0), P(b, 0), P(b, 0.24), P(a, 0.24), i % 2 ? DARK : c(0x5a5468), 0, true);
-      g.quad([x, 0.36, e * 0.96], P(a, 0.24), P(b, 0.24), [x, 0.36, e * 0.96], SILVER, 0, true);
+      g.quad([x, 0.36, e * 0.96], P(a, 0.24), P(b, 0.24), P(b, 0.24), SILVER, 0, true);
     }
     g.bar([x, 0.36, e * 0.72], [x * 0.7, 0.75, e * 0.45], 0.04, IVORY, 4);
   }
@@ -244,7 +244,7 @@ export function shed(p: Piece, s: number, d: number): void {
     const a = (i / n) * Math.PI, e = ((i + 1) / n) * Math.PI;
     solid.quad(P(-4 + k * 1.6, a), P(-4 + (k + 1) * 1.6, a), P(-4 + (k + 1) * 1.6, e), P(-4 + k * 1.6, e), k === 1 ? RED : WHITE);
   }
-  for (const [x, col, em] of [[-4, IVORY, 0], [0.72, new THREE.Color(1, 0.7, 0.36), 0.85]] as const) for (let i = 0; i < n; i++) solid.quad(P(x, 0), P(x, (i / n) * Math.PI), P(x, ((i + 1) / n) * Math.PI), P(x, Math.PI), col, em, true);
+  for (const [x, col, em] of [[-4, IVORY, 0], [0.72, new THREE.Color(1, 0.7, 0.36), 0.85]] as const) for (let i = 1; i < n - 1; i++) solid.quad(P(x, 0), P(x, (i / n) * Math.PI), P(x, ((i + 1) / n) * Math.PI), P(x, Math.PI), col, em, true);
   const l = P(1, Math.PI / 2);
   solid.lathe(l[0], l[1] + 0.2, l[2], [[0.04, -0.12], [0.13, 0], [0.04, 0.12]], 7, LAMP, 1);
   glow.dot(l[0], l[1] + 0.2, l[2], 2, LAMP, 0.5);
@@ -296,7 +296,7 @@ function lander(p: Piece, s: number, d: number): void {
     const w = P(1.72, 4.85, z), k = 9;
     for (let i = 0; i < k; i++) {
       const a = (i / k) * TAU, e = ((i + 1) / k) * TAU;
-      solid.quad(w, P(1.7, 4.85 + Math.sin(a) * 0.24, z + Math.cos(a) * 0.24), P(1.7, 4.85 + Math.sin(e) * 0.24, z + Math.cos(e) * 0.24), w, new THREE.Color(1, 0.74, 0.4), 0.95, true);
+      solid.quad(w, P(1.7, 4.85 + Math.sin(a) * 0.24, z + Math.cos(a) * 0.24), P(1.7, 4.85 + Math.sin(e) * 0.24, z + Math.cos(e) * 0.24), P(1.7, 4.85 + Math.sin(e) * 0.24, z + Math.cos(e) * 0.24), new THREE.Color(1, 0.74, 0.4), 0.95, true);
     }
     glow.dot(w[0], w[1], w[2], 0.8, LAMP, 0.4);
   }

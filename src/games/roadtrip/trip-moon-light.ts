@@ -32,8 +32,8 @@ const LIT: Record<PlaceKind, Lit> = {
   plain: { up: c(0x6a78b8), down: c(0x5c5890), key: c(0xfff2e0), car: 1, milk: 0.3, hills: 1 },
   landing: { up: c(0x6e78b4), down: c(0x685c88), key: c(0xfff0d8), car: 1, milk: 0.3, hills: 1 },
   town: { up: c(0x6474b4), down: c(0x5e5890), key: c(0xffeede), car: 0.9, milk: 0.35, hills: 1 },
-  canyon: { up: c(0x7a80c4), down: c(0x6860a4), key: c(0xe8e0ff), car: 0.3, milk: 0.6, hills: 0 },
-  far: { up: c(0x7484d0), down: c(0x5a60a8), key: c(0xc8d4ff), car: 0.42, milk: 1.15, hills: 1 },
+  canyon: { up: c(0x7e84b8), down: c(0x6c6698), key: c(0xe8e0ff), car: 0.3, milk: 0.6, hills: 0 },
+  far: { up: c(0x6676b8), down: c(0x565a98), key: c(0xdadcf2), car: 0.42, milk: 1.15, hills: 1 },
 };
 const DUSK = { horizon: c(0xf0a884), overhead: c(0x35407c), glow: c(0xffc078), cloud: c(0xecd2d0), key: c(0xffb884), up: c(0xb0a4cc), down: c(0xa88894) };
 /** How the Earth and the moon stand on the way up: at road position s, how wide (half, degrees) and how high (degrees). */
@@ -62,6 +62,8 @@ export class MoonLight {
   earth = HIGH;
   /** Lights by the road going past the window, set each frame: colour times strength. */
   readonly passing = c(0);
+  /** The dust's colour in the sun. */
+  readonly dust = c(0);
   constructor(private plan: MoonPlan) {
     const a = plan.sunAz;
     this.sun = new THREE.Vector3(Math.cos(a) * Math.cos(SUN.el), Math.sin(SUN.el), Math.sin(a) * Math.cos(SUN.el));
@@ -142,6 +144,7 @@ export class MoonLight {
     // Shadows lie in the same tone as ground that faces away: the dust's colour under the fill alone.
     S.copy(DUST[m.a.kind][0]).lerp(DUST[m.b.kind][0], k);
     MOON_U.uShade.value.copy(S).multiply(T.copy(up).lerp(down, 0.08)).multiplyScalar(0.96);
+    this.dust.copy(S).multiply(T.copy(key).multiplyScalar(0.85).add(up));
     MOON_U.uHills.value.copy(S).multiply(T.copy(key).multiplyScalar(0.72).add(up)).multiplyScalar(0.94);
     VEH_SHARED.uNight.value = 0;
     car.night = 0;
@@ -181,7 +184,7 @@ const STAR_FRAG = /* glsl */ `
     gl_FragColor = vec4(vC.rgb * vC.a * a, 1.0);
   }`;
 export function stars(): THREE.Points {
-  const rng = new RNG(8191), n = 1500, pos = new Float32Array(n * 3), a = new Float32Array(n * 4);
+  const rng = new RNG(8191), n = 2300, pos = new Float32Array(n * 3), a = new Float32Array(n * 4);
   // (Thicker along the Milky Way.)
   const B = new THREE.Vector3(-0.655, 0.734, 0.178), v = new THREE.Vector3();
   for (let i = 0; i < n; i++) {

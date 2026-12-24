@@ -18,7 +18,7 @@ export const DUST: Record<PlaceKind, [THREE.Color, THREE.Color]> = {
   landing: [c(0xcfc0ac), c(0xa4968e)],
   town: [c(0xbfbcc6), c(0x9290a8)],
   canyon: [c(0xa9a2bc), c(0x8c80aa)],
-  far: [c(0xa8aac8), c(0x8486b0)],
+  far: [c(0xb6b2c4), c(0x918ea8)],
 };
 /** Across, from far left to far right: close together near the road. */
 const D = [-270, -205, -160, -124, -96, -74, -57, -44, -34, -26.5, -20.5, -16, -12.6, -10, -8.2, -6.9, -6.1, -5.3, -1.4, 2.6, 3.6, 4.4, 4.9, 5.4, 6, 6.9, 8.2, 10.2, 12.6, 15.5, 19, 23, 27.5, 33, 39, 46, 54, 64, 76, 91, 110, 134, 164, 205, 270];

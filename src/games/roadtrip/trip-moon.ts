@@ -7,10 +7,18 @@
 //   trip-moon-light.ts    the light, where the Earth stands, the stars
 //   trip-moon-ground.ts   the mountain, the cloud, the moon's ground and its shadows
 //   trip-moon-way.ts      the ramp
+//   trip-moon-plain.ts    the cable and its lamps, boulders, floating stones, the rover; the old landing place
+//   trip-moon-town.ts     the domes, the monorail, the rockets
+//   trip-moon-canyon.ts   the crystals
+//   trip-moon-far.ts      the listening bowl, and the Luna
+//   trip-moon-life.ts     dust, stones, lamps, moths, shooting stars: many of a kind in one draw
+//   trip-moon-touch.ts    what the hand meets
+//   trip-moon-sound.ts    what it sounds like
 //   trip-stream.ts, trip-piece.ts, trip-hand.ts, trip-geo.ts, trip-mat.ts, trip-shape.ts, trip-plan.ts   what every trip is built with
 import * as THREE from 'three';
 import type { DecorCtx } from './decor';
 import type { Route } from './route';
+import type { CarView } from './land';
 import type { Ground, TripMaker, TripWorld } from './trips';
 import { limitSpeed } from './drive';
 import { TripStream, warmOf, type Built } from './trip-stream';
@@ -23,9 +31,14 @@ import { MoonLight, shell, stars } from './trip-moon-light';
 import { cloud, ground, mountain } from './trip-moon-ground';
 import { ramp } from './trip-moon-way';
 import { boulders, cable, landing, plain, stones } from './trip-moon-plain';
+import { town, Townfolk } from './trip-moon-town';
+import { canyon } from './trip-moon-canyon';
+import { bowl, Luna } from './trip-moon-far';
+import { MoonTouch } from './trip-moon-touch';
+import { MoonSound } from './trip-moon-sound';
 import { Dust, falling, LIFE_U, lives, warmLife } from './trip-moon-life';
 
-const PARTS: Part[] = [ground, mountain, cloud, ramp, boulders, cable, stones, plain, landing];
+const PARTS: Part[] = [ground, mountain, cloud, ramp, boulders, cable, stones, plain, landing, town, canyon, bowl];
 
 class MoonGround extends TripStream<Piece> {
   constructor(readonly route: Route, readonly plan: MoonPlan) {
@@ -67,6 +80,35 @@ class MoonGround extends TripStream<Piece> {
   }
 }
 
+/** The car weighs little: over a crest it leaves the road a hand's breadth or two, and comes down slowly. */
+export class Lift {
+  /** How far off the road it is (m). */
+  y = 0;
+  private v = 0;
+  private up = 0;
+  private s = -1e9;
+  onDown: (k: number) => void = () => {};
+  step(dt: number, s: number, height: (s: number) => number, on: number): void {
+    if (dt <= 0) return;
+    const jump = Math.abs(s - this.s) > 40, was = this.y;
+    // How fast the road itself goes up or down under the car.
+    const up = ((height(s + 0.6) - height(s - 0.6)) / 1.2) * (jump ? 0 : (s - this.s) / dt);
+    this.s = s;
+    if (jump) this.y = this.v = 0;
+    else {
+      this.v += this.up - up - 0.42 * dt;
+      this.y += this.v * dt;
+      if (this.y <= 0) {
+        if (was > 0.03 && this.v < -0.1) this.onDown(Math.min(1, -this.v * 2.2));
+        this.y = 0;
+        this.v = Math.max(0, this.v);
+      } else if (this.y > 0.42) this.v = Math.min(this.v, (0.5 - this.y) * 0.6);
+      this.y *= on;
+    }
+    this.up = up;
+  }
+}
+
 export const trip: TripMaker = {
   day: 0.2,
   mirror: { sky: ['#0c0d22', '#15163a', '#2a2a58'], land: ['#b8b2b4', '#8f8a9c', '#6a6684'] },
@@ -85,9 +127,29 @@ export const trip: TripMaker = {
     c.scene.add(shell(), stars(), falling(plan.mean));
     const dust = new Dust();
     c.world.add(dust.mesh);
-    (window as unknown as Record<string, unknown>).__rtMoon = { plan, land, light, air: AIR };
+    const folk = new Townfolk(c, plan, dust), luna = new Luna(c, plan);
+    const touch = new MoonTouch(c, plan, (s) => land.round(s), () => land.pieces, dust);
+    const sound = new MoonSound(plan, folk, luna);
+    const lift = new Lift();
+    touch.onTouch = (k, pan, n) => sound.touch(k, pan, n);
+    touch.onLight = (d, n) => sound.light(d, n);
+    folk.on = (k) => sound.event(k);
+    luna.onWake = () => sound.event('wake');
+    luna.onBeat = (k) => sound.event('beat', k);
+    let now = 0, view: CarView | null = null;
+    lift.onDown = (k) => {
+      sound.thud(k);
+      // (And dust jumps from under all four wheels.)
+      if (!view) return;
+      const fx = Math.cos(view.h), fz = Math.sin(view.h), o = c.world.position, y = c.route.roadY(view.s);
+      for (let i = 0; i < 46; i++) {
+        const b = i % 2 ? 1.35 : -1.35, e = i % 4 < 2 ? 0.9 : -0.9, out = e * (0.6 + 2 * Math.random()), v = view.speed * (0.3 + 0.35 * Math.random());
+        dust.go(now, fx * b - fz * e - o.x, y + 0.04, fz * b + fx * e - o.z, fx * v - fz * out, 0.4 + 1.3 * Math.random(), fz * v + fx * out, y + 0.01, 0.012 + 0.03 * Math.random() ** 2, 0.8 + 0.3 * Math.random());
+      }
+    };
+    (window as unknown as Record<string, unknown>).__rtMoon = { plan, land, light, air: AIR, dust, folk, luna, touch, sound, lift };
     return {
-      aim: () => null,
+      aim: () => touch.aim(),
       get water() {
         return 0.85 * light.space;
       },
@@ -96,24 +158,34 @@ export const trip: TripMaker = {
       },
       decor: {
         update(dt, t, car) {
-          stillWeather(dt, car.speed, 0.12 * (1 - light.space));
+          now = t;
+          view = car;
           CAR.s = car.s;
           CAR.x = car.x;
           CAR.z = car.z;
+          stillWeather(dt, car.speed, 0.12 * (1 - light.space));
+          lift.step(dt, car.s, (s) => c.route.roadY(s), light.space);
+          c.world.position.y -= lift.y;
           land.move(t);
+          folk.update(dt, t, car);
+          luna.update(dt, car);
+          touch.update(dt, t, car, light.space, lift.y);
+          sound.update(dt, car, light.dusk, light.space, touch.following.startsWith('moon:dust'));
           dust.flush();
+          // (Up the ramp and down again there is a world to look at; and on the moon nobody hurries.)
           if (car.s > CLOUD.from && car.s < DOWN) limitSpeed('among the stars', 13, 0.5, 3);
           else if (car.s >= DOWN) limitSpeed('on the moon', 12.5, 0.5, 3);
         },
-        tracks: () => [],
+        tracks: (car) => touch.tracks(car),
         warm: () => {
-          const w = warmOf([M.solid, M.shade, M.glass, M.glow], ['normal', 'aCol', 'aLit', 'aFace', 'aTag', 'aMove']), more = warmLife();
+          const w = warmOf([M.solid, luna.mesh.material as THREE.Material, M.shade, M.glass, M.glow], ['normal', 'aCol', 'aLit', 'aFace', 'aTag', 'aMove']), more = warmLife();
           return { roots: [...w.roots, ...more], done: () => (w.done(), more.forEach((m) => (m.removeFromParent(), (m as THREE.Mesh).geometry.dispose()))) };
         },
       },
       light(sky, car, t) {
         light.apply(sky, car, t, land.wide);
-        LIFE_U.uFall.value = 0;
+        LIFE_U.uFall.value = plan.amount(car.s, 'far', 200);
+        LIFE_U.uGrain.value.copy(light.dust);
       },
     };
   },

@@ -46,7 +46,7 @@ const VERT = /* glsl */ `
       p.y += abs(aFace.x) * (w * 0.62 + 0.12);
       p.z -= aFace.x * 0.24 * (1.0 + w * 0.5) * step(0.0, w);
       n.z -= sign(aFace.x) * w * 0.5;
-      vCol.a = 0.32;
+      vCol.a = 0.4;
     }
     vN = mat3(modelMatrix) * n;
     vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
@@ -123,6 +123,8 @@ ${POCK_GLSL}
       }
       lit = 1.0 - p.x;
       pale = max(pale, p.y * 0.3);
+      // (In the shade the small shapes are still there, faintly.)
+      alb *= 1.0 - 0.2 * p.x + 0.35 * pale;
       // The ground's own long shadows: how far over (m) the line the sun just reaches it is.
       float g = max(fwidth(vFace.x), 0.01);
       lit = min(lit, seam(vFace.x, g * 0.7 + 0.006));
@@ -142,12 +144,12 @@ ${POCK_GLSL}
       float w = 0.0;
       for (int i = 0; i < 3; i++) {
         float d = abs(vFace.x - uRing[i].x), a = uRing[i].y;
-        w += uRing[i].z * exp(-a * 0.8) * (1.0 - smoothstep(0.0, 7.0, abs(d - a * 24.0))) / (1.0 + d * 0.012);
+        w += uRing[i].z * exp(-a * 0.8) * (1.0 - smoothstep(0.0, 5.0, abs(d - a * 24.0))) / (1.0 + d * 0.012);
       }
       float breathe = 0.86 + 0.14 * sin(uTime * 0.5 + vFace.y * 6.0);
-      alb = mix(alb, vec3(1.0), min(0.75, w * 0.6));
-      em *= breathe + w * 1.4;
-      f += 0.25;
+      alb = mix(alb * (1.0 + 0.5 * w), vec3(1.0), min(0.12, w * 0.1));
+      em *= breathe + w * 0.4;
+      f += 0.1;
     } else if (kind == 4.0) {
       // Foil: crumpled, each crease catching the sun or not.
       float a = texture2D(uNoise, uv / 1.4).g + texture2D(uNoise, uv / 3.3).b * 0.35;
@@ -171,7 +173,7 @@ ${POCK_GLSL}
     float hi = seam(f - 0.56, gf) * lit;
     vec3 light = mix(uDown, uUp, N.y * 0.5 + 0.5) + uKey * (0.72 * mid + 0.28 * hi) * (1.0 + pale);
     float l = max(vLit.r, max(vLit.g, vLit.b));
-    if (l > 0.004) {
+    if (l > 0.004 && kind != 3.0) {
       float s = sqrt(l) * 5.0 + grain * 2.0;
       float base = floor(s);
       float step5 = base + seam(fract(s) - 0.5, fwidth(s) + 0.05);
@@ -179,7 +181,7 @@ ${POCK_GLSL}
     }
     vec3 c = alb * light;
     c = mix(c, c * vec3(0.2, 0.16, 0.26), ink);
-    if (em > 0.003) c = mix(c, vCol.rgb * (built ? 1.0 - 0.75 * ink : 0.72 + 0.4 * hi + 0.2 * mid - 0.5 * ink) * 2.0, min(em, 1.0)) * max(1.0, em);
+    if (em > 0.003) c = mix(c, (kind == 3.0 ? alb : vCol.rgb) * (built ? 2.0 - 1.5 * ink : kind == 3.0 ? 0.95 + 0.35 * hi + 0.25 * mid - 0.6 * ink : 1.44 + 0.8 * hi + 0.4 * mid - ink), min(em, 1.0)) * max(1.0, em);
     gl_FragColor = vec4(c, 1.0);
     #include <fog_fragment>
   }`;

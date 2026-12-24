@@ -52,7 +52,7 @@ const SHAPES: Record<PlaceKind, Shape> = {
   up: { bank: 0.6, hill: 3, dip: 0, at: 6, run: 30, rise: 5, from: 120, rough: 0.7, pits: 0.5, wall: 0, swell: 0 },
   plain: { bank: 0.8, hill: 9, dip: 1.6, at: 8, run: 46, rise: 13, from: 100, rough: 1, pits: 1, wall: 0, swell: 0.75 },
   landing: { bank: 0.9, hill: 11, dip: 1.4, at: 6, run: 30, rise: 15, from: 95, rough: 0.6, pits: 0.55, wall: 0, swell: 0.4 },
-  town: { bank: 1.2, hill: 12, dip: 9, at: 10, run: 46, rise: 20, from: 205, rough: 0.35, pits: 0.12, wall: 0, swell: 0.25 },
+  town: { bank: 1.2, hill: 12, dip: 13, at: 3.4, run: 20, rise: 22, from: 200, rough: 0.35, pits: 0.12, wall: 0, swell: 0.25 },
   canyon: { bank: 0, hill: 6, dip: 0, at: 8, run: 20, rise: 0, from: 100, rough: 0.7, pits: 0, wall: 1, swell: 0.35 },
   far: { bank: 1, hill: 14, dip: 5, at: 9, run: 60, rise: 9, from: 130, rough: 1, pits: 0.8, wall: 0, swell: 0.7 },
 };
