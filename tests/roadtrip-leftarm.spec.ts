@@ -168,10 +168,12 @@ test('turned back half way with no clear way to anywhere, the hand does not jump
     Object.assign(L, { force: 'thigh', leaning: false, far: -7, why: null });
     go(150);
     Object.assign(L, { force: null, dwell: 99, next: 99 });
+    // (Its way there taken as clear, high over the legs: how they lie hangs on what ran on the shared page before.)
+    const over = L.over;
+    L.over = () => ((L.lift = 0.1), true);
     L.go('across');
     go(25);
     const from = [L.place, L.moveT >= 0];
-    const over = L.over;
     L.over = () => false;
     L.go('knee');
     let most = 0;
