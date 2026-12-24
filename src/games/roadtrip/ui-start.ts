@@ -67,6 +67,12 @@ export function installStart(): void {
   };
   /** A row whose choice is in the address, and reloads the page. */
   const asked = (title: string, key: string, options: [string, string][], current: string) => row(title, options, () => current, (v) => choose(key, v, current));
+  if (tripChosen) {
+    // (Its own two sentences, and nothing about wires and fence posts it hasn't got: roadtrip.html `.open-only`.)
+    const intro = document.querySelector<HTMLElement>('#card > p');
+    if (intro) intro.textContent = tripChosen.intro;
+    document.body.classList.add('on-trip');
+  }
   // A special trip is a world of its own (trips.ts): the landscapes, seasons and weather are the open road's.
   asked('Special trip', 'trip', [['', 'The open road'], ...TRIPS.map((t): [string, string] => [t.id, t.name])], tripChosen?.id ?? '');
   if (!tripChosen) {

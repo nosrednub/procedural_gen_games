@@ -75,6 +75,16 @@ export const TRIP = {
   uNear: { value: 0 },
 };
 
+/** The stippled edge between two flat tones, as the arm and the cabin are inked (ink.ts). */
+export const SEAM_GLSL = /* glsl */ `  // Past the edge of a tone (d > 0), with a seam a few stippled pixels wide.
+  float seam(float d, float g) {
+    float t = d / max(g, 1e-5);
+    float n = t < -1.5 ? 0.0 : t < -0.5 ? 1.0 : t < 0.5 ? 2.0 : t < 1.5 ? 3.0 : 4.0;
+    vec2 q = mod(floor(gl_FragCoord.xy), 2.0);
+    float rank = q.x == q.y ? q.x : 3.0 - q.x;
+    return step(rank + 0.5, n);
+  }`;
+
 const SOLID_VERT = /* glsl */ `
   #include <common>
   #include <fog_pars_vertex>
@@ -125,14 +135,7 @@ const SOLID_FRAG = /* glsl */ `
   varying vec4 vFace;
   varying vec3 vN;
   varying vec3 vL;
-  // Past the edge of a tone (d > 0), with a seam a few stippled pixels wide.
-  float seam(float d, float g) {
-    float t = d / max(g, 1e-5);
-    float n = t < -1.5 ? 0.0 : t < -0.5 ? 1.0 : t < 0.5 ? 2.0 : t < 1.5 ? 3.0 : 4.0;
-    vec2 q = mod(floor(gl_FragCoord.xy), 2.0);
-    float rank = q.x == q.y ? q.x : 3.0 - q.x;
-    return step(rank + 0.5, n);
-  }
+${SEAM_GLSL}
   void main() {
     #ifdef MIRROR
       if (vFogW.y < uWater) discard;
@@ -437,7 +440,8 @@ const BATS_FRAG = /* glsl */ `
     gl_FragColor.rgb = mix(gl_FragColor.rgb, air.rgb, air.a * 0.6);
   }`;
 
-const U = (extra: Record<string, THREE.IUniform> = {}) => ({ ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog), ...TRIP, ...extra });
+/** The uniforms of a trip's material: the air's, what the trip tells them all, and its own. */
+export const U = (extra: Record<string, THREE.IUniform> = {}) => ({ ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog), ...TRIP, ...extra });
 
 export interface TripMats {
   solid: THREE.ShaderMaterial;
@@ -450,19 +454,22 @@ export interface TripMats {
   /** The still water's height in the scene (for its mirror). */
   uWater: { value: number };
 }
+/** The material of everything that shines out (trip-geo.ts Glow). */
+export const glowMat = (extra: Record<string, THREE.IUniform> = {}, defines: Record<string, string> = {}) => new THREE.ShaderMaterial({ uniforms: U(extra), vertexShader: GLOW_VERT, fragmentShader: GLOW_FRAG, fog: true, defines, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide });
 let made: TripMats | null = null;
+/** The noise every trip's materials draw with, made once. */
+export const tripNoise = (): THREE.Texture => (TRIP.uNoise.value ??= noiseTexture());
 /** The materials, made once. */
 export function tripMats(): TripMats {
   if (made) return made;
-  TRIP.uNoise.value = noiseTexture();
+  tripNoise();
   const uWater = { value: -1e5 };
   const solid = (defines: Record<string, string>) => new THREE.ShaderMaterial({ uniforms: U({ uWater }), vertexShader: SOLID_VERT, fragmentShader: SOLID_FRAG, fog: true, defines, side: THREE.DoubleSide });
-  const glow = (defines: Record<string, string>) => new THREE.ShaderMaterial({ uniforms: U({ uWater }), vertexShader: GLOW_VERT, fragmentShader: GLOW_FRAG, fog: true, defines, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide });
   made = {
     solid: solid({}),
     solidMirror: solid({ MIRROR: '' }),
-    glow: glow({}),
-    glowMirror: glow({ MIRROR: '' }),
+    glow: glowMat({ uWater }),
+    glowMirror: glowMat({ uWater }, { MIRROR: '' }),
     water: new THREE.ShaderMaterial({ side: THREE.DoubleSide, uniforms: U({ uDeep: { value: new THREE.Color(0.012, 0.035, 0.06) }, uGleam: { value: new THREE.Color(0.2, 0.42, 0.5) } }), vertexShader: WATER_VERT, fragmentShader: WATER_FRAG, fog: true, transparent: true, depthWrite: false }),
     fall: new THREE.ShaderMaterial({ uniforms: U(), vertexShader: FALL_VERT, fragmentShader: FALL_FRAG, fog: true, side: THREE.DoubleSide }),
     bats: new THREE.ShaderMaterial({ uniforms: U(), vertexShader: BATS_VERT, fragmentShader: BATS_FRAG, fog: true, side: THREE.DoubleSide }),

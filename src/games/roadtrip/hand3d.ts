@@ -811,7 +811,7 @@ export class Hand3D extends ArmRig {
       }
       // The sleeve ripples in the air coming in at the window (hand3d-mat.ts).
       this.mat.uniforms.uFlap.value = a;
-      this.mat.uniforms.uTime.value = o.t;
+      this.mat.uniforms.uTime.value = o.t - this.slow * 1.35;
     }
     this.restHand(o, dt, intent, E, wd, D);
     // ---- The wrist: its own model, from the channels, within its limits, smoothed ----
@@ -1485,11 +1485,15 @@ export class Hand3D extends ArmRig {
    * takes the crosswind away and churns the air; a bridge's crosswind is stronger.
    */
   private aero(dt: number, o: Hand3DInput, E: typeof env, share: number): void {
-    const t = o.t;
-    const v = Math.max(0, o.speed);
     const air = o.air;
+    // (In water, on a trip under the sea, everything that pushes the hand comes slower and softer: it drifts.
+    // With none, `slow` stays 0 and all of this is the air's.)
+    const wet = clamp(air?.water ?? 0, 0, 1);
+    this.slow += dt * 0.62 * wet;
+    const t = o.t - this.slow;
+    const v = Math.max(0, o.speed) * (1 - 0.4 * wet);
     const tun = clamp(air?.tunnel ?? 0, 0, 1);
-    const wind = clamp(E.wind, 0, 1) * (1 + 0.8 * clamp(air?.bridge ?? 0, 0, 1)) * (1 - 0.7 * tun);
+    const wind = (1 - wet) * clamp(E.wind, 0, 1) * (1 + 0.8 * clamp(air?.bridge ?? 0, 0, 1)) * (1 - 0.7 * tun);
     const k = Math.max(this.outK, 0.6 * this.lipK);
     // The player's tilt and the palm, as the wrist turns them: quick, eased, never a snap.
     {
@@ -1528,24 +1532,24 @@ export class Hand3D extends ArmRig {
     // (The bow wave of a passing vehicle: back along the car, and a jolt up or down with it.)
     const bw = (air?.buffet ?? 0) * k;
     const drag = q * A * cd * k + Math.max(0, bw);
-    this.airK = clamp((q * A * (0.25 + cd)) / 2.4, 0, 1) * k;
+    this.airK = clamp((q * A * (0.25 + cd)) / 2.4, 0, 1) * k * (1 - 0.35 * wet);
     this.buffetK = clamp(Math.abs(bw) / 1.2, 0, 1);
     // The arm: soft (the child lets the air carry the hand), stiffer while holding still on a line or
     // steered, but never rigid; a little bounce in it, as a hand surfing the air has.
     const want = 1 + (o.steer ? 0.3 : 0) + clamp(o.onLine, 0, 1) * 0.6;
     this.stiff += (want - this.stiff) * Math.min(1, dt * 3);
     const m = 0.3;
-    const ky = 9 * this.stiff;
-    const kx = 12 * this.stiff;
-    const zy = 0.45;
-    const zx = 0.7;
+    const ky = 9 * this.stiff * (1 - 0.45 * wet);
+    const kx = 12 * this.stiff * (1 - 0.45 * wet);
+    const zy = 0.45 + 0.75 * wet;
+    const zx = 0.7 + 0.6 * wet;
     const steps = Math.max(1, Math.ceil(dt * 240));
     const h = dt / steps;
     const I = 0.006;
     const kt = 0.9 * this.stiff;
     const kb = 0.8;
     // (A bow wave's draw toward the car, and the churn in a tunnel: up and down.)
-    const jolt = -0.6 * bw + tun * q * A * 0.12 * Math.sin(t * 17.1 + 0.3) * k;
+    const jolt = -0.6 * bw + wet * 0.22 * (Math.sin(t * 1.9) + 0.6 * Math.sin(t * 3.1 + 1)) * k + tun * q * A * 0.12 * Math.sin(t * 17.1 + 0.3) * k;
     for (let i = 0; i < steps; i++) {
       this.vyw += ((lift + jolt - ky * this.oy - 2 * zy * Math.sqrt(ky * m) * this.vyw) / m) * h;
       this.oy += this.vyw * h;
@@ -1566,6 +1570,8 @@ export class Hand3D extends ArmRig {
     this.bank = clamp(this.bank, -0.12, 0.12);
     this.wind = [this.airX, this.airY, this.th];
   }
+  /** Seconds the water's slower time has fallen behind the clock (0 for ever, in air). */
+  private slow = 0;
   /** Where the air has carried the hand (m: along the car, up), within what the arm gives. */
   private lipK = 0;
   private airX = 0;

@@ -37,7 +37,7 @@ test('the start card: "Under the mountain" is chosen and put back, and the rows 
   const under = page.getByRole('button', { name: 'Under the mountain' });
   await expect(under).toBeVisible();
   await expect(page.getByText('Season', { exact: true })).toBeVisible();
-  expect(asked.filter((u) => /trip-(cavern|mat|geo)/.test(u)), 'the open road fetches none of the trip').toEqual([]);
+  expect(asked.filter((u) => /\/trip-[a-z]/.test(u)), 'the open road fetches none of the trip').toEqual([]);
   expect(await page.evaluate(() => (window as any).__rtCavern), 'and runs none of it').toBeUndefined();
   await tap(page, under);
   await page.waitForURL(/trip=cavern/);
@@ -278,4 +278,28 @@ test('driving on into the next place, its card names it; Escape goes back to the
     return w.__rt.drive.s - s;
   });
   expect(moved).toBeGreaterThan(5);
+});
+
+test('the ropes and cables of the cavern go by their own names in the points: there are no tunnel lamps in it', async ({ page }) => {
+  test.setTimeout(limit(240_000));
+  const w = watchErrors(page);
+  await openRoadTrip(page, 'seed=744106&trip=cavern');
+  await worldReady(page);
+  await start(page, 'ride');
+  const words = await page.evaluate(() => {
+    const g = window as any;
+    const seen = new Set<string>();
+    for (const s of [300, 900, 1600, 2300]) {
+      g.__rt.goTo(s);
+      g.__rt.buildAll();
+      for (let i = 0; i < 45; i++) {
+        g.__rt.run(10, 1 / 30);
+        document.querySelectorAll('.rtui-toast').forEach((e) => seen.add(e.textContent ?? ''));
+      }
+    }
+    return [...seen].join(' | ');
+  });
+  expect(words).toMatch(/rope|handrail|lantern cable|city rooftops/);
+  expect(words).not.toMatch(/tunnel lamps/);
+  w.check();
 });

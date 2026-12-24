@@ -9,12 +9,13 @@
 //   trip-cavern-wonders.ts, -city, -crystal, -lake, -garden, -ledge   what stands in each place
 //   trip-cavern-moves.ts   the lifts, the cable car, the boats, the bats
 //   trip-cavern-touch.ts, -sound   what the hand meets, what is heard
-//   trip-mat.ts, trip-geo.ts   the materials, and the builder of merged, lamp-lit geometry
+//   trip-mat.ts, trip-geo.ts   the materials, and the builder of merged, lamp-lit geometry (every trip's)
+//   trip-stream.ts, trip-piece.ts, trip-hand.ts   building the world as it is driven through (every trip's)
 import * as THREE from 'three';
 import type { DecorCtx, Warm } from './decor';
-import type { CarView } from './land';
 import type { Route } from './route';
 import type { Ground, TripMaker, TripWorld } from './trips';
+import { TripStream, warmOf, type Built } from './trip-stream';
 import { CavernPlan, mirrored } from './trip-cavern-plan';
 import { Piece, PIECE, type Part, type RoadLamp } from './trip-cavern-piece';
 import { tripMats, TRIP } from './trip-mat';
@@ -28,7 +29,8 @@ import { crystals } from './trip-cavern-crystal';
 import { lake } from './trip-cavern-lake';
 import { garden } from './trip-cavern-garden';
 import { ledge } from './trip-cavern-ledge';
-import { batGeometry, moves, type Mover } from './trip-cavern-moves';
+import { batGeometry, moves } from './trip-cavern-moves';
+import { stillWeather } from './trip-hand';
 import { CavernTouch } from './trip-cavern-touch';
 import { CavernSound } from './trip-cavern-sound';
 
@@ -38,42 +40,14 @@ const AHEAD = 1360;
 const BEHIND = 90;
 const BEHIND_WIDE = 700;
 
-interface Built {
-  piece: Piece;
-  root: THREE.Group;
-  sphere: THREE.Sphere;
-  /** Its moving things: each one's meshes (and their twins in the water). */
-  movers: { m: Mover; meshes: THREE.Mesh[] }[];
-}
-
-class CavernGround implements Ground {
-  readonly root = new THREE.Group();
-  wide = false;
-  private built = new Map<number, Built>();
-  private job: { i: number; g: Generator<void, Built, void> } | null = null;
-  private queued = 0;
+class CavernGround extends TripStream<Piece> {
   private lampCache = new Map<number, RoadLamp[]>();
-  private frustum = new THREE.Frustum();
-  private m = new THREE.Matrix4();
-  private ball = new THREE.Sphere();
   constructor(readonly route: Route, readonly plan: CavernPlan) {
-    this.root.name = 'cavern';
+    super({ name: 'cavern', ahead: AHEAD, behind: BEHIND, behindWide: BEHIND_WIDE });
   }
-  /** The pieces standing now. */
-  get pieces(): Iterable<Piece> {
-    return this.each();
+  protected override forget(i: number): void {
+    this.lampCache.delete(i);
   }
-  private *each(): Generator<Piece> {
-    for (const b of this.built.values()) yield b.piece;
-  }
-  get counts() {
-    return { near: this.built.size, far: 0, queued: this.queued };
-  }
-  get settled(): boolean {
-    return this.queued === 0 && !this.job;
-  }
-  /** How many pieces close by are still to build. */
-  behind = 0;
 
   private lampsIn(i: number): RoadLamp[] {
     let l = this.lampCache.get(i);
@@ -85,7 +59,7 @@ class CavernGround implements Ground {
     return l;
   }
 
-  private *make(i: number): Generator<void, Built, void> {
+  protected *make(i: number): Generator<void, Built<Piece>, void> {
     const p = new Piece(i, this.plan, this.route);
     const lamps: Lamp[] = [];
     for (let k = i - 1; k <= i + 1; k++) for (const l of this.lampsIn(k)) lamps.push(p.lamp(l));
@@ -142,7 +116,7 @@ class CavernGround implements Ground {
     }
     const bats = batGeometry(p);
     if (bats) add(bats, M.bats, 0);
-    const movers: Built['movers'] = [];
+    const movers: Built<Piece>['movers'] = [];
     for (const m of p.movers) {
       const meshes: THREE.Mesh[] = [];
       const two = [[m.solid.geometry(), M.solid, M.solidMirror], [m.glow.geometry(), M.glow, M.glowMirror]] as const;
@@ -163,83 +137,6 @@ class CavernGround implements Ground {
     root.matrixAutoUpdate = false;
     root.updateMatrix();
     return { piece: p, root, sphere, movers };
-  }
-
-  update(_dt: number, _t: number, car: CarView, budgetMs = 6): void {
-    const a = Math.max(0, Math.floor((car.s - (this.wide ? BEHIND_WIDE : BEHIND)) / PIECE));
-    const b = Math.floor((car.s + AHEAD) / PIECE);
-    const here = Math.floor(car.s / PIECE);
-    for (const [i, q] of this.built)
-      if (i > b + 1 || i < Math.min(a, here - 2) - (this.wide ? 1 : 0)) {
-        q.root.removeFromParent();
-        q.root.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
-        this.built.delete(i);
-        this.lampCache.delete(i);
-      }
-    if (this.job && (this.job.i < a || this.job.i > b)) this.job = null;
-    const t0 = performance.now();
-    do {
-      if (!this.job) {
-        // The nearest one missing, ahead before behind.
-        let next = -1;
-        for (let i = here; i <= b && next < 0; i++) if (!this.built.has(i)) next = i;
-        for (let i = here - 1; i >= a && (next < 0 || next > here + 3); i--) if (!this.built.has(i)) (next = i), (i = -1);
-        if (next < 0) break;
-        this.job = { i: next, g: this.make(next) };
-      }
-      const r = this.job.g.next();
-      if (r.done) {
-        this.built.set(this.job.i, r.value);
-        this.root.add(r.value.root);
-        this.job = null;
-      }
-    } while (performance.now() - t0 < budgetMs);
-    this.queued = 0;
-    this.behind = 0;
-    for (let i = a; i <= b; i++) if (!this.built.has(i)) (this.queued++, i <= here + 4 && i >= here - 1 && this.behind++);
-  }
-
-  /** The pieces round s: the one it is in, and its neighbours. */
-  round(s: number): Piece[] {
-    const i = Math.floor(s / PIECE);
-    if (i === this.roundI && this.roundN === this.built.size) return this.roundOf;
-    this.roundI = i;
-    this.roundN = this.built.size;
-    this.roundOf = [];
-    for (let k = i - 1; k <= i + 1; k++) {
-      const b = this.built.get(k);
-      if (b) this.roundOf.push(b.piece);
-    }
-    return this.roundOf;
-  }
-  private roundI = -9;
-  private roundN = -1;
-  private roundOf: Piece[] = [];
-
-  /** Put everything that moves where it is at `t` (only what is in the picture). */
-  move(t: number): void {
-    const o = this.where;
-    for (const q of this.built.values()) {
-      if (!q.root.visible || !q.movers.length) continue;
-      for (const v of q.movers) {
-        v.m.at(t, o);
-        this.mm.makeRotationY(-o.yaw).setPosition(o.x, o.y, o.z);
-        for (const k of v.meshes) {
-          k.matrix.copy(this.mm);
-          k.matrixWorldNeedsUpdate = true;
-        }
-      }
-    }
-  }
-  private where = { x: 0, y: 0, z: 0, yaw: 0 };
-  private mm = new THREE.Matrix4();
-
-  cull(proj: THREE.Matrix4, camWorld: THREE.Matrix4): void {
-    this.frustum.setFromProjectionMatrix(this.m.copy(camWorld).invert().premultiply(proj));
-    for (const q of this.built.values()) {
-      this.ball.copy(q.sphere).applyMatrix4(q.root.matrixWorld);
-      q.root.visible = this.frustum.intersectsSphere(this.ball);
-    }
   }
 }
 
@@ -265,19 +162,11 @@ function waterSheet(p: Piece, y: number): THREE.BufferGeometry {
 }
 
 /** One small triangle of every material, so all their shaders are compiled behind the title card. */
-function warmAll(): Warm {
-  const M = tripMats();
-  const roots = Object.values(M).filter((m): m is THREE.ShaderMaterial => m instanceof THREE.ShaderMaterial).map((m) => {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
-    for (const [k, n] of [['normal', 4], ['aCol', 4], ['aLit', 4], ['aFace', 4], ['aTag', 4], ['aMove', 4], ['aFall', 4], ['aBat', 4], ['aWay', 4]] as const) g.setAttribute(k, new THREE.Float32BufferAttribute(new Float32Array(3 * n).fill(0.5), n));
-    return new THREE.Mesh(g, m);
-  });
-  return { roots, done: () => roots.forEach((r) => (r.removeFromParent(), r.geometry.dispose())) };
-}
+const warmAll = (): Warm => warmOf(Object.values(tripMats()).filter((m): m is THREE.ShaderMaterial => m instanceof THREE.ShaderMaterial), ['normal', 'aCol', 'aLit', 'aFace', 'aTag', 'aMove', 'aFall', 'aBat', 'aWay']);
 
 export const trip: TripMaker = {
   day: 0.15,
+  outside: { yaw: -2.35, pitch: 0.2, dist: 8.6 },
   plan: (seed) => new CavernPlan(seed),
   ground: (route) => new CavernGround(route, route.plan as CavernPlan),
   build(c: DecorCtx, ground: Ground): TripWorld {
@@ -295,7 +184,7 @@ export const trip: TripMaker = {
       aim: () => touch.aim(),
       decor: {
         update(dt, _t, car) {
-          light.tick(dt, car.speed);
+          stillWeather(dt, car.speed, 0.12);
           land.move(_t);
           // What glows by the window as it goes by (it is level with the child's eye a little ahead of the car).
           light.passing.setRGB(0, 0, 0);

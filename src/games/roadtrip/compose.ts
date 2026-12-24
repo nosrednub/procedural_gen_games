@@ -154,6 +154,7 @@ const FRAG = /* glsl */ `
     c = mix(c, c * vec3(1.06, 1.0, 0.9) + vec3(0.02, 0.012, 0.0), warm);
     return vec4(c * h.a, h.a);
   }
+  /*pars*/
   void main() {
     vec2 fUv = crop.xy + vUv * crop.zw;
     if (warpK > 0.5) {
@@ -376,6 +377,7 @@ const FRAG = /* glsl */ `
     // The arm in the car, over everything painted.
     vec4 hb = gradeArm(texture2D(handB, vUv) * cabin);
     c = c * (1.0 - hb.a) + hb.rgb;
+    /*finish*/
     c = floor(c * levels + 0.5 + (bayer4(gl_FragCoord.xy) - 0.5) * dith) / levels;
     gl_FragColor = vec4(c, 1.0);
   }`;
@@ -385,6 +387,13 @@ const pad = (pts: [number, number][]) => {
   while (a.length < MAXP) a.push(new THREE.Vector2());
   return a;
 };
+
+/** A special trip's own touch on the finished picture: shader text that may change `c`, knowing `r` (where, reference px) and `inCar` (how much of this pixel is the car's inside, or the child). */
+export interface Finish {
+  uniforms: Record<string, THREE.IUniform>;
+  pars: string;
+  body: string;
+}
 
 export class Compose {
   /** The world (4× MSAA: leaves and grass use alpha-to-coverage; fewer samples on a lower rung of quality.ts). */
@@ -553,6 +562,13 @@ export class Compose {
     const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
     quad.frustumCulled = false;
     this.quadScene.add(quad);
+  }
+
+  /** Lay a trip's own light over the picture (trips.ts), before anything is drawn. */
+  finishWith(f: Finish): void {
+    const m = (this.quadScene.children[0] as THREE.Mesh).material as THREE.ShaderMaterial;
+    Object.assign(m.uniforms, f.uniforms);
+    m.fragmentShader = m.fragmentShader.replace('/*pars*/', () => f.pars).replace('/*finish*/', () => `float inCar = max(max(o.a, lc.a), max(ha.a, hb.a));\n${f.body}`);
   }
 
   /** The arm's layers: antialiased (4 samples) in the full-resolution look, hard pixels in the pixel-art one. */

@@ -12,7 +12,7 @@ import type { HandIntent, HandPose } from './hand-intent';
 import { animalsNear, animalsLook } from './animals';
 import { canSee, waterBelow } from './sight';
 import { REF_W, REF_H } from './paint';
-import { rideWord } from './moments';
+import { rideName, rideWord } from './moments';
 import type { GameEvent } from './progress';
 import { clamp } from '../../engine/rng';
 
@@ -70,7 +70,7 @@ export interface PlayOut {
 const NAME: Record<string, string> = { wire: 'power line', bridge: 'bridge', fence: 'fence', trees: 'tree tops', clouds: 'clouds', train: 'train roof', lamps: 'tunnel lamps' };
 /** The word shown under the points: what earned them. */
 const LABEL: Record<string, string> = { 'power line': 'wire', bridge: 'bridge rail', fence: 'fence', 'tree tops': 'treetops', clouds: 'clouds', water: 'water', 'tunnel lamps': 'tunnel lamps' };
-const labelOf = (tg: Target) => (tg.id.startsWith('post:') ? 'fence post' : tg.name === 'train roof' ? rideWord.train : tg.name === 'power line' ? rideWord.wire : tg.name === 'tunnel lamps' ? rideWord.lamps : LABEL[tg.name] ?? tg.name);
+const labelOf = (tg: Target) => (tg.id.startsWith('post:') ? 'fence post' : tg.name === 'train roof' ? rideWord.train : tg.name === 'power line' ? rideWord.wire : tg.name === 'tunnel lamps' ? rideWord.lamps : tg.name === 'bridge' ? rideWord.bridge : LABEL[tg.name] ?? tg.name);
 const W = new THREE.Vector3();
 const WAVES: Record<string, HandPose> = { cow: 'wave', sheep: 'wave', lamb: 'wave', horse: 'point', goat: 'point' };
 const P = new THREE.Vector3();
@@ -330,7 +330,7 @@ export class Play {
       if (done || (this.objSent <= 0 && v !== this.objLast)) {
         this.objSent = 0.4;
         this.objLast = v;
-        this.onEvent({ kind: 'objective', id: `${this.obj.id}${this.objN}`, title: this.obj.title, value: Math.min(this.obj.goal, Math.floor(this.objValue)), goal: this.obj.goal, unit: this.obj.unit, done });
+        this.onEvent({ kind: 'objective', id: `${this.obj.id}${this.objN}`, title: this.obj.id === 'bridge' ? rideName.bridges : this.obj.title, value: Math.min(this.obj.goal, Math.floor(this.objValue)), goal: this.obj.goal, unit: this.obj.unit, done });
       }
       if (done) {
         this.obj = null;
