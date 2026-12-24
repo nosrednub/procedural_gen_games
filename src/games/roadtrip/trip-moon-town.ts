@@ -100,7 +100,9 @@ function dome(p: Piece, q: Dome): void {
   const m0 = 7, bands = [LAWN2, LAWN2, LAWN, PATH, LAWN, LAWN2, LAWN];
   for (let i = 0; i < m0; i++) for (let j = 0; j < n; j++) {
     const a = (j / n) * TAU, e = ((j + 1) / n) * TAU, k0 = (i / m0) * 0.985, k1 = ((i + 1) / m0) * 0.985;
-    solid.quad(D(e, k0), D(a, k0), D(a, k1), D(e, k1), bands[i], 0.34, true);
+    // (At the middle the four corners are three.)
+    if (i) solid.quad(D(e, k0), D(a, k0), D(a, k1), D(e, k1), bands[i], 0.34, true);
+    else solid.quad(D(a, 0), D(a, k1), D(e, k1), D(e, k1), bands[0], 0.34, true);
   }
   if (R > 8) {
     // A pond on the near side, and a stream down to it.
@@ -135,7 +137,8 @@ function dome(p: Piece, q: Dome): void {
   }
   const m: V3 = [b[0], y + H + R * 0.42, b[2]];
   p.lamps.push({ x: m[0], y: m[1], z: m[2], c: new THREE.Color(1, 0.86, 0.6).multiplyScalar(1.1), r: R * 1.5 });
-  glow.dot(m[0], m[1], m[2], R * 1.15, new THREE.Color(1, 0.8, 0.5), 0.16, HALO);
+  // (Kept within the glass: past it, on a black sky, a wide halo is rings.)
+  glow.dot(m[0], y + H + R * 0.3, m[2], R * 0.62, new THREE.Color(1, 0.8, 0.5), 0.14, HALO);
   p.cast(q.s, q.d, H + R * 0.7, (u) => R * Math.sqrt(Math.max(0, 1 - u * u)), 0, 10);
 }
 /** A half-round passage from one dome to the next, a line of windows along it. */

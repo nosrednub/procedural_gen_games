@@ -47,9 +47,13 @@ function cluster(p: Piece, s: number, d: number, y: number, h: number, n: number
   const f = p.frame(s), b = p.at(s, d, y);
   for (let i = 0; i < n; i++) {
     const a = r.range(0, TAU), k = i === 0 ? 0 : r.range(0.3, 1), H = i === 0 ? h : h * r.range(0.25, 0.7), R = H * r.range(0.085, 0.13);
-    const x = Math.cos(a) * k * h * 0.2, z = Math.sin(a) * k * h * 0.2;
+    let ux = Math.cos(a) * k, uz = Math.sin(a) * k;
+    // (By the road, one that would lean out over it leans the other way.)
+    const over = ux * f.rx + uz * f.rz;
+    if (d > 0 && d + over * (h * 0.2 + H * 0.4) - inward * H - R < 4) (ux -= 2 * over * f.rx), (uz -= 2 * over * f.rz);
+    const x = ux * h * 0.2, z = uz * h * 0.2;
     // They lean apart, and all of them a little toward the light over the road.
-    const lx = Math.cos(a) * k * 0.4 - f.rx * inward, lz = Math.sin(a) * k * 0.4 - f.rz * inward;
+    const lx = ux * 0.4 - f.rx * inward, lz = uz * 0.4 - f.rz * inward;
     gem(p, s, [b[0] + x, b[1] - H * 0.06, b[2] + z], R, H, lx, lz, col, r.next(), a);
   }
   p.glow.dot(b[0] - f.rx * inward * h * 0.5, b[1] + h * 0.45, b[2] - f.rz * inward * h * 0.5, h * 0.7 + 0.3, col, h > 3 ? 0.13 : 0.2, HALO, r.next(), 0.5, 0, 0.3);

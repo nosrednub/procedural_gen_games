@@ -36,7 +36,7 @@ The scene menu is at the [main page](https://nosrednub.com/procedural_gen_games/
 
 - You are a child in the back seat, on the right or the left (choose on the title card, or add `&side=left`), with your hand out of the window riding the lines going by, or drawing in the fog on the glass when the window is up. The car keeps to the right-hand side of the road from either seat.
 - There are sixteen landscapes (farmland, prairie, pine woods, lakeside, coast, desert, canyon, mountain pass, vineyards, rice terraces, bamboo groves and more) in regions from New England to the Alps and southern China. Each has its own geology, towns, trains, tunnels, bridges, traffic, wildlife and weather through day and night.
-- Two special trips leave the open road: under the mountain (`?trip=cavern`) and under the sea (`?trip=sea`), chosen from the "Special trip" row on the title card.
+- Three special trips leave the open road: under the mountain (`?trip=cavern`), under the sea (`?trip=sea`) and on the moon (`?trip=moon`), chosen from the "Special trip" row on the title card.
 - **Ride along** is a screensaver: the hand moves on its own. **Play** scores you for staying on the line.
 
 This one is full 3D at full resolution, with a pixel look you can switch on (K).

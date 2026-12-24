@@ -138,7 +138,8 @@ ${POCK_GLSL}
       alb *= 0.92 + 0.16 * step(0.5, fine.r) * near;
       if (vFace.x != 0.0) lit = seam(vFace.x, max(fwidth(vFace.x), 0.01));
     } else if (kind == 2.0) {
-      f = f * 0.7 + 0.42 + (big.r - 0.5) * 0.5;
+      // (Light goes through it: its underside is never quite in the shade.)
+      f = max(f * 0.7 + 0.42 + (big.r - 0.5) * 0.5, 0.05);
     } else if (kind == 3.0) {
       // Crystal: it shines from inside, brighter toward its tip; a rung one sends a wave of light along the canyon.
       float w = 0.0;
@@ -265,6 +266,8 @@ const SKY_FRAG = /* glsl */ `
 ${SEAM_GLSL}
 ${POCK_GLSL}
   vec4 nz(vec2 p) { return textureLod(uNoise, p, 0.0); }
+  // (The same with its finest grain left out: for shapes that are to have clean edges.)
+  float nl(vec2 p) { return textureLod(uNoise, p, 1.6).r; }
   // A value 0..1 in \`n\` flat steps, their edges stippled.
   float steps(float v, float n) { float s = v * n; return (floor(s) + step(moonDots(), fract(s))) / n; }
   void main() {
@@ -305,24 +308,24 @@ ${POCK_GLSL}
       float lon = atan(p.z, p.x) / 6.28319 + t / 480.0, lat = asin(clamp(p.y, -1.0, 1.0));
       vec2 q = vec2(lon, lat * 0.32);
       float close = smoothstep(1.5, 1.06, fogAtmo[1].w);
-      float lnd = nz(q * vec2(2.0, 1.6) + vec2(0.0, 0.31)).r * 0.62 + nz(q * 6.0 + 0.2).r * 0.28 + nz(q * 17.0).g * 0.1;
-      float cld = nz(q * vec2(3.0, 5.0) + vec2(t * 0.0006, 0.6)).r * 0.52 + nz(q * vec2(9.0, 14.0) + 0.4).r * 0.32 + nz(q * vec2(31.0, 47.0)).g * 0.16;
-      if (close > 0.01) cld = mix(cld, cld * 0.62 + nz(q * vec2(63.0, 97.0)).r * 0.38, close * 0.7);
+      float lnd = nl(q * vec2(2.0, 1.6) + vec2(0.0, 0.31)) * 0.7 + nl(q * 6.0 + 0.2) * 0.3;
+      float cld = nl(q * vec2(2.4, 5.0) + vec2(t * 0.0006 + 0.1 * sin(lat * 3.0), 0.6)) * 0.72 + nl(q * vec2(6.0, 11.0) + 0.4) * 0.28;
+      if (close > 0.01) cld = mix(cld, nl(q * vec2(9.0, 22.0) + vec2(0.08 * sin(lat * 23.0), 0.0)) * 0.7 + nl(q * vec2(27.0, 53.0) + 0.3) * 0.3 + 0.015, close);
       // (Toward a pole the map would pinch together: there it is laid on from above.)
       float cap = smoothstep(0.95, 1.2, abs(lat));
       if (cap > 0.0) {
         float a = t / 76.4;
         vec2 o = mat2(cos(a), -sin(a), sin(a), cos(a)) * p.xz * 0.16 + 0.3;
-        lnd = mix(lnd, nz(o).r * 0.62 + nz(o * 3.0).r * 0.28 + nz(o * 8.0).g * 0.1, cap);
-        cld = mix(cld, nz(o * 1.7 + 0.4).r * 0.6 + nz(o * 6.0).r * 0.4, cap);
+        lnd = mix(lnd, nl(o) * 0.7 + nl(o * 3.0) * 0.3, cap);
+        cld = mix(cld, nl(o * 1.7 + 0.4) * 0.7 + nl(o * 5.0) * 0.3, cap);
       }
       float day = dot(n, sun);
       vec3 sea = mix(vec3(0.012, 0.09, 0.32), vec3(0.03, 0.27, 0.52), smoothstep(0.42, 0.52, lnd));
-      vec3 g = mix(vec3(0.1, 0.3, 0.11), vec3(0.46, 0.36, 0.17), step(0.5, nz(q * 5.0 + 0.5).r) * smoothstep(1.0, 0.5, abs(lat)));
+      vec3 g = mix(vec3(0.1, 0.3, 0.11), vec3(0.46, 0.36, 0.17), smoothstep(0.495, 0.505, nl(q * 5.0 + 0.5)) * smoothstep(1.0, 0.5, abs(lat)));
       g = mix(g, vec3(0.8, 0.86, 0.9), step(1.12, abs(lat) + (lnd - 0.5)));
-      vec3 e = mix(sea, g, step(0.525, lnd));
-      e = mix(e, e * 0.45, step(0.525, lnd) * (1.0 - step(0.532, lnd)));
-      float over = step(0.545, cld), thick = step(0.6, cld);
+      vec3 e = mix(sea, g, smoothstep(0.522, 0.526, lnd));
+      e = mix(e, e * 0.5, smoothstep(0.522, 0.525, lnd) * (1.0 - smoothstep(0.529, 0.532, lnd)));
+      float over = smoothstep(0.552, 0.558, cld), thick = smoothstep(0.584, 0.59, cld);
       e = mix(e, vec3(0.74, 0.8, 0.9), over * (0.62 + 0.38 * thick));
       e = mix(e, vec3(0.97, 0.97, 0.95), thick);
       float lit = seam(day - 0.02, 0.03) * 0.62 + seam(day - 0.3, 0.02) * 0.38;

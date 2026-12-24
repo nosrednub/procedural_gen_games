@@ -36,7 +36,10 @@ export const bowl: Part = function* (p) {
     const rings = 6, n = 30;
     for (let i = 0; i < rings; i++) for (let j = 0; j < n; j++) {
       const a = (j / n) * TAU, e = ((j + 1) / n) * TAU, k0 = i / rings, k1 = (i + 1) / rings;
-      solid.quad(P(e, k0), P(a, k0), P(a, k1), P(e, k1), (i + (j >> 1)) % 2 ? WHITE : IVORY);
+      const col = (i + (j >> 1)) % 2 ? WHITE : IVORY;
+      // (At the middle the four corners are three.)
+      if (i) solid.quad(P(e, k0), P(a, k0), P(a, k1), P(e, k1), col);
+      else solid.quad(P(a, 0), P(a, k1), P(e, k1), P(e, k1), col);
     }
     yield;
     for (let j = 0; j < n; j++) solid.bar(P((j / n) * TAU, 1), P(((j + 1) / n) * TAU, 1), 0.35, IVORY, 5);
@@ -141,7 +144,7 @@ export class Luna {
     const R = this.c.route, o = this.plan.peak(pl);
     // (Ahead along the road from where she was woken, across it, and up.)
     const s0 = this.wakes(pl);
-    const K: [number, number, number, number][] = [[0, o.s, o.d, o.h + 1.5], [3.5, o.s, o.d, o.h + 2], [8, o.s - 8, o.d - 14, o.h + 13], [14, s0 + 226, 100, 38], [20, s0 + 316, 96, 40], [26, s0 + 410, 112, 47], [33, s0 + 550, 170, 86], [42, s0 + 790, 360, 260], [56, s0 + 1350, 900, 900], [70, s0 + 2000, 1700, 1900]];
+    const K: [number, number, number, number][] = [[0, o.s, o.d, o.h + 1.5], [3.5, o.s, o.d, o.h + 2], [8, o.s - 8, o.d - 14, o.h + 13], [14, s0 + 236, 138, 31], [20, s0 + 326, 134, 33], [26, s0 + 414, 142, 38], [33, s0 + 545, 185, 74], [42, s0 + 790, 360, 260], [56, s0 + 1350, 900, 900], [70, s0 + 2000, 1700, 1900]];
     let i = 0;
     while (i < K.length - 2 && K[i + 1][0] < T) i++;
     const g = (j: number) => K[clamp(j, 0, K.length - 1)], A = g(i), B = g(i + 1), h = B[0] - A[0], u = clamp((T - A[0]) / h, 0, 1);

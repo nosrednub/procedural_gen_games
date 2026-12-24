@@ -242,7 +242,7 @@ export function falling(mean: number): THREE.Mesh {
 
 /** Dust thrown up, a grain at a time, in world coordinates; the oldest make room. */
 export class Dust {
-  static readonly N = 420;
+  static readonly N = 900;
   readonly mesh: THREE.Mesh;
   /** How many grains have flown so far (for the tests). */
   made = 0;

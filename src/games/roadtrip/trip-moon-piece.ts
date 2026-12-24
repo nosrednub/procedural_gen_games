@@ -93,7 +93,7 @@ export class Piece extends RoadPiece {
     // Down the shadow in road coordinates: near enough straight for as far as it goes.
     const ds = this.sx * f.fx + this.sz * f.fz, dd = this.sx * f.rx + this.sz * f.rz;
     const base = g.count;
-    let last = 0;
+    let last = 0, was = 0, last2: V3[] = [];
     for (let i = 0; i <= n; i++) {
       const t = i / n, r = w(t);
       // Where the light past height t of it comes down: a few steps toward the ground there.
@@ -102,11 +102,20 @@ export class Piece extends RoadPiece {
       for (let k = 0; k < 3; k++) L = Math.max(0, (y0 + up + t * h - this.plan.over(Math.max(0, s + ds * L), d + dd * L)) * SHADOW * 0.6 + L * 0.4);
       L = Math.max(L, last);
       last = L;
+      const now: V3[] = [], low: number[] = [];
       for (const e of [-1, 1]) {
         const q = s + ds * L - dd * e * r, a = d + dd * L + ds * e * r;
-        const p = this.at(q, a, this.plan.over(Math.max(0, q), a) + 0.05);
-        g.vert(p[0], p[1], p[2], 0, 1, 0, BLACK);
+        now.push(this.at(q, a, this.plan.over(Math.max(0, q), a) + 0.05));
+        // (The ground halfway back along this edge of it.)
+        const M = (L + was) / 2, m = Math.max(0, s + ds * M - dd * e * r);
+        low.push(this.at(m, d + dd * M + ds * e * r, this.plan.over(m, d + dd * M + ds * e * r))[1]);
       }
+      // It ends where it comes to a wall or a sharp edge: a flat strip can't follow that, and would stand in the air.
+      const air = (k: number) => (last2[k][1] + now[k][1]) / 2 - low[k] > 0.5 + 0.03 * (L - was) || Math.abs(last2[k][1] - now[k][1]) > 0.6 + 0.8 * (L - was);
+      if (i && (air(0) || air(1) || Math.abs(now[0][1] - now[1][1]) > 0.6 + 1.6 * r)) return;
+      was = L;
+      last2 = now;
+      for (const p of now) g.vert(p[0], p[1], p[2], 0, 1, 0, BLACK);
       if (i) {
         const v = base + i * 2;
         g.tri(v - 2, v - 1, v + 1);

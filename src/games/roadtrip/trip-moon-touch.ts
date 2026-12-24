@@ -79,15 +79,15 @@ export class MoonTouch extends TripHand {
       const side = Math.random() < 0.75 ? 1 : -1, back = Math.random() < 0.7 ? -1.35 : 1.35;
       const x = fx * back - fz * side * 0.85 + (Math.random() - 0.5) * 0.2, z = fz * back + fx * side * 0.85 + (Math.random() - 0.5) * 0.2;
       const v = car.speed * (0.12 + 0.3 * Math.random()), out = side * (0.5 + 1.3 * Math.random());
-      this.dust.go(t, x - o.x, floor + 0.05, z - o.z, fx * v - fz * out, 0.5 + 1.5 * Math.random(), fz * v + fx * out, floor + 0.01, 0.012 + 0.03 * Math.random() ** 2, 0.8 + 0.3 * Math.random());
+      this.dust.go(t, x - o.x, floor + 0.05, z - o.z, fx * v - fz * out, 0.5 + 1.5 * Math.random(), fz * v + fx * out, floor + 0.01, 0.01 + 0.026 * Math.random() ** 3, 0.8 + 0.3 * Math.random());
     }
     const f = this.finger, b = f && this.following.startsWith('moon:dust') ? this.plan.bank(car.s + 3) : 0;
     if (f && b > 0.4) {
-      this.spill += dt * Math.min(60, car.speed * 6);
+      this.spill += dt * Math.min(250, car.speed * 21);
       for (; this.spill > 1; this.spill--) {
         // A fan of it off the fingertips, up and out, and down again behind.
-        const v = car.speed * (0.45 + 0.4 * Math.random()), out = 0.2 + 1.1 * Math.random();
-        this.dust.go(t, f.x * 1.6 - o.x + (Math.random() - 0.5) * 0.3, f.y - o.y - 0.05 + (Math.random() - 0.5) * 0.08, f.z * 1.6 - o.z + (Math.random() - 0.5) * 0.3, fx * v - fz * out, 0.4 + 1.3 * Math.random(), fz * v + fx * out, floor + 0.35, 0.008 + 0.022 * Math.random() ** 2, 0.85 + 0.25 * Math.random());
+        const v = car.speed * (0.45 + 0.4 * Math.random()), out = 0.5 * Math.random() - 0.25, k = 1.12 + 0.3 * Math.random();
+        this.dust.go(t, f.x * k - o.x + (Math.random() - 0.5) * 0.2, f.y - o.y + (Math.random() - 0.5) * 0.08, f.z * k - o.z + (Math.random() - 0.5) * 0.2, fx * v - fz * out, 0.3 + 1.6 * Math.random() ** 1.5, fz * v + fx * out, floor + 0.35, 0.005 + 0.016 * Math.random() ** 4, 0.6 + 0.5 * Math.random());
       }
     }
   }
