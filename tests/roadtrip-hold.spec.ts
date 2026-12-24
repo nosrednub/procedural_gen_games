@@ -497,7 +497,11 @@ test('bubbles: little ones fast, big ones slow, never too many, and every one co
 
 test('bubbles in the air when the ride is left with an empty hand are not in the next one', async ({ trip: page }) => {
   await ride(page, 'bubbles');
-  await page.evaluate(() => (window as any).__rt.run(120));
+  // (Until one is in the air: a tree close by takes them all now and then.)
+  await page.evaluate(() => {
+    const rt = (window as any).__rt;
+    for (let i = 0; i < 900 && !rt.hold.held.things.get('bubbles').left; i++) rt.run(1);
+  });
   await pick(page, '');
   const seen = () =>
     page.evaluate(() => {
