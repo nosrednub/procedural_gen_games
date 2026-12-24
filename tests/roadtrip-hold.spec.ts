@@ -495,6 +495,23 @@ test('bubbles: little ones fast, big ones slow, never too many, and every one co
   expect([r.left, r.grip]).toEqual([false, null]);
 });
 
+test('bubbles in the air when the ride is left with an empty hand are not in the next one', async ({ trip: page }) => {
+  await ride(page, 'bubbles');
+  await page.evaluate(() => (window as any).__rt.run(120));
+  await pick(page, '');
+  const seen = () =>
+    page.evaluate(() => {
+      const { held } = (window as any).__rt.hold;
+      const th = held.things.get('bubbles');
+      return { some: th.state.each.length > 0, drawn: th.loose.visible, grip: !!(window as any).__rt.arm.grip };
+    });
+  expect(await seen()).toEqual({ some: true, drawn: true, grip: true });
+  await page.keyboard.press('Escape');
+  await start(page, 'ride');
+  await page.evaluate(() => (window as any).__rt.step(3));
+  expect(await seen()).toEqual({ some: false, drawn: false, grip: false });
+});
+
 test('the wand is dipped again when its soap is gone, in the pot in the door, and goes on', async ({ trip: page }) => {
   test.setTimeout(limit(90_000));
   await ride(page, 'bubbles');

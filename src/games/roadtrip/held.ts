@@ -259,7 +259,11 @@ export class Held implements Grip, World {
     this.phase = 'rest';
     this.reach = this.clip = this.stow = 0;
     this.inside = this.arm.motion.comeIn = env.windowWait = this.dipping = false;
-    for (const th of this.things.values()) th.clear?.();
+    // (What was still in the air is gone, and is not drawn any more: with an empty hand nothing here runs to take it away.)
+    for (const [k, th] of this.things) {
+      th.clear?.();
+      if (th.loose && k !== this.have) th.loose.visible = false;
+    }
     if (!this.want) this.arm.grip = null;
   }
   private thing(k: Kind): Thing {
