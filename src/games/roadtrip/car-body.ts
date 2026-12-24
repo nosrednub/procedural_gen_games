@@ -28,6 +28,8 @@ export interface CarBodyOptions {
   zone?: Zone;
   /** Bags on the roof rack. */
   luggage?: boolean;
+  /** Which side the wheel is on (lane.ts): -1 across from the child (default), +1 in front of the child. */
+  driver?: 1 | -1;
 }
 
 export interface CarMotion {
@@ -47,6 +49,8 @@ export interface CarBody {
   readonly window: { x0: number; x1: number; sill: number; top: number; z: number };
   /** Each frame: speed m/s turns the wheels; brake 0..1 lights the brake lamps. */
   update(dt: number, speed: number, brake?: number, motion?: CarMotion): void;
+  /** The wheel (and the driver) over to the other side: the child changed seats. */
+  setDriver(driver: 1 | -1): void;
   /** The child's window: 0 wound down (as in the back seat), 1 closed. */
   setWindow(k: number): void;
   /**
@@ -244,8 +248,10 @@ function shell(zone: Zone, luggage: boolean): PGeo {
 }
 
 /** The cabin seen through the glass and the open window (the cabin's colours; the interior surface darkens them). */
-function cabin(g: PGeo): void {
+function cabin(g: PGeo, driver: 1 | -1): void {
   const K = SK.interior;
+  /** The driver's middle, across the car. */
+  const dz = 0.42 * driver;
   // Floor, roof lining, door cards (both sides), the back wall of the cargo bay.
   g.box(-2.3, 1.38, 0.3, 0.38, -0.92, 0.92, INSIDE.floor, K);
   g.box(-2.3, 0.75, 1.6, 1.66, -0.84, 0.84, INSIDE.roof, K);
@@ -257,14 +263,14 @@ function cabin(g: PGeo): void {
   // (Narrower above the waist, inside the leaning glass and the D pillars.)
   g.box(-2.34, -2.28, 0.38, 1.02, -0.9, 0.9, INSIDE.door, K);
   g.box(-2.34, -2.28, 1.02, 1.6, -0.76, 0.76, INSIDE.door, K);
-  // The dash, the cluster's hood in front of the driver (left), the wheel on its column.
+  // The dash, the cluster's hood in front of the driver, the wheel on its column.
   g.box(1.1, 1.38, 0.6, 1.0, -0.9, 0.9, INSIDE.dash, K);
   g.box(0.95, 1.12, 0.85, 1.0, -0.9, 0.9, INSIDE.dash, K);
-  g.rbox(0.98, 1.12, 1.0, 1.06, -0.62, -0.22, 0.03, INSIDE.trim, K);
+  g.rbox(0.98, 1.12, 1.0, 1.06, dz - 0.2, dz + 0.2, 0.03, INSIDE.trim, K);
   g.box(1.02, 1.1, 0.6, 0.84, -0.12, 0.12, INSIDE.plastic, K);
   const ax = new THREE.Vector3(-0.85, 0.52, 0).normalize();
-  ring(g, [0.86, 0.95, -0.42], ax, 0.19, 0.035, 0x1e1c1a, K);
-  g.box(0.86, 1.06, 0.86, 0.92, -0.45, -0.39, 0x1e1c1a, K);
+  ring(g, [0.86, 0.95, dz], ax, 0.19, 0.035, 0x1e1c1a, K);
+  g.box(0.86, 1.06, 0.86, 0.92, dz - 0.03, dz + 0.03, 0x1e1c1a, K);
   // Front seats: cushion, back, headrest; the rear bench and its headrests; luggage behind.
   for (const z of [0.42, -0.42]) {
     g.box(0.3, 0.82, 0.36, 0.55, z - 0.26, z + 0.26, INSIDE.seat, K);
@@ -280,7 +286,7 @@ function cabin(g: PGeo): void {
   g.box(0.0, 0.05, 0.75, 1.42, 0.8, 0.84, INSIDE.belt, K);
   // The driver: a dark shape against the headrest (shoulders, a head), no face. (The passenger seat
   // is empty, as it is from the back seat.)
-  for (const [z, shirt, hair] of [[-0.42, 0x3a4652, 0x2a2018]] as const) {
+  for (const [z, shirt, hair] of [[dz, 0x3a4652, 0x2a2018]] as const) {
     g.rbox(0.3, 0.56, 0.9, 1.16, z - 0.21, z + 0.21, 0.09, shirt, K);
     g.rbox(0.42, 0.5, 1.12, 1.2, z - 0.06, z + 0.06, 0.03, 0x5a4636, K);
     g.rbox(0.36, 0.58, 1.19, 1.42, z - 0.09, z + 0.09, 0.08, hair, K);
@@ -407,10 +413,14 @@ function beamTexture(): THREE.CanvasTexture {
 
 export function buildCarBody(opts: CarBodyOptions = {}): CarBody {
   const zone = opts.zone ?? 'us';
-  const g = shell(zone, opts.luggage ?? true);
-  cabin(g);
-  const geometry = g.geometry();
-  splitGlass(geometry);
+  const build = (driver: 1 | -1) => {
+    const g = shell(zone, opts.luggage ?? true);
+    cabin(g, driver);
+    const geo = g.geometry();
+    splitGlass(geo);
+    return geo;
+  };
+  let driver = opts.driver ?? -1;
   const paint = opts.paint ?? 0x8a2a2a;
   const mat = vehicleMaterial(paint);
   const look = {
@@ -434,7 +444,7 @@ export function buildCarBody(opts: CarBodyOptions = {}): CarBody {
   glassMat.transparent = true;
   glassMat.depthWrite = false;
   glassMat.side = THREE.DoubleSide;
-  const mesh = new THREE.Mesh(geometry, [mat, glassMat]);
+  const mesh = new THREE.Mesh(build(driver), [mat, glassMat]);
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   // The child's window pane.
@@ -568,6 +578,12 @@ export function buildCarBody(opts: CarBodyOptions = {}): CarBody {
       pool.visible = on;
       poolMat.opacity = Math.min(0.32, night * 0.42);
     },
+    setDriver(to) {
+      if (to === driver) return;
+      driver = to;
+      mesh.geometry.dispose();
+      mesh.geometry = build(to);
+    },
     setWindow(k) {
       k = Math.max(0, Math.min(1, k));
       if (Math.abs(k - win) < 1e-4) return;
@@ -593,7 +609,7 @@ export function buildCarBody(opts: CarBodyOptions = {}): CarBody {
     },
     dispose() {
       group.removeFromParent();
-      geometry.dispose();
+      mesh.geometry.dispose();
       pane.dispose();
       wg[1].dispose();
       wg[-1].dispose();

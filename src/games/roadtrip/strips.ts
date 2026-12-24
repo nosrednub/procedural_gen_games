@@ -7,6 +7,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RNG, hash3, lerp } from '../../engine/rng';
 import { batchStatic, lam, mesh, boxGeo } from '../../engine/kit';
 import { freeGeometry } from './free';
+import { lane } from './lane';
 import { Route, ROAD, EDGE, PoleRun, FenceRun } from './route';
 import type { Tick, CarView } from './land';
 import { groundTex } from './ground-shade';
@@ -373,6 +374,15 @@ export class Strips {
     };
   }
 
+  /** Take every strip down, to be built again (what is laid by the side we drive on has changed: lane.ts). */
+  clear(): void {
+    for (const st of this.strips.values()) {
+      st.group.removeFromParent();
+      freeGeometry(st.group);
+    }
+    this.strips.clear();
+  }
+
   update(dt: number, t: number, car: CarView, budgetMs = 4): void {
     roadWeather();
     const a = Math.floor((car.s - BEHIND) / STRIP);
@@ -480,12 +490,14 @@ export class Strips {
       add(this.ribbon(s0, s1, ROAD.near, ROAD.shoulder, 0.02, GRAVEL));
     }
     add(this.ribbon(s0, s1, ROAD.far, ROAD.near, 0.03, ASPHALT));
-    // Paint: white edge lines, a dashed yellow centre line. No passing near junctions: solid.
+    // Paint: white edge lines, a dashed yellow centre line. No passing near junctions: solid. (A special trip's
+    // road is one-way on the left seat: two lanes the same way, a white broken line between them: lane.ts.)
     add(this.ribbon(s0, s1, EDGE + 0.05, EDGE + 0.2, 0.035, PAINT, undefined, PAINT_W));
     add(this.ribbon(s0, s1, ROAD.far + 0.08, ROAD.far + 0.2, 0.035, PAINT, undefined, PAINT_W));
     const j = this.route.junctionAfter(s0 - 120);
     const solid = j && s1 > j.s - 120 && s0 < j.s + 40;
-    add(this.ribbon(s0, s1, ROAD.centre - 0.07, ROAD.centre + 0.07, 0.035, PAINT, solid ? undefined : [12, 4], PAINT_Y));
+    if (lane.oneWay) add(this.ribbon(s0, s1, ROAD.centre - 0.06, ROAD.centre + 0.06, 0.035, PAINT, [12, 4], PAINT_W));
+    else add(this.ribbon(s0, s1, ROAD.centre - 0.07, ROAD.centre + 0.07, 0.035, PAINT, solid ? undefined : [12, 4], PAINT_Y));
     for (const [mat, ms] of byMat) {
       if (ms.length === 1) {
         group.add(ms[0]);

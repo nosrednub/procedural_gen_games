@@ -12,6 +12,7 @@
 // from the child's eye out to the orbit, so stepping out reads as one move.
 import * as THREE from 'three';
 import { buildCarBody, type CarBody } from './car-body';
+import { lane } from './lane';
 import { HAND_LAYER } from './hand3d';
 import { env } from './env';
 import { side } from './side';
@@ -102,7 +103,7 @@ export class OutsideView {
 
   constructor(private host: OutsideHost) {
     host.group.add(this.camera);
-    this.body = buildCarBody({ paint: host.paint });
+    this.body = buildCarBody({ paint: host.paint, driver: lane.driver });
     host.group.add(this.body.group);
     // From the back seat the body only casts the car's shadow on the road.
     this.body.setMode('shadow');
@@ -183,6 +184,11 @@ export class OutsideView {
       },
       { passive: true },
     );
+  }
+
+  /** The child changed seats: the wheel is on the other side of the child (lane.ts). */
+  reseat(): void {
+    this.body.setDriver(lane.driver);
   }
 
   /** The distance between the first two fingers down. */

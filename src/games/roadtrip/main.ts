@@ -60,6 +60,7 @@ import { floraU } from './flora-mat';
 import { coarse } from '../../engine/mobile';
 import { tripChosen, stretchKey, stretchName, type Ground, type TripWorld } from './trips';
 import { side } from './side';
+import { carAt, carCurve } from './lane';
 
 wireBack();
 
@@ -207,6 +208,8 @@ let awarded = false;
 car.body.add(arm.root);
 pass.hand = arm;
 // O: the view from outside the car (outside-view.ts); its body also casts the car's shadow from inside.
+/** The seat the car and the road are built for. */
+let seatBuilt = side.now;
 const outside = new OutsideView({ group: car.group, inside: car.camera, paint: car.paint });
 outside.settle = trip?.outside ?? null;
 const drive = new Drive(route, num('s') ?? 30);
@@ -582,13 +585,15 @@ function step(dt: number) {
   handAir.update(dt, drive.s, drive.v, tunnelLight.k, !!route.crossingAt(drive.s));
   // Plan the road well past the farthest land, so no hill is ever built over where the road will go.
   route.ensure(drive.s + 7000);
-  const p = route.at(drive.s);
+  // (Where the car is across the road is its lane's business: lane.ts. From here on it is `view`.)
+  const p = carAt(route, drive.s);
+  const bend = carCurve(route, drive.s);
   Object.assign(view, { x: p.x, z: p.z, s: drive.s, h: p.h, speed: drive.v, night: sky.night });
   world.position.set(-p.x, -route.roadY(drive.s), -p.z);
   car.group.rotation.y = -p.h;
   // Nose up on a climb, down on a descent (a touch less than the true grade: it reads better).
   car.group.rotation.z = Math.atan(route.grade(drive.s)) * 0.8;
-  car.update(dt, t, drive.v, route.curve(drive.s), drive.brake, extra.bump(drive.s));
+  car.update(dt, t, drive.v, bend, drive.brake, extra.bump(drive.s));
   // (From the back seat the land behind is let go; outside, it's kept all round: land.ts FAR_BEHIND.)
   land.wide = outside.want || outside.active;
   pt = perf.lap('drive', pt);
@@ -604,7 +609,7 @@ function step(dt: number) {
   const day = trip?.day ?? fixedTime ?? (START + t / cycle) % 1;
   const look = p.h + LOOK;
   // (The shadows matter where the child looks, or round the car when seen from outside.)
-  outside.update(dt, drive.v, drive.brake, route.curve(drive.s));
+  outside.update(dt, drive.v, drive.brake, bend);
   const near = 14 * (1 - outside.k);
   sky.apply(day, new THREE.Vector3(Math.cos(look) * near, 0, Math.sin(look) * near), t);
   tripWorld?.light(sky, view, t);
@@ -729,7 +734,7 @@ function seen() {
   if (near) see(`bridge:${near.size}`, near.size === 'creek' ? 'A creek bridge' : near.size === 'wide' ? 'A wide river bridge' : 'A river bridge');
   const j = route.junctions.find((q) => q.s > s - 5 && q.s < s + 150);
   if (j) see(`junction:${j.kind}`, j.kind === 'light' ? 'A traffic light' : 'A stop sign');
-  for (const a of animalsNear(route.at(s).x, route.at(s).z, 70)) see(`animal:${a.sp}`, ANIMALS[a.sp] ?? a.sp);
+  for (const a of animalsNear(view.x, view.z, 70)) see(`animal:${a.sp}`, ANIMALS[a.sp] ?? a.sp);
   const n = sky.night;
   if (n > 0.9) see('time:night', 'Night');
   else if (n < 0.1) return;
@@ -786,6 +791,19 @@ function hud(dt: number) {
 
 /** Seconds the title card has been up (the world runs this long behind it, then holds). */
 let titleT = 0;
+// The other seat is the other lane (lane.ts): what stands by our side of the road, and the driver's place in the
+// car, are built again there, and the world runs on a moment behind the card to settle, as it did at first.
+function settleSeat() {
+  if (seatBuilt === side.now) return;
+  seatBuilt = side.now;
+  outside.reseat();
+  strips.clear();
+  extra.reseat();
+  resize();
+  titleT = Math.min(titleT, 0.8);
+}
+// (Changed while the world was still being built: seen to before the first frame.)
+side.on(() => ready && settleSeat());
 /** `?manual` (for the tests): after the first frame the page draws only when __rt.step() is called, so a slow software renderer isn't kept busy between test commands. */
 const manual = params.has('manual');
 /** What the first frame took (ms): building what wasn't built yet, compiling, drawing (perf.ts). */
@@ -799,6 +817,7 @@ function frame(now: number) {
   // (Never below 0: a frame stamped before the last build step finished would run time backwards.)
   const dt = clamp((now - last) / 1000, 0, 0.05);
   last = now;
+  if (!ready) settleSeat();
   // (The tablet up: the trip waits. The title card waits too: the world settles for a moment behind it, then holds still until a choice is made.)
   if (!ui.paused && !(mode === 'title' && (titleT += dt) > 1.2)) step(dt);
   // (Held behind the title card: the land around goes on being built meanwhile, the car standing still.)
@@ -824,7 +843,7 @@ const carQ = new THREE.Quaternion();
  * test running many steps at once sees the arm follow as it would frame by frame). */
 function pose() {
   const n = sky.night;
-  arm.update({ t, tip: handTip, lift: aim(handLift), speed: drive.v, vy: handV, onLine: handOn, steer: mode === 'play' || idle < 5, auto: mode === 'ride' && idle >= 5 && !play.holding, intent, night: n, glow: pass.u.glowK.value, tab: pass.u.tabK.value, sun: sky.light.sun, ambient: sky.light.ambient, camera: car.camera, view: car.view, outsideK: outside.reachK, tilt: handTilt, palm: handPalm, air: handAir, free: handFree, live: cam.live, swing: route.curve(drive.s) * drive.v * drive.v, event: awarded, beat: audio.beatNow });
+  arm.update({ t, tip: handTip, lift: aim(handLift), speed: drive.v, vy: handV, onLine: handOn, steer: mode === 'play' || idle < 5, auto: mode === 'ride' && idle >= 5 && !play.holding, intent, night: n, glow: pass.u.glowK.value, tab: pass.u.tabK.value, sun: sky.light.sun, ambient: sky.light.ambient, camera: car.camera, view: car.view, outsideK: outside.reachK, tilt: handTilt, palm: handPalm, air: handAir, free: handFree, live: cam.live, swing: carCurve(route, drive.s) * drive.v * drive.v, event: awarded, beat: audio.beatNow });
   head.update({ t, body: arm.body, reach: arm.reachEye, lean: arm.lean, glass: arm.glassG, tip: arm.tipAt, event: awarded, busy: idle < 5, streak: play.mult > 1, night: n, outside: outside.active });
   awarded = false;
 }
@@ -887,7 +906,7 @@ progress.on((e) => {
 route.ensure(drive.s + 7000);
 {
   // (In slices with a breath between: the title card answers meanwhile.)
-  const at = { ...view, ...{ x: route.at(drive.s).x, z: route.at(drive.s).z, h: route.at(drive.s).h } };
+  const at = { ...view, ...carAt(route, drive.s) };
   for (let k = 0; k < 400 && !land.settled; k++) {
     land.update(0, 0, at, 90);
     await breathe();
@@ -922,8 +941,7 @@ function skipLandscape() {
 function goTo(s: number) {
   drive.s = s;
   drive.v = CRUISE;
-  const p = route.at(drive.s);
-  Object.assign(view, { x: p.x, z: p.z, s: drive.s, h: p.h, speed: drive.v });
+  Object.assign(view, carAt(route, drive.s), { s: drive.s, speed: drive.v });
   route.ensure(drive.s + 7000);
   // (The first call queues the tiles around the new spot; then build until the near ones are done.)
   land.update(0, t, view, 50);

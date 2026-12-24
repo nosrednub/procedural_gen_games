@@ -28,6 +28,7 @@ import { wirePluck } from './strips';
 import { moment, rideWord } from './moments';
 import { limitSpeed } from './drive';
 import { stopSpeed, levelGates, LevelGate } from './traffic-lib';
+import { lane } from './lane';
 
 /** What the soundscape plays for the trains (soundscape.ts reads it every frame). */
 export const trainSound = {
@@ -532,8 +533,10 @@ export function buildRailway(c: DecorCtx, p: RailwayPlan): Sight {
     const cot = 1 / Math.tan(q.ang);
     const sAtD = (d: number) => q.s + sgn * (d - ROAD.centre) * cot;
     // Our gate stands before the rails reach our lane; the far one after they leave the oncoming lane.
-    const ourS = Math.min(sAtD(5.4), sAtD(ROAD.centre)) - 3.5;
-    const farS = Math.max(sAtD(-9), sAtD(ROAD.centre)) + 3.5;
+    // (Ours is across the road on the left seat: lane.ts.)
+    const [ourD, farD] = lane.keepLeft ? [-9, 5.4] : [5.4, -9];
+    const ourS = Math.min(sAtD(ourD), sAtD(ROAD.centre)) - 3.5;
+    const farS = Math.max(sAtD(farD), sAtD(ROAD.centre)) + 3.5;
     const stopS = ourS - 2;
     // The panel over the road between and beside the rails.
     for (let i = q.i - 14; i < q.i + 14; i++) {
@@ -549,8 +552,8 @@ export function buildRailway(c: DecorCtx, p: RailwayPlan): Sight {
     const booms: THREE.Object3D[] = [];
     const lensA: THREE.Mesh[] = [];
     const lensB: THREE.Mesh[] = [];
-    // Our side (right shoulder, before the rails) and the far side (left shoulder, for the oncoming lane).
-    for (const [ss, d, toward] of [[ourS, 5.4, 1], [farS, -9.0, -1]] as const) {
+    // Our own shoulder, before the rails, and the oncoming lane's, past them (lane.ts: which is which).
+    for (const [ss, d, toward] of [[ourS, ourD, 1], [farS, farD, -1]] as const) {
       const wp = R.worldOf(ss, d);
       const h = R.at(ss).h;
       const y0 = R.ground(wp.x, wp.z);
@@ -572,11 +575,13 @@ export function buildRailway(c: DecorCtx, p: RailwayPlan): Sight {
         g.box(-0.2, -0.16, 2.28, 2.52, z - 0.12, z + 0.12, 0x3a1410, SK.plain);
       }
       // The gate's counterweighted mechanism.
-      g.box(-0.3, 0.3, 0, 1.4, 0.35, 0.85, 0x8a8a86, SK.plain);
+      g.box(-0.3, 0.3, 0, 1.4, lane.keepLeft ? -0.85 : 0.35, lane.keepLeft ? -0.35 : 0.85, 0x8a8a86, SK.plain);
       g.place(null);
       const holder = new THREE.Group();
       holder.position.set(wp.x, y0, wp.z);
       holder.rotation.y = yaw;
+      // (The boom reaches from the pivot in over its own lane, whichever side of it the post is.)
+      holder.scale.z = lane.way;
       for (const [z, list] of [[-0.42, lensA], [0.42, lensB]] as const) {
         const lm = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.22, 0.22), LENS);
         lm.position.set(-0.2, 2.4, z);

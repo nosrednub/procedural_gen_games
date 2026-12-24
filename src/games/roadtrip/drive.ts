@@ -12,6 +12,7 @@
 // refreshes it. A jump along the road (a new landscape) clears them all.
 import { clamp } from '../../engine/rng';
 import { Route, Junction } from './route';
+import { carCurve, carPace } from './lane';
 import { env } from './env';
 import { Limit, hooks, stopSpeed, stopLog } from './traffic-lib';
 
@@ -110,7 +111,7 @@ export class Drive {
     const look = (this.v * this.v) / (2 * DECEL) + 30;
     let bend = CRUISE;
     for (let a = 0; a <= look; a += 4) {
-      const k = Math.abs(r.curve(this.s + a));
+      const k = Math.abs(carCurve(r, this.s + a));
       if (k < 1e-5) continue;
       const vmax = Math.max(2.8, Math.sqrt(LATERAL / k));
       bend = Math.min(bend, Math.sqrt(vmax * vmax + 2 * DECEL * a));
@@ -165,7 +166,7 @@ export class Drive {
     this.brake = clamp(-dv / 4, 0, 1);
     this.v = clamp(this.v + clamp(dv, -DECEL * 1.6 * dt, ACCEL * dt), 0, CRUISE * 1.1);
     if (want < 0.05 && this.v < 0.3) this.v = Math.max(0, this.v - dt);
-    this.s += this.v * dt;
+    this.s += this.v * dt * carPace(r, this.s);
     this.lastS = this.s;
     this.audit(t, why);
   }

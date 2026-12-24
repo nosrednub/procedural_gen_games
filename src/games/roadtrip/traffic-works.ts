@@ -1,13 +1,17 @@
-// Road works on the passenger side of the road: a warning sign, a taper of cones,
+// Road works on the child's side of the road: a warning sign, a taper of cones,
 // a flagger with a STOP/SLOW paddle, a pickup, workers in vests, a small
 // excavator, barrels and a heap of gravel. The car waits at the flagger's STOP,
 // then crawls past on SLOW.
 //
 // Built in the zone's own frame (x along the road from the start of the work
-// zone, z across with the passenger side positive), the road being straight there.
+// zone, z across with the child's side positive), the road being straight there.
+// On the left seat (lane.ts) that is the oncoming lane's shoulder: the cones taper in for
+// those coming the other way, who have their own warning signs, and the flagger holding us
+// (they have the narrowed road to themselves meanwhile) stands on our own side.
 import * as THREE from 'three';
 import { RNG } from '../../engine/rng';
 import type { Route } from './route';
+import { lane } from './lane';
 import { PGeo, SK } from './traffic-geo';
 import { person, makeVehicle, Built } from './traffic-veh';
 import { releaseVehicleMaterial } from './vehicle-mat';
@@ -51,10 +55,12 @@ export class Works {
     const d0 = 0.4; // our lane centre
     void d0;
     // Warning signs back up the road.
-    diamond(g, -150, 5.6, 2.2, 0.62, -1, ORANGE, 0x1a1612);
-    diamond(g, -75, 5.6, 2.2, 0.62, -1, ORANGE, 0x1a1612);
+    for (const x of [-150, -75]) {
+      diamond(g, x, lane.ourSide(3), 2.2, 0.62, -1, ORANGE, 0x1a1612);
+      if (lane.keepLeft) diamond(g, length - x, 5.6, 2.2, 0.62, 1, ORANGE, 0x1a1612);
+    }
     // Cones: a taper from the shoulder into the lane edge, then along the work.
-    const cone = (x: number, z: number) => g.cone(x, z, 0.17, 0.04, 0, 0.7, 0xec6a1c, SK.cone, 8);
+    const cone = (x: number, z: number) => g.cone(lane.keepLeft ? length - x : x, z, 0.17, 0.04, 0, 0.7, 0xec6a1c, SK.cone, 8);
     for (let x = -34; x < 0; x += 4) cone(x, 4.4 - ((x + 34) / 34) * 2.4);
     for (let x = 0; x <= length; x += 8) cone(x, 2.0);
     for (let x = length; x < length + 12; x += 4) cone(x, 2.0 + ((x - length) / 12) * 2.4);
@@ -77,7 +83,8 @@ export class Works {
     const nw = rng.int(2, 4);
     for (let k = 0; k < nw; k++) person(hi, 22 + rng.range(0, length - 44), rng.range(5.6, 7.8), VEST, rng.pick(hats), 0);
     const flagger = new PGeo();
-    person(flagger, -6, 2.9, VEST, 0xe8d02a, 0);
+    const flagZ = lane.across(2.9);
+    person(flagger, -6, flagZ, VEST, 0xe8d02a, 0);
     const fm = flagger.mesh(true);
     if (fm) this.group.add(fm);
     const pk = makeVehicle('pickup', rng);
@@ -108,8 +115,10 @@ export class Works {
     hi.box(ex + 2.6, ex + 3.4, 0.2, 0.7, ez + 0.2, ez + 0.7, 0x3a3a3e, SK.plain);
     hi.cone(40, 8.6, 2.6, 0.2, 0, 1.3, 0x8a8478, SK.plain, 7);
     // A barricade across the start of the work, striped.
-    hi.box(0, 0.12, 0.7, 1.3, 3.2, 6.0, 0xe8e4dc, SK.paint);
-    hi.box(0.01, 0.13, 0.9, 1.05, 3.2, 6.0, ORANGE, SK.paint);
+    const bar = lane.keepLeft ? length : 0;
+    hi.box(bar, bar + 0.12, 0.7, 1.3, 3.2, 6.0, 0xe8e4dc, SK.paint);
+    if (lane.keepLeft) hi.box(bar - 0.01, bar + 0.11, 0.9, 1.05, 3.2, 6.0, ORANGE, SK.paint);
+    hi.box(bar + 0.01, bar + 0.13, 0.9, 1.05, 3.2, 6.0, ORANGE, SK.paint);
     const m = g.mesh(true);
     if (m) this.group.add(m);
     const hm = hi.mesh(true);
@@ -136,7 +145,7 @@ export class Works {
       }
       pg.quad([[-0.05, 2.1, -0.22], [-0.05, 2.1, 0.22], [-0.05, 2.2, 0.22], [-0.05, 2.2, -0.22]], red ? 0xf0f0ea : 0x1a1612, SK.plain, n);
       const mm = pg.mesh(false)!;
-      mm.position.set(-6 - 0.3, 0, 2.9 + 0.25);
+      mm.position.set(-6 - 0.3, 0, flagZ + 0.25 * lane.way);
       return mm;
     };
     this.stopPaddle = paddle(true);

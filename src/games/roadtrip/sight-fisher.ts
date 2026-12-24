@@ -20,6 +20,7 @@ import { WATER } from './route';
 import { drawnGround, NEAR_R } from './land';
 import { moment } from './moments';
 import { limitSpeed } from './drive';
+import { lane } from './lane';
 import { Figure, parkedCar } from './sight-people';
 import { PGeo, SK } from './traffic-geo';
 import { zoneOf } from './traffic-veh';
@@ -141,7 +142,7 @@ export function buildFisher(c: DecorCtx, p: FisherPlan): Sight {
     car = parkedCar(zone === 'us' ? rng.pick(['pickup', 'pickup', 'suv'] as const) : zone === 'eu' ? rng.pick(['estate', 'van', 'hatch'] as const) : rng.pick(['microvan', 'sedan'] as const), rng, zone);
     const w = R.worldOf(p.parkS, 5.6);
     car.obj.position.set(w.x, Math.max(R.roadY(p.parkS), R.ground(w.x, w.z)) + 0.02, w.z);
-    car.obj.rotation.y = -R.at(p.parkS).h;
+    car.obj.rotation.y = -R.at(p.parkS).h + lane.verge;
     group.add(car.obj);
   }
 

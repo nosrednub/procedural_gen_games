@@ -14,6 +14,7 @@ import { RNG, hash3, clamp } from '../../engine/rng';
 import type { DecorCtx, Decor, Warm } from './decor';
 import type { StripCtx } from './strips';
 import type { CarView } from './land';
+import { lane } from './lane';
 import { ROAD, WATER, RANK, Crossing, Route } from './route';
 import type { Track } from './track';
 import { B } from './crossings-lib';
@@ -92,7 +93,7 @@ function buildBridge(ctx: StripCtx, c: Crossing, index: number): void {
   const g = new THREE.Group();
   g.position.set(c.x, r.roadY(c.s), c.z);
   g.rotation.y = -c.h;
-  if (style.warn && !ctx.far && b.ownX(-b.half - 70)) warnSign(g, -b.half - 70, ROAD.shoulder + 1.8, glyph, sign, postG);
+  if (style.warn && !ctx.far && b.ownX(-b.half - 70)) warnSign(g, -b.half - 70, lane.ourSide(3.4), glyph, sign, postG);
   const mats = [steel(paint), steel(paint), CONCRETE, stone(mat.int(0, 2)), wood(mat.int(0, 1)), steel(5), DARK];
   b.groups().forEach(({ geo, shadows }, i) => {
     const m = geo.mesh(mats[i], shadows);

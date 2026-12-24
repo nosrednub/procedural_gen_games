@@ -46,6 +46,8 @@ export interface Decor {
    * materials (a disposed material lets its program go, and the next one would compile again).
    */
   warm?(): Warm;
+  /** The child changed seats, so the car changed lanes (lane.ts): take down what was laid for the other side, to be built again. */
+  reseat?(): void;
 }
 
 /** Throwaway things to draw once, and how to take them down. */
@@ -79,6 +81,9 @@ export async function decorations(c: DecorCtx, between: () => Promise<void> = as
         mods[i].update?.(dt, t, car);
         pt = lap(NAMES[i], pt);
       }
+    },
+    reseat(): void {
+      for (const m of mods) m.reseat?.();
     },
     tracks(car: CarView): Track[] {
       return mods.flatMap((m) => m.tracks?.(car) ?? []);

@@ -9,6 +9,7 @@
 // is near, so the arms can run for hundreds of metres.
 import * as THREE from 'three';
 import { RNG, hash3 } from '../../engine/rng';
+import { lane } from './lane';
 import { ROAD, WATER, Junction, Route } from './route';
 import { PGeo, SK } from './traffic-geo';
 import { Light } from './drive';
@@ -82,7 +83,7 @@ const PAINT_Y = snowyPaint(new THREE.MeshBasicMaterial({ color: 0xd8b040, side: 
 
 /** Where things stand at a crossing, in the junction's frame (x forward, z right). */
 export const SITE = {
-  /** The stop line for the car, and for oncoming cars. */
+  /** The stop line for the lane by the child's side of the road, and for the one across from it (as from the right seat: ours and theirs). */
   stopX: -8.1,
   oncomingX: 8.1,
   /** Lane centres. */
@@ -214,10 +215,12 @@ export class Site {
     }
     // Stop lines and zebras on the main road (ours; theirs too when the road goes straight on).
     const straight = this.j.turn === 0;
-    this.ribbon(SITE.stopX, 0.1, SITE.stopX, 4.4, 0.4, y + 0.005, PAINT_W);
+    // (Which of the two lanes by the crossing is ours, and so which way each line, light and sign looks: lane.ts.)
+    const f = lane.way;
+    this.ribbon(SITE.stopX * f, 0.1, SITE.stopX * f, 4.4, 0.4, y + 0.005, PAINT_W);
     for (let z = 0.4; z < 4.2; z += 1.0) this.ribbon(-6.6, z, -4.2, z, 0.5, y + 0.005, PAINT_W);
     for (let z = -3.2; z < 0; z += 1.0) this.ribbon(-6.6, z, -4.2, z, 0.5, y + 0.005, PAINT_W);
-    this.ribbon(SITE.oncomingX, -3.5, SITE.oncomingX, -0.1, 0.4, y + 0.005, PAINT_W);
+    this.ribbon(SITE.oncomingX * f, -3.5, SITE.oncomingX * f, -0.1, 0.4, y + 0.005, PAINT_W);
     if (straight) {
       for (let z = -3.2; z < 4.2; z += 1.0) this.ribbon(4.2, z, 6.6, z, 0.5, y + 0.005, PAINT_W);
     }
@@ -261,10 +264,10 @@ export class Site {
       });
     };
     if (this.j.kind === 'light') {
-      sigPole(-5.2, 6.4, [{ dir: [-1, 0], through: true }, { dir: [0, 1], through: false }]);
-      sigPole(5.6, 6.4, [{ dir: [-1, 0], through: true }]);
-      sigPole(5.2, -5.6, [{ dir: [1, 0], through: true }, { dir: [0, -1], through: false }]);
-      sigPole(-5.6, -5.6, [{ dir: [1, 0], through: true }]);
+      sigPole(-5.2 * f, 6.4, [{ dir: [-f, 0], through: true }, { dir: [0, 1], through: false }]);
+      sigPole(5.6 * f, 6.4, [{ dir: [-f, 0], through: true }]);
+      sigPole(5.2 * f, -5.6, [{ dir: [f, 0], through: true }, { dir: [0, -1], through: false }]);
+      sigPole(-5.6 * f, -5.6, [{ dir: [f, 0], through: true }]);
       // A mast over our lane on the far side, when there's room: heads for the car and the far lane.
     } else {
       // Stop signs: octagons on posts facing the traffic.
@@ -292,8 +295,8 @@ export class Site {
         // The word, as a white bar.
         g.quad([[x + fx * 0.09, 2.3, z - 0.24], [x + fx * 0.09, 2.3, z + 0.24], [x + fx * 0.09, 2.4, z + 0.24], [x + fx * 0.09, 2.4, z - 0.24]], 0xf0f0ea, SK.plain, new THREE.Vector3(fx, 0, 0));
       };
-      sign(-8.6, 6.2, -1);
-      sign(8.6, -5.4, 1);
+      sign(-8.6 * f, 6.2, -f);
+      sign(8.6 * f, -5.4, f);
     }
     this.mesh(g);
     this.finish();

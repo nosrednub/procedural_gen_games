@@ -3,10 +3,13 @@
 // - the bow wave of a vehicle going by: the air shoved ahead of a truck's nose pushes the hand away
 //   and back, then the low pressure along its side and the wake behind it pull it in, a buffet that
 //   grows with the closing speed squared and the vehicle's size and falls off with how far across the
-//   road it passes (oncoming traffic is in the far lane; a car pulled onto the shoulder is close);
+//   road it passes (oncoming traffic is across the road from the right seat, and in the next lane by
+//   the child's own window from the left one: lane.ts; a car pulled onto our shoulder is close);
 // - a tunnel: the walls close round the car, the crosswind goes and the air churns off them;
 // - a bridge: out over the water or the valley, the crosswind is stronger and gustier.
 // Read only: the traffic is traffic.ts's own list (window.__rtTraffic.road, as soundscape.ts reads it).
+import { lane } from './lane';
+
 /** What the air needs of a vehicle on the road (traffic.ts Veh). */
 interface Veh {
   kind: string;
@@ -17,8 +20,8 @@ interface Veh {
   len: number;
 }
 
-/** The hand's place across the road (traffic's lateral offset, m; + toward the right shoulder): our lane's middle plus the car's half-width and the arm. */
-const HAND_D = 0.3 + 1.05;
+/** How far out from our lane's middle the hand is (m, + toward the child's side of the road): the car's half-width and the arm. */
+const HAND_OUT = 0.3 + 1.05;
 /** How big each kind of vehicle is to the air (a car 1). */
 const SIZE: Partial<Record<string, number>> = { semi: 2.1, truck: 1.7, bus: 1.9, schoolbus: 1.9, camper: 1.6, van: 1.2, minivan: 1.1, pickup: 1.05, suv: 1.05, microvan: 0.85, moto: 0.3, scooter: 0.25 };
 
@@ -47,12 +50,13 @@ export class HandAir implements AirNow {
   update(dt: number, s: number, v: number, tunnelK: number, onBridge: boolean): void {
     const road = (globalThis as unknown as { __rtTraffic?: { road?: Veh[] } }).__rtTraffic?.road;
     let f = 0;
+    const handD = lane.d + HAND_OUT;
     if (road)
       for (const o of road) {
         // Along the road from the hand (m, + ahead of it), and across (m).
         const x = o.s - s;
         if (x > 60 || x < -60) continue;
-        const across = Math.abs(o.d - HAND_D);
+        const across = Math.abs(o.d - handD);
         const closing = v - o.dir * o.v;
         if (Math.abs(closing) < 1) continue;
         const size = SIZE[o.kind] ?? 1;
