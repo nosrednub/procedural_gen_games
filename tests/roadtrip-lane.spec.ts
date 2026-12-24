@@ -65,7 +65,8 @@ test.beforeEach(async ({ trip }) => {
 });
 test.afterEach(async ({ trip }) => {
   await sit(trip, 'right');
-  await trip.evaluate(() => localStorage.removeItem('rt.side'));
+  // (Back on the open road by the start: the next test on this page isn't left waiting at a crossing's gates.)
+  await trip.evaluate(() => (localStorage.removeItem('rt.side'), (window as any).__rt.goTo(300), (window as any).__rt.run(30)));
 });
 
 test('the car drives in the right-hand lane of the picture, from either seat, on the straight and round bends', async ({ trip: page }, info) => {
