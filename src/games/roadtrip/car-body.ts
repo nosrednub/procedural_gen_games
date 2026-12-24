@@ -51,6 +51,8 @@ export interface CarBody {
   update(dt: number, speed: number, brake?: number, motion?: CarMotion): void;
   /** The wheel (and the driver) over to the other side: the child changed seats. */
   setDriver(driver: 1 | -1): void;
+  /** Another colour of paint. */
+  setPaint(paint: number): void;
   /** The child's window: 0 wound down (as in the back seat), 1 closed. */
   setWindow(k: number): void;
   /**
@@ -583,6 +585,9 @@ export function buildCarBody(opts: CarBodyOptions = {}): CarBody {
       driver = to;
       mesh.geometry.dispose();
       mesh.geometry = build(to);
+    },
+    setPaint(to) {
+      for (const x of [u, ug]) x.uPaint.value.setHex(to);
     },
     setWindow(k) {
       k = Math.max(0, Math.min(1, k));

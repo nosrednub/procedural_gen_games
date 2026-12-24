@@ -240,8 +240,10 @@ const FRAG = /* glsl */ `
     // The nail: a paler, pinker oval, its free edge paler still.
     float rim = nail - ${NAIL_EDGE.toFixed(2)};
     float onNail = smoothstep(-0.5, 0.5, rim / max(fwidth(rim), 1e-5)) * (1.0 - cloth);
-    vec3 nailC = mix(T[0], vec3(1.0, 0.89, 0.85), 0.62);
-    nailC = mix(nailC, vec3(1.0, 0.95, 0.90), smoothstep(0.80, 0.84, vSkin.w) * 0.6);
+    // (On deep skin less pale, or it would look painted.)
+    float dk = 1.0 - 0.45 * deepSkin();
+    vec3 nailC = mix(T[0], vec3(1.0, 0.89, 0.85), 0.62 * dk);
+    nailC = mix(nailC, vec3(1.0, 0.95, 0.90), smoothstep(0.80, 0.84, vSkin.w) * 0.6 * dk);
     T = mat3(mix(T[0], nailC, onNail), mix(T[1], nailC * vec3(0.90, 0.84, 0.83), onNail), mix(T[2], nailC * vec3(0.74, 0.63, 0.62), onNail));
     mat3 C = clothTones(uCloth);
     T = mat3(mix(T[0], C[0], cloth), mix(T[1], C[1], cloth), mix(T[2], C[2], cloth));

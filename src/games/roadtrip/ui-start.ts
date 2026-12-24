@@ -8,6 +8,8 @@ import { mountCam } from './ui-cam';
 import { BIOMES, BIOME_NAMES } from './ui-achievements';
 import { TRIPS, tripChosen } from './trips';
 import { side, type Side } from './side';
+import { looks } from './looks';
+import { mountLooks } from './ui-looks';
 
 const SEASONS: [string, string][] = [
   ['', 'As it comes'],
@@ -39,8 +41,9 @@ export function installStart(): void {
     if (value) q.set(key, value);
     else q.delete(key);
     q.delete('play');
-    // (The side may have been changed here since the page loaded.)
+    // (The side, and the looks, may have been changed here since the page loaded.)
     if (q.has('side')) q.set('side', side.now);
+    looks.keep(q);
     location.search = `?${q}`;
   };
   const row = (title: string, options: [string, string][], current: () => string, pick: (v: string) => void) => {
@@ -83,6 +86,8 @@ export function installStart(): void {
   // Which side of the car the child sits on (saved; at once, no reload).
   const SIDES: [Side, string][] = [['right', 'Right side'], ['left', 'Left side']];
   side.on(row('Sit on', SIDES, () => side.now, (v) => side.set(v as Side)));
+  // The child's skin and clothes and the car's paint: a button beside the seats, and a part that unfolds under them.
+  mountLooks(host.lastElementChild!.querySelector<HTMLElement>('.chips')!, host);
   // How much is written over the picture, and whether touches glint (saved; no reload needed).
   mountPrefs(host, 'srow-prefs');
   mountCam(host, 'srow-prefs');

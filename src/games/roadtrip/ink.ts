@@ -92,11 +92,17 @@ export const INK_FRAG = /* glsl */ `
     vec3 inside = uCabin * mix(vec3(0.9), lean(uSunCol, 0.14 - 0.1 * uNight), lit * sunShare());
     return mix(inside, away, open);
   }
+  // How deep the skin is: 0 for all from the fairest to a little past the child's own as it comes, up to 1.
+  float deepSkin() { return 1.0 - smoothstep(0.26, 0.70, dot(pow(toDisplay(uSkin), vec3(0.72)), LUM)); }
   // Three tones of a child's skin, whatever its colour: the shadows warmer and deeper, not greyer.
+  // (On deep skin the steps are wider and less red: the same ones would run together, or look sunburnt.)
   mat3 skinTones(vec3 linear, float palm) {
     vec3 s = pow(toDisplay(linear), vec3(0.72));
     s = mix(s, mix(s, vec3(1.0, 0.86, 0.80), 0.35), palm);
-    return mat3(s, s * vec3(0.885, 0.805, 0.775), s * vec3(0.715, 0.585, 0.56));
+    float d = deepSkin();
+    // (By moonlight its forms are held up a little, or the arm would be a black shape.)
+    s *= 1.0 + 0.25 * d * uNight;
+    return mat3(s, s * mix(vec3(0.885, 0.805, 0.775), vec3(0.835, 0.785, 0.775), d), s * mix(vec3(0.715, 0.585, 0.56), vec3(0.62, 0.55, 0.55), d));
   }
   // ...and of cloth: the shadows a little cooler.
   mat3 clothTones(vec3 linear) {
@@ -106,6 +112,7 @@ export const INK_FRAG = /* glsl */ `
   vec3 pick(mat3 t, vec2 k) { return mix(mix(t[2], t[1], k.y), t[0], k.x); }
   // An angle's distance from another, the short way round.
   float turn(float a, float b) { return mod(a - b + 3.14159265, 6.2831853) - 3.14159265; }
-  // The ink itself: dark brown on skin, near black on cloth. Darker with the scene, never lost into it.
-  vec3 inkOn(float cloth) { return mix(vec3(0.225, 0.105, 0.085), vec3(0.085, 0.07, 0.078), cloth); }
+  // The ink itself: dark brown on skin (darker on deep skin, or it would vanish in its shadows), near black on cloth.
+  // Darker with the scene, never lost into it.
+  vec3 inkOn(float cloth) { return mix(mix(vec3(0.225, 0.105, 0.085), vec3(0.075, 0.035, 0.035), deepSkin()), vec3(0.085, 0.07, 0.078), cloth); }
 `;

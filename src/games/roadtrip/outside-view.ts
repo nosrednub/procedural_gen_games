@@ -245,6 +245,30 @@ export class OutsideView {
     this.body.setDriver(lane.driver);
   }
 
+  /**
+   * One picture of the car from its side, the arm out of the window, for the title card (ui-looks.ts): `draw`
+   * draws the frame with the view stood there, and all is as it was afterwards.
+   */
+  still(draw: () => void): void {
+    const { k, pull } = this;
+    this.k = 1;
+    this.pull = 0;
+    const back = clamp(1.5 / this.camera.aspect, 1, 3);
+    this.camera.position.set(AIM.x + 2.2 * back, AIM.y + 0.75 * back, AIM.z + 6.4 * back);
+    this.camera.lookAt(this.host.group.localToWorld(this.pIn.copy(AIM)));
+    this.camera.fov = 44;
+    this.camera.near = 0.1;
+    this.camera.updateProjectionMatrix();
+    this.camera.layers.enable(HAND_LAYER);
+    this.body.setMode('outside');
+    this.body.setWindow(env.window);
+    draw();
+    this.k = k;
+    this.pull = pull;
+    // (Off the title card the view may be out here: then the next step puts the camera back.)
+    this.body.setMode(smooth(k) > 0.02 ? 'outside' : 'shadow');
+  }
+
   /** The distance between the first two fingers down. */
   private spread(): number {
     const [a, b] = [...this.pts.values()];

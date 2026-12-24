@@ -30,7 +30,7 @@ import { cam, camStep, toggleCam } from './cam-input';
 import { paintInterior, paintLight, paintGlow } from './interior';
 import { MIRROR } from './cabin-front';
 import { Head } from './head';
-import { Hand3D, REST_TIP, REST_LIFT, handAngle as aim } from './hand3d';
+import { Hand3D, SKIN_LIT, REST_TIP, REST_LIFT, handAngle as aim } from './hand3d';
 import { HandAir } from './hand-air';
 import { tunnelLight } from './tunnel-light';
 import { OutsideView } from './outside-view';
@@ -61,6 +61,8 @@ import { floraU } from './flora-mat';
 import { coarse } from '../../engine/mobile';
 import { tripChosen, stretchKey, stretchName, type Ground, type TripWorld } from './trips';
 import { side } from './side';
+import { looks } from './looks';
+import { looksDraw, looksReady } from './ui-looks';
 import { carAt, carCurve } from './lane';
 
 wireBack();
@@ -806,7 +808,23 @@ function settleSeat() {
   titleT = Math.min(titleT, 0.8);
 }
 // (Changed while the world was still being built: seen to before the first frame.)
-side.on(() => ready && settleSeat());
+side.on(() => (ready && settleSeat(), looksDraw()));
+// Another skin, top or paint (looks.ts): on at once, and the title card's small pictures of them drawn again.
+looks.on((k) => {
+  if (k === 'paint') {
+    car.paint = looks.colour('paint', car.paintComes);
+    outside.body.setPaint(car.paint);
+    resize();
+  } else arm.dress();
+  looksDraw();
+});
+/** The title card's two pictures (ui-looks.ts): from the seat, and of the car from outside; then the card's own frame again. */
+function showLooks(take: (view: HTMLCanvasElement, which: 0 | 1) => void) {
+  draw();
+  take(canvas, 0);
+  outside.still(() => (draw(), take(canvas, 1)));
+  draw();
+}
 /** `?manual` (for the tests): after the first frame the page draws only when __rt.step() is called, so a slow software renderer isn't kept busy between test commands. */
 const manual = params.has('manual');
 /** What the first frame took (ms): building what wasn't built yet, compiling, drawing (perf.ts). */
@@ -835,6 +853,7 @@ function frame(now: number) {
     firstFrameMs = Math.round(performance.now() - f0);
     setTimeout(paintBare, 300);
     if (pending) begin(pending);
+    looksReady({ skin: SKIN_LIT, cloth: arm.clothComes, paint: car.paintComes }, showLooks);
   }
 }
 

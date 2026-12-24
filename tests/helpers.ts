@@ -108,6 +108,9 @@ export async function resetTrip(page: Page) {
     w.__finger?.('pointerup');
     w.__finger = undefined;
     document.querySelector('.rtui-quick')?.classList.remove('open');
+    // (The child and the car as the seed gives them, the part of the card that changes them folded.)
+    document.querySelectorAll<HTMLButtonElement>('[data-look$=":"]:not(.on)').forEach((b) => b.click());
+    document.querySelector<HTMLButtonElement>('#looks-fold[aria-expanded="true"]')?.click();
     // (A desktop only fakes the touch layout for the quick menu; on a phone the class is the page's own.)
     if (!matchMedia('(pointer: coarse)').matches && navigator.maxTouchPoints === 0) document.body.classList.remove('touch');
   });

@@ -1,0 +1,159 @@
+// "You and the car" (looks.ts, ui-looks.ts): the skin, the top, the paint chosen on the title card.
+import { test, expect, openRoadTrip, worldReady, start, frames, limit, isTouchProject, watchErrors, QUERY } from './helpers';
+import type { Page } from '@playwright/test';
+
+const fold = (page: Page) => page.evaluate(() => document.querySelector<HTMLButtonElement>('#looks-fold')!.click());
+const pick = (page: Page, look: string) => page.evaluate((k) => document.querySelector<HTMLButtonElement>(`[data-look="${k}"]`)!.click(), look);
+/** What the arm, the left arm, the legs and the car are coloured with. */
+const worn = (page: Page) =>
+  page.evaluate(() => {
+    const { arm, car, outside } = (window as any).__rt;
+    const hex = (c: any) => c.getHexString();
+    const paint = outside.body.mesh.material.map((m: any) => hex(m.userData.u.uPaint.value));
+    return {
+      skin: [arm.mat, arm.left.mat, arm.body3d.mat].map((m: any) => m.uniforms.uSkin.value.toArray().map((v: number) => +v.toFixed(3)).join()),
+      ink: [arm.mesh.material[1], arm.left.mesh.material[1], arm.body3d.inkMat].map((m: any) => m.uniforms.uSkin.value.toArray().map((v: number) => +v.toFixed(3)).join()),
+      cloth: [arm.mat, arm.left.mat, arm.body3d.mat].map((m: any) => hex(m.uniforms.uCloth.value)),
+      paint: [car.paint.toString(16), ...paint],
+    };
+  });
+const all = (v: string, n = 3) => Array(n).fill(v);
+/** The middling colour of the card's two small pictures. */
+const pics = (page: Page) =>
+  page.evaluate(() =>
+    [...document.querySelectorAll<HTMLCanvasElement>('#looks canvas')].map((c) => {
+      const d = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
+      const s = [0, 0, 0];
+      for (let i = 0; i < d.length; i += 4) for (let k = 0; k < 3; k++) s[k] += d[i + k];
+      return s.map((v) => v / (d.length / 4));
+    }),
+  );
+const apart = (a: number[], b: number[]) => Math.hypot(...a.map((v, i) => v - b[i]));
+
+test('the card: folded away in the seats\' own line, then rows of named swatches, the chosen one ticked', async ({ trip: page }) => {
+  const at = await page.evaluate(() => {
+    const top = (e: Element) => Math.round(e.getBoundingClientRect().top);
+    const b = document.querySelector('#looks-fold')!;
+    return { hidden: getComputedStyle(document.querySelector('#looks')!).display, said: b.getAttribute('aria-expanded'), same: top(b) === top(b.parentElement!.firstElementChild!) };
+  });
+  // (The card is no longer for it, on a phone either: the button is on a line that was there.)
+  expect(at).toEqual({ hidden: 'none', said: 'false', same: true });
+  await fold(page);
+  const rows = await page.evaluate(() =>
+    [...document.querySelectorAll('#looks .srow')].map((r) => ({
+      name: document.getElementById(r.querySelector('.chips')!.getAttribute('aria-labelledby')!)!.textContent,
+      buttons: [...r.querySelectorAll('button')].map((b) => {
+        const q = b.getBoundingClientRect();
+        const tick = b.querySelector('svg');
+        return { name: b.getAttribute('aria-label') ?? b.textContent, on: b.getAttribute('aria-pressed'), small: Math.min(q.width, q.height) < 39.9, out: q.right > innerWidth || q.left < 0, tick: !!tick && getComputedStyle(tick).display !== 'none' };
+      }),
+    })),
+  );
+  expect(rows.map((r) => r.name)).toEqual(['Skin', 'Top', 'Paint']);
+  for (const r of rows) {
+    expect(r.buttons[0], `${r.name}: as it comes is first, and is how it starts`).toMatchObject({ name: 'As it comes', on: 'true' });
+    expect(r.buttons.filter((b) => b.on === 'true').length).toBe(1);
+    expect(new Set(r.buttons.map((b) => b.name)).size, 'every one has its own name').toBe(r.buttons.length);
+    expect(r.buttons.filter((b) => b.small || b.out || !b.name)).toEqual([]);
+  }
+  await pick(page, 'skin:8');
+  const b = page.locator('[data-look="skin:8"]');
+  await expect(b).toHaveAttribute('aria-pressed', 'true');
+  await expect(b.locator('svg')).toHaveCSS('display', 'block');
+  await expect(page.locator('[data-look="skin:"]')).toHaveAttribute('aria-pressed', 'false');
+});
+
+test('each choice reaches every part it should, at once, and the small pictures show it', async ({ trip: page }) => {
+  test.setTimeout(limit(120_000));
+  const was = await worn(page);
+  await fold(page);
+  const p0 = await pics(page);
+  expect(Math.min(...p0.map((c) => c[0] + c[1] + c[2])), 'the pictures are drawn').toBeGreaterThan(30);
+  await pick(page, 'skin:10');
+  let w = await worn(page);
+  expect(w.skin[0]).not.toBe(was.skin[0]);
+  expect(w.skin).toEqual(all(w.skin[0]));
+  expect(w.ink).toEqual(w.skin);
+  const p1 = await pics(page);
+  expect(apart(p0[0], p1[0]), 'the arm in the picture').toBeGreaterThan(1.5);
+  await pick(page, 'cloth:navy');
+  w = await worn(page);
+  expect(w.cloth).toEqual(all('34456e'));
+  await pick(page, 'paint:yellow');
+  w = await worn(page);
+  expect(w.paint).toEqual(all('d9a227'));
+  const p2 = await pics(page);
+  expect(apart(p1[1], p2[1]), 'the car in the picture').toBeGreaterThan(3);
+  // (The outside view is put away again: the ride goes on from the seat.)
+  expect(await page.evaluate(() => (window as any).__rt.outside.active)).toBe(false);
+  // Back as it comes, all as the seed gave it.
+  for (const k of ['skin', 'cloth', 'paint']) await pick(page, `${k}:`);
+  expect(await worn(page)).toEqual(was);
+});
+
+test('the skins: ten, evenly from very fair to very deep, and each drawn on the arm as its swatch', async ({ trip: page }) => {
+  await fold(page);
+  const L = await page.evaluate(() =>
+    [...document.querySelectorAll<HTMLElement>('[data-look^="skin:"].swatch')].map((b) => {
+      const c = getComputedStyle(b).backgroundColor.match(/\d+/g)!.map((v) => +v / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+      return 116 * Math.cbrt(0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) - 16;
+    }),
+  );
+  expect(L.length).toBe(10);
+  expect(L[0]).toBeGreaterThan(86);
+  expect(L[9]).toBeLessThan(30);
+  const steps = L.slice(1).map((v, i) => L[i] - v);
+  expect(Math.min(...steps)).toBeGreaterThan(5);
+  expect(Math.max(...steps)).toBeLessThan(9);
+  // The lit tone the shader makes of `uSkin` (ink.ts skinTones) is the swatch's colour.
+  for (const id of ['2', '6', '10']) {
+    await pick(page, `skin:${id}`);
+    const [lit, css] = await page.evaluate((id) => {
+      const c = (window as any).__rt.arm.mat.uniforms.uSkin.value.toArray().map((v: number) => Math.round(255 * (v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055) ** 0.72));
+      return [`rgb(${c.join(', ')})`, getComputedStyle(document.querySelector(`[data-look="skin:${id}"]`)!).backgroundColor];
+    }, id);
+    expect(lit).toBe(css);
+  }
+});
+
+test('as it comes is what the seed gave before there was anything to choose', async ({ page, trip }, info) => {
+  test.skip(isTouchProject(info), 'the same on every screen');
+  test.setTimeout(limit(120_000));
+  const skin = all('0.7,0.38,0.25');
+  expect(await worn(trip)).toEqual({ skin, ink: skin, cloth: all('e8e4dc'), paint: all('6a5a8a') });
+  await openRoadTrip(page, 'seed=2&weather=clear&manual');
+  await worldReady(page);
+  expect(await worn(page)).toEqual({ skin, ink: skin, cloth: all('e8d06a'), paint: all('8a2a2a') });
+});
+
+test('remembered on the device; the address wins; another season or trip keeps them all', async ({ page }, info) => {
+  test.skip(isTouchProject(info), 'the same on every screen');
+  test.setTimeout(limit(150_000));
+  const errors = watchErrors(page);
+  await openRoadTrip(page, `${QUERY}&skin=8&paint=nonsense`);
+  // (The card answers before the world is built.)
+  const on = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('#looks .on')].map((b) => b.dataset.look));
+  expect(await on()).toEqual(['skin:8', 'cloth:', 'paint:']);
+  await pick(page, 'cloth:navy');
+  await pick(page, 'paint:mint');
+  await pick(page, 'skin:3');
+  // (The address named a skin: it names the new one now, or the old would be back at the next visit.)
+  expect(await page.evaluate(() => new URLSearchParams(location.search).get('skin'))).toBe('3');
+  await Promise.all([page.waitForNavigation(), page.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>('#start button')].find((b) => b.textContent === 'Winter')!.click())]);
+  await page.waitForSelector('#ride', { state: 'visible' });
+  expect(await page.evaluate(() => location.search)).toContain('season=3');
+  expect(await on()).toEqual(['skin:3', 'cloth:navy', 'paint:mint']);
+  await worldReady(page);
+  const w = await worn(page);
+  expect([w.cloth[2], w.paint[0], w.paint[1]]).toEqual(['34456e', '86bfa2', '86bfa2']);
+  expect(w.skin[0]).not.toBe('0.7,0.38,0.25');
+  errors.check();
+});
+
+test('chosen while riding, the arm changes and the ride goes on', async ({ trip: page }) => {
+  await start(page, 'ride');
+  await frames(page, 2);
+  await pick(page, 'skin:9');
+  await frames(page, 2);
+  expect(await page.evaluate(() => (window as any).__rt.hand.mode)).toBe('ride');
+});

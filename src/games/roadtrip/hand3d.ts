@@ -40,6 +40,7 @@
 // crosswind (hand-air.ts). All of it through a soft spring, the child's arm: the hand rises, dives and
 // is pushed back, the elbow and shoulder giving with it; nothing at a standstill. The fingers flutter
 // and spread in strong air and the sleeve ripples (airK).
+import { looks, skinLinear } from './looks';
 import * as THREE from 'three';
 import type { HandIntent } from './hand-intent';
 import { HandMotion, type MotionIn, type IdleKind, PITCH, ROLL, YAW, TFAN, TH, FAN, FLEX, PINCH, OX, OY, TUCK, POSES } from './hand-motion';
@@ -218,6 +219,9 @@ const W_REST = 8 * DEG;
 /** The forearm's roll from palm down (0, fully pronated) to palm up (π, supinated): its range. */
 const ROLL_MIN = -0.1;
 const ROLL_MAX = 2.9;
+/** The skin as it comes, whatever the seed (linear; hand3d-mat.ts), and how it looks in the sun. */
+const SKIN_COMES = [0.7, 0.38, 0.25] as const;
+export const SKIN_LIT = 0xe4bba3;
 const SLEEVE = [0x4a7ab0, 0xd86a5a, 0xe8d06a, 0x6aa07a, 0xe8e4dc, 0x8a6ab0];
 /** How the fingers hang when the hand lets go (radians, knuckle to tip): softly curled, more toward the little finger. */
 const REST_CURL = [
@@ -645,7 +649,8 @@ export class Hand3D extends ArmRig {
     this.baked = baked !== null;
     this.buildMs = ms;
     this.poleV.copy(POLE);
-    (this.mat.uniforms.uCloth.value as THREE.Color).setHex(SLEEVE[Math.abs(seed) % SLEEVE.length]);
+    this.clothComes = SLEEVE[Math.abs(seed) % SLEEVE.length];
+    this.dress();
     this.mat.uniforms.uWinZ.value = WIN_Z;
     // The rest of the child (the legs, the torso, the belt) and the lower cabin, drawn in the same pass.
     this.body3d = new Body3D(seed, this.mat.uniforms);
@@ -2538,6 +2543,16 @@ export class Hand3D extends ArmRig {
    * drawn in the world pass and moved onto the body's open window (`win`: its plane and sill), which
    * sits further out than the painted cabin's window this arm is posed in.
    */
+  /** The top's colour this trip's seed gives. */
+  readonly clothComes: number;
+  /** The skin and the top as chosen (looks.ts); the legs, the body and the left arm share these colours. */
+  dress(): void {
+    const U = this.mat.uniforms;
+    (U.uCloth.value as THREE.Color).setHex(looks.colour('cloth', this.clothComes));
+    if (looks.get('skin')) (U.uSkin.value as THREE.Color).setRGB(...skinLinear(looks.colour('skin', 0)), THREE.LinearSRGBColorSpace);
+    else (U.uSkin.value as THREE.Color).setRGB(...SKIN_COMES, THREE.LinearSRGBColorSpace);
+  }
+
   viewFrom(cam: THREE.Camera | null, win?: { z: number; sill: number; x0: number; x1: number }): void {
     const U = this.mat.uniforms;
     // (Seen from outside only the arm is drawn: the rest of the child and the lower cabin are the back seat's.)

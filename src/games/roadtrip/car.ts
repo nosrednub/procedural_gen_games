@@ -4,6 +4,7 @@
 //
 // Car coordinates: x forward, y up (0 is the road), z to the right. The car group
 // sits at the scene origin (the world moves past it) and turns with the road.
+import { looks } from './looks';
 import * as THREE from 'three';
 import { RNG, clamp, lerp } from '../../engine/rng';
 import { lam, boxGeo } from '../../engine/kit';
@@ -48,7 +49,9 @@ export class Car {
   private swingV = 0;
   private swingA = 0;
   /** The car's paint (seen on the bonnet and the mirror). */
-  readonly paint: number;
+  paint: number;
+  /** The paint this trip's seed gives it. */
+  readonly paintComes: number;
 
   constructor(rng: RNG, aspect: number) {
     this.group.add(this.body);
@@ -58,7 +61,9 @@ export class Car {
     this.body.add(this.camera);
     this.view = this.camera.clone();
     this.body.add(this.view);
-    this.paint = rng.pick([0x8a2a2a, 0x2e4a6a, 0x4a6a3a, 0xc8c0b0, 0x6a5a8a]);
+    // (Picked whatever was chosen, so everything drawn after it from the same seed stays as it was.)
+    this.paintComes = rng.pick([0x8a2a2a, 0x2e4a6a, 0x4a6a3a, 0xc8c0b0, 0x6a5a8a]);
+    this.paint = looks.colour('paint', this.paintComes);
     this.swing = this.build();
     this.hand = new Hand(this.body, rng);
     // The inside of the car and the hand are painted (interior.ts, hand2d.ts): the 3D
