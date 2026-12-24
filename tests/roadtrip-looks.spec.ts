@@ -119,6 +119,67 @@ test('each choice reaches every part it should, at once, and the small pictures 
   errors.check();
 });
 
+test('at night the two small pictures are lit as by day, and the ride behind the card stays as dark as it was', async ({ page }) => {
+  test.setTimeout(limit(150_000));
+  const errors = watchErrors(page);
+  await openRoadTrip(page, `${QUERY}&time=0.6`);
+  await worldReady(page);
+  /** The ride's own picture, drawn again now (small), and its light. */
+  const ride = () =>
+    page.evaluate(() => {
+      const rt = (window as any).__rt;
+      rt.step(0);
+      const c = document.createElement('canvas');
+      c.width = 48;
+      c.height = 27;
+      const g = c.getContext('2d')!;
+      g.drawImage(document.getElementById('view') as HTMLCanvasElement, 0, 0, 48, 27);
+      const sky = rt.sky;
+      return { px: [...g.getImageData(0, 0, 48, 27).data], light: [sky.night, sky.light.sun.intensity, ...sky.light.sun.color.toArray(), ...sky.light.sun.position.toArray(), ...sky.light.ambient.color.toArray(), sky.fog.near, sky.fog.far] };
+    });
+  const was = await ride();
+  await fold(page);
+  const sum = (c: number[]) => c[0] + c[1] + c[2];
+  const p = await pics(page);
+  expect(Math.min(...p.map(sum)), 'the pictures by day (by night they came to about 100)').toBeGreaterThan(270);
+  const now = await ride();
+  expect(now.light).toEqual(was.light);
+  const off = was.px.reduce((a, v, i) => a + Math.abs(v - now.px[i]), 0) / was.px.length;
+  expect(off, 'the ride itself, a value of 255').toBeLessThan(0.6);
+  errors.check();
+});
+
+test('on a phone the pictures stay in view beside every row, over none that is gone to, in a quarter of the height', async ({ page }) => {
+  test.setTimeout(limit(120_000));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openRoadTrip(page, QUERY);
+  await fold(page);
+  for (const [width, height] of [[390, 844], [844, 390]]) {
+    await page.setViewportSize({ width, height });
+    const rows = await page.evaluate(async () => {
+      const out: { row: string; top: number; end: number; tall: number; on: boolean }[] = [];
+      const pics = document.querySelector('#looks .pics')!;
+      const all = [...document.querySelectorAll<HTMLElement>('#looks .srow')];
+      // (Down through the rows, each as high up as it goes, then back up to them.)
+      for (const [i, r] of [...all, ...all.slice().reverse()].entries()) {
+        const b = r.querySelector('button')!;
+        b.scrollIntoView({ block: i < all.length ? 'start' : 'nearest' });
+        await new Promise((f) => setTimeout(f, 60));
+        const p = pics.getBoundingClientRect();
+        const q = b.getBoundingClientRect();
+        out.push({ row: b.dataset.look!, top: Math.round(p.top), end: Math.round(p.bottom), tall: p.height / innerHeight, on: document.elementFromPoint(q.left + q.width / 2, q.top + 4) === b || b.contains(document.elementFromPoint(q.left + q.width / 2, q.top + 4)) });
+      }
+      return out;
+    });
+    for (const r of rows) {
+      expect(r.top, `${width}x${height}, at ${r.row}: the pictures in view`).toBeGreaterThanOrEqual(0);
+      expect(r.end).toBeLessThanOrEqual(height);
+      expect(r.tall).toBeLessThan(0.26);
+      expect(r.on, `${width}x${height}: ${r.row} is not under the pictures`).toBe(true);
+    }
+  }
+});
+
 test('the skins: ten, evenly from very fair to very deep, and each drawn on the arm as its swatch', async ({ trip: page }) => {
   await fold(page);
   const L = await page.evaluate(() =>

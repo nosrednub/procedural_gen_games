@@ -94,7 +94,11 @@ function row(k: Look): HTMLElement {
 const STYLE = `
 #looks { display: grid; gap: 8px; } #looks[hidden] { display: none; }
 #start .chips #looks-fold { margin-left: 8px; border-style: dashed; } #looks-fold::after { content: ' \\25be'; } #looks-fold[aria-expanded="true"]::after { content: ' \\25b4'; }
-#looks .pics { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; max-width: 480px; }
+/* The pictures stay at the top while the rows go by under them (on ground of their own), never more than a quarter of the screen high. */
+#looks .pics { position: sticky; top: 0; z-index: 2; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: min(100%, 480px, calc((25vh - 12px) * 8 / 3)); padding: 6px 0; }
+#looks .pics::before { content: ''; position: absolute; inset: 0 -14px; width: auto; background: #20233a; border-radius: 0 0 10px 10px; z-index: -1; }
+/* (A row gone to, by the keyboard or a script, stops below them.) */
+#card:has(#looks:not([hidden])) { scroll-padding-top: calc(25vh + 8px); }
 #looks canvas { width: 100%; aspect-ratio: 4 / 3; border-radius: 8px; background: rgba(18, 20, 38, 0.5); display: block; }
 #start #looks .swatch { position: relative; width: 40px; height: 40px; min-height: 40px; padding: 0; border-radius: 50%; border: 2px solid rgba(238, 242, 255, 0.45); }
 #start #looks .swatch.on { border-color: #fff; box-shadow: 0 0 0 2px #1a1c2c, 0 0 0 4px #e3a24f; }

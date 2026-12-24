@@ -565,6 +565,8 @@ play.onAward = (pts, x, y, label, id) => {
 
 // ---- Each frame ----
 let t = 0;
+/** Where the shadows matter: where the child looks. */
+const sunAt = new THREE.Vector3();
 let last = performance.now();
 let wasDark = false;
 let lastBiome: string = route.stretchAt(drive.s).place ?? route.stretchAt(drive.s).biome;
@@ -623,7 +625,7 @@ function step(dt: number) {
   // (The shadows matter where the child looks, or round the car when seen from outside.)
   outside.update(dt, drive.v, drive.brake, bend, drive.s, !!route.tunnelAt(drive.s, 60));
   const near = 14 * (1 - outside.k);
-  sky.apply(day, new THREE.Vector3(Math.cos(look) * near, 0, Math.sin(look) * near), t);
+  sky.apply(day, sunAt.set(Math.cos(look) * near, 0, Math.sin(look) * near), t);
   tripWorld?.light(sky, view, t);
   pt = perf.lap('sky', pt);
   setFloraCamera(outside.active ? outside.camera : null);
@@ -838,11 +840,18 @@ async function otherCar() {
 }
 // (One chosen while the world was still being built.)
 void otherCar();
-/** The title card's two pictures (ui-looks.ts): from the seat, and of the car from outside; then the card's own frame again. */
+/**
+ * The title card's two pictures (ui-looks.ts): from the seat, and of the car from outside; then the card's own frame again.
+ * By the light of noon, whatever the hour of the ride: at night there was hardly a colour to see. (A special trip has a light of its own.)
+ */
 function showLooks(take: (view: HTMLCanvasElement, which: 0 | 1) => void) {
-  draw();
-  take(canvas, 0);
-  outside.still(() => (draw(), take(canvas, 1)));
+  const both = () => {
+    draw();
+    take(canvas, 0);
+    outside.still(() => (draw(), take(canvas, 1)));
+  };
+  if (tripWorld) both();
+  else sky.by(0.12, sunAt, t, both);
   draw();
 }
 /** `?manual` (for the tests): after the first frame the page draws only when __rt.step() is called, so a slow software renderer isn't kept busy between test commands. */

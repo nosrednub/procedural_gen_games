@@ -582,6 +582,17 @@ export class Sky {
     }
     if (this.audited++ === 600 && this.dome.parent) this.fogMissing = auditFog(this.dome.parent);
   }
+  /** Draw something as it looks at another hour (`p`, as in apply), then put the hour back as it was. */
+  by(p: number, target: THREE.Vector3, t: number, draw: () => void): void {
+    const was = this.lastP;
+    // (Not the sky's cube for shiny things: it would keep the other hour's sky for a second.)
+    const age = this.envAge;
+    this.envAge = -2;
+    this.apply(p, target, t);
+    draw();
+    this.apply(was, target, t);
+    this.envAge = age;
+  }
   /**
    * The light and the air of a place with no sky (a special trip's cavern, trips.ts), laid over what
    * `apply` just worked out: the dome, the haze every material fades into, the key light and the fill.
