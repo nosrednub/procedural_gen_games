@@ -335,12 +335,14 @@ test('the cuff rides up as the arm reaches, and settles back', async ({ trip: pa
   await start(page, 'ride');
   await wear(page, 'long');
   const ride = () => page.evaluate(() => (window as any).__rt.arm.mat.uniforms.uRide.value * 1000);
+  // (The body sways with the car, so an arm held in one place still bends and straightens a little: the cuff
+  // is 1.4 to 5.6 mm up it near by, 7.7 to 8.5 mm reaching.)
   await settle(page, { tip: [760, 480] });
-  const near = await ride();
+  expect(await ride(), 'mm, near by').toBeLessThan(6.5);
   await settle(page, { tip: [600, 230] });
-  expect(await ride(), 'mm').toBeGreaterThan(near + 2);
+  expect(await ride(), 'mm, reaching').toBeGreaterThan(7);
   await settle(page, { tip: [760, 480] });
-  expect(await ride()).toBeLessThan(near + 0.5);
+  expect(await ride(), 'mm, near by again').toBeLessThan(6.5);
 });
 
 for (const [weather, top, kind] of [['heavyrain', 'a rain jacket', 4], ['snow', 'a jumper', 3]] as const)
