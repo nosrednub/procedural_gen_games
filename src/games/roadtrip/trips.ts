@@ -1,5 +1,5 @@
-// Special trips: drives through a world of their own (under a mountain, and one day under the sea or
-// over the moon), chosen on the start card or with ?trip=<id>. This file is the only thing the rest of
+// Special trips: drives through a world of their own (under a mountain, under the sea, on
+// the moon), chosen on the start card or with ?trip=<id>. This file is the only thing the rest of
 // the game asks, and it is small: each trip's code is a chunk of its own, fetched only when it is chosen,
 // so the open road carries none of it.
 //
@@ -59,6 +59,8 @@ export interface TripWorld {
   light(sky: Sky, car: CarView, t: number): void;
   /** 0..1 the hand is in water, not air: it drifts, slower and softer (hand3d.ts aero). */
   readonly water?: number;
+  /** 0..1 things weigh little and nothing blows: the hand floats up (hand3d.ts aero). */
+  readonly rise?: number;
 }
 /** What a trip's own module exports as `trip`. */
 export interface TripMaker {
@@ -69,6 +71,8 @@ export interface TripMaker {
   outside?: Orbit;
   /** Something of its own laid over the finished picture (compose.ts finishWith). */
   finish?: Finish;
+  /** What the car's mirrors show behind it: the sky's three colours down to the horizon, and the land's three from there (cabin-front.ts MIRROR). */
+  mirror?: { sky: readonly [string, string, string]; land: readonly [string, string, string] };
   /** The ground, needed before the rest is built (the car's first look at the world). */
   ground(route: Route, seed: number): Ground;
   build(c: DecorCtx, ground: Ground): TripWorld;
@@ -127,6 +131,23 @@ export const TRIPS: readonly TripInfo[] = [
     // Floating: wide, slow, bright chords with the top taken off them.
     mood: { scale: 'lydian', roots: [48, 53, 55], bpm: [46, 54], lead: 'marimba', bed: 'road', padCutoff: 640, density: 0.24, style: 'ambient' },
     load: () => import('./trip-sea'),
+  },
+  {
+    id: 'moon',
+    name: 'On the moon',
+    region: 'On the moon',
+    intro: 'Up a ramp through the clouds, out among the stars, and down onto the moon. Reach out of the window: follow the lamp cable, ring the crystals, send the floating stones drifting.',
+    places: {
+      up: { name: 'The way up', color: '#d98a6a' },
+      plain: { name: 'The quiet plain', color: '#a9a6b8' },
+      landing: { name: 'The old landing place', color: '#d9ab4a' },
+      town: { name: 'The moon town', color: '#5fae9a' },
+      canyon: { name: 'The crystal canyon', color: '#5cc0d8' },
+      far: { name: 'The far side', color: '#6a62b0' },
+    },
+    // Hushed: long high chords a long way apart.
+    mood: { scale: 'lydian', roots: [50, 45, 52], bpm: [40, 46], lead: 'celesta', bed: 'road', padCutoff: 720, density: 0.18, style: 'ambient' },
+    load: () => import('./trip-moon'),
   },
 ];
 

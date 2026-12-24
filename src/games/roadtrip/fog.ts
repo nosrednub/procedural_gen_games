@@ -132,9 +132,14 @@ install();
  * An air of its own for a special trip (the sea's water): `pars` stands in for ATMO_GLSL (it must give the
  * same two functions, atmoSky and atmoAir), `end` for the last step of every material. It is told what it
  * needs through the same eight vec4s, which the trip then fills. Before any material is compiled.
+ * `vert`, if given, is the last step of every vertex: it may move gl_Position (the moon curves away close by).
  */
-export function ownAir(pars: string, end: string): void {
+export function ownAir(pars: string, end: string, vert = ''): void {
   const C = THREE.ShaderChunk as unknown as Record<string, string>;
+  if (vert) {
+    C.fog_pars_vertex = PARS_V.replace('#endif', () => '  uniform vec4 fogAtmo[8];\n#endif');
+    C.fog_vertex = VERT.replace('#endif', () => `${vert}\n#endif`);
+  }
   C.fog_pars_fragment = PARS_F.replace(ATMO_GLSL, () => pars);
   C.fog_fragment = `#ifdef USE_FOG\n${end}\n#endif`;
 }

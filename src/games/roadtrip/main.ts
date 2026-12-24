@@ -28,6 +28,7 @@ import { ui } from './ui';
 import { touch, touchStep } from './touch-input';
 import { cam, camStep, toggleCam } from './cam-input';
 import { paintInterior, paintLight, paintGlow } from './interior';
+import { MIRROR } from './cabin-front';
 import { Head } from './head';
 import { Hand3D, REST_TIP, REST_LIFT, handAngle as aim } from './hand3d';
 import { HandAir } from './hand-air';
@@ -189,6 +190,7 @@ const route = new Route(seed, trip?.plan(seed));
 const world = new THREE.Group(); // shifted by minus the car's position every frame
 scene.add(world);
 if (trip?.finish) pass.finishWith(trip.finish);
+if (trip?.mirror) Object.assign(MIRROR, trip.mirror);
 const land: Ground = trip ? trip.ground(route, seed) : new Land(route, seed);
 const strips = new Strips(route, seed);
 world.add(land.root, strips.root);
@@ -582,6 +584,7 @@ function step(dt: number) {
   let pt = perf.now();
   drive.update(dt, t);
   handAir.water = tripWorld?.water ?? 0;
+  handAir.rise = tripWorld?.rise ?? 0;
   handAir.update(dt, drive.s, drive.v, tunnelLight.k, !!route.crossingAt(drive.s));
   // Plan the road well past the farthest land, so no hill is ever built over where the road will go.
   route.ensure(drive.s + 7000);
@@ -991,7 +994,7 @@ Object.assign(window, {
       return hits;
     },
     get hand() {
-      return { handX, handY, tilt: handTilt, palm: handPalm, air: { buffet: handAir.buffet, gust: handAir.gust, tunnel: handAir.tunnel, bridge: handAir.bridge, water: handAir.water, k: arm.airK }, tip: [...handTip], drawn: arm.tipAt, ms: arm.ms, outside: arm.outside, gesture: (k: 'spread' | 'wave') => arm.poke(k), following, score: play.score, mode, intent, pose: play.pose, targets: play.targets.map((x) => `${x.name}:${Math.round(x.err)}`) };
+      return { handX, handY, tilt: handTilt, palm: handPalm, air: { buffet: handAir.buffet, gust: handAir.gust, tunnel: handAir.tunnel, bridge: handAir.bridge, water: handAir.water, rise: handAir.rise, k: arm.airK }, tip: [...handTip], drawn: arm.tipAt, ms: arm.ms, outside: arm.outside, gesture: (k: 'spread' | 'wave') => arm.poke(k), following, score: play.score, mode, intent, pose: play.pose, targets: play.targets.map((x) => `${x.name}:${Math.round(x.err)}`) };
     },
     step(n: number, dt = 1 / 60) {
       for (let k = 0; k < n; k++) (step(dt), k < n - 1 && pose());

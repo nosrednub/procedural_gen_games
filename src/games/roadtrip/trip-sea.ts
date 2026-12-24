@@ -76,6 +76,7 @@ class SeaGround extends TripStream<Piece> {
 export const trip: TripMaker = {
   day: 0.2,
   finish: FINISH,
+  mirror: { sky: ['#8fdcd8', '#4fb4c4', '#3f9ab4'], land: ['#c8c0a0', '#a8a890', '#7f8f88'] },
   outside: { yaw: -2.35, pitch: 0.17, dist: 9.4 },
   plan: (seed) => new SeaPlan(seed),
   ground: (route) => new SeaGround(route, route.plan as SeaPlan),

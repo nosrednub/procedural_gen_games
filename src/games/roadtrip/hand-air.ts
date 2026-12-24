@@ -33,6 +33,8 @@ export interface AirNow {
   bridge: number;
   /** 0..1 it is water, not air (a trip under the sea). */
   water: number;
+  /** 0..1 things weigh little and there is no air (a trip on the moon): nothing blows, and the hand floats up. */
+  rise: number;
 }
 
 export class HandAir implements AirNow {
@@ -40,6 +42,7 @@ export class HandAir implements AirNow {
   tunnel = 0;
   bridge = 0;
   water = 0;
+  rise = 0;
   /** The bow wave's strongest push lately (0..1), for the sound and the tests. */
   gust = 0;
 

@@ -6,17 +6,12 @@
 // Places bend gently to the right, so what they hold lies in the child's window, and the road turns back
 // toward the end of each.
 import { RNG, hash3, clamp, lerp, smoothstep, makeNoise2D } from '../../engine/rng';
+import { Places, through, type PlaceOf } from './trip-plan';
 import type { RoadLayer, RoadPlan } from './trips';
 
 export type PlaceKind = 'beach' | 'coral' | 'kelp' | 'city' | 'wreck' | 'edge' | 'jelly';
 
-export interface Place {
-  i: number;
-  kind: PlaceKind;
-  seed: number;
-  s0: number;
-  s1: number;
-}
+export type Place = PlaceOf<PlaceKind>;
 
 /** The sea's surface, world y (the trip starts on the beach at 0). */
 export const SEA = -2.4;
@@ -61,33 +56,16 @@ const BEACH = 430;
  */
 const DOWN: [number, number][] = [[0, 0], [96, 0], [SHORE, SEA - 0.02], [217, SEA - 0.86], [UNDER, SEA - 1.8], [UNDER + 40, SEA - 4], [BEACH, SEA - 9]];
 
-/** A smooth line through rising (or falling) points: no bump, no overshoot. */
-function through(P: [number, number][], x: number): number {
-  if (x <= P[0][0]) return P[0][1];
-  const n = P.length - 1;
-  if (x >= P[n][0]) return P[n][1];
-  let i = 0;
-  while (x > P[i + 1][0]) i++;
-  const m = (k: number) => {
-    if (k <= 0 || k >= n) return 0;
-    const a = (P[k][1] - P[k - 1][1]) / (P[k][0] - P[k - 1][0]), b = (P[k + 1][1] - P[k][1]) / (P[k + 1][0] - P[k][0]);
-    return a * b <= 0 ? 0 : (2 * a * b) / (a + b);
-  };
-  const h = P[i + 1][0] - P[i][0], t = (x - P[i][0]) / h;
-  const t2 = t * t, t3 = t2 * t;
-  return (2 * t3 - 3 * t2 + 1) * P[i][1] + (t3 - 2 * t2 + t) * h * m(i) + (3 * t2 - 2 * t3) * P[i + 1][1] + (t3 - t2) * h * m(i + 1);
-}
-
 /** How far up the beach the water's edge is at d across, against the road: a wide bay, curving in from the right. */
 export const bay = (d: number): number => (d > 0 ? 34 * smoothstep(6, 120, d) : 10 * smoothstep(6, 70, -d));
 
-export class SeaPlan implements RoadPlan {
-  readonly places: Place[] = [];
+export class SeaPlan extends Places<PlaceKind> implements RoadPlan {
   readonly noise: ReturnType<typeof makeNoise2D>;
   private rng: RNG;
   private queue: PlaceKind[] = ['beach', 'coral', 'kelp', 'city', 'wreck', 'edge', 'jelly'];
 
   constructor(readonly seed: number) {
+    super(EASE);
     this.rng = new RNG(hash3(seed, 911, 1));
     this.noise = makeNoise2D(new RNG(hash3(seed, 911, 2)));
   }
@@ -136,32 +114,9 @@ export class SeaPlan implements RoadPlan {
     r.done(kind, 'sweep', (q) => lerp(y0, y, smoothstep(s0, s0 + 300, q)));
   }
 
-  /** The place at road position s (the road there must be planned). */
-  placeAt(s: number): Place {
-    const P = this.places;
-    let lo = 0;
-    let hi = P.length - 1;
-    while (lo < hi) {
-      const m = (lo + hi + 1) >> 1;
-      if (P[m].s0 <= s) lo = m;
-      else hi = m - 1;
-    }
-    return P[lo];
-  }
-  /** The places that share s: the one it is in, its nearer neighbour, and how much of that one there is (0..0.5). */
-  mix(s: number, ease = EASE): { a: Place; b: Place; k: number } {
-    const a = this.placeAt(s);
-    const up = s > (a.s0 + a.s1) / 2;
-    const b = this.places[a.i + (up ? 1 : -1)] ?? a;
-    const d = up ? a.s1 - s : s - a.s0;
-    // (The beach goes on as a beach right to its end: the road's own fall is all in it.)
-    const e = a.kind === 'beach' || b.kind === 'beach' ? 60 : ease;
-    return { a, b, k: 0.5 * (1 - smoothstep(0, e, d)) };
-  }
-  /** How much of a place there is at s (0..1). */
-  amount(s: number, kind: PlaceKind, ease = EASE): number {
-    const m = this.mix(s, ease);
-    return (m.a.kind === kind ? 1 - m.k : 0) + (m.b.kind === kind ? m.k : 0);
+  /** (The beach goes on as a beach right to its end: the road's own fall is all in it.) */
+  protected override easeOf(a: Place, b: Place, ease: number): number {
+    return a.kind === 'beach' || b.kind === 'beach' ? 60 : ease;
   }
 
   private sh: Shape = { ...SHAPES.coral };
