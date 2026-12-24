@@ -198,15 +198,20 @@ export function paintAPillar(P: Painter): void {
   P.stroke(pil, PAL.line, 2, 0.95);
 }
 
+/** What lies behind the car, as the mirrors show it: the sky from its top down to the horizon, and the land from there toward us (a special trip has its own: trips.ts `mirror`). */
+export const MIRROR: { sky: readonly [string, string, string]; land: readonly [string, string, string] } = {
+  sky: ['#a9bfcc', '#d8cdb8', '#e8c9a0'],
+  land: ['#8a8a5a', '#76784c', '#5e6440'],
+};
 /** The road behind, seen in a mirror: sky, a strip of land, the road narrowing to a point. */
 export function mirrorView(P: Painter, glass: Path2D, cx: number, cy: number, w: number, h: number, flip = 1): void {
   within(P, glass, () => {
     const top = cy - h / 2;
     const hz = cy - h * 0.08;
-    P.fill(glass, P.lin(0, top, 0, hz, [[0, '#a9bfcc'], [0.6, '#d8cdb8'], [1, '#e8c9a0']]));
+    P.fill(glass, P.lin(0, top, 0, hz, [[0, MIRROR.sky[0]], [0.6, MIRROR.sky[1]], [1, MIRROR.sky[2]]]));
     // Fields to the horizon.
     const land = poly(P, [[cx - w, hz], [cx + w, hz], [cx + w, cy + h], [cx - w, cy + h]]);
-    bands(P, land, 0, hz, 0, cy + h / 2, ['#8a8a5a', '#76784c', '#5e6440'], [0, 0.3, 0.7], 2);
+    bands(P, land, 0, hz, 0, cy + h / 2, [...MIRROR.land], [0, 0.3, 0.7], 2);
     // The road, widening toward the mirror.
     const vx = cx + flip * w * 0.08;
     const road = poly(P, [[vx - 1, hz], [vx + 1, hz], [vx + flip * w * 0.5, cy + h], [vx - flip * w * 0.5, cy + h]]);

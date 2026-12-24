@@ -1,75 +1,12 @@
-// Under the sea: what grows. Everything here is one sheet bent into a shape (`skin`): a dome, a tube, a fan, a
+// Under the sea: what grows. Everything here is one sheet bent into a shape (trip-shape.ts `skin`): a dome, a tube, a fan, a
 // blade. A corner carries how it is painted and how far the water moves it (trip-sea-mat.ts KIND).
 import * as THREE from 'three';
 import type { RNG } from '../../engine/rng';
 import type { Solid, V3 } from './trip-geo';
 import { KIND } from './trip-sea-mat';
+import { TAU, hex, rock, skin, tube, wobble } from './trip-shape';
 
-export const hex = (h: number) => new THREE.Color(h);
-const TAU = Math.PI * 2;
-type Tag = (u: number, v: number) => [number, number];
-
-/**
- * A sheet of `nu` by `nv` squares: `f(u, v)` puts each corner (0..1 both ways). `kind` says what it is, `tag` its
- * two numbers. `round`: its v edges meet (a tube, a dome).
- */
-export function skin(g: Solid, nu: number, nv: number, f: (u: number, v: number) => V3, col: (u: number, v: number) => THREE.Color, kind: number, tag: Tag = () => [0, 0], round = true, em = 0): void {
-  const W = nv + 1;
-  const P: V3[] = [];
-  for (let i = 0; i <= nu; i++) for (let j = 0; j <= nv; j++) P.push(f(i / nu, round && j === nv ? 0 : j / nv));
-  const base = g.count;
-  for (let i = 0; i <= nu; i++)
-    for (let j = 0; j <= nv; j++) {
-      const a = P[Math.max(0, i - 1) * W + j], b = P[Math.min(nu, i + 1) * W + j];
-      const j0 = j > 0 ? j - 1 : round ? nv - 1 : 0, j1 = j < nv ? j + 1 : round ? 1 : nv;
-      const c = P[i * W + j0], d = P[i * W + j1];
-      const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = d[0] - c[0], vy = d[1] - c[1], vz = d[2] - c[2];
-      let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-      if (Math.abs(nx) + Math.abs(ny) + Math.abs(nz) < 1e-9) (nx = 0), (ny = 1), (nz = 0);
-      const p = P[i * W + j];
-      const t = tag(i / nu, j / nv);
-      g.vert(p[0], p[1], p[2], nx, ny, nz, col(i / nu, j / nv), em, t[0], t[1], 0, kind);
-    }
-  for (let i = 0; i < nu; i++)
-    for (let j = 0; j < nv; j++) {
-      const k = base + i * W + j;
-      g.tri(k, k + W, k + W + 1);
-      g.tri(k, k + W + 1, k + 1);
-    }
-}
-/** A closed shape's outside must turn its face outward for the light: a tube along points, `r(t)` thick. */
-export function tube(g: Solid, pts: readonly V3[], r: (t: number) => number, sides: number, col: (t: number) => THREE.Color, kind: number, tag: Tag = () => [0, 0], em = 0): void {
-  const n = pts.length - 1;
-  skin(g, n, sides, (u, v) => {
-    const i = Math.round(u * n);
-    const a = pts[Math.max(0, i - 1)], b = pts[Math.min(n, i + 1)], p = pts[i];
-    const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], L = Math.hypot(dx, dy, dz) || 1;
-    // Two ways across it.
-    const flat = Math.hypot(dx, dz) / L;
-    let px = 1, pz = 0;
-    if (flat > 0.2) (px = -dz / (flat * L)), (pz = dx / (flat * L));
-    const qx = (dy * pz) / L, qy = (dz * px - dx * pz) / L, qz = (-dy * px) / L;
-    const c = Math.cos(v * TAU) * r(u), s = Math.sin(v * TAU) * r(u);
-    return [p[0] + px * c + qx * s, p[1] + qy * s, p[2] + pz * c + qz * s];
-  }, (u) => col(u), kind, tag, true, em);
-}
-const wobble = (rng: RNG, k: number) => {
-  const a = rng.range(0, 9), b = rng.range(0, 9), c = rng.range(0, 9);
-  return (x: number, y: number, z: number) => 1 + k * (Math.sin(x * 2.3 + a) * Math.cos(z * 2.9 + b) * 0.6 + Math.sin(y * 3.7 + c + x * 1.7) * 0.4);
-};
-
-/** A boulder, or a hump of coral rock: `r` wide, `h` high, sunk a little in the ground. Gives back where on it a point is (`e` down from the top, `a` round it, radians). */
-export function rock(g: Solid, at: V3, r: number, h: number, rng: RNG, c: THREE.Color, top = c, kind: number = KIND.ROCK, k = 0.24, x = 0): (e: number, a: number) => V3 {
-  const w = wobble(rng, k), sq = rng.range(0.75, 1.2), n = r > 2.5 ? 12 : 9;
-  const t = new THREE.Color();
-  const on = (a: number, b: number): V3 => {
-    const X = Math.sin(a) * Math.cos(b), Y = Math.cos(a), Z = Math.sin(a) * Math.sin(b);
-    const q = w(X, Y, Z);
-    return [at[0] + X * r * q, at[1] + Y * h * q, at[2] + Z * r * sq * q];
-  };
-  skin(g, r > 2.5 ? 7 : 5, n, (u, v) => on((0.02 + 0.98 * u) * 1.75, v * TAU), (u) => t.copy(top).lerp(c, Math.min(1, u * 1.7)), kind, () => [x, 0]);
-  return on;
-}
+export { hex, skin, tube, rock };
 /** A knob of young coral, for covering a lot of rock with little: six-sided, a bright top. */
 export function knob(g: Solid, at: V3, r: number, h: number, c: THREE.Color, top: THREE.Color): void {
   const b = g.count, a0 = at[0] * 7 + at[2] * 3;
