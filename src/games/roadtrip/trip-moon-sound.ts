@@ -78,7 +78,10 @@ export class MoonSound {
   touch(k: Touched, pan: number, n: number): void {
     this.note(k);
     const S = this.syn;
-    if (!S) return;
+    // (Not every one the hand passes: it is a quiet place, and a note wants room to die away in.)
+    if (!S || S.now < (this.next[k] ?? 0)) return;
+    this.next[k] = S.now + (k === 'crystal' ? rand(0.9, 1.5) : 0.4);
+    this.note(`${k} heard`);
     if (k === 'crystal') {
       const f = NOTES[n % NOTES.length];
       this.bell(f, 0.05, pan);

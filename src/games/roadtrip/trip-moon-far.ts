@@ -144,7 +144,7 @@ export class Luna {
     const R = this.c.route, o = this.plan.peak(pl);
     // (Ahead along the road from where she was woken, across it, and up.)
     const s0 = this.wakes(pl);
-    const K: [number, number, number, number][] = [[0, o.s, o.d, o.h + 1.5], [3.5, o.s, o.d, o.h + 2], [8, o.s - 8, o.d - 14, o.h + 13], [14, s0 + 236, 138, 31], [20, s0 + 326, 134, 33], [26, s0 + 414, 142, 38], [33, s0 + 545, 185, 74], [42, s0 + 790, 360, 260], [56, s0 + 1350, 900, 900], [70, s0 + 2000, 1700, 1900]];
+    const K: [number, number, number, number][] = [[0, o.s, o.d, o.h + 1.5], [3.5, o.s, o.d, o.h + 2], [8, o.s - 8, o.d - 8, o.h + 6], [14, s0 + 236, 138, 31], [20, s0 + 326, 134, 33], [26, s0 + 414, 142, 38], [33, s0 + 545, 185, 74], [42, s0 + 790, 360, 260], [56, s0 + 1350, 900, 900], [70, s0 + 2000, 1700, 1900]];
     let i = 0;
     while (i < K.length - 2 && K[i + 1][0] < T) i++;
     const g = (j: number) => K[clamp(j, 0, K.length - 1)], A = g(i), B = g(i + 1), h = B[0] - A[0], u = clamp((T - A[0]) / h, 0, 1);

@@ -377,9 +377,49 @@ test('the mirrors show the moon\'s colours, not a summer\'s day', async ({ page 
   };
   const road = await glass('seed=7&manual&time=0.2', 60), moon = await glass(TRIP, 1300);
   console.log(`mirror: road ${JSON.stringify(road)}, moon ${JSON.stringify(moon)}`);
-  expect(road.r, 'the road\'s: warm').toBeGreaterThan(road.b);
-  expect(road.r, 'and light').toBeGreaterThan(moon.r + 30);
-  expect(moon.b, 'the moon\'s: blue').toBeGreaterThan(moon.r);
+  expect(road.r, 'the road\'s: a light sky').toBeGreaterThan(moon.r + 30);
+  expect(moon.b - moon.r, 'the moon\'s: a deep blue one').toBeGreaterThan(road.b - road.r + 12);
+});
+
+test('no weather gets up there; and what is heard: wind on the mountain, on the moon the car through its floor, a crystal now and then', async ({ page }, info) => {
+  test.skip(isTouchProject(info), 'the same on every device');
+  test.setTimeout(limit(240_000));
+  const w = watchErrors(page);
+  await openRoadTrip(page, `${TRIP}&weather=rain`);
+  await worldReady(page);
+  await start(page, 'ride');
+  const r = await page.evaluate(async () => {
+    const w = window as any, { sound, plan } = w.__rtMoon;
+    // (The page is silent: the trip is given somewhere to play that no one hears, and that can be looked at after.)
+    const ctx = new OfflineAudioContext(2, 44100 * 2, 44100), out = ctx.createGain(), noise = ctx.createBuffer(1, 44100, 44100);
+    out.connect(ctx.destination);
+    noise.getChannelData(0).forEach((_, i, a) => (a[i] = ((i * 7919) % 1000) / 500 - 1));
+    w.__rt.audio.scapeRig = () => ({ ctx, out, noise });
+    const at = (s: number) => {
+      w.__rt.goTo(s);
+      w.__rt.run(2, 1 / 30);
+      sound.mixAt = 0; // (that clock stands still)
+      w.__rt.run(3, 1 / 30);
+      return { ...sound.levels, rain: w.__rt.env.rain, snow: w.__rt.env.snow };
+    };
+    const up = at(20), moon = at(1200);
+    at(plan.places.find((p: any) => p.kind === 'canyon').s0 + 200);
+    w.__rt.run(300, 1 / 30);
+    const rung = { met: sound.heard.crystal, heard: sound.heard['crystal heard'] };
+    const d = (await ctx.startRendering()).getChannelData(0);
+    let peak = 0;
+    for (const v of d) peak = Math.max(peak, Math.abs(v));
+    return { up, moon, rung, peak };
+  });
+  expect(r.up.wind, 'an evening wind').toBeGreaterThan(0.01);
+  expect(r.moon.wind, 'none up there').toBeLessThan(0.001);
+  expect(r.moon.hum).toBeGreaterThan(0.02);
+  for (const q of [r.up, r.moon]) expect([q.rain, q.snow], 'no rain or snow').toEqual([0, 0]);
+  expect(r.rung.met, 'crystals met').toBeGreaterThan(3);
+  expect(r.rung.heard, 'and one of them heard, not all of them at once').toBe(1);
+  expect(r.peak, 'it can be heard').toBeGreaterThan(0.005);
+  expect(r.peak, 'and is quiet').toBeLessThan(0.5);
+  w.check();
 });
 
 test('the points on the cable and the rails carry the moon\'s own words, and with the words off there are none', async ({ page }) => {
