@@ -20,7 +20,7 @@ const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 const smooth = (k: number) => k * k * (3 - 2 * k);
 /** Where the orbit looks (car coordinates: the middle of the car, a little forward). */
 const AIM = new THREE.Vector3(0.6, 1.0, 0.1);
-type Orbit = { yaw: number; pitch: number; dist: number };
+export type Orbit = { yaw: number; pitch: number; dist: number };
 /** Where the view steps out to: behind and to the right (the child's side), near enough to see the window wind up. */
 const CHASE: Orbit = { yaw: 2.3, pitch: 0.2, dist: 8.2 };
 /** 1-4: the child's side, the rear quarter, the front quarter, high above. */
@@ -96,6 +96,9 @@ export class OutsideView {
   private brake = 0;
   private touch = touchy();
   private cardT = 0;
+
+  /** Where a special trip has the view settle (trips.ts): it still steps out on the child's side, then goes round to there. */
+  settle: Orbit | null = null;
 
   constructor(private host: OutsideHost) {
     host.group.add(this.camera);
@@ -206,7 +209,7 @@ export class OutsideView {
     this.want = on;
     if (on) {
       Object.assign(this, { yaw: CHASE.yaw, pitch: CHASE.pitch, dist: CHASE.dist });
-      this.goal = null;
+      this.goal = this.settle;
       this.showHint(5);
     } else this.hintT = 0;
     this.keys.clear();

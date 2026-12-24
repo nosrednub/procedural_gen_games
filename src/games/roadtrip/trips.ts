@@ -13,6 +13,8 @@ import type { DecorCtx, Decor } from './decor';
 import type { CarView } from './land';
 import type { Route, Stretch, RoadKind } from './route';
 import type { Sky } from './sky';
+import type { Orbit } from './outside-view';
+import type { Finish } from './compose';
 import { BIOME_NAMES } from './ui-achievements';
 
 /** Lays the road for a trip (the Route asks for one stretch at a time). */
@@ -55,12 +57,18 @@ export interface TripWorld {
   aim(): number | null;
   /** The light and the air, every frame, after the sky has set the (standing) hour's. */
   light(sky: Sky, car: CarView, t: number): void;
+  /** 0..1 the hand is in water, not air: it drifts, slower and softer (hand3d.ts aero). */
+  readonly water?: number;
 }
 /** What a trip's own module exports as `trip`. */
 export interface TripMaker {
   plan(seed: number): RoadPlan;
   /** The hour that stands still while it lasts (sky.ts 0..1), so it looks the same whenever it is driven. */
   day: number;
+  /** Where the view from outside the car settles (outside-view.ts): so that it faces what there is to see. */
+  outside?: Orbit;
+  /** Something of its own laid over the finished picture (compose.ts finishWith). */
+  finish?: Finish;
   /** The ground, needed before the rest is built (the car's first look at the world). */
   ground(route: Route, seed: number): Ground;
   build(c: DecorCtx, ground: Ground): TripWorld;
@@ -77,6 +85,8 @@ export interface TripInfo {
   /** Shown over the place's name on its card. */
   region: string;
   places: Record<string, TripPlace>;
+  /** Two sentences for the start card, in place of the open road's. */
+  intro: string;
   /** Its music (with its own `style`, kept all the way). */
   mood: Mood;
   load(): Promise<{ trip: TripMaker }>;
@@ -87,6 +97,7 @@ export const TRIPS: readonly TripInfo[] = [
     id: 'cavern',
     name: 'Under the mountain',
     region: 'Under the mountain',
+    intro: 'Down a lamplit passage and out into a cavern as big as a valley. Hold your hand to the window and trace what goes by: the rope, the lantern cables, crystals that ring.',
     places: {
       down: { name: 'The way down', color: '#a8794a' },
       hall: { name: 'The great cavern', color: '#4d7f9c' },
@@ -98,6 +109,24 @@ export const TRIPS: readonly TripInfo[] = [
     // Slow, spare and glassy, with room for the echoes.
     mood: { scale: 'dorian', roots: [45, 48, 50], bpm: [48, 56], lead: 'celesta', bed: 'road', padCutoff: 820, density: 0.28, style: 'ambient' },
     load: () => import('./trip-cavern'),
+  },
+  {
+    id: 'sea',
+    name: 'Under the sea',
+    region: 'Under the sea',
+    intro: 'Down the beach, into the water, and on along the bottom of the sea. Put your hand out of the window and trail it through the kelp, the bubbles and the shoals going by.',
+    places: {
+      beach: { name: 'Down the beach', color: '#e3bf6e' },
+      coral: { name: 'The coral gardens', color: '#e08a72' },
+      kelp: { name: 'The kelp forest', color: '#7fa04a' },
+      city: { name: 'The sunken city', color: '#5fa9b8' },
+      wreck: { name: 'The old wreck', color: '#9a7a58' },
+      edge: { name: 'The blue edge', color: '#3a78c4' },
+      jelly: { name: 'The jelly lights', color: '#8a7fd0' },
+    },
+    // Floating: wide, slow, bright chords with the top taken off them.
+    mood: { scale: 'lydian', roots: [48, 53, 55], bpm: [46, 54], lead: 'marimba', bed: 'road', padCutoff: 640, density: 0.24, style: 'ambient' },
+    load: () => import('./trip-sea'),
   },
 ];
 

@@ -128,6 +128,17 @@ function install(): void {
 }
 install();
 
+/**
+ * An air of its own for a special trip (the sea's water): `pars` stands in for ATMO_GLSL (it must give the
+ * same two functions, atmoSky and atmoAir), `end` for the last step of every material. It is told what it
+ * needs through the same eight vec4s, which the trip then fills. Before any material is compiled.
+ */
+export function ownAir(pars: string, end: string): void {
+  const C = THREE.ShaderChunk as unknown as Record<string, string>;
+  C.fog_pars_fragment = PARS_F.replace(ATMO_GLSL, () => pars);
+  C.fog_fragment = `#ifdef USE_FOG\n${end}\n#endif`;
+}
+
 /** ShaderMaterials in the scene that have fog on but no atmosphere uniform (they fall back to plain linear fog). */
 export function auditFog(scene: THREE.Object3D): string[] {
   const out = new Set<string>();

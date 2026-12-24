@@ -28,12 +28,15 @@ export interface AirNow {
   /** 0..1 in a tunnel, and out on a bridge (eased). */
   tunnel: number;
   bridge: number;
+  /** 0..1 it is water, not air (a trip under the sea). */
+  water: number;
 }
 
 export class HandAir implements AirNow {
   buffet = 0;
   tunnel = 0;
   bridge = 0;
+  water = 0;
   /** The bow wave's strongest push lately (0..1), for the sound and the tests. */
   gust = 0;
 
@@ -62,7 +65,8 @@ export class HandAir implements AirNow {
     this.buffet = f;
     this.gust = Math.max(Math.min(1, Math.abs(f) / 1.2), this.gust - dt * 1.5);
     const ease = (a: number, b: number, r: number) => a + (b - a) * Math.min(1, dt * r);
-    this.tunnel = ease(this.tunnel, Math.min(1, Math.max(0, tunnelK)), 3);
+    // (Under water a lamp's light is a tunnel's, but not its churn.)
+    this.tunnel = ease(this.tunnel, Math.min(1, Math.max(0, tunnelK)) * (1 - this.water), 3);
     this.bridge = ease(this.bridge, onBridge ? 1 : 0, 1.2);
   }
 }

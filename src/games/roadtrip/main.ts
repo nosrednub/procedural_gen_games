@@ -187,6 +187,7 @@ const trip = (await tripReady)?.trip ?? null;
 const route = new Route(seed, trip?.plan(seed));
 const world = new THREE.Group(); // shifted by minus the car's position every frame
 scene.add(world);
+if (trip?.finish) pass.finishWith(trip.finish);
 const land: Ground = trip ? trip.ground(route, seed) : new Land(route, seed);
 const strips = new Strips(route, seed);
 world.add(land.root, strips.root);
@@ -207,6 +208,7 @@ car.body.add(arm.root);
 pass.hand = arm;
 // O: the view from outside the car (outside-view.ts); its body also casts the car's shadow from inside.
 const outside = new OutsideView({ group: car.group, inside: car.camera, paint: car.paint });
+outside.settle = trip?.outside ?? null;
 const drive = new Drive(route, num('s') ?? 30);
 const view: CarView = { x: 0, z: 0, s: drive.s, h: 0, speed: 0, night: 0 };
 await breathe();
@@ -576,6 +578,7 @@ function step(dt: number) {
   }
   let pt = perf.now();
   drive.update(dt, t);
+  handAir.water = tripWorld?.water ?? 0;
   handAir.update(dt, drive.s, drive.v, tunnelLight.k, !!route.crossingAt(drive.s));
   // Plan the road well past the farthest land, so no hill is ever built over where the road will go.
   route.ensure(drive.s + 7000);

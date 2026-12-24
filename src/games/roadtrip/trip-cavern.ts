@@ -166,6 +166,7 @@ const warmAll = (): Warm => warmOf(Object.values(tripMats()).filter((m): m is TH
 
 export const trip: TripMaker = {
   day: 0.15,
+  outside: { yaw: -2.35, pitch: 0.2, dist: 8.6 },
   plan: (seed) => new CavernPlan(seed),
   ground: (route) => new CavernGround(route, route.plan as CavernPlan),
   build(c: DecorCtx, ground: Ground): TripWorld {
