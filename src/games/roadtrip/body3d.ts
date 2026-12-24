@@ -1114,10 +1114,14 @@ export class Body3D {
     const h = q - Math.floor(q);
     const at = (row: number) => T.r[row * GRID_A + i] * (1 - h) + T.r[row * GRID_A + j] * h;
     const r = at(n) * (1 - f) + at(n + 1) * f;
-    // (The skin's slope along the leg, over a hand's breadth: the palm bridges the small folds.)
-    const lo = Math.max(0, n - 3);
-    const hi = Math.min(T.rows - 1, n + 4);
-    const sl = (at(hi) - at(lo)) / ((hi - lo) * GRID);
+    // (The skin's slope along the leg, over a hand's breadth: the palm bridges the small folds. Between the rows' own, as
+    // the skin is: a spot sliding along the leg would tip the hand from one row to the next with a jerk.)
+    const slope = (row: number) => {
+      const lo = Math.max(0, row - 3);
+      const hi = Math.min(T.rows - 1, row + 4);
+      return (at(hi) - at(lo)) / ((hi - lo) * GRID);
+    };
+    const sl = slope(n) * (1 - f) + slope(Math.min(T.rows - 2, n + 1)) * f;
     const c = Math.cos(a);
     const s = Math.sin(a);
     const x = u - (u > L1 ? L1 : 0);
@@ -1188,6 +1192,8 @@ export class Body3D {
   readonly shoulderAt = new THREE.Vector3();
   /** How far the hips have slid forward on the seat after a shoulder reaching far (car space, m). */
   readonly scoot = new THREE.Vector3();
+  /** 0..1 how excited the legs are by now (they follow the mood). */
+  private stir = 0;
   /** The torso's stretch below the chest (1 as built). */
   stretch = 1;
   /** The shoulders' ball, the joint in the torso's bind space and its radius, and the T-shirt's and the shorts' hems (for testing). */
@@ -1210,7 +1216,10 @@ export class Body3D {
     const dt = this.lastT < 0 ? 1 / 60 : clamp(t - this.lastT, 0, 0.1);
     this.lastT = t;
     const F = Body3D.force;
-    const ex = F?.excite ?? BODY_NOW.excite;
+    // (Excitement comes at once, as felt; the legs take a moment to be got going, or knees drawn up asleep would start
+    // down at full speed within a frame, and the hand that lies on them with them.)
+    this.stir += (BODY_NOW.excite - this.stir) * Math.min(1, dt * 14);
+    const ex = F?.excite ?? this.stir;
     const bo = (F?.bored ?? BODY_NOW.bored) * (1 - ex);
     const sl = (F?.sleepy ?? BODY_NOW.sleepy) * (1 - ex);
     const calm = clamp(1 - ex - bo - sl, 0, 1);
