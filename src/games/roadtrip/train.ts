@@ -762,8 +762,9 @@ export function buildRailway(c: DecorCtx, p: RailwayPlan): Sight {
         for (const l of q.lensB) l.visible = flash === 1;
         const toStop = q.stopS - car.s;
         if (flash >= 0 && toStop > -60 && toStop < 400) bell = Math.max(bell, 1 - Math.max(0, toStop) / 400);
-        // The car waits at the line while the lights flash (if it can still stop there).
-        if ((q.want || q.down > 0.05) && toStop > 0.5 && toStop < 300 && toStop > (car.speed * car.speed) / 8 - 2) limitSpeed('level crossing', stopSpeed(Math.max(0, toStop - 0.5)), 0.4, 0.25);
+        // The car waits at the line while the lights flash (if it can still stop there). (And stays there: with long frames it
+        // comes to rest a little past the half metre it aims for, and used to be let go into the train.)
+        if ((q.want || q.down > 0.05) && toStop > -1.5 && toStop < 300 && toStop > (car.speed * car.speed) / 8 - 2) limitSpeed('level crossing', stopSpeed(Math.max(0, toStop - 0.5)), 0.4, 0.25);
       }
       trainSound.bell = bell;
       // ---- Sound: the nearest train's wheels ----

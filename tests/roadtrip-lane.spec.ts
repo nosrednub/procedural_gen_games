@@ -185,6 +185,84 @@ test('stop lines, lights and signs for us are on our side and face us; theirs on
   }
 });
 
+test('stop signs, road works, their flagger and a narrow bridge\'s warning: for us on our side, for those coming on theirs', async ({ page }, info) => {
+  test.skip(isTouchProject(info), 'the same on every device');
+  test.setTimeout(limit(180_000));
+  // (Seed 5 has road works at 2543 and a crossroads with stop signs at 5669.)
+  await drive(page, 'seed=5&biome=mountain&weather=clear&manual');
+  for (const s of SIDES) {
+    await sit(page, s);
+    const got = await page.evaluate(() => {
+      const w = window as any;
+      const R = w.__rt.route;
+      R.ensure(30000);
+      const out: { what: string; toUs: boolean; x: number }[] = [];
+      const add = (what: string, toUs: boolean, d: number) => {
+        const at = w.__rt.drive.s + 12;
+        out.push({ what, toUs, x: w.__lane.road(at, d) - w.__lane.road(at, -1.8) });
+      };
+      // (Also when they have been driven past before.)
+      w.__rtTraffic.events.clear();
+      w.__rt.goTo(2350);
+      w.__rt.run(5);
+      const zone = w.__rtTraffic.active.find((e: any) => e.kind === 'works').works;
+      /** The middle, across the road, of what is drawn at x along the works, over a man's knee. */
+      const middle = (mesh: any, x: number) => {
+        const p = mesh.geometry.getAttribute('position');
+        let n = 0;
+        let z = 0;
+        for (let i = 0; i < p.count; i++) if (Math.abs(p.getX(i) - x) < 0.7 && p.getY(i) > 1) n++, (z += p.getZ(i));
+        return n ? z / n : NaN;
+      };
+      const meshes = zone.group.children.filter((c: any) => c.geometry);
+      for (const x of [-150, -75]) add('works sign', true, meshes.map((c: any) => middle(c, x)).find((z: number) => !Number.isNaN(z)));
+      add('flagger', true, middle(meshes.find((c: any) => c.name === 'flagger'), -6));
+      const j = R.junctions.find((j: any) => j.kind === 'sign' && j.turn === 0);
+      w.__rt.goTo(j.s - 120);
+      w.__rt.run(5);
+      const site = [...w.__rtTraffic.sites.values()].find((x: any) => x.j === j) as any;
+      for (const m of site.marks) {
+        const p = site.world(m.x, m.z);
+        add(m.what, m.look < 0, R.near(p.x, p.z).d);
+      }
+      for (const c of R.crossings) {
+        w.__rt.goTo(c.s0 - 150);
+        w.__rt.run(3);
+        let z: number | undefined;
+        w.__rt.strips.root.traverse((o: any) => (z = o.userData.across ?? z));
+        if (z === undefined) continue;
+        add('narrow bridge sign', true, z);
+        break;
+      }
+      return out;
+    });
+    for (const what of ['sign', 'works sign', 'flagger', 'narrow bridge sign']) expect(got.filter((g) => g.what === what && g.toUs).length, what).toBeGreaterThan(0);
+    for (const g of got) expect(g.x * (g.toUs ? 1 : -1), `${g.what} for ${g.toUs ? 'us' : 'them'}, on that side, sitting on the ${s}`).toBeGreaterThan(0.01);
+  }
+});
+
+test('the car stays at a level crossing\'s gates till the train has gone, however slowly the device draws', async ({ page }, info) => {
+  test.skip(isTouchProject(info), 'the same on every device');
+  await drive(page, 'seed=7&weather=clear&manual&side=left');
+  const r = await page.evaluate(() => {
+    const w = window as any;
+    w.__rt.goTo(14700);
+    let stopped = 0;
+    let past = 0;
+    for (let i = 0; i < 900; i++) {
+      w.__rt.run(1, 1 / 20);
+      for (const g of w.__rtTraffic.levelGates) {
+        if (!g.shut || Math.abs(g.ourStop - w.__rt.drive.s) > 12) continue;
+        if (w.__rt.drive.v < 0.2) stopped++;
+        if (w.__rt.drive.s > g.ourStop + 0.5) past++;
+      }
+    }
+    return { stopped, past };
+  });
+  expect(r.stopped, 'frames waited at the gates').toBeGreaterThan(100);
+  expect(r.past, 'frames past the line with the gates down').toBe(0);
+});
+
 test('the wheel is on the car\'s left as seen, from outside and in the painted cabin', async ({ page }, info) => {
   test.skip(isTouchProject(info), 'the same on every device');
   await drive(page);

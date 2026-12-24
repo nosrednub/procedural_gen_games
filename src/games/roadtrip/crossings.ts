@@ -93,7 +93,12 @@ function buildBridge(ctx: StripCtx, c: Crossing, index: number): void {
   const g = new THREE.Group();
   g.position.set(c.x, r.roadY(c.s), c.z);
   g.rotation.y = -c.h;
-  if (style.warn && !ctx.far && b.ownX(-b.half - 70)) warnSign(g, -b.half - 70, lane.ourSide(3.4), glyph, sign, postG);
+  if (style.warn && !ctx.far && b.ownX(-b.half - 70)) {
+    const z = lane.ourSide(3.4);
+    warnSign(g, -b.half - 70, z, glyph, sign, postG);
+    g.name = 'narrow bridge sign';
+    g.userData.across = z; // (for the tests)
+  }
   const mats = [steel(paint), steel(paint), CONCRETE, stone(mat.int(0, 2)), wood(mat.int(0, 1)), steel(5), DARK];
   b.groups().forEach(({ geo, shadows }, i) => {
     const m = geo.mesh(mats[i], shadows);
