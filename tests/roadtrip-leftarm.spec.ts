@@ -73,8 +73,11 @@ async function ride(page: Page, mood: Record<string, number> | null, n: number, 
   );
 }
 
-test('the left arm bends only as an arm does and goes through nothing, over a long ride in every mood', async ({ trip: page }) => {
+// (From fixed places along the road, each on a page of its own: what the arm meets hangs on where the ride has got to.)
+for (const from of [300, 1500, 2700]) test(`the left arm bends only as an arm does and goes through nothing, over a long ride in every mood, from ${from} m`, async ({ page }) => {
   test.setTimeout(limit(300_000));
+  await openRoadTrip(page, `${QUERY}&s=${from}`);
+  await worldReady(page);
   await calm(page);
   const places = new Set<string>();
   const habits = new Set<string>();
@@ -107,11 +110,82 @@ test('the left arm bends only as an arm does and goes through nothing, over a lo
     // (Skin gives: the hand presses into a leg or a cushion a little; on its way it may brush by.)
     expect(r.still, `lying there, its skin is in nothing (m): ${r.where}`).toBeLessThan(0.02);
     expect(r.moving, `going from place to place it goes through nothing (m): ${r.where}`).toBeLessThan(0.03);
-    // (Which places it takes hangs on where the shared trip has got to: ride on a little until most have been seen.)
+    // (Which places it takes hangs on its dice: ride on a little until most have been seen.)
     if (k === rides.length - 1 && k < 10 && (places.size < 5 || habits.size < 2)) rides.push([null, 2700]);
   }
   expect(places.size, `it lies in different places: ${[...places]}`).toBeGreaterThan(4);
   expect(habits.size, `it has its habits: ${[...habits]}`).toBeGreaterThan(1);
+});
+
+test('woken by something great, the legs drawn up asleep get going as legs do, and the hand on them with them', async ({ trip: page }) => {
+  await calm(page);
+  const r = await page.evaluate(() => {
+    const w = window as any;
+    const b = w.__hand.hand.body3d;
+    const at = new Float64Array(9);
+    w.__head.mood({ sleepy: 1, excite: 0, bored: 0 });
+    w.__rt.run(900);
+    b.legSpot(1, 0.2, 0, at);
+    const asleep = at[1];
+    let p: number[] | null = null;
+    let v: number[] | null = null;
+    let jolt = 0;
+    w.__head.mood({ excite: 1 });
+    for (let i = 0; i < 60; i++) {
+      if (i) w.__rt.run(1);
+      b.legSpot(1, 0.2, 0, at);
+      const q = [at[0], at[1], at[2]];
+      const u = p ? q.map((c, k) => (c - p![k]) * 60) : [0, 0, 0];
+      if (v) jolt = Math.max(jolt, Math.hypot(...u.map((c, k) => c - v![k])));
+      p = q;
+      v = u;
+    }
+    // (The way out of the thigh along it: no step from one row of its skin to the next.)
+    let step = 0;
+    const was = new Float64Array(9);
+    for (let u = 0.12; u < 0.3; u += 0.0005) {
+      b.legSpot(1, u, 0.1, at);
+      if (u > 0.12) step = Math.max(step, Math.hypot(at[3] - was[3], at[4] - was[4], at[5] - was[5]));
+      was.set(at);
+    }
+    return { down: asleep - p![1], jolt, step };
+  });
+  expect(r.down, 'the knees come down (m)').toBeGreaterThan(0.03);
+  expect(r.jolt, 'the most the thigh changes its speed in a frame (m/s)').toBeLessThan(0.6);
+  expect(r.step, 'the most the way out of the thigh turns in half a millimetre along it').toBeLessThan(0.02);
+});
+
+test('turned back half way with no clear way to anywhere, the hand does not jump', async ({ trip: page }) => {
+  await calm(page);
+  const r = await page.evaluate(() => {
+    const w = window as any;
+    const L = w.__hand.hand.left;
+    // (The arm alone, the car and the body still: lying easily on the thigh, then on its way across the lap.)
+    const o = { ...w.__hand.hand.lapIn, speed: 0, swing: 0, lean: 0, glass: 0, event: false, other: false, busy: false, view: null };
+    const go = (n: number, each: () => void = () => {}) => {
+      for (let i = 0; i < n; i++) (o.t += 1 / 60), L.update(o), each();
+    };
+    Object.assign(L, { force: 'thigh', leaning: false, far: -7, why: null });
+    go(150);
+    Object.assign(L, { force: null, dwell: 99, next: 99 });
+    L.go('across');
+    go(25);
+    const from = [L.place, L.moveT >= 0];
+    const over = L.over;
+    L.over = () => false;
+    L.go('knee');
+    let most = 0;
+    let was = L.W.clone();
+    go(90, () => {
+      most = Math.max(most, L.W.distanceTo(was) * 60);
+      was = L.W.clone();
+    });
+    L.over = over;
+    return { from, most, place: L.place };
+  });
+  expect(r.from).toEqual(['across', true]);
+  expect(r.place, 'on the thigh, which is always open').toBe('thigh');
+  expect(r.most, 'the most the hand moves (m/s)').toBeLessThan(2);
 });
 
 test("the left arm never goes through the torso's own surface, and comes out of its shoulder", async ({ trip: page }) => {

@@ -129,6 +129,8 @@ export class LapArm extends ArmRig {
   private lift = 0;
   /** Where it set off from, and that visit's own du, da, dy. */
   private from: LapPlace = 'thigh';
+  /** It set off before it had got there. */
+  private midway = false;
   private was3 = [0, 0, 0];
   private balked = false;
   private r0 = new Float64Array(6);
@@ -328,6 +330,7 @@ export class LapArm extends ArmRig {
   /** Off to another place: what is left of this pose is carried along and fades (carry). */
   private go(to: LapPlace, quick = 1): void {
     this.from = this.place;
+    this.midway = this.moveT >= 0;
     this.was3[0] = this.du; this.was3[1] = this.da; this.was3[2] = this.dy;
     this.place = to;
     this.strain = 0;
@@ -490,7 +493,8 @@ export class LapArm extends ArmRig {
       const open = this.over(Math.min(0.05, 0.018 + far * 0.16)) && (this.place !== 'across' || this.room() < 1);
       if (!open && !this.force && !this.balked && this.place !== 'thigh') {
         // (No clear way there, the chest or the other arm being over it: it stays, or lies on the thigh, which is always open.)
-        if (this.from === 'point') this.go(this.up > KNEES_UP ? 'edge' : 'thigh');
+        // (Nor can it stay where it had not got to.)
+        if (this.from === 'point' || this.midway) this.go(this.up > KNEES_UP ? 'edge' : 'thigh');
         else {
           this.place = this.from;
           this.du = this.was3[0]; this.da = this.was3[1]; this.dy = this.was3[2];
@@ -506,8 +510,8 @@ export class LapArm extends ArmRig {
       }
       this.moveLen *= 1 + 2 * this.lift;
     }
-    // (Asked again all the way there: the body goes on moving meanwhile.)
-    this.crowded = this.place === 'across' ? this.room() : 0;
+    // (Asked again all the way there, the body moving meanwhile; lying there, the elbow itself knows.)
+    this.crowded = this.place !== 'across' ? 0 : this.moveT >= 0 ? this.room() : this.price;
     W.copy(this.wantW);
     Q.copy(this.wantQ);
     if (this.moveT >= 0) {

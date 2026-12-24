@@ -1192,8 +1192,8 @@ export class Body3D {
   readonly shoulderAt = new THREE.Vector3();
   /** How far the hips have slid forward on the seat after a shoulder reaching far (car space, m). */
   readonly scoot = new THREE.Vector3();
-  /** 0..1 how excited the legs are by now (they follow the mood). */
-  private stir = 0;
+  /** The moods as the legs have them by now (they follow what is felt). */
+  private legsFeel = { excite: 0, bored: 0, sleepy: 0 };
   /** The torso's stretch below the chest (1 as built). */
   stretch = 1;
   /** The shoulders' ball, the joint in the torso's bind space and its radius, and the T-shirt's and the shorts' hems (for testing). */
@@ -1216,12 +1216,16 @@ export class Body3D {
     const dt = this.lastT < 0 ? 1 / 60 : clamp(t - this.lastT, 0, 0.1);
     this.lastT = t;
     const F = Body3D.force;
-    // (Excitement comes at once, as felt; the legs take a moment to be got going, or knees drawn up asleep would start
-    // down at full speed within a frame, and the hand that lies on them with them.)
-    this.stir += (BODY_NOW.excite - this.stir) * Math.min(1, dt * 14);
-    const ex = F?.excite ?? this.stir;
-    const bo = (F?.bored ?? BODY_NOW.bored) * (1 - ex);
-    const sl = (F?.sleepy ?? BODY_NOW.sleepy) * (1 - ex);
+    // (Excitement comes at once, and sends sleep off at once, as felt; the legs take a moment to be got going, or knees
+    // drawn up asleep would start down at full speed within a frame, and the hand that lies on them with them.)
+    const L = this.legsFeel;
+    const e = Math.min(1, dt * 14);
+    L.excite += (BODY_NOW.excite - L.excite) * e;
+    L.bored += (BODY_NOW.bored - L.bored) * e;
+    L.sleepy += (BODY_NOW.sleepy - L.sleepy) * e;
+    const ex = F?.excite ?? L.excite;
+    const bo = (F?.bored ?? L.bored) * (1 - ex);
+    const sl = (F?.sleepy ?? L.sleepy) * (1 - ex);
     const calm = clamp(1 - ex - bo - sl, 0, 1);
     const bP = BODY_NOW.bounceP;
     const sP = BODY_NOW.swingP;
