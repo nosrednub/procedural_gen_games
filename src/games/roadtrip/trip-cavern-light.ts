@@ -5,8 +5,6 @@ import * as THREE from 'three';
 import { lerp, smoothstep, clamp } from '../../engine/rng';
 import { tunnelLight } from './tunnel-light';
 import { VEH_SHARED } from './vehicle-mat';
-import { clock } from './weather';
-import { env } from './env';
 import { TRIP } from './trip-mat';
 import type { Indoors, Sky } from './sky';
 import type { CarView } from './land';
@@ -135,19 +133,6 @@ export class CavernLight {
     TRIP.uCar.value.set(fx, fz, 1);
     VEH_SHARED.uNight.value = 1;
     car.night = o.night;
-  }
-
-  /** The clock the glass and the air go by, and the still weather (skylife.ts does this on the open road). */
-  tick(dt: number, speed: number): void {
-    clock.t += dt;
-    clock.speed = speed;
-    env.rain = env.snow = env.fog = env.wet = env.cover = env.storm = env.lightning = env.rainbow = env.snowCover = env.roadSnow = env.caution = 0;
-    env.wind = 0.12;
-    env.season = 1.3;
-    env.weather = 'clear';
-    const want = env.windowUser === 1 ? 1 : 0;
-    env.windowWant = want;
-    env.window = clamp(env.window + clamp(want - env.window, -dt / 2.6, dt / 2.6), 0, 1);
   }
 }
 const W = { x: 0, z: 0 };

@@ -24,15 +24,6 @@ const T = new THREE.Color();
 const BOARD = new THREE.Color(0x8a7260);
 const DARK = new THREE.Color(0x0d0f1c);
 
-/** Something that goes about: drawn from its own small meshes, placed each frame by `at` (piece coordinates). */
-export interface Mover {
-  id: string;
-  solid: Solid;
-  glow: Glow;
-  /** Seen again in the water. */
-  mirror: boolean;
-  at(t: number, out: { x: number; y: number; z: number; yaw: number }): void;
-}
 /** There and back between stops 0..n: `go` seconds from one to the next, `rest` at each. Gives where it is, 0..n. */
 export function shuttle(t: number, n: number, go: number, rest: number): number {
   const leg = go + rest;

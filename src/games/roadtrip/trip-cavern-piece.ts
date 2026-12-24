@@ -3,13 +3,12 @@
 // fill it (the rock, the lamps and rails, the city, the crystals...) each get it in two rounds: first
 // `lamps`, so every piece can be lit by the lamps of its neighbours too, then `build`.
 import * as THREE from 'three';
-import { RNG, hash3 } from '../../engine/rng';
 import type { Route } from './route';
-import type { Mover } from './trip-cavern-moves';
-import { Solid, Glow, type Lamp, type V3 } from './trip-geo';
+import { RoadPiece } from './trip-piece';
+import type { Lamp, V3 } from './trip-geo';
 import { CavernPlan, BORED, type Place, type Section } from './trip-cavern-plan';
 
-export const PIECE = 80;
+export { PIECE } from './trip-piece';
 
 /** A lamp by road coordinates, before any piece places it: s, d, height over the road. */
 export interface RoadLamp {
@@ -30,32 +29,16 @@ export interface Thing {
   n: number;
 }
 
-export class Piece {
-  readonly s0: number;
-  readonly s1: number;
-  readonly solid = new Solid();
-  readonly glow = new Glow();
+export class Piece extends RoadPiece {
   /** Ribbons of falling water: position and (across, down, height, seed) for each corner. */
   readonly fall = { pos: [] as number[], tag: [] as number[], idx: [] as number[] };
   readonly things: Thing[] = [];
   /** Things that shine on the cabin as they go by the window: where, over how many metres, colour times strength. */
   readonly pass: { s: number; w: number; c: THREE.Color }[] = [];
-  /** Things that go about (trip-cavern-moves.ts). */
-  readonly movers: Mover[] = [];
   /** Bats: the cave they live in, which way they fly out and how far. */
   readonly bats: { home: V3; out: V3; reach: number; seed: number }[] = [];
-  /** The piece's own origin in the world (whole 64 m steps, so the rock's grain runs on from piece to piece). */
-  readonly ox: number;
-  readonly oz: number;
-  constructor(readonly i: number, readonly plan: CavernPlan, readonly route: Route) {
-    this.s0 = i * PIECE;
-    this.s1 = this.s0 + PIECE;
-    const m = route.at(this.s0 + PIECE / 2);
-    this.ox = Math.round(m.x / 64) * 64;
-    this.oz = Math.round(m.z / 64) * 64;
-  }
-  rng(salt: number): RNG {
-    return new RNG(hash3(this.plan.seed, this.i, salt));
+  constructor(i: number, readonly plan: CavernPlan, route: Route) {
+    super(i, plan.seed, route);
   }
   place(s: number): Place {
     return this.plan.placeAt(s);
@@ -64,16 +47,6 @@ export class Piece {
   /** The cross-section at s (shared: copy what you keep). */
   section(s: number): Section {
     return this.plan.section(s, this.sec);
-  }
-  private w = { x: 0, z: 0 };
-  /** Road coordinates to the piece's own: s along, d across, y over the road. */
-  at(s: number, d: number, y: number): V3 {
-    const w = this.route.worldOf(Math.max(0, s), d, this.w);
-    return [w.x - this.ox, this.route.roadY(Math.max(0, s)) + y, w.z - this.oz];
-  }
-  /** The road's heading at s: a thing turned by it stands along the road. */
-  yaw(s: number): number {
-    return this.route.at(Math.max(0, s)).h;
   }
   lamp(l: RoadLamp): Lamp {
     const p = this.at(l.s, l.d, l.y);

@@ -1,54 +1,40 @@
 // Under the mountain: what the hand meets. The lines it can trace (the rope along a passage, the lantern
 // cables, the rail at the ledge, the city's roofs far across the water), and the things in reach by the road:
 // crystals that ring, mushrooms that puff, the edge of a waterfall. A thing answers once each time it passes.
-import * as THREE from 'three';
 import { smoothstep } from '../../engine/rng';
 import type { DecorCtx } from './decor';
 import type { CarView } from './land';
 import type { Track } from './track';
-import { RANK } from './route';
 import { REF_W, REF_H } from './paint';
 import { inWindow } from './sight';
-import { env } from './env';
+import { TripHand } from './trip-hand';
 import { moment, rideWord } from './moments';
 import type { CavernPlan, Place } from './trip-cavern-plan';
 import type { Piece, Thing } from './trip-cavern-piece';
 import { ROAD_LINES, POST, bored, cableY, edge, ropeY } from './trip-cavern-road';
 import { cityAt, QUAY_Y } from './trip-cavern-city';
 
-type HandNow = { tip: [number, number]; mode: string; following?: { id: string } | null };
 const LABEL = { crystal: 'crystal', mushroom: 'mushroom', fall: 'waterfall' } as const;
 
-export class CavernTouch {
-  private tip: [number, number] | null = null;
-  private handT = 0;
+export class CavernTouch extends TripHand {
   private quiet = 0;
   private touched = new Set<Thing>();
-  private q = new THREE.Vector3();
-  private w = { x: 0, z: 0 };
   private aimY: number | null = null;
   /** Called when a thing is touched (its sound). */
   onTouch: (t: Thing, pan: number) => void = () => {};
   /** Things touched so far, by kind (for the tests). */
   readonly count = { crystal: 0, mushroom: 0, fall: 0 };
-  constructor(private c: DecorCtx, private plan: CavernPlan, private near: (s: number) => Piece[]) {}
+  constructor(c: DecorCtx, private plan: CavernPlan, private near: (s: number) => Piece[]) {
+    super(c);
+  }
 
   aim(): number | null {
     return this.aimY;
   }
-  /** Where a world point is in the picture (reference px), or null behind the eye. */
-  private screen(x: number, y: number, z: number): [number, number] | null {
-    const o = this.c.world.position;
-    this.q.set(x + o.x, y + o.y, z + o.z).project(this.c.car.camera);
-    return this.q.z >= 1 || this.q.z <= -1 ? null : [((this.q.x + 1) / 2) * REF_W, ((1 - this.q.y) / 2) * REF_H];
-  }
 
   update(dt: number, car: CarView): void {
-    if ((this.handT -= dt) <= 0) {
-      this.handT = 0.05;
-      const h = (window as unknown as { __rt?: { hand?: HandNow } }).__rt?.hand;
-      this.tip = h && h.mode !== 'title' && env.window < 0.3 ? h.tip : null;
-      const id = h?.following?.id ?? '';
+    if (this.look(dt)) {
+      const id = this.following;
       rideWord.wire = 'lantern cable';
       rideWord.lamps = id.startsWith('cavern:rail') ? 'handrail' : id.startsWith('cavern:roofs') ? 'city rooftops' : 'rope';
     }
@@ -128,20 +114,5 @@ export class CavernTouch {
     while (a > p.a && edge(this.plan, p, a - POST + 1) === k) a -= POST;
     while (b < p.b && edge(this.plan, p, b + 1) === k) b += POST;
     return [a, b];
-  }
-
-  private line(id: string, kind: 'wire' | 'lamps', from: number, to: number, step: number, d: number, y: (s: number) => number, rank = RANK[kind]): Track {
-    const R = this.c.route;
-    const o = this.c.world.position;
-    return {
-      kind, id, rank, from, to: Math.max(from, to), step,
-      at: (u, v) => {
-        const h = y(u);
-        if (Number.isNaN(h)) return false;
-        const w = R.worldOf(u, d, this.w);
-        v.set(w.x + o.x, R.roadY(u) + h + o.y, w.z + o.z);
-        return true;
-      },
-    };
   }
 }
