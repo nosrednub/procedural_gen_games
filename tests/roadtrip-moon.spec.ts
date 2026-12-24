@@ -455,3 +455,50 @@ test('the points on the cable and the rails carry the moon\'s own words, and wit
   expect(await ride('Off')).toBe('');
   w.check();
 });
+
+test('the goal card: its words and picture are the trip\'s own, and it stays in the picture on a phone', async ({ page }) => {
+  await openRoadTrip(page, TRIP);
+  await worldReady(page);
+  await start(page, 'ride');
+  // (The interface looks at the game's mode a few times a second: no cards until it has seen the ride.)
+  await page.waitForFunction(() => !document.querySelector('#rtui')!.classList.contains('hush'));
+  const size = page.viewportSize()!;
+  // (As narrow as phones come.)
+  await page.setViewportSize({ width: 360, height: 780 });
+  const card = await page.evaluate(() => {
+    const g = window as any;
+    const ask = (id: string, title: string) => {
+      g.__rt.play.onEvent({ kind: 'objective', id, title, value: 0, goal: 3 });
+      const c = document.querySelector('.rtui-obj') as HTMLElement;
+      const t = c.querySelector('.t') as HTMLElement;
+      const big = c.querySelector('.rtui-ico.big') as HTMLElement;
+      return { pic: (c.querySelector('.rtui-ico.big') as HTMLImageElement).src, left: c.offsetLeft, over: Math.max(t.scrollWidth - t.clientWidth, big.offsetLeft + big.offsetWidth - c.clientWidth) };
+    };
+    return { road: ask('bridge901', 'Cross bridges'), moon: ask('bridge902', 'Follow the moon’s rails'), long: ask('bridge903', 'Follow the rails and dust banks all the way round to the far side') };
+  });
+  expect(card.moon.pic === card.road.pic, 'a bridge beside a goal with none in it').toBe(false);
+  for (const c of [card.moon, card.long]) {
+    expect(c.left, 'its left edge in the picture').toBeGreaterThanOrEqual(0);
+    expect(c.over, 'nothing sticks out of it').toBeLessThanOrEqual(1);
+  }
+  // (What the trip itself asks for.)
+  const asked = await page.evaluate(() => {
+    const g = window as any;
+    const p = g.__rt.play;
+    const seen: string[] = [];
+    const on = p.onEvent;
+    p.onEvent = (e: any) => (e.kind === 'objective' && seen.push(e.title), on(e));
+    // (By the town's rail, with no goal asked for just before.)
+    g.__rt.goTo(3000);
+    g.__rt.buildAll();
+    for (let n = 0; n < 5 && !seen.some((t) => t.includes('rails')); n++) {
+      p.obj = p.lastObj = null;
+      p.objWait = 0;
+      g.__rt.run(90, 1 / 30);
+    }
+    p.onEvent = on;
+    return seen;
+  });
+  expect(asked).toContain('Follow the moon’s rails');
+  await page.setViewportSize(size);
+});

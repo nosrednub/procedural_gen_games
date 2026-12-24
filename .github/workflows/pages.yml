@@ -105,9 +105,16 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}-${{ matrix.browser }}
-      # (Cached browsers are skipped by the first command; the system libraries are not part of the cache, so the second always runs.)
+      # (Cached browsers are skipped by this command; the system libraries are not part of the cache.)
       - run: npx playwright install ${{ matrix.browser }}
-      - run: npx playwright install-deps ${{ matrix.browser }}
+      # (The runner has what Chromium needs already: only fonts would be fetched, and a slow mirror once took 17 minutes over them.)
+      - name: System libraries, if any are missing
+        run: |
+          if [ "${{ matrix.browser }}" = chromium ]; then
+            bins=$(find ~/.cache/ms-playwright -type f \( -name chrome -o -name chrome-headless-shell -o -name headless_shell \))
+            if [ -n "$bins" ] && ! ldd $bins | grep 'not found'; then echo 'Nothing missing.'; exit 0; fi
+          fi
+          npx playwright install-deps ${{ matrix.browser }}
       - name: Run the tests
         run: >
           npx playwright test --project=${{ matrix.project }} --shard=${{ matrix.shard }}

@@ -27,8 +27,10 @@ export const CSS = `
 #rtui .rtui-card .v { font-size: .82em; color: #7a6450; white-space: nowrap; }
 
 /* Objective: top right. */
-#rtui .rtui-obj { right: 2.6%; top: 4.2%; transform: translateX(calc(14px * var(--u))); padding-right: calc(10px * var(--u)); }
+#rtui .rtui-obj { right: 2.6%; top: 4.2%; max-width: 94.8%; box-sizing: border-box; transform: translateX(calc(14px * var(--u))); padding-right: calc(10px * var(--u)); }
 #rtui .rtui-obj.on { transform: none; }
+#rtui .rtui-obj > div { min-width: 0; }
+#rtui .rtui-obj .t { white-space: normal; }
 #rtui .rtui-obj .rtui-ico.big { width: calc(44px * var(--u)); height: calc(44px * var(--u)); margin-left: calc(4px * var(--u)); }
 #rtui .rtui-bar { height: calc(5px * var(--u)); margin-top: calc(5px * var(--u)); border-radius: 9px; background: rgba(150,118,78,.18); overflow: hidden; }
 #rtui .rtui-bar i { display: block; height: 100%; width: 0; border-radius: 9px; background: linear-gradient(90deg, #e9a24a, #d9783a); transition: width .5s ease; }

@@ -47,4 +47,5 @@ export function takeMoments(): Moment[] {
  */
 export const rideWord = { train: 'train roof', wire: 'wire', lamps: 'tunnel lamps', bridge: 'bridge rail' };
 /** And what the cards call a long streak on it (feedback.ts), and the task of riding several rails (score.ts). */
-export const rideName = { lamps: 'Lamplighter', bridge: 'Bridge glider', bridges: 'Cross bridges' };
+export const CROSS_BRIDGES = 'Cross bridges';
+export const rideName = { lamps: 'Lamplighter', bridge: 'Bridge glider', bridges: CROSS_BRIDGES };

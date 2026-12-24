@@ -55,7 +55,7 @@ export class MoonTouch extends TripHand {
       rideWord.bridge = ramp ? 'ramp rail' : kind === 'town' ? 'town rail' : 'bank of dust';
       rideName.lamps = 'Lamp lighter';
       rideName.bridge = ramp ? 'Up the ramp' : 'Moon glider';
-      rideName.bridges = 'Follow the rails and dust banks';
+      rideName.bridges = 'Follow the moon’s rails';
       this.finger = null;
       if (this.tip) {
         const cam = this.c.car.camera;

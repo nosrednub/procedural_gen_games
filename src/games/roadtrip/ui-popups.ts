@@ -5,6 +5,7 @@
 
 import { iconEl, type Icon } from './ui-icons';
 import { side } from './side';
+import { CROSS_BRIDGES } from './moments';
 
 type Card = 'obj' | 'combo' | 'prompt' | 'ach' | 'place';
 
@@ -179,7 +180,8 @@ export class Popups {
       // The picture beside it follows the kind of objective: wire, post, animal, bridge, water.
       const kind = /^[a-z]+/.exec(e.id)?.[0] ?? '';
       const ic: Icon = ({ wire: 'pole', post: 'post', fence: 'post', animal: 'wave', bridge: 'bridge', water: 'water' } as Record<string, Icon>)[kind] ?? 'pole';
-      this.objIcon.src = iconEl(ic, '', 32).src;
+      // (A special trip has rails and ropes to follow where the road has bridges: moments.ts rideName.)
+      this.objIcon.src = iconEl(kind === 'bridge' && e.title !== CROSS_BRIDGES ? 'star' : ic, '', 32).src;
     }
     this.objBar.style.width = `${(f * 100).toFixed(1)}%`;
     this.obj.classList.toggle('done', !!e.done);
