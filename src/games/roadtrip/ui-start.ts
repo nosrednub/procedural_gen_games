@@ -7,6 +7,7 @@ import { mountPrefs } from './ui-prefs';
 import { mountCam } from './ui-cam';
 import { BIOMES, BIOME_NAMES } from './ui-achievements';
 import { TRIPS, tripChosen } from './trips';
+import { side, type Side } from './side';
 
 const SEASONS: [string, string][] = [
   ['', 'As it comes'],
@@ -38,9 +39,11 @@ export function installStart(): void {
     if (value) q.set(key, value);
     else q.delete(key);
     q.delete('play');
+    // (The side may have been changed here since the page loaded.)
+    if (q.has('side')) q.set('side', side.now);
     location.search = `?${q}`;
   };
-  const row = (title: string, key: string, options: [string, string][], current: string) => {
+  const row = (title: string, options: [string, string][], current: () => string, pick: (v: string) => void) => {
     const r = document.createElement('div');
     r.className = 'srow';
     const h = document.createElement('span');
@@ -48,25 +51,32 @@ export function installStart(): void {
     r.appendChild(h);
     const c = document.createElement('div');
     c.className = 'chips';
-    for (const [v, label] of options) {
+    const bs = options.map(([v, label]) => {
       const b = document.createElement('button');
       b.type = 'button';
       b.textContent = label;
-      b.className = v === current ? 'on' : '';
-      b.setAttribute('aria-pressed', String(v === current));
-      b.addEventListener('click', () => choose(key, v, current));
+      b.addEventListener('click', () => pick(v));
       c.appendChild(b);
-    }
+      return [v, b] as const;
+    });
+    const draw = () => bs.forEach(([v, b]) => ((b.className = v === current() ? 'on' : ''), b.setAttribute('aria-pressed', String(v === current()))));
+    draw();
     r.appendChild(c);
     host.appendChild(r);
+    return draw;
   };
+  /** A row whose choice is in the address, and reloads the page. */
+  const asked = (title: string, key: string, options: [string, string][], current: string) => row(title, options, () => current, (v) => choose(key, v, current));
   // A special trip is a world of its own (trips.ts): the landscapes, seasons and weather are the open road's.
-  row('Special trip', 'trip', [['', 'The open road'], ...TRIPS.map((t): [string, string] => [t.id, t.name])], tripChosen?.id ?? '');
+  asked('Special trip', 'trip', [['', 'The open road'], ...TRIPS.map((t): [string, string] => [t.id, t.name])], tripChosen?.id ?? '');
   if (!tripChosen) {
-    row('Start in', 'biome', [['', 'Somewhere gentle'], ...BIOMES.map((b): [string, string] => [b, BIOME_NAMES[b]])], q.get('biome') && (BIOMES as string[]).includes(q.get('biome')!) ? q.get('biome')! : '');
-    row('Season', 'season', SEASONS, seasonNow);
-    row('Weather', 'weather', WEATHERS, q.get('weather') ?? '');
+    asked('Start in', 'biome', [['', 'Somewhere gentle'], ...BIOMES.map((b): [string, string] => [b, BIOME_NAMES[b]])], q.get('biome') && (BIOMES as string[]).includes(q.get('biome')!) ? q.get('biome')! : '');
+    asked('Season', 'season', SEASONS, seasonNow);
+    asked('Weather', 'weather', WEATHERS, q.get('weather') ?? '');
   }
+  // Which side of the car the child sits on (saved; at once, no reload).
+  const SIDES: [Side, string][] = [['right', 'Right side'], ['left', 'Left side']];
+  side.on(row('Sit on', SIDES, () => side.now, (v) => side.set(v as Side)));
   // How much is written over the picture, and whether touches glint (saved; no reload needed).
   mountPrefs(host, 'srow-prefs');
   mountCam(host, 'srow-prefs');

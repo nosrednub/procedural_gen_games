@@ -20,6 +20,7 @@ import { inWindow } from './sight';
 import { prefs, WORDS_LABEL } from './ui-prefs';
 import { cam, camMenu } from './cam-input';
 import { installCamChip } from './ui-cam';
+import { side } from './side';
 
 const REF_W = 1344;
 const REF_H = 756;
@@ -332,11 +333,11 @@ function install(): typeof ui {
           strayToast(e.text, e.sub, e.at, 'no place in a window');
           break;
         }
-        const xy: [number, number] = [e.at[0] * frame.cw + frame.ox, e.at[1] * frame.ch + frame.oy];
+        const xy: [number, number] = [side.x(e.at[0], 1) * frame.cw + frame.ox, e.at[1] * frame.ch + frame.oy];
         // (Where it ended up, after stepping clear of the others, must still be in a window.)
-        const inWin = (x: number, y: number) => frame.u > 0 && inWindow((x - frame.ox) / frame.u, (y - frame.oy) / frame.u);
+        const inWin = (x: number, y: number) => frame.u > 0 && inWindow(side.x((x - frame.ox) / frame.u), (y - frame.oy) / frame.u);
         const end = pops.toast(e.text, e.sub, xy, undefined, inWin);
-        if (!end || !inWin(end[0], end[1])) strayToast(e.text, e.sub, end ? [(end[0] - frame.ox) / frame.cw, (end[1] - frame.oy) / frame.ch] : undefined, 'placed outside the windows');
+        if (!end || !inWin(end[0], end[1])) strayToast(e.text, e.sub, end ? [side.x((end[0] - frame.ox) / frame.cw, 1), (end[1] - frame.oy) / frame.ch] : undefined, 'placed outside the windows');
         break;
       }
       case 'objective': {
@@ -417,7 +418,8 @@ function install(): typeof ui {
 
   /** Toasts that had nowhere in a window to go (window.__toastStray, for testing; a console warning too). */
   const strays: { t: number; text: string; sub?: string; at?: [number, number]; why: string }[] = [];
-  Object.assign(window, { __toastStray: strays });
+  // (And the events themselves, so that a test can send one.)
+  Object.assign(window, { __toastStray: strays, __progress: progress });
   function strayToast(text: string, sub: string | undefined, at: [number, number] | undefined, why: string): void {
     strays.push({ t: Math.round(performance.now()), text, sub, at, why });
     if (strays.length > 100) strays.shift();
@@ -451,7 +453,7 @@ function install(): typeof ui {
   }
   function handXY(): [number, number] | null {
     const tip = rt()?.hand?.tip;
-    return tip ? [tip[0] * frame.u + frame.ox, tip[1] * frame.u + frame.oy] : null;
+    return tip ? [side.x(tip[0]) * frame.u + frame.ox, tip[1] * frame.u + frame.oy] : null;
   }
   measure();
   addEventListener('resize', measure);

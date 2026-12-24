@@ -12,6 +12,7 @@
 // Taps on the interface (the corner button, the tablet, the cards) never reach this: only
 // presses that land on the picture itself (the canvas) count.
 import { REF_W, REF_H } from './paint';
+import { side } from './side';
 
 export interface TouchState {
   /** A finger is on the picture now. */
@@ -36,7 +37,7 @@ function toRef(cx: number, cy: number): [number, number] | null {
   const c = document.getElementById('view');
   const r = c?.getBoundingClientRect();
   if (!r || r.width < 10) return null;
-  return [((cx - r.left) / r.width) * REF_W, ((cy - r.top) / r.height) * REF_H];
+  return [side.x(((cx - r.left) / r.width) * REF_W), ((cy - r.top) / r.height) * REF_H];
 }
 
 function lift(): void {

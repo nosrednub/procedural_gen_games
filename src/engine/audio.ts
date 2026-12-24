@@ -1032,6 +1032,10 @@ export class Ambience {
   private bedSet: (g: number) => void = () => {};
   private composer: Composer | null = null;
   private wet!: GainNode;
+  /** What goes into the master with a place, left to right; and the crossing it goes through when turned over (turnSides). */
+  private placed: GainNode[] = [];
+  private turned = false;
+  private crossing: { join: GainNode; merge: ChannelMergerNode } | null = null;
   private night = 0;
   private stepIdx = 0;
   private nextTime = 0;
@@ -1235,6 +1239,8 @@ export class Ambience {
     this.dryBus.connect(this.ambDry).connect(this.master);
     mix.connect(this.master); // dry
     mix.connect(reverb).connect(wet).connect(this.master); // wet
+    this.placed = [this.ambDry, mix, wet];
+    if (this.turned) this.turnSides(true);
 
     const comp = ctx.createDynamicsCompressor();
     const an = ctx.createAnalyser();
@@ -1246,6 +1252,39 @@ export class Ambience {
     this.noise = ctx.createBuffer(1, ctx.sampleRate * 4, ctx.sampleRate);
     const d = this.noise.getChannelData(0);
     for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+
+  /**
+   * Left and right turned over (a picture shown mirrored). Everything with a place goes round through one
+   * crossing before the master; speech (radioRig) has none and stays out of it. Not turned, there is
+   * nothing extra in the way. Safe before start().
+   */
+  turnSides(on: boolean): void {
+    this.turned = on;
+    const ctx = this.ctx;
+    if (!ctx || !this.placed.length || on === !!this.crossing) return;
+    if (on) {
+      const join = gain(ctx, 1);
+      // (Always two channels: a sound with only one would otherwise come out of one ear.)
+      join.channelCount = 2;
+      join.channelCountMode = 'explicit';
+      const split = ctx.createChannelSplitter(2);
+      const merge = ctx.createChannelMerger(2);
+      join.connect(split);
+      split.connect(merge, 0, 1);
+      split.connect(merge, 1, 0);
+      merge.connect(this.master);
+      this.crossing = { join, merge };
+    }
+    const { join, merge } = this.crossing!;
+    for (const n of this.placed) {
+      n.disconnect(on ? this.master : join);
+      n.connect(on ? join : this.master);
+    }
+    if (!on) {
+      merge.disconnect();
+      this.crossing = null;
+    }
   }
 
   /** A fake room: 3 s of noise fading out exponentially is what a big reverberant space sounds like. */

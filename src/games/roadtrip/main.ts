@@ -59,6 +59,7 @@ import { drawTreeCards } from './tree-cards';
 import { floraU } from './flora-mat';
 import { coarse } from '../../engine/mobile';
 import { tripChosen, stretchKey, stretchName, type Ground, type TripWorld } from './trips';
+import { side } from './side';
 
 wireBack();
 
@@ -84,6 +85,8 @@ const $ = (id: string) => document.getElementById(id)!;
 
 // ---- Sound ----
 const audio = new Ambience(seed, tripChosen?.mood ?? MOOD);
+audio.turnSides(side.left);
+side.on(() => audio.turnSides(side.left));
 let vols: Volumes = { master: 0.2, music: 0.8, ambience: 0.8 };
 try {
   vols = { ...vols, ...JSON.parse(localStorage.getItem(VOL_KEY) ?? '{}') };
@@ -384,7 +387,7 @@ function moveHand(dt: number, t: number) {
   } else if (steering) {
     const has = (a: string, b: string) => held.has(a) || held.has(b);
     const dy = (has('arrowup', 'w') ? 1 : 0) - (has('arrowdown', 's') ? 1 : 0);
-    const dx = (has('arrowright', 'd') ? 1 : 0) - (has('arrowleft', 'a') ? 1 : 0);
+    const dx = side.dir((has('arrowright', 'd') ? 1 : 0) - (has('arrowleft', 'a') ? 1 : 0));
     // (Tilted into the air, the hand climbs or dives with the air's lift: surfing it, Q / E.)
     const surf = airKeys.has('e') || airKeys.has('q') ? clamp(arm.climb, -1.2, 1.2) * 0.75 : 0;
     handV += (dy * 1.25 + surf - handV) * Math.min(1, dt * 9);

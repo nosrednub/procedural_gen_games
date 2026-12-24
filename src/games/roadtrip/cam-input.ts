@@ -17,6 +17,7 @@ import { REF_W } from './paint';
 import type { HandPose } from './hand-intent';
 import type { LiveHand } from './hand-motion';
 import { N } from './hand-motion';
+import { side } from './side';
 
 export type CamStatus = 'off' | 'ask' | 'load' | 'seek' | 'follow' | 'lost' | 'error';
 
@@ -263,7 +264,8 @@ export function camStep(dt: number, up: number, keys: boolean, busy = false): vo
   // (With the menu open the hand is the menu's: the ride has the child's.)
   const mine = seen && !camMenu.open;
   if (mine && last) {
-    const x = Math.min(1, Math.max(0, place.u));
+    // (Sitting on the left the picture is turned over: the player's left is the game's right.)
+    const x = side.x(Math.min(1, Math.max(0, place.u)), 1);
     const y = Math.min(1, Math.max(0, place.v));
     const e = (i: number) => OPEN[i] + (SHUT[i] - OPEN[i]) * up;
     (cam.target ??= [REF_W / 2, 0])[0] = e(0) + (e(2) - e(0)) * x;

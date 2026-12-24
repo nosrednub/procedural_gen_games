@@ -232,6 +232,18 @@ body.touch #rtui .rtui-corner .rtui-ico { width: 26px; height: 26px; }
 #rtui .rtui-point.shut { background: #4b3a2a; border-width: 7px; }
 @media (max-height: 520px) { #rtui .rtui-quick.hand { gap: 5px; padding: 8px; } #rtui .rtui-quick.hand button { font-size: 14px; min-height: 40px; } }
 @media (max-height: 520px) { #rtui .rtui-quick { grid-template-columns: 1fr 1fr; } }
+/* From the left seat (side.ts) the picture is turned over, so what lies in its corners changes sides with it. */
+body.rt-left #rtui .rtui-obj { right: auto; left: 2.6%; }
+body.rt-left #rtui .rtui-obj:not(.on) { transform: translateX(calc(-14px * var(--u))); }
+body.rt-left #rtui .rtui-place { left: auto; right: 2.6%; }
+body.rt-left #rtui .rtui-place:not(.on) { transform: translateX(calc(14px * var(--u))); }
+body.rt-left #rtui .rtui-combo { left: auto; right: 2.6%; flex-direction: row-reverse; }
+body.rt-left #rtui .rtui-combo .rtui-card::before { left: auto; right: calc(-9px * var(--u)); transform: scaleX(-1); }
+body.rt-left #rtui .rtui-combo .plane { right: auto; left: calc(-8px * var(--u)); transform: scaleX(-1) rotate(-8deg); }
+body.rt-left #rtui .rtui-combo .rtui-card { padding-right: calc(12px * var(--u)); padding-left: calc(34px * var(--u)); }
+body.rt-left #rtui .rtui-prompt { --from: -100%; }
+body.rt-left #rtui .rtui-prompt svg { right: auto; left: 100%; margin: calc(-30px * var(--u)) 0 0 calc(4px * var(--u)); transform: scaleX(-1); }
+body.rt-left #rtui .rtui-corner, body.rt-left #rtui .rtui-quick:not(.hand), body.rt-left #rtui .rtui-cam { left: auto; right: max(1.6%, env(safe-area-inset-right)); }
 @media (prefers-reduced-motion: reduce) {
   #rtui *, #rtui *::before { animation-duration: .01s !important; transition-duration: .2s !important; }
 }

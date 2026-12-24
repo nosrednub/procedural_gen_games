@@ -26,6 +26,7 @@ import { WS, pr } from './cabin-geom';
 import { tunnelLight } from './tunnel-light';
 import type { HandIntent } from './hand-intent';
 import { REACH_SHUT, inShutReach } from './hand3d';
+import { side } from './side';
 
 /** The box round the arm's reach on the glass with the window up (reference px): where drawings are tried. */
 const SHUT_X0 = Math.min(...REACH_SHUT.map((p) => p[0]));
@@ -927,7 +928,8 @@ export class Glass {
     const pts: [number, number, number][] = [[from[0], from[1], 0]];
     for (const s of DOODLES[name]()) {
       s.forEach(([x, y], j) => {
-        const rx = x * Math.cos(tilt) - y * Math.sin(tilt);
+        // (Written so that it reads from the child's own side: "hi".)
+        const rx = side.dir(x * Math.cos(tilt) - y * Math.sin(tilt));
         const ry = x * Math.sin(tilt) + y * Math.cos(tilt);
         // A child's line: a little wobble.
         const wob = (rng.next() - 0.5) * 2.5;

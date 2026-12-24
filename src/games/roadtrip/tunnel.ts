@@ -23,6 +23,7 @@ import { GROUND_MAT } from './land';
 import { moment } from './moments';
 import { tunnelLight, outsideLight } from './tunnel-light';
 import { smoothstep } from '../../engine/rng';
+import { lettering } from './side';
 
 const SODIUM = new THREE.Color(1.0, 0.52, 0.16);
 const WHITE = new THREE.Color(0.82, 0.88, 1.0);
@@ -258,16 +259,17 @@ function dateStone(year: number, name: string): THREE.Mesh {
   const cv = document.createElement('canvas');
   cv.width = 256;
   cv.height = 96;
-  const x = cv.getContext('2d')!;
-  x.fillStyle = '#c4bcaa';
-  x.fillRect(0, 0, 256, 96);
-  x.fillStyle = '#5a5448';
-  x.textAlign = 'center';
-  x.font = 'bold 44px Georgia, serif';
-  x.fillText(String(year), 128, 58);
-  x.font = '18px Georgia, serif';
-  x.fillText(name.toUpperCase(), 128, 84);
   const tex = new THREE.CanvasTexture(cv);
+  lettering(tex, (x) => {
+    x.fillStyle = '#c4bcaa';
+    x.fillRect(0, 0, 256, 96);
+    x.fillStyle = '#5a5448';
+    x.textAlign = 'center';
+    x.font = 'bold 44px Georgia, serif';
+    x.fillText(String(year), 128, 58);
+    x.font = '18px Georgia, serif';
+    x.fillText(name.toUpperCase(), 128, 84);
+  });
   tex.colorSpace = THREE.SRGBColorSpace;
   const m = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 0.68), new THREE.MeshLambertMaterial({ map: tex }));
   m.rotation.y = -Math.PI / 2;
