@@ -323,7 +323,10 @@ test('a long sleeve covers the arm to the wrist however it bends and turns: no s
       return { count, over };
     });
     const said = JSON.stringify(how);
-    expect(r.count.cloth, `${said}: the forearm is in the sleeve ${JSON.stringify(r.count)}`).toBeGreaterThan(20);
+    // (Of what is in the picture: in a bend the body sways, and near by all but the cuff may be past its edge.)
+    const there = r.count.skin + r.count.cloth + r.count.ink + r.count.other;
+    expect(there, `${said}: some of the forearm is in the picture ${JSON.stringify(r.count)}`).toBeGreaterThan(8);
+    expect(r.count.cloth / there, `${said}: the forearm is in the sleeve ${JSON.stringify(r.count)}`).toBeGreaterThan(0.9);
     expect(r.count.skin, `${said}: skin above the cuff`).toBe(0);
     // (Up to the skin; past it the line may run on off the hand's edge. One point may be the edge itself, half cloth and half skin.)
     expect(r.over.slice(0, r.over.indexOf('skin') + 3).filter((k) => k === 'other').length, `${said}: something through the cuff: ${r.over}`).toBeLessThan(2);
@@ -462,7 +465,7 @@ for (const car of ['round', 'camper'] as const)
     expect(now.lower, 'what is below the painting too').not.toBe(was.lower);
     const p1 = await pics(page);
     expect(apart(p0[0], p1[0]), 'the seat\'s picture').toBeGreaterThan(isTouchProject(info) ? 2 : 4);
-    expect(apart(p0[1], p1[1]), 'the picture from outside').toBeGreaterThan(0.6);
+    expect(apart(p0[1], p1[1]), 'the picture from outside').toBeGreaterThan(0.9);
     // The paint, before and after the change of car.
     await pick(page, 'paint:yellow');
     expect((await worn(page)).paint).toEqual(all('d9a227'));
