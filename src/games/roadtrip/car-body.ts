@@ -30,6 +30,36 @@ export interface CarBodyOptions {
   luggage?: boolean;
   /** Which side the wheel is on (lane.ts): -1 across from the child (default), +1 in front of the child. */
   driver?: 1 | -1;
+  /** Another car than the family wagon (cars.ts). */
+  shape?: CarShape | null;
+}
+
+/**
+ * A car, as it is built here. Whatever it is, the child's window is where the wagon's is: the stations at x -1.55
+ * and 0.04 keep the wagon's sill, waist and roof (BELT, HW, HWT, TOP), since the arm and the pane are measured there.
+ */
+export interface CarShape {
+  /** The hull (car-shell.ts), nose last; how far it swells out over the wheels; the colour above the waist. */
+  st: FSt[];
+  flare: number;
+  upper: number;
+  /** The wheels: along the car (front, rear), how far out their faces stand, their radius, width and rim. */
+  wheels: { x: [number, number]; z: number; r: number; w: number; rim: number; rimK: number };
+  /** The lamps' middles, for their glow at night: [x, y, out from the middle]. */
+  head: readonly [number, number, number];
+  tail: readonly [number, number, number];
+  /** Panel gaps drawn on the paint (vehicle-mat.ts uSeams): three across the sides, one across the bonnet. */
+  seams: [number, number, number, number];
+  /** The shadow under it: its length and its middle. */
+  shadow: [number, number];
+  /** The cabin's colours through the glass; and how far it goes inside this hull: its floor's back and front, its lining's and half that's width, half its dash, the top of its back wall. */
+  inside: typeof INSIDE;
+  room: { back: number; front: number; roof: [number, number, number]; dash: number; wall: number };
+  /** What rides behind the back seat. */
+  cargo(g: PGeo): void;
+  /** Everything on the hull: arches, lamps, bumpers, trim, the roof's load; and on a wheel's face. */
+  trim(g: PGeo, zone: Zone, luggage: boolean): void;
+  hub?(g: PGeo, out: 1 | -1): void;
 }
 
 export interface CarMotion {
@@ -53,6 +83,8 @@ export interface CarBody {
   setDriver(driver: 1 | -1): void;
   /** Another colour of paint. */
   setPaint(paint: number): void;
+  /** Another car altogether (null: the family wagon). */
+  setShape(to: CarShape | null): void;
   /** The child's window: 0 wound down (as in the back seat), 1 closed. */
   setWindow(k: number): void;
   /**
@@ -64,7 +96,7 @@ export interface CarBody {
 }
 
 /** The cabin's colours (car.ts `C`), seen through the glass. */
-const INSIDE = { seat: 0x857a68, seatDark: 0x6d6354, dash: 0x4a4540, trim: 0x34302c, roof: 0xb4aa96, door: 0x7c705f, floor: 0x3a352f, plastic: 0x5e5850, belt: 0x3e3b37 };
+export const INSIDE = { seat: 0x857a68, seatDark: 0x6d6354, dash: 0x4a4540, trim: 0x34302c, roof: 0xb4aa96, door: 0x7c705f, floor: 0x3a352f, plastic: 0x5e5850, belt: 0x3e3b37 };
 const RUB = 0x101011;
 const CHROME = 0xd0d4d8;
 const RIM = 0xb8bcc0;
@@ -91,7 +123,7 @@ const WIN = (() => {
 })();
 
 /** A dark wheel well behind each arch: a half cylinder from the arch's face in under the body. */
-function well(g: PGeo, x: number, y: number, R: number, out: 1 | -1): void {
+export function well(g: PGeo, x: number, y: number, R: number, out: 1 | -1): void {
   const n = 10;
   const zo = out * (HW + 0.02 + FLARE);
   const zi = out * (HW - 0.3);
@@ -132,9 +164,8 @@ function ring(g: PGeo, c: number[], ax: THREE.Vector3, r: number, t: number, col
   }
 }
 
-/** The shell and everything on it (not the wheels: they're their own meshes). */
-function shell(zone: Zone, luggage: boolean): PGeo {
-  const g = new PGeo();
+/** The family wagon. */
+const WAGON: CarShape = (() => {
   const yb = YB;
   const belt = BELT;
   const hw = HW;
@@ -161,7 +192,31 @@ function shell(zone: Zone, luggage: boolean): PGeo {
     { x: 3.28, yb: 0.4, belt: 0.8, top: 0.838, hw: 0.9, hwt: 0.74, soft: 1, n: 2 },
     { x: 3.37, yb: 0.45, belt: 0.72, top: 0.75, hw: 0.84, hwt: 0.7, soft: 1 },
   ];
-  familyHull(g, st, BODY, { x: WX, r: WR + 0.06 }, FLARE);
+  return {
+    st,
+    flare: FLARE,
+    upper: BODY,
+    wheels: { x: [WX[0], WX[1]], z: WZ, r: WR, w: TW, rim: RIM, rimK: 0.64 },
+    head: [3.39, 0.68, 0.62],
+    tail: [-2.555, 0.92, 0.74],
+    seams: [1.32, 0.12, -1.6, 1.4],
+    shadow: [6.5, 0.45],
+    inside: INSIDE,
+    room: { back: -2.3, front: 1.38, roof: [-2.3, 0.75, 0.84], dash: 0.9, wall: 1.6 },
+    cargo(g) {
+      // Bags and boxes in the back.
+      const K = SK.interior;
+      g.rbox(-2.2, -1.5, 0.38, 0.9, -0.8, -0.1, 0.05, 0x5a3a24, K);
+      g.rbox(-2.15, -1.55, 0.38, 0.78, 0.05, 0.75, 0.03, 0x8a7a58, K);
+      g.rbox(-2.0, -1.6, 0.78, 1.05, 0.15, 0.65, 0.08, 0x3a4a6a, K);
+    },
+    trim: wagonTrim,
+  };
+})();
+
+/** Everything on the wagon's hull (not the wheels: they're their own meshes). */
+function wagonTrim(g: PGeo, zone: Zone, luggage: boolean): void {
+  const [yb, belt, hw, hwt] = [YB, BELT, HW, HWT];
   // Wheel arches: the painted lip, the dark gap, and the well behind with depth.
   for (const x of WX)
     for (const s of [1, -1] as const) {
@@ -246,28 +301,29 @@ function shell(zone: Zone, luggage: boolean): PGeo {
       g.box(x - 0.03, x + 0.03, R + top - 0.002, R + top + 0.02, 0.18, 0.24, 0x9aa0a4, SK.chrome);
     }
   }
-  return g;
 }
 
 /** The cabin seen through the glass and the open window (the cabin's colours; the interior surface darkens them). */
-function cabin(g: PGeo, driver: 1 | -1): void {
+function cabin(g: PGeo, driver: 1 | -1, S: CarShape): void {
   const K = SK.interior;
+  const INSIDE = S.inside;
+  const { back: b, front: f, roof, dash, wall } = S.room;
   /** The driver's middle, across the car. */
   const dz = 0.42 * driver;
   // Floor, roof lining, door cards (both sides), the back wall of the cargo bay.
-  g.box(-2.3, 1.38, 0.3, 0.38, -0.92, 0.92, INSIDE.floor, K);
-  g.box(-2.3, 0.75, 1.6, 1.66, -0.84, 0.84, INSIDE.roof, K);
+  g.box(b, f, 0.3, 0.38, -0.92, 0.92, INSIDE.floor, K);
+  g.box(roof[0], roof[1], 1.6, 1.66, -roof[2], roof[2], INSIDE.roof, K);
   for (const s of [1, -1]) {
-    g.box(-2.3, 1.38, 0.36, 1.02, s > 0 ? 0.86 : -0.92, s > 0 ? 0.92 : -0.86, INSIDE.door, K);
+    g.box(b, f, 0.36, 1.02, s > 0 ? 0.86 : -0.92, s > 0 ? 0.92 : -0.86, INSIDE.door, K);
     g.box(-1.15, -0.35, 0.78, 0.84, s > 0 ? 0.78 : -0.88, s > 0 ? 0.88 : -0.78, INSIDE.seat, K); // armrest
     g.box(-1.55, 0.04, 0.98, 1.02, s > 0 ? 0.84 : -0.9, s > 0 ? 0.9 : -0.84, INSIDE.trim, K); // door top
   }
   // (Narrower above the waist, inside the leaning glass and the D pillars.)
-  g.box(-2.34, -2.28, 0.38, 1.02, -0.9, 0.9, INSIDE.door, K);
-  g.box(-2.34, -2.28, 1.02, 1.6, -0.76, 0.76, INSIDE.door, K);
+  g.box(b - 0.04, b + 0.02, 0.38, 1.02, -0.9, 0.9, INSIDE.door, K);
+  g.box(b - 0.04, b + 0.02, 1.02, wall, -0.76, 0.76, INSIDE.door, K);
   // The dash, the cluster's hood in front of the driver, the wheel on its column.
-  g.box(1.1, 1.38, 0.6, 1.0, -0.9, 0.9, INSIDE.dash, K);
-  g.box(0.95, 1.12, 0.85, 1.0, -0.9, 0.9, INSIDE.dash, K);
+  g.box(1.1, 1.38, 0.6, 1.0, -dash, dash, INSIDE.dash, K);
+  g.box(0.95, 1.12, 0.85, 1.0, -dash, dash, INSIDE.dash, K);
   g.rbox(0.98, 1.12, 1.0, 1.06, dz - 0.2, dz + 0.2, 0.03, INSIDE.trim, K);
   g.box(1.02, 1.1, 0.6, 0.84, -0.12, 0.12, INSIDE.plastic, K);
   const ax = new THREE.Vector3(-0.85, 0.52, 0).normalize();
@@ -293,10 +349,7 @@ function cabin(g: PGeo, driver: 1 | -1): void {
     g.rbox(0.42, 0.5, 1.12, 1.2, z - 0.06, z + 0.06, 0.03, 0x5a4636, K);
     g.rbox(0.36, 0.58, 1.19, 1.42, z - 0.09, z + 0.09, 0.08, hair, K);
   }
-  // Bags and boxes in the back.
-  g.rbox(-2.2, -1.5, 0.38, 0.9, -0.8, -0.1, 0.05, 0x5a3a24, K);
-  g.rbox(-2.15, -1.55, 0.38, 0.78, 0.05, 0.75, 0.03, 0x8a7a58, K);
-  g.rbox(-2.0, -1.6, 0.78, 1.05, 0.15, 0.65, 0.08, 0x3a4a6a, K);
+  S.cargo(g);
 }
 
 /** Split a vehicle geometry into two index groups: everything else (group 0), then the glass (group 1). */
@@ -316,9 +369,11 @@ function splitGlass(geo: THREE.BufferGeometry): void {
 }
 
 /** One wheel (tyre and rim) round its own centre at the origin, its face toward `out`. */
-function wheelGeo(out: 1 | -1): THREE.BufferGeometry {
+function wheelGeo(out: 1 | -1, S: CarShape): THREE.BufferGeometry {
   const g = new PGeo();
-  g.tyre(0, WR, out * (TW / 2), WR, TW, out, RIM, 0.64);
+  const { r, w, rim, rimK } = S.wheels;
+  g.tyre(0, r, out * (w / 2), r, w, out, rim, rimK);
+  S.hub?.(g, out);
   return g.geometry();
 }
 
@@ -415,9 +470,12 @@ function beamTexture(): THREE.CanvasTexture {
 
 export function buildCarBody(opts: CarBodyOptions = {}): CarBody {
   const zone = opts.zone ?? 'us';
+  let S = opts.shape ?? WAGON;
   const build = (driver: 1 | -1) => {
-    const g = shell(zone, opts.luggage ?? true);
-    cabin(g, driver);
+    const g = new PGeo();
+    familyHull(g, S.st, BODY, { x: S.wheels.x, r: S.wheels.r + 0.06 }, S.flare, S.upper);
+    S.trim(g, zone, opts.luggage ?? true);
+    cabin(g, driver, S);
     const geo = g.geometry();
     splitGlass(geo);
     return geo;
@@ -426,7 +484,7 @@ export function buildCarBody(opts: CarBodyOptions = {}): CarBody {
   const paint = opts.paint ?? 0x8a2a2a;
   const mat = vehicleMaterial(paint);
   const look = {
-    seams: [1.32, 0.12, -1.6, 1.4] as [number, number, number, number],
+    seams: S.seams,
     belt: BELT,
     // (No painted headrests on the glass: the cabin itself shows through it.)
     seats: [0, 0] as [number, number],
@@ -456,17 +514,15 @@ export function buildCarBody(opts: CarBodyOptions = {}): CarBody {
   paneMesh.visible = false;
   paneMesh.renderOrder = 1;
   // The wheels: rear pair fixed, front pair turning on their pivots.
-  const wg = { 1: wheelGeo(1), [-1]: wheelGeo(-1) } as Record<1 | -1, THREE.BufferGeometry>;
-  const wheels: THREE.Object3D[] = [];
+  const wheels: THREE.Mesh[] = [];
   const fronts: THREE.Object3D[] = [];
-  for (const x of WX)
-    for (const s of [1, -1] as const) {
-      const w = new THREE.Mesh(wg[s], mat);
+  for (const front of [true, false])
+    for (let k = 0; k < 2; k++) {
+      const w = new THREE.Mesh(undefined, mat);
       w.castShadow = true;
       w.receiveShadow = true;
-      w.position.set(x, 0, s * WZ);
       wheels.push(w);
-      if (x > 0) fronts.push(w);
+      if (front) fronts.push(w);
     }
   // The contact shadow under the car.
   const cv = document.createElement('canvas');
@@ -483,8 +539,6 @@ export function buildCarBody(opts: CarBodyOptions = {}): CarBody {
   c.fill();
   const shadowMat = new THREE.MeshBasicMaterial({ alphaMap: new THREE.CanvasTexture(cv), color: 0x000000, transparent: true, opacity: 0.5, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
   const under = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), shadowMat);
-  under.scale.set(6.5, 1, 2.6);
-  under.position.set(0.45, 0.02, 0);
   // Lamps at night: each lamp a small hot core on its lens, and a soft bloom round it that swells
   // as the eye comes round into the lamp's beam (the tails' brighter when braking); the
   // headlamps' beams lying on the road ahead.
@@ -496,21 +550,18 @@ export function buildCarBody(opts: CarBodyOptions = {}): CarBody {
   const headBloom = sprite(bloomTex, 0xffe8b8);
   const tailCore = sprite(coreTex, 0xff4a2a);
   const tailBloom = sprite(bloomTex, 0xff2810);
-  type Glow = { sp: THREE.Sprite; head: boolean; core: boolean };
+  type Glow = { sp: THREE.Sprite; head: boolean; core: boolean; s: number };
   const glows: Glow[] = [];
   for (const s of [1, -1]) {
     for (const core of [true, false]) {
       const h = new THREE.Sprite(core ? headCore : headBloom);
-      h.position.set(core ? 3.39 : 3.5, 0.68, s * 0.62);
       const t = new THREE.Sprite(core ? tailCore : tailBloom);
-      t.position.set(core ? -2.555 : -2.66, 0.92, s * 0.74);
-      glows.push({ sp: h, head: true, core }, { sp: t, head: false, core });
+      glows.push({ sp: h, head: true, core, s }, { sp: t, head: false, core, s });
     }
   }
   const poolMat = new THREE.MeshBasicMaterial({ map: beamTex, color: 0xffe6b8, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, opacity: 0, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
   const pool = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), poolMat);
   pool.scale.set(26, 1, 9);
-  pool.position.set(3.3 + 13, 0.04, 0);
   // The sprung part: the shell, the glass, the pane, the lamps.
   const sprung = new THREE.Group();
   sprung.add(mesh, paneMesh, ...glows.map((x) => x.sp));
@@ -519,6 +570,24 @@ export function buildCarBody(opts: CarBodyOptions = {}): CarBody {
   group.add(sprung, ...wheels, under, pool);
   const u = vehU(mat);
   const ug = vehU(glassMat);
+  /** Where the car's wheels, lamps and shadow are. */
+  const place = () => {
+    const W = S.wheels;
+    const wg = [wheelGeo(1, S), wheelGeo(-1, S)];
+    wheels.forEach((w, i) => {
+      w.geometry.dispose();
+      w.geometry = wg[i % 2];
+      w.position.set(W.x[i >> 1], 0, (i % 2 ? -1 : 1) * W.z);
+    });
+    under.scale.set(S.shadow[0], 1, 2.6);
+    under.position.set(S.shadow[1], 0.02, 0);
+    for (const { sp, head, core, s } of glows) {
+      const [x, y, z] = head ? S.head : S.tail;
+      sp.position.set(x + (core ? 0 : head ? 0.11 : -0.105), y, s * z);
+    }
+    pool.position.set(S.head[0] + 12.91, 0.04, 0);
+  };
+  place();
   let dist = 0;
   let travel = 0;
   let steer = 0;
@@ -541,8 +610,8 @@ export function buildCarBody(opts: CarBodyOptions = {}): CarBody {
         x.uDirt.value = dirt;
       }
       if (mode !== 'outside') return;
-      // Front wheels steer into the bend (Ackermann's mean angle for a 3.9 m wheelbase), eased.
-      const want = -Math.atan(3.9 * (m.curve ?? 0)) * 1.6;
+      // Front wheels steer into the bend (Ackermann's mean angle for the wheelbase), eased.
+      const want = -Math.atan((S.wheels.x[0] - S.wheels.x[1]) * (m.curve ?? 0)) * 1.6;
       steer += (Math.max(-0.5, Math.min(0.5, want)) - steer) * Math.min(1, dt * 3);
       for (const w of fronts) w.rotation.y = steer;
       // The body rides on its springs: car.body's bob and lean, larger, and a dip of the nose under braking.
@@ -559,10 +628,12 @@ export function buildCarBody(opts: CarBodyOptions = {}): CarBody {
       let faceH = 1;
       let faceT = 1;
       if (m.eye) {
-        const dh = Math.hypot(m.eye.x - 3.4, m.eye.y - 0.68, m.eye.z) || 1;
-        const dt = Math.hypot(m.eye.x + 2.5, m.eye.y - 0.92, m.eye.z) || 1;
-        faceH = Math.max(0, Math.min(1, ((m.eye.x - 3.4) / dh + 0.12) / 1.12));
-        faceT = Math.max(0, Math.min(1, ((-2.5 - m.eye.x) / dt + 0.12) / 1.12));
+        const [hx, hy] = S.head;
+        const [tx, ty] = S.tail;
+        const dh = Math.hypot(m.eye.x - hx, m.eye.y - hy, m.eye.z) || 1;
+        const dt = Math.hypot(m.eye.x - tx, m.eye.y - ty, m.eye.z) || 1;
+        faceH = Math.max(0, Math.min(1, ((m.eye.x - hx) / dh + 0.12) / 1.12));
+        faceT = Math.max(0, Math.min(1, ((tx - m.eye.x) / dt + 0.12) / 1.12));
       }
       for (const { sp, head, core } of glows) {
         const face = head ? faceH : faceT;
@@ -588,6 +659,14 @@ export function buildCarBody(opts: CarBodyOptions = {}): CarBody {
     },
     setPaint(to) {
       for (const x of [u, ug]) x.uPaint.value.setHex(to);
+    },
+    setShape(to) {
+      if ((to ?? WAGON) === S) return;
+      S = to ?? WAGON;
+      mesh.geometry.dispose();
+      mesh.geometry = build(driver);
+      for (const x of [u, ug]) x.uSeams.value.set(...S.seams);
+      place();
     },
     setWindow(k) {
       k = Math.max(0, Math.min(1, k));
@@ -616,8 +695,7 @@ export function buildCarBody(opts: CarBodyOptions = {}): CarBody {
       group.removeFromParent();
       mesh.geometry.dispose();
       pane.dispose();
-      wg[1].dispose();
-      wg[-1].dispose();
+      for (const w of wheels) w.geometry.dispose();
       shadowMat.alphaMap?.dispose();
       shadowMat.dispose();
       for (const t of [coreTex, bloomTex, beamTex]) t.dispose();

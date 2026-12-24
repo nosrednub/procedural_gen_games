@@ -62,6 +62,8 @@ import { coarse } from '../../engine/mobile';
 import { tripChosen, stretchKey, stretchName, type Ground, type TripWorld } from './trips';
 import { side } from './side';
 import { looks } from './looks';
+import { cars } from './cars';
+import { loadCar } from './cars-load';
 import { looksDraw, looksReady } from './ui-looks';
 import { carAt, carCurve } from './lane';
 
@@ -151,6 +153,7 @@ const tripReady = tripChosen?.load();
 const flora = tripChosen ? { started: Promise.resolve(), done: Promise.resolve() } : paintFloraAside(seed);
 // The arm's ready-made shape (baked at build time) downloads meanwhile too.
 const armReady = Hand3D.preload();
+const carReady = loadCar();
 await breathe();
 // (The worker needs the main thread free for a moment to get going; not long.)
 await Promise.race([flora.started, new Promise((r) => setTimeout(r, 400))]);
@@ -203,7 +206,7 @@ scene.add(car.group);
 await breathe();
 // The child's arm: a lit 3D arm in the car (hand3d.ts), drawn in its own pass and laid in by compose.ts.
 // (The arm's mesh is baked at build time: fetched here, or sculpted in the constructor if that fails.)
-await armReady;
+await Promise.all([armReady, carReady]);
 const arm = new Hand3D(seed);
 // The child's head: the view rides the body (head.ts); the painting is kept on the car (view-warp.ts).
 const head = new Head(seed);
@@ -817,6 +820,8 @@ side.on(() => (ready && settleSeat(), looksDraw()));
 looks.on((k) => {
   // (A long sleeve's shape is fetched the first time.)
   if (k === 'sleeve') return void arm.wear().then(looksDraw);
+  // (So is another car.)
+  if (k === 'car') return void otherCar();
   if (k === 'paint') {
     car.paint = looks.colour('paint', car.paintComes);
     outside.body.setPaint(car.paint);
@@ -824,6 +829,15 @@ looks.on((k) => {
   } else arm.dress();
   looksDraw();
 });
+async function otherCar() {
+  if (!(await loadCar())) return;
+  outside.body.setShape(cars.now?.shape ?? null);
+  arm.lower.restyle();
+  resize();
+  looksDraw();
+}
+// (One chosen while the world was still being built.)
+void otherCar();
 /** The title card's two pictures (ui-looks.ts): from the seat, and of the car from outside; then the card's own frame again. */
 function showLooks(take: (view: HTMLCanvasElement, which: 0 | 1) => void) {
   draw();

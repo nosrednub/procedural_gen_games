@@ -49,7 +49,7 @@ export function looksReady(as: Partial<Record<Look, number>>, draw: NonNullable<
   looksDraw();
 }
 
-const HEAD: Record<Look, string> = { skin: 'Skin', sleeve: 'Sleeves', cloth: 'Colour', paint: 'Paint' };
+const HEAD: Record<Look, string> = { skin: 'Skin', sleeve: 'Sleeves', cloth: 'Colour', car: 'The car', paint: 'Paint' };
 function row(k: Look): HTMLElement {
   const r = document.createElement('div');
   r.className = 'srow';

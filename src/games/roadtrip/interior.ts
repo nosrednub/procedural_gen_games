@@ -11,6 +11,7 @@
 import { Painter, Pt, type PadPlace } from './paint';
 import { paintRoof, paintWindscreen, paintBonnet, paintMirror, paintFrontWindow, paintAPillar, paintDash, paintWheel, paintFrontDoor, paintVisor } from './cabin-front';
 import { lane } from './lane';
+import { cars } from './cars';
 import { RNG } from '../../engine/rng';
 import { paintBPillar, paintFrontBelt, paintFrame, paintPane, paintRearDoor, paneFrontX, GLASS_TOP } from './cabin-side';
 export { paneShape } from './cabin-side';
@@ -52,32 +53,36 @@ const paintFor = (seed: number) => new RNG(seed).fork().pick([0x8a2a2a, 0x2e4a6a
 /** Paint the whole cabin onto a canvas (any size; 16:9). Pure: the same seed always paints the same picture. */
 export function paintInterior(canvas: HTMLCanvasElement, seed: number, opts: InteriorOptions = {}): void {
   const P = new Painter(canvas, seed, opts.place);
+  P.inside = cars.now?.inside ?? null;
+  P.paint = opts.paint ?? paintFor(seed);
   P.ctx.clearRect(0, 0, canvas.width, canvas.height);
   P.ctx.imageSmoothingEnabled = false;
   // Back to front: the roof lining with the windows cut out of it, then what's
   // furthest forward, the right side, and the seats nearest the eye.
-  paintRoof(P, seed, [LAYOUT.windscreen, LAYOUT.front, LAYOUT.rear, LAYOUT.quarter]);
-  paintBonnet(P, LAYOUT.windscreen, opts.paint ?? paintFor(seed));
-  paintWindscreen(P, LAYOUT.windscreen);
+  const windows = [LAYOUT.windscreen, LAYOUT.front, LAYOUT.rear, LAYOUT.quarter];
+  P.part('roof', () => paintRoof(P, seed));
+  for (const w of windows) P.cut(P.path(w));
+  paintBonnet(P, LAYOUT.windscreen, P.paint);
+  P.part('header', () => paintWindscreen(P, LAYOUT.windscreen));
   const driver = opts.driver ?? lane.driver;
-  paintDash(P, driver);
+  P.part('dash', () => paintDash(P, driver));
   // (Across the car from the child it is out of the picture, and was never painted.)
-  if (driver > 0) paintWheel(P, driver);
-  paintFrontDoor(P);
+  if (driver > 0) P.part('wheel', () => paintWheel(P, driver));
+  P.part('frontdoor', () => paintFrontDoor(P));
   paintFrontWindow(P);
-  paintAPillar(P);
-  paintVisor(P);
+  P.part('pillar', () => paintAPillar(P));
+  P.part('visor', () => paintVisor(P));
   paintMirror(P, driver);
   if (opts.glass !== false) paintPane(P, LAYOUT.glass[0], LAYOUT.glass[1]);
   {
     // (The sill line carried on to the canvas's right edge: with the overscan the door runs on past the picture.)
     const [S0, S1] = LAYOUT.sill;
     const xr = Math.max(S1[0], P.bounds()[2] + 4);
-    paintRearDoor(P, seed, S0, [xr, S0[1] + ((xr - S0[0]) * (S1[1] - S0[1])) / (S1[0] - S0[0])]);
+    P.part('door', () => paintRearDoor(P, seed, S0, [xr, S0[1] + ((xr - S0[0]) * (S1[1] - S0[1])) / (S1[0] - S0[0])]));
   }
-  paintBPillar(P, seed);
-  paintFrontBelt(P);
-  paintFrame(P, seed);
-  paintFrontSeat(P, seed);
+  P.part('pillar', () => paintBPillar(P, seed));
+  P.part('belt', () => paintFrontBelt(P));
+  P.part('frame', () => paintFrame(P, seed));
+  P.part('seat', () => paintFrontSeat(P, seed));
   P.crisp(40);
 }

@@ -78,8 +78,50 @@ function armBake(): Plugin {
   };
 }
 
+// The shaders are written in the source with their reasons beside them, in templates marked /* glsl */. No
+// minifier looks inside a template, so the build takes out the comments and the indents: a visit
+// doesn't download them. (Only of the shaders' own text, never of what is put into it with ${}.)
+function plainShaders(): Plugin {
+  return {
+    name: 'plain-shaders',
+    apply: 'build',
+    enforce: 'pre',
+    transform(code, id) {
+      if (!/\.ts$/.test(id) || !code.includes('/* glsl */ `')) return null;
+      const MARK = '/* glsl */ `';
+      let out = '';
+      let i = 0;
+      for (;;) {
+        const at = code.indexOf(MARK, i);
+        if (at < 0) return { code: out + code.slice(i), map: null };
+        let p = at + MARK.length;
+        out += code.slice(i, p);
+        for (;;) {
+          let q = p;
+          while (code[q] !== '`' && !(code[q] === '$' && code[q + 1] === '{')) q += code[q] === '\\' ? 2 : 1;
+          const text = code.slice(p, q);
+          const cut = text.lastIndexOf('\n') + 1;
+          // (A comment with something put into it stays, or its end would be left standing as code.)
+          const open = code[q] === '$' && text.slice(cut).includes('//') ? cut : text.length;
+          out += text.slice(0, open).replace(/[ \t]*\/\/[^\n]*/g, '').replace(/\n\s+/g, '\n') + text.slice(open);
+          p = q;
+          if (code[p] === '`') break;
+          // What is put in: copied as it is, up to its own closing brace.
+          let depth = 0;
+          do {
+            if (code[p] === '{') depth++;
+            else if (code[p] === '}') depth--;
+            out += code[p++];
+          } while (depth || code[p - 1] !== '}');
+        }
+        i = p;
+      }
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [armBake()],
+  plugins: [armBake(), plainShaders()],
   build: {
     target: 'esnext', // the app uses top-level await
     rollupOptions: { input },

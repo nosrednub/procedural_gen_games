@@ -3,6 +3,7 @@
 // with the textures that make it read as painted pixel art: grain, fabric dots,
 // soft shading bands, crisp highlight and outline strokes.
 import { RNG } from '../../engine/rng';
+import type { Inside } from './cars';
 
 export const REF_W = 1344;
 export const REF_H = 756;
@@ -71,6 +72,23 @@ export class Painter {
     return [-this.ox / this.kx, -this.oy / this.ky, (this.canvas.width - this.ox) / this.kx, (this.canvas.height - this.oy) / this.ky];
   }
 
+  /** The car's own colours and parts (cars.ts); null paints the wagon's, as drawn. */
+  inside: Inside | null = null;
+  paint = 0;
+  private now = '';
+  /** Paint a part of the cabin: a car of its own gives it other colours, or paints it itself. */
+  part(name: string, draw: () => void): void {
+    const was = this.now;
+    const as = (n: string, f: () => void) => ((this.now = n), f());
+    const own = this.inside?.own[name];
+    // (What a car paints itself is in its own colours already.)
+    if (own) as('', () => own(this, () => (as(name, draw), (this.now = ''))));
+    else as(name, draw);
+    this.now = was;
+  }
+  /** A colour as this car has it, in the part now being painted. */
+  tone = (c: string): string => (this.inside && this.now && c[0] === '#' ? this.inside.tone(this.now, c, this.paint) : c);
+
   X = (x: number) => x * this.kx + this.ox;
   Y = (y: number) => y * this.ky + this.oy;
 
@@ -118,7 +136,7 @@ export class Painter {
     const c = this.ctx;
     c.save();
     c.globalAlpha = alpha;
-    c.fillStyle = style;
+    c.fillStyle = typeof style === 'string' ? this.tone(style) : style;
     c.fill(p);
     c.restore();
   }
@@ -127,7 +145,7 @@ export class Painter {
     const c = this.ctx;
     c.save();
     c.globalAlpha = alpha;
-    c.strokeStyle = style;
+    c.strokeStyle = this.tone(style);
     c.lineWidth = Math.max(1, width * this.kx);
     c.lineJoin = 'round';
     c.lineCap = 'round';

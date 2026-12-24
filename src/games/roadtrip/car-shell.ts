@@ -18,6 +18,8 @@ export interface FSt extends HSt {
   soft?: number;
   /** Roof edge radius (cabin sections). */
   rt?: number;
+  /** How much higher the roof's middle stands than its edges (over a plain crown). */
+  dome?: number;
 }
 
 type Grp = 'low' | 'beltTrim' | 'band' | 'topTrim' | 'corner' | 'roof';
@@ -102,7 +104,8 @@ function section(s: FSt, flare: number): [number, number][] {
     cab.push([hwt - rt + Math.cos(r) * rt, yr + Math.sin(r) * rt]);
   }
   const zc = hwt - rt;
-  cab.push([zc * 0.66, yr + rt + crown * 0.58], [zc * 0.33, yr + rt + crown * 0.9], [0, yr + rt + crown]);
+  const up = crown + (s.dome ?? 0);
+  cab.push([zc * 0.66, yr + rt + up * 0.58], [zc * 0.33, yr + rt + up * 0.9], [0, yr + rt + up]);
   // Soft: one rounded shoulder from the waist (a quarter ellipse) on to a crowned top.
   const Rz = Math.max(0.05, hw - hwt);
   const Ry = Math.max(0.04, top - (belt - 0.04));
@@ -123,15 +126,15 @@ function section(s: FSt, flare: number): [number, number][] {
 /**
  * Loft the family car's hull through `stIn` (smoothed along x), in `color` paint, closed at
  * both ends. `wheels`: the wheel centres along x and the arch radius, where the lower body
- * swells out by `flareW`.
+ * swells out by `flareW`. `upper`: another colour for the cabin, from the waist up.
  */
-export function familyHull(g: PGeo, stIn: FSt[], color: number, wheels: { x: number[]; r: number }, flareW = 0.03): void {
-  const F = ['x', 'yb', 'belt', 'top', 'hw', 'hwt', 'crease', 'soft', 'rt'] as const;
+export function familyHull(g: PGeo, stIn: FSt[], color: number, wheels: { x: number[]; r: number }, flareW = 0.03, upper = color): void {
+  const F = ['x', 'yb', 'belt', 'top', 'hw', 'hwt', 'crease', 'soft', 'rt', 'dome'] as const;
   const val = (s: FSt, f: (typeof F)[number]): number => {
     const v = s[f];
     if (v !== undefined) return v;
     if (f === 'crease') return s.yb + (s.belt - s.yb) * 0.62;
-    if (f === 'soft') return 0;
+    if (f === 'soft' || f === 'dome') return 0;
     return 0.075;
   };
   const st: FSt[] = [];
@@ -185,10 +188,11 @@ export function familyHull(g: PGeo, stIn: FSt[], color: number, wheels: { x: num
       // An open window is open on the right side only (the child's); the left keeps its glass.
       const kind = kindOf(role, GRP[j]);
       const kindL = role === 'open' ? kindOf('cabin', GRP[j]) : kind;
+      const paint = j > 10 && (st[i].soft ?? 0) < 0.4 ? upper : color;
       const a = G[i][j], b = G[i + 1][j], c = G[i + 1][j + 1], d = G[i][j + 1];
       const na = N[i][j], nb = N[i + 1][j], nc = N[i + 1][j + 1], nd = N[i][j + 1];
-      if (kind >= 0) g.quadN([a, b, c, d], [na, nb, nc, nd], color, kind);
-      g.quadN([m(a), m(d), m(c), m(b)], [m(na), m(nd), m(nc), m(nb)], color, kindL);
+      if (kind >= 0) g.quadN([a, b, c, d], [na, nb, nc, nd], paint, kind);
+      g.quadN([m(a), m(d), m(c), m(b)], [m(na), m(nd), m(nc), m(nb)], paint, kindL);
     }
   }
   // The ends: a fan from the middle of each end section, its normals leaning out toward the edge

@@ -139,7 +139,7 @@ export function paintFrontBelt(P: Painter): void {
 export function paintFrame(P: Painter, seed: number): void {
   const bx1 = P.bounds()[2];
   // ---- The trim round the quarter light: the rear pillar's, its edge following the sloping glass ----
-  {
+  P.part('quarter', () => {
     const XR = Math.max(1346, bx1 + 4);
     // (Its top edge, where the lining tucks in behind it, runs along the car.)
     const railY = (x: number) => -26 - ((x - 1146) * (VP_AHEAD[1] + 26)) / (1146 - VP_AHEAD[0]);
@@ -158,7 +158,7 @@ export function paintFrame(P: Painter, seed: number): void {
     line(P, offset(e, -5), PAL.rubber, 13);
     line(P, offset(e, -6), '#56525c', 1.4, 0.9);
     line(P, offset(e, 1), PAL.ink, 1.6);
-  }
+  });
   // ---- The post between the door's window and the quarter light: the door's painted steel edge, rubber down both sides ----
   const [a, b, c, d] = [[1086, 0], [1142, 0], [1194, 694], [1170, 686]] as Pt[];
   const t = (u: number, v: number): Pt => lerpPt(lerpPt(a, b, u), lerpPt(d, c, u), v);
@@ -260,28 +260,32 @@ export function paintRearDoor(P: Painter, seed: number, S0: Pt, S1: Pt): void {
   // ---- The panel: cloth, lit from the window at the top, falling into shade ----
   // (In front of its edge, the dark of the door's opening down to the pillar.)
   P.fill(poly(P, [[590, 496], [612, 504], below(xF - 0.02, 0.03), onDoor(xF - 0.02, 0.3), onSide(B.frame, 0.2, 0)]), '#171413');
-  const door = poly(P, [S0, S1, onDoor(xB, 0.3), onDoor(xF, 0.3), below(xF, 0)]);
-  bands(P, door, ...below(-0.1, CAP), ...onDoor(-0.1, 0.66), ['#5e5146', '#54483e', '#483d35', '#3c332d', '#302927'], [0, 0.2, 0.45, 0.68, 0.88], 2);
-  P.texture(door, 0.08, 0.35);
-  specks(P, door, '#75665a', 0.008, seed + 9);
-
+  P.part('panel', () => {
+    const door = poly(P, [S0, S1, onDoor(xB, 0.3), onDoor(xF, 0.3), below(xF, 0)]);
+    bands(P, door, ...below(-0.1, CAP), ...onDoor(-0.1, 0.66), ['#5e5146', '#54483e', '#483d35', '#3c332d', '#302927'], [0, 0.2, 0.45, 0.68, 0.88], 2);
+    P.texture(door, 0.08, 0.35);
+    specks(P, door, '#75665a', 0.008, seed + 9);
+  });
   // ---- The cap: padded vinyl, smooth, one long sheen ----
-  const ends = (g: (x: number) => Pt) => [xF, -0.1, -0.3, xB].map(g);
-  const roll = poly(P, [...ends((x) => top(x, -0.004)), ...ends((x) => below(x, CAP, capIn)).reverse()]);
-  loft(P, ends((x) => top(x, -0.004)), ends((x) => below(x, CAP, capIn)), ['#8f7864', '#a48b75', '#836d5b', '#5f4f42', '#463a31'], [0, 0.14, 0.4, 0.66, 0.88]);
-  P.texture(roll, 0.05, 0.04);
-  line(P, ends((x) => top(x, capIn * 0.75)), '#d8c0a0', 1.5, 0.6);
-  line(P, [below(xF, CAP, capIn), below(xB, CAP, capIn)], PAL.ink, 2.4);
+  P.part('cap', () => {
+    const ends = (g: (x: number) => Pt) => [xF, -0.1, -0.3, xB].map(g);
+    const roll = poly(P, [...ends((x) => top(x, -0.004)), ...ends((x) => below(x, CAP, capIn)).reverse()]);
+    loft(P, ends((x) => top(x, -0.004)), ends((x) => below(x, CAP, capIn)), ['#8f7864', '#a48b75', '#836d5b', '#5f4f42', '#463a31'], [0, 0.14, 0.4, 0.66, 0.88]);
+    P.texture(roll, 0.05, 0.04);
+    line(P, ends((x) => top(x, capIn * 0.75)), '#d8c0a0', 1.5, 0.6);
+    line(P, [below(xF, CAP, capIn), below(xB, CAP, capIn)], PAL.ink, 2.4);
+  });
   // The panel's stitching under it.
-  const st: Pt[] = [below(xF - 0.03, CAP + 0.022), below(xB, CAP + 0.022)];
-  line(P, st, '#2a221e', 1.2, 0.8);
-  P.ctx.save();
-  P.ctx.setLineDash([5 * P.kx, 4 * P.kx]);
-  line(P, st.map(([x, y]) => [x, y - 1.4] as Pt), '#a08c78', 1.3, 0.75);
-  P.ctx.restore();
-
+  P.part('stitch', () => {
+    const st: Pt[] = [below(xF - 0.03, CAP + 0.022), below(xB, CAP + 0.022)];
+    line(P, st, '#2a221e', 1.2, 0.8);
+    P.ctx.save();
+    P.ctx.setLineDash([5 * P.kx, 4 * P.kx]);
+    line(P, st.map(([x, y]) => [x, y - 1.4] as Pt), '#a08c78', 1.3, 0.75);
+    P.ctx.restore();
+  });
   // ---- The speaker: a round grille of holes in a thin ring, leaning back with the door ----
-  {
+  P.part('speaker', () => {
     const f = (u: number, v: number) => onDoor(-0.275 + u, 0.868 + v);
     const ring = poly(P, onFaceOval(f, 0, 0, 0.055, 0.05));
     bands(P, ring, ...f(0, 0.05), ...f(0, -0.05), ['#7c6c5e', '#54473d', '#3a302b'], [0, 0.35, 0.7], 1);
@@ -295,30 +299,32 @@ export function paintRearDoor(P: Painter, seed: number, S0: Pt, S1: Pt): void {
         P.fill(oval(P, x, y, 1.7, 1.4), '#6e6056');
       }
     P.stroke(net, '#0c0a0b', 1.2);
-  }
-
+  });
   // ---- The gap at the door's front edge, and the edge itself catching the light ----
-  const gap = [below(xF, 0.012), onDoor(xF, 0.3)];
-  line(P, gap, '#0e0c0d', 3);
-  line(P, gap.map(([x, y]) => [x + 3.2, y] as Pt), '#8a7664', 1.2, 0.7);
-
+  P.part('gap', () => {
+    const gap = [below(xF, 0.012), onDoor(xF, 0.3)];
+    line(P, gap, '#0e0c0d', 3);
+    line(P, gap.map(([x, y]) => [x + 3.2, y] as Pt), '#8a7664', 1.2, 0.7);
+  });
   // ---- The armrest: a padded pad standing out from the door, level, its front end rounded ----
   const A = ARMREST;
-  const pad = (x: number, i: number) => onDoor(x, A.top, i);
-  const topShape: Pt[] = [pad(A.front, 0), pad(A.front, A.out * 0.55), pad(A.front - 0.012, A.out * 0.85), pad(A.front - 0.035, A.out), pad(A.back, A.out), pad(A.back, 0)];
-  const under: Pt[] = [pad(A.front, 0), pad(A.front, A.out * 0.55), pad(A.front - 0.012, A.out * 0.85), pad(A.front - 0.035, A.out), onDoor(A.front - 0.035, A.top - A.thick, A.out * 0.9), onDoor(A.front - 0.012, A.top - A.thick, A.out * 0.75), onDoor(A.front, A.top - A.thick, A.out * 0.4), onDoor(A.front, A.top - A.thick, 0)];
-  // Its shadow on the door under and behind it.
-  P.fill(poly(P, [onDoor(A.front, A.top + 0.002), onDoor(xB, A.top + 0.012), onDoor(xB, 0.3), onDoor(A.front, 0.3)]), 'rgba(16,11,10,0.4)');
-  P.fill(poly(P, [pad(A.front - 0.035, A.out), pad(A.back, A.out), onDoor(A.back, A.top - A.thick, A.out * 0.9), onDoor(A.front - 0.035, A.top - A.thick, A.out * 0.9)]), '#4a3e35');
-  P.fill(poly(P, under), '#5a4c40');
-  line(P, under.slice(4), PAL.ink, 1.8);
-  const padTop = poly(P, topShape);
-  bands(P, padTop, ...pad(-0.08, 0), ...pad(-0.08, A.out), ['#7e6b5a', '#937d68', '#a48c74'], [0, 0.3, 0.7], 2);
-  P.texture(padTop, 0.06, 0.06);
-  P.stroke(padTop, PAL.ink, 1.8);
-  line(P, [pad(A.front - 0.006, A.out * 0.55), pad(A.front - 0.02, A.out * 0.86), pad(A.front - 0.045, A.out * 0.95), pad(A.back, A.out * 0.95)], '#d8bf9e', 1.6, 0.8);
+  P.part('rest', () => {
+      const pad = (x: number, i: number) => onDoor(x, A.top, i);
+    const topShape: Pt[] = [pad(A.front, 0), pad(A.front, A.out * 0.55), pad(A.front - 0.012, A.out * 0.85), pad(A.front - 0.035, A.out), pad(A.back, A.out), pad(A.back, 0)];
+    const under: Pt[] = [pad(A.front, 0), pad(A.front, A.out * 0.55), pad(A.front - 0.012, A.out * 0.85), pad(A.front - 0.035, A.out), onDoor(A.front - 0.035, A.top - A.thick, A.out * 0.9), onDoor(A.front - 0.012, A.top - A.thick, A.out * 0.75), onDoor(A.front, A.top - A.thick, A.out * 0.4), onDoor(A.front, A.top - A.thick, 0)];
+    // Its shadow on the door under and behind it.
+    P.fill(poly(P, [onDoor(A.front, A.top + 0.002), onDoor(xB, A.top + 0.012), onDoor(xB, 0.3), onDoor(A.front, 0.3)]), 'rgba(16,11,10,0.4)');
+    P.fill(poly(P, [pad(A.front - 0.035, A.out), pad(A.back, A.out), onDoor(A.back, A.top - A.thick, A.out * 0.9), onDoor(A.front - 0.035, A.top - A.thick, A.out * 0.9)]), '#4a3e35');
+    P.fill(poly(P, under), '#5a4c40');
+    line(P, under.slice(4), PAL.ink, 1.8);
+    const padTop = poly(P, topShape);
+    bands(P, padTop, ...pad(-0.08, 0), ...pad(-0.08, A.out), ['#7e6b5a', '#937d68', '#a48c74'], [0, 0.3, 0.7], 2);
+    P.texture(padTop, 0.06, 0.06);
+    P.stroke(padTop, PAL.ink, 1.8);
+    line(P, [pad(A.front - 0.006, A.out * 0.55), pad(A.front - 0.02, A.out * 0.86), pad(A.front - 0.045, A.out * 0.95), pad(A.back, A.out * 0.95)], '#d8bf9e', 1.6, 0.8);
+  });
   // The window's switch: a dark plate let into the pad's front, one rocker on it with its lit front edge.
-  {
+  P.part('switch', () => {
     const s = (x: number, i: number) => onDoor(x, A.top + 0.002, i);
     const plate = poly(P, onFaceRect(s, -0.012, 0.016, -0.078, 0.066, 0.008));
     P.fill(plate, '#2a2628');
@@ -328,18 +334,17 @@ export function paintRearDoor(P: Painter, seed: number, S0: Pt, S1: Pt): void {
     bands(P, key, ...k(-0.026, 0.04), ...k(-0.062, 0.04), ['#a8a2a0', '#6e686a', '#464144'], [0, 0.3, 0.62], 1);
     P.stroke(key, PAL.ink, 1.4);
     line(P, [k(-0.044, 0.028), k(-0.044, 0.054)], '#1c191b', 1.2);
-  }
+  });
   // The pull: a deep cup in the pad, a lit lip along its near edge.
-  {
+  P.part('pull', () => {
     const s = (x: number, i: number) => onDoor(x, A.top + 0.001, i);
     const cup = poly(P, onFaceRect(s, -0.115, 0.02, -0.25, 0.062, 0.016));
     bands(P, cup, ...s(-0.18, 0.02), ...s(-0.18, 0.062), ['#0e0c0c', '#1c1817', '#2e2723'], [0, 0.4, 0.8], 1);
     P.stroke(cup, PAL.ink, 1.8);
     line(P, [s(-0.125, 0.064), s(-0.24, 0.064)], '#c8ae90', 1.6, 0.8);
-  }
-
+  });
   // ---- The inner handle: a chromed lever lying across a dish sunk in the panel ----
-  {
+  P.part('handle', () => {
     const cy = 0.868;
     const f = (u: number, v: number, i = 0) => onDoor(-0.045 - u, cy + v, i);
     const bez = poly(P, onFaceRect((u, v) => f(u, v, 0.006), -0.066, 0.037, 0.066, -0.037, 0.02));
@@ -358,8 +363,7 @@ export function paintRearDoor(P: Painter, seed: number, S0: Pt, S1: Pt): void {
     P.stroke(lv, PAL.ink, 1.8);
     line(P, [g(-0.034, 0.012), g(-0.034, -0.008)], '#3a3836', 1.4);
     P.fill(poly(P, onFaceOval(g, -0.042, 0.002, 0.0035, 0.0045, 12)), '#3a3836');
-  }
-
+  });
   // (The rubber lip along the belt, where the glass goes down into the door, is the frame's: paintFrame.)
 
   // ---- The lock pin: a ribbed knob standing up through a ferrule in the cap ----

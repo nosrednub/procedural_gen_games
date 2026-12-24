@@ -25,9 +25,9 @@ export const PAL = {
 };
 
 /** The dash's face (the vertical face under its lip), across z and up y. */
-const dashFace = (z: number, y: number): Pt => pr(DASH.lipX, y, z);
+export const dashFace = (z: number, y: number): Pt => pr(DASH.lipX, y, z);
 /** The centre stack: two vents side by side, the clock under them, two dials under that (z and y, metres). */
-const STACK = {
+export const STACK = {
   vents: [[-0.13, -0.008], [0.008, 0.13]] as Pt[],
   ventY: [0.795, 0.845] as Pt,
   /** The clock (z, z, y, y), and the radio beside it (z, z). */
@@ -37,7 +37,7 @@ const STACK = {
   dialY: 0.685,
 };
 /** The clock's four digits (z), two and two. */
-const CLOCK = [0.06, 0.077, 0.102, 0.119];
+export const CLOCK = [0.06, 0.077, 0.102, 0.119];
 
 /** Where the instruments glow at night: the centre stack's middle, and the lit faces (polygons). */
 export const DASH_GLOW: Pt = dashFace(0.09, 0.75);
@@ -47,7 +47,7 @@ export const WS_FOOT: Pt[] = [pr(WS.footX, WS.footY, -0.4), pr(WS.footX, WS.foot
 /** The middle of the windscreen's header (the roof by the glass, lit by what comes through it). */
 export const WS_HEAD: Pt = pr(WS.headX, WS.headY, 0.2);
 
-export function paintRoof(P: Painter, seed: number, windows: Pt[][]): void {
+export function paintRoof(P: Painter, seed: number): void {
   // (The whole canvas: the picture, or with the overscan round it.)
   const [bx0, by0, bx1, by1] = P.bounds();
   const all = poly(P, [[bx0 - 2, by0 - 2], [bx1 + 2, by0 - 2], [bx1 + 2, by1 + 2], [bx0 - 2, by1 + 2]]);
@@ -64,7 +64,6 @@ export function paintRoof(P: Painter, seed: number, windows: Pt[][]): void {
   // The weave of the lining: fine flecks of light and dark.
   specks(P, all, '#5a4e42', 0.008, seed + 2);
   P.texture(all, 0.08, 0.1);
-  for (const w of windows) P.cut(P.path(w));
 }
 
 export function paintWindscreen(P: Painter, ws: Pt[]): void {
@@ -108,7 +107,7 @@ function shade(c: number, k: number): string {
  * low, so it is a shallow band; without it the road would run straight up under the dash.
  */
 export function paintBonnet(P: Painter, ws: Pt[], paint: number): void {
-  const { rearX, rearY, noseX, noseY, halfW } = BONNET;
+  const { rearX, rearY, noseX, noseY, halfW } = { ...BONNET, ...P.inside?.bonnet };
   // Its height: falling to the nose, the middle standing up a little, the wings' crests up again at the sides.
   const at = (x: number, z: number) => {
     const u = Math.abs(z) / halfW;
@@ -121,7 +120,7 @@ export function paintBonnet(P: Painter, ws: Pt[], paint: number): void {
   const noseAt = (z: number) => noseX - 0.5 * Math.max(0, Math.abs(z) / halfW - 0.55) ** 2 * 4;
   const far = zs.map((z) => at(noseAt(z), z));
   const near = zs.map((z) => at(rearX, z));
-  within(P, poly(P, ws), () => {
+  within(P, poly(P, ws), () => P.part('bonnet', () => {
     const bon = poly(P, [...near, ...far.slice().reverse()]);
     // Darker close to the glass (the dash's shadow in the paint), the sky reflected toward the nose.
     loft(P, near, far, [shade(paint, 0.5), shade(paint, 0.68), shade(paint, 0.86), shade(paint, 1.0), shade(paint, 1.22)], [0, 0.18, 0.42, 0.68, 0.86], 1.5);
@@ -145,7 +144,7 @@ export function paintBonnet(P: Painter, ws: Pt[], paint: number): void {
       line(P, arm, '#111012', 3.5);
       line(P, arm.map(([x, y]) => [x, y - 1.4] as Pt), '#6a686a', 1, 0.9);
     }
-  });
+  }));
 }
 
 /** The rear-view mirror, hanging from the windscreen's header in the middle of the car: its right end shows, the rest when the head turns to the front. */
@@ -232,77 +231,91 @@ export function paintDash(P: Painter, driver: 1 | -1): void {
   const face = poly(P, [pr(X, T, zL), pr(X, T, zR), pr(X, 0.2, zR), pr(X, 0.2, zL)]);
   const f0 = dashFace(0.2, T);
   const f1 = dashFace(0.2, 0.4);
-  bands(P, face, f0[0], f0[1], f1[0], f1[1], PAL.dash, [0, 0.12, 0.3, 0.55, 0.8]);
-  specks(P, face, '#3e3b39', 0.01, 11);
-  // (Soft grained vinyl: the sky lies on it toward the glass.)
-  loft(P, [pr(WS.footX + 0.02, T, zL), pr(WS.footX + 0.02, T, zR)], [pr(X, T, zL), pr(X, T, zR)], ['#77716c', '#625d5a', '#524d4b', '#454140'], [0, 0.35, 0.65, 0.88]);
-  P.texture(top, 0.06, 0.15);
-  // The defroster's slot along the glass.
-  line(P, [pr(1.31, T, 0.02), pr(1.31, T, zR - 0.08)], '#1a1819', 3);
-  line(P, [pr(1.3, T, 0.02), pr(1.3, T, zR - 0.08)], '#8a847e', 1, 0.6);
+  P.part('dash', () => {
+    bands(P, face, f0[0], f0[1], f1[0], f1[1], PAL.dash, [0, 0.12, 0.3, 0.55, 0.8]);
+    specks(P, face, '#3e3b39', 0.01, 11);
+  });
+  P.part('dashtop', () => {
+    // (Soft grained vinyl: the sky lies on it toward the glass.)
+    loft(P, [pr(WS.footX + 0.02, T, zL), pr(WS.footX + 0.02, T, zR)], [pr(X, T, zL), pr(X, T, zR)], ['#77716c', '#625d5a', '#524d4b', '#454140'], [0, 0.35, 0.65, 0.88]);
+    P.texture(top, 0.06, 0.15);
+    // The defroster's slot along the glass.
+    line(P, [pr(1.31, T, 0.02), pr(1.31, T, zR - 0.08)], '#1a1819', 3);
+    line(P, [pr(1.3, T, 0.02), pr(1.3, T, zR - 0.08)], '#8a847e', 1, 0.6);
+  });
   // The hood over the driver's instruments.
-  const hood = (z: number, y: number) => pr(X - 0.03, y, z);
-  const h = poly(P, onFaceRect(hood, WHEEL.z * driver - 0.21, 0.72, WHEEL.z * driver + 0.21, 0.965, 0.05));
-  bands(P, h, ...hood(WHEEL.z * driver, 0.965), ...hood(WHEEL.z * driver, 0.72), ['#5c5754', '#3a3735', '#262423'], [0, 0.15, 0.5], 2);
-  P.stroke(h, PAL.ink, 2);
+  P.part('hood', () => {
+    const hood = (z: number, y: number) => pr(X - 0.03, y, z);
+    const h = poly(P, onFaceRect(hood, WHEEL.z * driver - 0.21, 0.72, WHEEL.z * driver + 0.21, 0.965, 0.05));
+    bands(P, h, ...hood(WHEEL.z * driver, 0.965), ...hood(WHEEL.z * driver, 0.72), ['#5c5754', '#3a3735', '#262423'], [0, 0.15, 0.5], 2);
+    P.stroke(h, PAL.ink, 2);
+  });
   // The lip: a padded roll, lit along its crown, its shadow under it, and a thin bright strip below.
-  loft(P, [pr(X, T + 0.004, zL), pr(X, T + 0.004, zR)], [dashFace(zL, T - 0.026), dashFace(zR, T - 0.026)], ['#6e6864', '#4c4846', '#2c2a29'], [0, 0.35, 0.75], 1.5);
-  line(P, [pr(X, T + 0.002, zL), pr(X, T + 0.002, zR)], '#9a928a', 1.5, 0.9);
-  line(P, [dashFace(zL, T - 0.028), dashFace(zR, T - 0.028)], PAL.ink, 2);
+  P.part('lip', () => {
+    loft(P, [pr(X, T + 0.004, zL), pr(X, T + 0.004, zR)], [dashFace(zL, T - 0.026), dashFace(zR, T - 0.026)], ['#6e6864', '#4c4846', '#2c2a29'], [0, 0.35, 0.75], 1.5);
+    line(P, [pr(X, T + 0.002, zL), pr(X, T + 0.002, zR)], '#9a928a', 1.5, 0.9);
+    line(P, [dashFace(zL, T - 0.028), dashFace(zR, T - 0.028)], PAL.ink, 2);
+  });
   // ---- The centre stack: a panel a shade lighter, standing out by its outline ----
-  const stack = poly(P, onFaceRect(dashFace, -0.16, 0.845, 0.16, 0.5, 0.012));
-  bands(P, stack, ...dashFace(0, 0.845), ...dashFace(0, 0.5), ['#57524f', '#4a4644', '#3a3735', '#2b2928'], [0, 0.25, 0.55, 0.8], 2);
-  P.stroke(stack, PAL.ink, 1.8);
-  for (const [z0, z1] of STACK.vents) {
-    const [y0, y1] = STACK.ventY;
-    const v = poly(P, onFaceRect(dashFace, z0, y1, z1, y0, 0.006));
-    P.fill(v, '#0f0e0f');
-    within(P, v, () => {
-      for (let i = 0; i < 4; i++) {
-        const y = y0 + ((y1 - y0) * (i + 0.5)) / 4;
-        line(P, [dashFace(z0, y), dashFace(z1, y)], '#5a5553', 3);
-        line(P, [dashFace(z0, y + 0.003), dashFace(z1, y + 0.003)], '#8c8580', 1, 0.9);
-      }
-      line(P, [dashFace((z0 + z1) / 2, y0), dashFace((z0 + z1) / 2, y1)], '#2a2827', 2);
+  P.part('stack', () => {
+    const stack = poly(P, onFaceRect(dashFace, -0.16, 0.845, 0.16, 0.5, 0.012));
+    bands(P, stack, ...dashFace(0, 0.845), ...dashFace(0, 0.5), ['#57524f', '#4a4644', '#3a3735', '#2b2928'], [0, 0.25, 0.55, 0.8], 2);
+    P.stroke(stack, PAL.ink, 1.8);
+    for (const [z0, z1] of STACK.vents) {
+      const [y0, y1] = STACK.ventY;
+      const v = poly(P, onFaceRect(dashFace, z0, y1, z1, y0, 0.006));
+      P.fill(v, '#0f0e0f');
+      within(P, v, () => {
+        for (let i = 0; i < 4; i++) {
+          const y = y0 + ((y1 - y0) * (i + 0.5)) / 4;
+          line(P, [dashFace(z0, y), dashFace(z1, y)], '#5a5553', 3);
+          line(P, [dashFace(z0, y + 0.003), dashFace(z1, y + 0.003)], '#8c8580', 1, 0.9);
+        }
+        line(P, [dashFace((z0 + z1) / 2, y0), dashFace((z0 + z1) / 2, y1)], '#2a2827', 2);
+      });
+      P.stroke(v, PAL.ink, 1.5);
+    }
+    // The radio, and the clock beside it: four amber digits behind dark glass.
+    const [c0, c1, cy0, cy1] = STACK.lcd;
+    const radio = poly(P, onFaceRect(dashFace, STACK.radio[0], cy1, STACK.radio[1], cy0, 0.004));
+    P.fill(radio, '#1a1817');
+    for (const z of [STACK.radio[0] + 0.02, STACK.radio[1] - 0.02]) {
+      const k = poly(P, onFaceOval(dashFace, z, (cy0 + cy1) / 2, 0.012, 0.012, 16));
+      P.fill(k, '#8a857e');
+      P.stroke(k, PAL.ink, 1);
+    }
+    P.stroke(radio, PAL.ink, 1.5);
+    const lcd = poly(P, onFaceRect(dashFace, c0, cy1, c1, cy0, 0.004));
+    P.fill(lcd, '#141210');
+    for (const z of CLOCK) digit(P, z, '#d8963e');
+    P.stroke(lcd, '#8a837c', 1);
+    // The heater's three dials: a ring, a cap, a pointer.
+    STACK.dials.forEach((z, i) => {
+      const rim = poly(P, onFaceOval(dashFace, z, STACK.dialY, 0.022, 0.022));
+      P.fill(rim, '#1c1a1a');
+      const cap = poly(P, onFaceOval(dashFace, z, STACK.dialY, 0.016, 0.016));
+      bands(P, cap, ...dashFace(z, STACK.dialY + 0.016), ...dashFace(z, STACK.dialY - 0.016), ['#8a847e', '#5a5552', '#3a3735'], [0, 0.35, 0.7], 1);
+      P.stroke(cap, PAL.ink, 1);
+      const t = 0.6 + i * 1.1;
+      line(P, [dashFace(z, STACK.dialY), dashFace(z + 0.013 * Math.cos(t), STACK.dialY + 0.013 * Math.sin(t))], '#f0ece4', 1.6);
     });
-    P.stroke(v, PAL.ink, 1.5);
-  }
-  // The radio, and the clock beside it: four amber digits behind dark glass.
-  const [c0, c1, cy0, cy1] = STACK.lcd;
-  const radio = poly(P, onFaceRect(dashFace, STACK.radio[0], cy1, STACK.radio[1], cy0, 0.004));
-  P.fill(radio, '#1a1817');
-  for (const z of [STACK.radio[0] + 0.02, STACK.radio[1] - 0.02]) {
-    const k = poly(P, onFaceOval(dashFace, z, (cy0 + cy1) / 2, 0.012, 0.012, 16));
-    P.fill(k, '#8a857e');
-    P.stroke(k, PAL.ink, 1);
-  }
-  P.stroke(radio, PAL.ink, 1.5);
-  const lcd = poly(P, onFaceRect(dashFace, c0, cy1, c1, cy0, 0.004));
-  P.fill(lcd, '#141210');
-  for (const z of CLOCK) digit(P, z, '#d8963e');
-  P.stroke(lcd, '#8a837c', 1);
-  // The heater's three dials: a ring, a cap, a pointer.
-  STACK.dials.forEach((z, i) => {
-    const rim = poly(P, onFaceOval(dashFace, z, STACK.dialY, 0.022, 0.022));
-    P.fill(rim, '#1c1a1a');
-    const cap = poly(P, onFaceOval(dashFace, z, STACK.dialY, 0.016, 0.016));
-    bands(P, cap, ...dashFace(z, STACK.dialY + 0.016), ...dashFace(z, STACK.dialY - 0.016), ['#8a847e', '#5a5552', '#3a3735'], [0, 0.35, 0.7], 1);
-    P.stroke(cap, PAL.ink, 1);
-    const t = 0.6 + i * 1.1;
-    line(P, [dashFace(z, STACK.dialY), dashFace(z + 0.013 * Math.cos(t), STACK.dialY + 0.013 * Math.sin(t))], '#f0ece4', 1.6);
   });
   // The glovebox, before the passenger (from the right seat mostly behind the seat).
-  const gb = poly(P, onFaceRect(dashFace, 0.42 * -driver - 0.2, 0.77, 0.42 * -driver + 0.2, 0.56, 0.015));
-  P.stroke(gb, '#121112', 1.5);
+  P.part('glovebox', () => {
+    const gb = poly(P, onFaceRect(dashFace, 0.42 * -driver - 0.2, 0.77, 0.42 * -driver + 0.2, 0.56, 0.015));
+    P.stroke(gb, '#121112', 1.5);
+  });
   P.stroke(top, PAL.ink, 1.5, 0.8);
   P.stroke(face, PAL.ink, 2, 0.8);
   // ---- The centre console, running back between the seats: its lit top, its side toward us ----
-  const C = CONSOLE;
-  const c = (x: number, y: number, z: number) => pr(x, y, z);
-  loft(P, [c(X, C.top, -C.half), c(C.back, C.top, -C.half)], [c(X, C.top, C.half), c(C.back, C.top, C.half)], ['#4a4542', '#5c5651'], [0, 0.5]);
-  P.fill(poly(P, [c(X, C.top, C.half), c(C.back, C.top, C.half), c(C.back, 0.25, C.half), c(X, 0.25, C.half)]), '#2d2a28');
-  line(P, [c(X, C.top, C.half), c(C.back, C.top, C.half)], '#8a827a', 1.6, 0.8);
-  P.stroke(poly(P, [c(X, C.top, C.half), c(C.back, C.top, C.half), c(C.back, 0.25, C.half), c(X, 0.25, C.half)]), PAL.ink, 1.8);
+  P.part('console', () => {
+    const C = CONSOLE;
+    const c = (x: number, y: number, z: number) => pr(x, y, z);
+    loft(P, [c(X, C.top, -C.half), c(C.back, C.top, -C.half)], [c(X, C.top, C.half), c(C.back, C.top, C.half)], ['#4a4542', '#5c5651'], [0, 0.5]);
+    P.fill(poly(P, [c(X, C.top, C.half), c(C.back, C.top, C.half), c(C.back, 0.25, C.half), c(X, 0.25, C.half)]), '#2d2a28');
+    line(P, [c(X, C.top, C.half), c(C.back, C.top, C.half)], '#8a827a', 1.6, 0.8);
+    P.stroke(poly(P, [c(X, C.top, C.half), c(C.back, C.top, C.half), c(C.back, 0.25, C.half), c(X, 0.25, C.half)]), PAL.ink, 1.8);
+  });
 }
 
 /** The steering wheel: how far across the car its middle is, its place along and up, and its size (as car-body.ts has it). */
@@ -335,7 +348,7 @@ export function paintWheel(P: Painter, driver: 1 | -1): void {
 }
 
 /** One of the clock's digits: a slim block on the dash's face, its middle at z. */
-function digit(P: Painter, z: number, color: string): void {
+export function digit(P: Painter, z: number, color: string): void {
   const y = (STACK.lcd[2] + STACK.lcd[3]) / 2;
   P.fill(poly(P, onFaceRect(dashFace, z - 0.0055, y + 0.012, z + 0.0055, y - 0.012)), color);
   P.fill(poly(P, onFaceRect(dashFace, z - 0.0025, y + 0.008, z + 0.0025, y + 0.002)), '#141210');

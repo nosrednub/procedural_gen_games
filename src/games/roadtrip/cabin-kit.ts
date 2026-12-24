@@ -33,6 +33,7 @@ function dither(c: CanvasRenderingContext2D, color: string, density: number): Ca
  */
 export function bands(P: Painter, shape: Path2D, x0: number, y0: number, x1: number, y1: number, colors: string[], at?: number[], seam = 3): void {
   const c = P.ctx;
+  colors = colors.map(P.tone);
   const ax = P.X(x0);
   const ay = P.Y(y0);
   const dx = P.X(x1) - ax;
@@ -83,9 +84,9 @@ export function loft(P: Painter, a: Pt[], b: Pt[], colors: string[], at?: number
   // (The seam is a few px where the face is widest.)
   const w = seam / Math.max(1, ...a.map((p, i) => Math.hypot(b[i][0] - p[0], b[i][1] - p[1])));
   for (let i = 1; i < n; i++) {
-    strip(starts[i] - w, starts[i], dither(P.ctx, colors[i], 0.5));
-    strip(starts[i] - 2 * w, starts[i] - w, dither(P.ctx, colors[i], 0.25));
-    strip(starts[i], starts[i] + w, dither(P.ctx, colors[i - 1], 0.25));
+    strip(starts[i] - w, starts[i], dither(P.ctx, P.tone(colors[i]), 0.5));
+    strip(starts[i] - 2 * w, starts[i] - w, dither(P.ctx, P.tone(colors[i]), 0.25));
+    strip(starts[i], starts[i] + w, dither(P.ctx, P.tone(colors[i - 1]), 0.25));
   }
 }
 
@@ -98,6 +99,7 @@ export function ribbon(P: Painter, run: Pt[], d0: (i: number) => number, d1: (i:
 /** Bands in rings around a point (an ellipse rx × ry): rounded forms, lit at the centre. */
 export function rings(P: Painter, shape: Path2D, cx: number, cy: number, rx: number, ry: number, colors: string[], at?: number[], seam = 3): void {
   const c = P.ctx;
+  colors = colors.map(P.tone);
   const n = colors.length;
   const starts = at ?? colors.map((_, i) => i / n);
   const w = seam * P.kx;
@@ -138,7 +140,7 @@ export function specks(P: Painter, shape: Path2D, color: string, density: number
   if (!b) return;
   c.save();
   c.clip(shape);
-  c.fillStyle = color;
+  c.fillStyle = P.tone(color);
   let s = seed >>> 0 || 1;
   const rnd = () => {
     s = (s * 1664525 + 1013904223) >>> 0;

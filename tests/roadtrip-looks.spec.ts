@@ -23,6 +23,19 @@ async function wear(page: Page, sleeve: string) {
   const kind = ['tee', 'long', 'striped', 'jumper', 'jacket'].indexOf(sleeve || 'tee');
   await page.waitForFunction((k) => (window as any).__rt.arm.mat.uniforms.uKind.value === k, kind, { timeout: limit(20_000) });
 }
+/** The car as it is built: its body's points, and the lower cabin's colours. */
+const built = (page: Page) =>
+  page.evaluate(() => {
+    const { outside, arm } = (window as any).__rt;
+    const sum = (a: ArrayLike<number>) => Array.from(a).reduce((s, v, i) => s + v * (1 + (i % 7)), 0);
+    return { body: +sum(outside.body.mesh.geometry.getAttribute('position').array).toFixed(1), lower: +sum(arm.lower.mesh.geometry.getAttribute('aCol').array).toFixed(1) };
+  });
+/** Another car, there. */
+async function drive(page: Page, car: string) {
+  const was = await built(page);
+  await pick(page, `car:${car}`);
+  await expect.poll(async () => (await built(page)).body, { timeout: limit(20_000) }).not.toBe(was.body);
+}
 const all = (v: string, n = 3) => Array(n).fill(v);
 /** The middling colour of the card's two small pictures. */
 const pics = (page: Page) =>
@@ -55,7 +68,7 @@ test('the card: folded away in the seats\' own line, then rows of named swatches
       }),
     })),
   );
-  expect(rows.map((r) => r.name)).toEqual(['Skin', 'Sleeves', 'Colour', 'Paint']);
+  expect(rows.map((r) => r.name)).toEqual(['Skin', 'Sleeves', 'Colour', 'The car', 'Paint']);
   for (const r of rows) {
     expect(r.buttons[0], `${r.name}: as it comes is first, and is how it starts`).toMatchObject({ name: 'As it comes', on: 'true' });
     expect(r.buttons.filter((b) => b.on === 'true').length).toBe(1);
@@ -139,13 +152,18 @@ test('remembered on the device; the address wins; another season or trip keeps t
   await openRoadTrip(page, `${QUERY}&skin=8&paint=nonsense`);
   // (The card answers before the world is built.)
   const on = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('#looks .on')].map((b) => b.dataset.look));
-  expect(await on()).toEqual(['skin:8', 'sleeve:', 'cloth:', 'paint:']);
+  expect(await on()).toEqual(['skin:8', 'sleeve:', 'cloth:', 'car:', 'paint:']);
   await worldReady(page);
   // (A long sleeve's shape is fetched only once one is worn.)
-  const fetched = () => page.evaluate(() => performance.getEntriesByType('resource').filter((r) => /roadtrip-sleeve/.test(r.name)).length);
+  const fetched = (what = 'roadtrip-sleeve') => page.evaluate((w) => performance.getEntriesByType('resource').filter((r) => r.name.includes(w)).length, what);
   expect(await fetched()).toBe(0);
+  // (Nor are the other cars.)
+  expect([await fetched('car-round'), await fetched('car-camper')]).toEqual([0, 0]);
   await wear(page, 'long');
   expect(await fetched()).toBe(1);
+  await drive(page, 'round');
+  expect([await fetched('car-round'), await fetched('car-camper')]).toEqual([1, 0]);
+  const round = await built(page);
   await pick(page, 'cloth:navy');
   await pick(page, 'paint:mint');
   await pick(page, 'skin:3');
@@ -154,11 +172,12 @@ test('remembered on the device; the address wins; another season or trip keeps t
   await Promise.all([page.waitForNavigation(), page.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>('#start button')].find((b) => b.textContent === 'Winter')!.click())]);
   await page.waitForSelector('#ride', { state: 'visible' });
   expect(await page.evaluate(() => location.search)).toContain('season=3');
-  expect(await on()).toEqual(['skin:3', 'sleeve:long', 'cloth:navy', 'paint:mint']);
+  expect(await on()).toEqual(['skin:3', 'sleeve:long', 'cloth:navy', 'car:round', 'paint:mint']);
   await worldReady(page);
   const w = await worn(page);
   expect([w.cloth[2], w.paint[0], w.paint[1]]).toEqual(['34456e', '86bfa2', '86bfa2']);
   expect(w.skin[0]).not.toBe('0.7,0.38,0.25');
+  expect(await built(page), 'the round car again, from its first frame').toEqual(round);
   expect(await page.evaluate(() => (window as any).__rt.arm.mat.uniforms.uKind.value)).toBe(1);
   errors.check();
 });
@@ -333,3 +352,110 @@ for (const [weather, top, kind] of [['heavyrain', 'a rain jacket', 4], ['snow', 
     expect(await page.evaluate(() => (window as any).__rt.arm.mat.uniforms.uKind.value)).toBe(kind);
     expect((await worn(page)).cloth).toEqual(all('e8e4dc'));
   });
+
+/** The arm's bones at a string of places, as one row of numbers. */
+const track = (page: Page) =>
+  page.evaluate(() => {
+    const { __rt: rt, __hand: hand } = window as any;
+    const out: number[] = [];
+    for (const [tip, pose] of [[[640, 260], 'flat'], [[980, 420], 'fist'], [[760, 520], 'point']] as const) {
+      hand.force({ pose, strength: 1 });
+      hand.tip(tip);
+      rt.run(90);
+      rt.step(1);
+      out.push(...rt.arm.bones.flatMap((b: any) => [...b.matrix.elements]));
+    }
+    hand.release();
+    hand.rest('top');
+    rt.run(200);
+    rt.step(1);
+    out.push(...rt.arm.bones.flatMap((b: any) => [...b.matrix.elements]));
+    hand.rest(false);
+    return out;
+  });
+
+for (const car of ['round', 'camper'] as const)
+  test(`the ${car} car: its own inside and outside, its paint, the window as open as ever; and the wagon back again`, async ({ trip: page }, info) => {
+    test.setTimeout(limit(150_000));
+    const was = await built(page);
+    await fold(page);
+    const p0 = await pics(page);
+    await drive(page, car);
+    const now = await built(page);
+    expect(now.lower, 'what is below the painting too').not.toBe(was.lower);
+    const p1 = await pics(page);
+    expect(apart(p0[0], p1[0]), 'the seat\'s picture').toBeGreaterThan(isTouchProject(info) ? 2 : 4);
+    expect(apart(p0[1], p1[1]), 'the picture from outside').toBeGreaterThan(0.6);
+    // The paint, before and after the change of car.
+    await pick(page, 'paint:yellow');
+    expect((await worn(page)).paint).toEqual(all('d9a227'));
+    // Nothing of the car stands in the child's window, or beyond it where the arm goes; and the arm is measured from the same one.
+    const w = await page.evaluate(() => {
+      const { outside } = (window as any).__rt;
+      const g = outside.body.mesh.geometry;
+      const p = g.getAttribute('position').array;
+      const ix = g.index.array;
+      let hits = 0;
+      for (let x = -1.45; x < 0; x += 0.1)
+        for (let y = 1.1; y < 1.6; y += 0.05)
+          for (let i = 0; i < ix.length; i += 3) {
+            const [a, b, c] = [ix[i] * 3, ix[i + 1] * 3, ix[i + 2] * 3];
+            const side = (m: number, n: number) => (p[n] - p[m]) * (y - p[m + 1]) - (p[n + 1] - p[m + 1]) * (x - p[m]);
+            const [d, e, f] = [side(a, b), side(b, c), side(c, a)];
+            if (!((d > 0 && e > 0 && f > 0) || (d < 0 && e < 0 && f < 0))) continue;
+            // (Where this triangle is, straight out from the seat: from the leaning glass to half a metre from the car.)
+            const s = d + e + f;
+            const z = (e * p[a + 2] + f * p[b + 2] + d * p[c + 2]) / s;
+            if (z > 0.95 - 0.27 * (y - 1.02) && z < 1.5) hits++;
+          }
+      return { hits, window: outside.body.window };
+    });
+    expect(w).toEqual({ hits: 0, window: { x0: -1.55, x1: 0.04, sill: 1.02, top: 1.62, z: 0.98 } });
+    // On the road, outside and in again, looking down at the lap.
+    await start(page, 'ride');
+    await page.evaluate(() => {
+      const rt = (window as any).__rt;
+      rt.outside.toggle(true);
+      rt.run(170);
+      rt.step(2);
+      rt.outside.toggle(false);
+      rt.run(200);
+      (window as any).__head.look(2.5);
+      rt.run(60);
+      rt.step(2);
+    });
+    await pick(page, 'paint:');
+    await drive(page, '');
+    expect(await built(page), 'the wagon as it was').toEqual(was);
+  });
+
+test('the arm moves the same whatever the car', async ({ browser }, info) => {
+  test.skip(isTouchProject(info), 'the same on every screen');
+  test.setTimeout(limit(180_000));
+  const rows: number[][] = [];
+  for (const car of ['', 'round', 'camper']) {
+    const ctx = await browser.newContext();
+    const page = await ctx.newPage();
+    const errors = watchErrors(page);
+    await openRoadTrip(page, `${QUERY}&car=${car}`);
+    await worldReady(page);
+    await start(page, 'ride');
+    rows.push(await track(page));
+    errors.check();
+    await ctx.close();
+  }
+  expect(rows[0].length).toBeGreaterThan(1000);
+  for (const r of rows.slice(1)) expect(Math.max(...r.map((v, i) => Math.abs(v - rows[0][i])))).toBeLessThan(2e-3);
+});
+
+test('another car under the sea, on the left seat: chosen in the address, there from the first frame', async ({ page }, info) => {
+  test.skip(isTouchProject(info), 'the same on every screen');
+  test.setTimeout(limit(120_000));
+  const errors = watchErrors(page);
+  await openRoadTrip(page, `${QUERY}&trip=sea&side=left&car=camper`);
+  await worldReady(page);
+  const now = await built(page);
+  await drive(page, 'wagon');
+  expect((await built(page)).lower).not.toBe(now.lower);
+  errors.check();
+});
