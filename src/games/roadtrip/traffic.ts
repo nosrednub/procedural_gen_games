@@ -642,6 +642,8 @@ export default function traffic(c: DecorCtx): Decor {
       const v = newCross(site, a, other, 0, t + a.dx * 7);
       v.u = v.path!.stopU - v.len / 2 - 0.6;
       v.v = 0;
+      // (Nor close before one already on its way, which could not stop behind it.)
+      if (onAnother(v, 45)) drop(v), cross.pop();
     }
   }
   function spawnCross(site: Site, car: CarView, t: number): void {
@@ -668,9 +670,9 @@ export default function traffic(c: DecorCtx): Decor {
     if (onAnother(v)) drop(v), cross.pop();
   }
   /** Would it pop up on top of another vehicle on the same arm? */
-  function onAnother(v: Veh): boolean {
+  function onAnother(v: Veh, room = v.len + 8): boolean {
     const p = v.path!.pts[0];
-    return cross.some((o) => o !== v && o.site === v.site && o.path!.pts[0][0] === p[0] && o.path!.pts[0][1] === p[1] && Math.abs(o.u - v.u) < v.len + 8);
+    return cross.some((o) => o !== v && o.site === v.site && o.path!.pts[0][0] === p[0] && o.path!.pts[0][1] === p[1] && Math.abs(o.u - v.u) < room);
   }
 
   function updateCross(t: number, dt: number, night: number): void {

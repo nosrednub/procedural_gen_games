@@ -109,7 +109,8 @@ test('what comes the other way passes on the left of the car, and well clear of 
         for (const v of T.road) {
           if (v.dir > 0 || v.__seen || Math.abs(v.s - w.__rt.drive.s) > 30) continue;
           // Its nearest corner or side to the car's, along the whole of the pass: across the car, where the two are abreast.
-          const xs = w.__lane.box(v.obj, v.built.geometry);
+          const xs: any[] = [];
+          v.obj.traverse((m: any) => m.isMesh && (m.geometry === v.built.geometry || m.geometry === v.tow?.geometry) && xs.push(...w.__lane.box(m, m.geometry)));
           const lo = Math.min(...xs.map((p: any) => p.x));
           const hi = Math.max(...xs.map((p: any) => p.x));
           const hand = Math.max(...w.__hand.hand.bones.map((b: any) => b.matrix.elements[14]));
