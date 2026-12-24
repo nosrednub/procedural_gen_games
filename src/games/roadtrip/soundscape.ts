@@ -30,6 +30,7 @@
 import type { DecorCtx, Decor } from './decor';
 import type { Biome } from './route';
 import { env } from './env';
+import { lane } from './lane';
 import { Synth, stats, type Rig } from './soundscape-synth';
 import { tunnelLight } from './tunnel-light';
 import { trainSound } from './train';
@@ -61,6 +62,7 @@ interface Veh {
   role: string;
   kind: string;
   s: number;
+  d: number;
   v: number;
 }
 
@@ -422,7 +424,7 @@ export default function soundscape(c: DecorCtx): Decor {
         if (was !== undefined && was > 0 && rel <= 0 && was < 40 && now - lastWhoosh > 1.2) {
           lastWhoosh = now;
           const big = v.kind === 'truck' || v.kind === 'semi' ? 1.5 : v.kind === 'van' || v.kind === 'pickup' ? 1.1 : 0.8;
-          whoosh(big * clamp((Math.abs(v.v) + car.speed) / 30, 0.3, 1.2), -0.4);
+          whoosh(big * clamp((Math.abs(v.v) + car.speed) / 30, 0.3, 1.2), clamp((v.d - lane.d) / 9, -1, 1));
         }
       }
     }

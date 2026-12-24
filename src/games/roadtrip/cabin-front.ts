@@ -3,8 +3,9 @@
 // windscreen pillar, the front door's window (the side mirror outside it), the dashboard
 // with the centre stack's vents, clock and dials, and the front door's panel in the gap
 // beside the front seat. All drawn from the cabin box in cabin-geom.ts, so its lines run
-// where the world's do. The driver's side is out of the frame to the left at this angle:
-// only the hood over the instruments and the wheel's rim show, when the head turns that way.
+// where the world's do. The driver's side (`driver`, lane.ts) is across the car from the child on the
+// right seat, out of the frame to the left; on the left seat the child sits behind it, and the wheel
+// stands over the dash past the headrest.
 import { Painter, Pt } from './paint';
 import { bands, loft, rings, specks, poly, line, oval, within, offset, lerpPt, onFaceRect, onFaceOval } from './cabin-kit';
 import { pr, sideZ, belt, onSide, A, WS, DASH, B, BONNET, CONSOLE, ROOF_Y, A_PILLAR, FRONT_GLASS } from './cabin-geom';
@@ -148,9 +149,9 @@ export function paintBonnet(P: Painter, ws: Pt[], paint: number): void {
 }
 
 /** The rear-view mirror, hanging from the windscreen's header in the middle of the car: its right end shows, the rest when the head turns to the front. */
-export function paintMirror(P: Painter): void {
+export function paintMirror(P: Painter, driver: 1 | -1): void {
   const x = WS.headX + 0.04;
-  const f = (z: number, y: number) => pr(x + 0.25 * z, y, z + 0.04); // (turned a little to the driver)
+  const f = (z: number, y: number) => pr(x - 0.25 * driver * z, y, z + 0.04); // (turned a little to the driver)
   const stem = [pr(WS.headX + 0.03, WS.headY - 0.03, 0), pr(x + 0.02, 1.575, 0)];
   line(P, stem, PAL.ink, 11);
   line(P, stem, '#3a3638', 7);
@@ -216,7 +217,7 @@ export function mirrorView(P: Painter, glass: Path2D, cx: number, cy: number, w:
   });
 }
 
-export function paintDash(P: Painter): void {
+export function paintDash(P: Painter, driver: 1 | -1): void {
   // The top, from the foot of the glass back to the lip, and the face under the lip.
   const zL = -0.8;
   const zR = sideZ(DASH.topY) - 0.05;
@@ -234,10 +235,10 @@ export function paintDash(P: Painter): void {
   // The defroster's slot along the glass.
   line(P, [pr(1.31, T, 0.02), pr(1.31, T, zR - 0.08)], '#1a1819', 3);
   line(P, [pr(1.3, T, 0.02), pr(1.3, T, zR - 0.08)], '#8a847e', 1, 0.6);
-  // The hood over the driver's instruments (past the picture's left edge).
+  // The hood over the driver's instruments.
   const hood = (z: number, y: number) => pr(X - 0.03, y, z);
-  const h = poly(P, onFaceRect(hood, -0.62, 0.72, -0.2, 0.965, 0.05));
-  bands(P, h, ...hood(-0.4, 0.965), ...hood(-0.4, 0.72), ['#5c5754', '#3a3735', '#262423'], [0, 0.15, 0.5], 2);
+  const h = poly(P, onFaceRect(hood, WHEEL.z * driver - 0.21, 0.72, WHEEL.z * driver + 0.21, 0.965, 0.05));
+  bands(P, h, ...hood(WHEEL.z * driver, 0.965), ...hood(WHEEL.z * driver, 0.72), ['#5c5754', '#3a3735', '#262423'], [0, 0.15, 0.5], 2);
   P.stroke(h, PAL.ink, 2);
   // The lip: a padded roll, lit along its crown, its shadow under it, and a thin bright strip below.
   loft(P, [pr(X, T + 0.004, zL), pr(X, T + 0.004, zR)], [dashFace(zL, T - 0.026), dashFace(zR, T - 0.026)], ['#6e6864', '#4c4846', '#2c2a29'], [0, 0.35, 0.75], 1.5);
@@ -285,8 +286,8 @@ export function paintDash(P: Painter): void {
     const t = 0.6 + i * 1.1;
     line(P, [dashFace(z, STACK.dialY), dashFace(z + 0.013 * Math.cos(t), STACK.dialY + 0.013 * Math.sin(t))], '#f0ece4', 1.6);
   });
-  // The glovebox (mostly behind the seat).
-  const gb = poly(P, onFaceRect(dashFace, 0.22, 0.77, 0.62, 0.56, 0.015));
+  // The glovebox, before the passenger (from the right seat mostly behind the seat).
+  const gb = poly(P, onFaceRect(dashFace, 0.42 * -driver - 0.2, 0.77, 0.42 * -driver + 0.2, 0.56, 0.015));
   P.stroke(gb, '#121112', 1.5);
   P.stroke(top, PAL.ink, 1.5, 0.8);
   P.stroke(face, PAL.ink, 2, 0.8);
@@ -297,6 +298,35 @@ export function paintDash(P: Painter): void {
   P.fill(poly(P, [c(X, C.top, C.half), c(C.back, C.top, C.half), c(C.back, 0.25, C.half), c(X, 0.25, C.half)]), '#2d2a28');
   line(P, [c(X, C.top, C.half), c(C.back, C.top, C.half)], '#8a827a', 1.6, 0.8);
   P.stroke(poly(P, [c(X, C.top, C.half), c(C.back, C.top, C.half), c(C.back, 0.25, C.half), c(X, 0.25, C.half)]), PAL.ink, 1.8);
+}
+
+/** The steering wheel: how far across the car its middle is, its place along and up, and its size (as car-body.ts has it). */
+const WHEEL = { z: 0.41, x: 0.8, y: 0.93, r: 0.185 };
+/** The wheel on its column: a grained rim, thick as a thumb, two spokes and the pad in the middle, its top leaning away. */
+export function paintWheel(P: Painter, driver: 1 | -1): void {
+  const zc = WHEEL.z * driver;
+  // (Its face: u across, v up it; it leans forward at the top by 30 degrees or so.)
+  const f = (u: number, v: number): Pt => pr(WHEEL.x + 0.52 * v, WHEEL.y + 0.85 * v, zc + u);
+  const ring = (r: number, n = 48): Pt[] => Array.from({ length: n + 1 }, (_, i) => f(r * Math.cos((i / n) * Math.PI * 2), r * Math.sin((i / n) * Math.PI * 2)));
+  // The column, down into the dash.
+  P.fill(poly(P, [f(-0.03, -0.02), f(0.03, -0.02), dashFace(zc + 0.03, 0.8), dashFace(zc - 0.03, 0.8)]), '#1b1a1a');
+  // The spokes, and the pad.
+  for (const s of [-1, 1]) {
+    const spoke = poly(P, [f(s * 0.05, 0.025), f(s * (WHEEL.r - 0.01), 0.035), f(s * (WHEEL.r - 0.01), 0.002), f(s * 0.05, -0.03)]);
+    P.fill(spoke, '#2e2a28');
+    line(P, [f(s * 0.05, 0.025), f(s * (WHEEL.r - 0.01), 0.035)], '#7a726b', 1.2, 0.8);
+    P.stroke(spoke, PAL.ink, 1.4);
+  }
+  const pad = poly(P, onFaceRect(f, -0.07, 0.045, 0.07, -0.06, 0.03));
+  bands(P, pad, ...f(0, 0.045), ...f(0, -0.06), ['#57504b', '#3f3a37', '#2b2826'], [0, 0.3, 0.7], 1);
+  P.stroke(pad, PAL.ink, 1.6);
+  // The rim: inked round, dark, its upper half lit from the glass.
+  const mid = ring(WHEEL.r);
+  const w = Math.hypot(f(WHEEL.r + 0.013, 0)[0] - f(WHEEL.r - 0.013, 0)[0], f(WHEEL.r + 0.013, 0)[1] - f(WHEEL.r - 0.013, 0)[1]);
+  line(P, mid, PAL.ink, w + 3);
+  line(P, mid, '#332e2b', w);
+  line(P, ring(WHEEL.r + 0.004).slice(2, 23), '#5d5650', w * 0.45);
+  line(P, ring(WHEEL.r + 0.008).slice(4, 21), '#a89c90', 1.4, 0.9);
 }
 
 /** One of the clock's digits: a slim block on the dash's face, its middle at z. */

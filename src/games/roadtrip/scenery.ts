@@ -1196,6 +1196,7 @@ export default function scenery(c: DecorCtx): Decor {
 
   return {
     tracks: (car) => sightsMod.tracks(car),
+    reseat: () => sightsMod.reseat(),
     // The trains' and tunnels' own materials, compiled under the title card (warm.ts).
     warm: () => {
       // The rocks and litter of every region, grown now (their programs compile with the rest).

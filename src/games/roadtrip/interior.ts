@@ -9,7 +9,8 @@
 // cabin-seat (front seat and the child's things in its pocket), cabin-light (the light
 // that moves through the car each frame).
 import { Painter, Pt, type PadPlace } from './paint';
-import { paintRoof, paintWindscreen, paintBonnet, paintMirror, paintFrontWindow, paintAPillar, paintDash, paintFrontDoor, paintVisor } from './cabin-front';
+import { paintRoof, paintWindscreen, paintBonnet, paintMirror, paintFrontWindow, paintAPillar, paintDash, paintWheel, paintFrontDoor, paintVisor } from './cabin-front';
+import { lane } from './lane';
 import { RNG } from '../../engine/rng';
 import { paintBPillar, paintFrontBelt, paintFrame, paintPane, paintRearDoor, paneFrontX, GLASS_TOP } from './cabin-side';
 export { paneShape } from './cabin-side';
@@ -39,6 +40,8 @@ export interface InteriorOptions {
   glass?: boolean;
   /** The car's paint (car.paint), for the bonnet seen through the windscreen. */
   paint?: number;
+  /** Which side the wheel is on (lane.ts; default: as the child sits now). */
+  driver?: 1 | -1;
   /** Paint the wide overscan (compose.ts): the picture placed on a bigger canvas, the cabin carried on past its edges. */
   place?: PadPlace;
 }
@@ -56,12 +59,15 @@ export function paintInterior(canvas: HTMLCanvasElement, seed: number, opts: Int
   paintRoof(P, seed, [LAYOUT.windscreen, LAYOUT.front, LAYOUT.rear, LAYOUT.quarter]);
   paintBonnet(P, LAYOUT.windscreen, opts.paint ?? paintFor(seed));
   paintWindscreen(P, LAYOUT.windscreen);
-  paintDash(P);
+  const driver = opts.driver ?? lane.driver;
+  paintDash(P, driver);
+  // (Across the car from the child it is out of the picture, and was never painted.)
+  if (driver > 0) paintWheel(P, driver);
   paintFrontDoor(P);
   paintFrontWindow(P);
   paintAPillar(P);
   paintVisor(P);
-  paintMirror(P);
+  paintMirror(P, driver);
   if (opts.glass !== false) paintPane(P, LAYOUT.glass[0], LAYOUT.glass[1]);
   {
     // (The sill line carried on to the canvas's right edge: with the overscan the door runs on past the picture.)

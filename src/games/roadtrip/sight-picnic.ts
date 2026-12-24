@@ -9,6 +9,7 @@ import type { DecorCtx } from './decor';
 import type { PicnicPlan } from './sights-plan';
 import type { Sight, SightCtx } from './sights';
 import { PGeo, SK } from './traffic-geo';
+import { lane } from './lane';
 import { Figure, parkedCar } from './sight-people';
 import { zoneOf } from './traffic-veh';
 import { moment } from './moments';
@@ -55,7 +56,7 @@ export function buildPicnic(c: DecorCtx, p: PicnicPlan): Sight {
   const car = parkedCar(zone === 'us' ? rng.pick(['minivan', 'suv', 'estate', 'sedan'] as const) : rng.pick(['estate', 'hatch', 'van'] as const), rng, zone);
   const cw = R.worldOf(p.s - 14, 6.2);
   car.obj.position.set(cw.x, Math.max(R.ground(cw.x, cw.z), R.roadY(p.s - 14) - 0.2), cw.z);
-  car.obj.rotation.y = -R.at(p.s - 14).h - 0.12;
+  car.obj.rotation.y = -R.at(p.s - 14).h + (lane.verge || -0.12);
   group.add(car.obj);
   // The grown-up on the bench (facing the road), the child running about.
   const adult = new Figure({ shirt: rng.pick([0xe8e2d0, 0x3a5a8a, 0xc87a3a, 0x6a8a5a]), pants: 0x3a3e4a, hat: rng.chance(0.4) ? 0xd8c890 : null, hair: rng.pick([0x3a2a1a, 0x8a5a2a, 0xc8a060]) }, Math.floor(p.seed));

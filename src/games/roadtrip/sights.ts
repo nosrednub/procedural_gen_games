@@ -27,6 +27,7 @@ import { buildRail } from './sight-rail';
 import { buildRailway } from './train';
 import { buildTunnel } from './tunnel';
 import { env } from './env';
+import { carAt } from './lane';
 
 /** What a sight needs each frame. */
 export interface SightCtx {
@@ -193,6 +194,15 @@ export function sights(c: DecorCtx, hedges: (x: number, z: number, r: number) =>
       for (const sg of live.values()) if (sg.tracks) out.push(...sg.tracks(car.s));
       return out;
     },
+    /** The car changed lanes: what stands by one side of the road or the other is built again (a railway's gates, a car pulled off the road). */
+    reseat(): void {
+      for (const [p, sg] of live)
+        if (p.kind === 'railway' || p.kind === 'fisher' || p.kind === 'picnic') {
+          sg.dispose();
+          live.delete(p);
+        }
+      lookT = 0;
+    },
     update(dt: number, t: number, car: CarView) {
       const f0 = performance.now();
       ctx.dt = dt;
@@ -287,7 +297,7 @@ export function sights(c: DecorCtx, hedges: (x: number, z: number, r: number) =>
         rt.drive.s = Math.max(30, at);
         rt.drive.v = 17;
         R.ensure(rt.drive.s + 7000);
-        const q = R.at(rt.drive.s);
+        const q = carAt(R, rt.drive.s);
         const view = { x: q.x, z: q.z, s: rt.drive.s, h: q.h, speed: 17, night: 0 };
         rt.land.update(0, 0, view, 50);
         for (let k = 0; k < 400 && !rt.land.settled; k++) rt.land.update(0, 0, view, 50);

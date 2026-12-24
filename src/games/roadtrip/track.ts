@@ -8,6 +8,7 @@
 // the hand's column found.
 import * as THREE from 'three';
 import { Route, GuideKind, RANK } from './route';
+import { lane } from './lane';
 
 export interface Track {
   kind: GuideKind;
@@ -50,8 +51,9 @@ export function roadTracks(route: Route, s: number, ox: number, oz: number): Tra
   for (const g of route.guides(s - 40, s + 420)) {
     // The hand's column looks out at about 55° from straight ahead, so a line d metres
     // out crosses it a little way ahead: only search around there.
-    const lo = s + g.d * 0.15 - 40;
-    const hi = s + g.d * 1.7 + 80;
+    const d = g.d - lane.d;
+    const lo = s + d * 0.15 - 40;
+    const hi = s + d * 1.7 + 80;
     if (g.s1 < lo || g.s0 > hi) continue;
     out.push({
       kind: g.kind,
