@@ -28,6 +28,7 @@ export type VehicleKind =
   | 'microvan'
   | 'truck'
   | 'semi'
+  | 'trailer'
   | 'bus'
   | 'schoolbus'
   | 'camper'
@@ -61,6 +62,10 @@ export interface Built {
   len: number;
   front: V3[];
   rear: V3[];
+  /** The front axle and the middle of the rear ones (x, in its frame): what follows the lane, the rest of it with them. */
+  axles: [number, number];
+  /** Towed: where it is hitched to what goes before it (x, in its own frame). */
+  pin: number;
   /** A flashing beacon on top, if any. */
   beacon?: V3;
   paint: number;
@@ -85,12 +90,13 @@ interface Lamps {
   front: V3[];
   rear: V3[];
 }
-type Part = { g: PGeo; L: number; l: Lamps; look: Partial<Look>; beacon?: V3 };
+type Part = { g: PGeo; L: number; l: Lamps; look: Partial<Look>; beacon?: V3; pin?: number };
 
 // ---- Shared parts (exported for car-body.ts) ----------------------------------------------
 
 /** Wheels on both sides at these x: well, lip, tyre. */
 export function wheelSet(g: PGeo, xs: number[], r: number, hw: number, yb: number, tw = 0.22, rim: number = RIM, rimK = 0.62, archPaint: number = BODY): void {
+  g.axles = [xs[0], xs.slice(1).reduce((a, x) => a + x, 0) / (xs.length - 1)];
   for (const x of xs)
     for (const s of [1, -1] as const) {
       g.arch(x, r, r + 0.06, s * (hw + 0.02), s, yb, archPaint);
@@ -459,34 +465,39 @@ function truck(z: Zone, v: number): Part {
   return { g, L, l: { front: c.l.front, rear: r.rear }, look: { seams: [99, 99, 99, -99], belt: 1.7, seats: [f - (c.conv ? 3.2 : 1.2), 0], dirt: 0.5 } };
 }
 
-function semi(z: Zone, v: number): Part {
+/** An articulated lorry's tractor: the cab on its chassis, and the wheels under the trailer's pin. (It pulls a 'trailer'.) */
+function semi(z: Zone): Part {
   const g = new PGeo();
   const hw = 1.25;
-  const Lt = 13.6;
   const conv = z === 'us';
-  const Lc = conv ? 6.6 : 3.4;
-  const L = Lt + Lc - 1.0;
+  const L = conv ? 6.6 : 3.4;
   const f = L / 2;
   const c = cab(g, f, z, hw, conv ? 3.6 : 3.7);
-  const tr = [0xe4e1d8, 0xcfcac0, 0xa9b4b8, 0x4a6a8a, 0x8a2a24][v % 5];
-  const t0 = -f;
-  const t1 = -f + Lt;
-  g.box(f - Lc, f - 0.3, 0.75, 1.05, -hw + 0.3, hw - 0.3, TRIM, SK.plain);
-  // The trailer: a long ribbed box, the running gear, landing legs, rear doors with their bars.
-  g.rbox(t0, t1, 1.25, 4.0, -hw - 0.05, hw + 0.05, 0.05, tr, SK.paint);
-  for (let x = t0 + 0.5; x < t1 - 0.3; x += 0.9) for (const s of [1, -1]) g.box(x, x + 0.05, 1.3, 3.95, s > 0 ? hw + 0.05 : -hw - 0.065, s > 0 ? hw + 0.065 : -hw - 0.05, tr, SK.chrome);
-  g.box(t0 + 0.6, t0 + 3.4, 0.8, 1.25, -hw + 0.3, hw - 0.3, 0x3a3c40, SK.plain);
-  for (const s of [1, -1]) g.box(t1 - 2.6, t1 - 2.45, 0.0, 1.25, s * 0.8 - 0.05, s * 0.8 + 0.05, 0x3a3a3c, SK.plain);
-  g.box(t0 - 0.015, t0, 1.3, 3.95, -0.01, 0.01, RUB, SK.rubber);
-  for (const s of [1, -1]) g.box(t0 - 0.04, t0, 1.35, 3.9, s * 0.45 - 0.025, s * 0.45 + 0.025, CHROME, SK.chrome);
-  g.box(t0 - 0.1, t0 + 0.2, 0.55, 0.65, -hw + 0.05, hw - 0.05, 0xb02a22, SK.plain);
-  const cabWheel = f - (conv ? 1.0 : 0.75);
-  const drive = f - Lc + 0.6;
-  wheelSet(g, [cabWheel, drive, drive - 1.3, t0 + 1.4, t0 + 2.7], 0.52, hw - 0.04, 1.05, 0.34, conv ? CHROME : 0xb0b4b8, 0.6, RUB);
-  const r = lampSet(g, { fx: 0, fy: 0, fz: 0, fw: 0, fh: 0, rx: t0 - 0.02, ry: 1.05, rz: hw - 0.2, rw: 0.24, rh: 0.12, zone: z });
+  g.box(-f, f - 0.3, 0.75, 1.05, -hw + 0.3, hw - 0.3, TRIM, SK.plain);
+  wheelSet(g, [f - (conv ? 1.0 : 0.75), -f + 0.6, -f - 0.7], 0.52, hw - 0.04, 1.05, 0.34, conv ? CHROME : 0xb0b4b8, 0.6, RUB);
   plate(g, f + 0.2, 0.6, 1, z, true);
-  plate(g, t0 - 0.03, 0.9, -1, z, true);
-  return { g, L, l: { front: c.l.front, rear: r.rear }, look: { seams: [99, 99, 99, -99], belt: 1.7, seats: [f - (conv ? 3.0 : 1.0), 0], dirt: 0.55 } };
+  return { g, L, l: { front: c.l.front, rear: [] }, look: { seams: [99, 99, 99, -99], belt: 1.7, seats: [f - (conv ? 3.0 : 1.0), 0], dirt: 0.55 } };
+}
+
+/** The trailer: a long ribbed box, the running gear, landing legs, rear doors with their bars. Its front lies over the tractor's rear wheels, on the pin. */
+function trailer(z: Zone, v: number): Part {
+  const g = new PGeo();
+  const hw = 1.25;
+  const L = 13.6;
+  const f = L / 2;
+  const tr = [0xe4e1d8, 0xcfcac0, 0xa9b4b8, 0x4a6a8a, 0x8a2a24][v % 5];
+  g.rbox(-f, f, 1.25, 4.0, -hw - 0.05, hw + 0.05, 0.05, tr, SK.paint);
+  for (let x = -f + 0.5; x < f - 0.3; x += 0.9) for (const s of [1, -1]) g.box(x, x + 0.05, 1.3, 3.95, s > 0 ? hw + 0.05 : -hw - 0.065, s > 0 ? hw + 0.065 : -hw - 0.05, tr, SK.chrome);
+  g.box(-f + 0.6, -f + 3.4, 0.8, 1.25, -hw + 0.3, hw - 0.3, 0x3a3c40, SK.plain);
+  for (const s of [1, -1]) g.box(f - 2.6, f - 2.45, 0.0, 1.25, s * 0.8 - 0.05, s * 0.8 + 0.05, 0x3a3a3c, SK.plain);
+  g.box(-f - 0.015, -f, 1.3, 3.95, -0.01, 0.01, RUB, SK.rubber);
+  for (const s of [1, -1]) g.box(-f - 0.04, -f, 1.35, 3.9, s * 0.45 - 0.025, s * 0.45 + 0.025, CHROME, SK.chrome);
+  g.box(-f - 0.1, -f + 0.2, 0.55, 0.65, -hw + 0.05, hw - 0.05, 0xb02a22, SK.plain);
+  wheelSet(g, [-f + 1.4, -f + 2.7], 0.52, hw - 0.04, 1.05, 0.34, z === 'us' ? CHROME : 0xb0b4b8, 0.6, RUB);
+  g.axles = [f - 1.05, -f + 2.05];
+  const r = lampSet(g, { fx: 0, fy: 0, fz: 0, fw: 0, fh: 0, rx: -f - 0.02, ry: 1.05, rz: hw - 0.2, rw: 0.24, rh: 0.12, zone: z });
+  plate(g, -f - 0.03, 0.9, -1, z, true);
+  return { g, L, l: { front: [], rear: r.rear }, look: { seams: [99, 99, 99, -99], belt: 1.7, seats: [0, 0], dirt: 0.55 }, pin: f - 1.05 };
 }
 
 /** A coach, or a yellow school bus (long-nosed, with black rub rails and a stop arm). */
@@ -595,6 +606,7 @@ function twoWheeler(z: Zone, v: number, scooter: boolean): Part {
   const f = L / 2;
   const r = scooter ? 0.24 : 0.32;
   const xs = [f - r - 0.05, -f + r + 0.05];
+  g.axles = [xs[0], xs[1]];
   for (const x of xs) for (const s of [1, -1] as const) g.tyre(x, r, s * 0.06, r, 0.06, s, scooter ? 0x6a6e72 : 0x2a2a2c, 0.65, 14);
   if (scooter) {
     g.rbox(-f + 0.25, f - 0.3, r + 0.05, r + 0.35, -0.2, 0.2, 0.1, BODY, SK.paint); // body and floor
@@ -653,6 +665,7 @@ function tractor(z: Zone, v: number): Part {
     g.tyre(-f + 0.95, 0.82, s * (hw + 0.42), 0.82, 0.48, s, rim, 0.52, 20);
     g.tyre(f - 0.45, 0.46, s * 0.62, 0.46, 0.22, s, rim, 0.55, 14);
   }
+  g.axles = [f - 0.45, -f + 0.95];
   const l = lampSet(g, { fx: f + 0.02, fy: 1.15, fz: 0.25, fw: 0.12, fh: 0.08, rx: -f - 0.02, ry: 1.6, rz: 0.75, rw: 0.08, rh: 0.1, zone: z });
   return { g, L: L + 0.8, l, look: { seams: [99, 99, 99, -99], belt: 1.05, seats: [0, 0], dirt: 0.9 }, beacon: [-f + 1.1, 3.1, 0] };
 }
@@ -670,9 +683,10 @@ function hayWagon(v: number): Part {
     g.wheel(x, 1.5, 0, 0.7, 1.2, (k + v) % 2 ? 0xb59a52 : 0xa8914a, SK.board, undefined, 14);
   }
   for (const x of [-f + 0.9, -f + 1.8]) for (const s of [1, -1] as const) g.tyre(x, 0.42, s * (hw + 0.05), 0.42, 0.22, s, 0xb02a22, 0.55);
+  g.axles = [f + 0.6, -f + 1.35];
   g.rbox(-f - 0.04, -f + 0.04, 0.75, 0.88, 0.5, 0.7, 0.02, RUB, SK.rubber, SK.tail, SK.rubber);
   g.rbox(-f - 0.04, -f + 0.04, 0.75, 0.88, -0.7, -0.5, 0.02, RUB, SK.rubber, SK.tail, SK.rubber);
-  return { g, L, l: { front: [], rear: [[-f - 0.1, 0.9, 0.6], [-f - 0.1, 0.9, -0.6]] }, look: { seams: [99, 99, 99, -99], belt: 2, seats: [0, 0], dirt: 0.8 } };
+  return { g, L, l: { front: [], rear: [[-f - 0.1, 0.9, 0.6], [-f - 0.1, 0.9, -0.6]] }, look: { seams: [99, 99, 99, -99], belt: 2, seats: [0, 0], dirt: 0.8 }, pin: f + 0.6 };
 }
 
 // ---- The catalogue --------------------------------------------------------------------------
@@ -682,6 +696,8 @@ interface Entry {
   len: number;
   l: Lamps;
   look: Look;
+  axles: [number, number];
+  pin: number;
   beacon?: V3;
   /** Vehicles out there using it, and when it was last asked for. */
   users: number;
@@ -706,7 +722,7 @@ function trimCache(): void {
 }
 /** Testing: how many vehicle shapes are cached, and how many are in use. */
 export const vehicleCache = () => ({ size: cache.size, inUse: [...cache.values()].filter((e) => e.users > 0).length });
-const VARIANTS: Partial<Record<VehicleKind, number>> = { truck: 4, semi: 5, bus: 3, moto: 4, scooter: 4, tractor: 2, wagon: 2 };
+const VARIANTS: Partial<Record<VehicleKind, number>> = { truck: 4, semi: 1, trailer: 5, bus: 3, moto: 4, scooter: 4, tractor: 2, wagon: 2 };
 
 function build(kind: VehicleKind, z: Zone, v: number): Entry {
   const key = `${kind}:${z}:${v}`;
@@ -722,7 +738,8 @@ function build(kind: VehicleKind, z: Zone, v: number): Entry {
     van: () => boxVan(z, v, false),
     microvan: () => boxVan(z, v, true),
     truck: () => truck(z, v),
-    semi: () => semi(z, v),
+    semi: () => semi(z),
+    trailer: () => trailer(z, v),
     bus: () => bus(z, v, false),
     schoolbus: () => bus(z, v, true),
     camper: () => camper(z, v),
@@ -744,7 +761,7 @@ function build(kind: VehicleKind, z: Zone, v: number): Entry {
     ink: z === 'cn' ? 0xf2f2f2 : 0x14161c,
     ...o.look,
   };
-  const e: Entry = { geometry, len: o.L, l: o.l, look, beacon: o.beacon, users: 0, used: 0 };
+  const e: Entry = { geometry, len: o.L, l: o.l, look, axles: o.g.axles ?? [o.L * 0.3, -o.L * 0.3], pin: o.pin ?? 0, beacon: o.beacon, users: 0, used: 0 };
   cache.set(key, e);
   return e;
 }
@@ -757,6 +774,8 @@ function paintFor(kind: VehicleKind, z: Zone, rng: RNG): number {
       return rng.pick(TRACTORS);
     case 'wagon':
       return 0x6a5a40;
+    case 'trailer':
+      return 0xe4e1d8;
     case 'truck':
     case 'semi':
       return z === 'cn' ? rng.pick([0x2f5fa8, 0x2f5fa8, 0xd8d4c8, 0xb5322a]) : rng.pick(TRUCKS);
@@ -795,12 +814,14 @@ export function makeVehicle(kind: VehicleKind, rng: RNG, zone: Zone = 'us'): Bui
   const paint = paintFor(kind, zone, rng);
   const dirt = Math.min(1, e.look.dirt * rng.range(0.6, 1.4));
   const look: Look = { ...e.look, dirt, metal: METALLIC.has(paint) ? 0.55 : 0 };
-  if (zone === 'cn' && (kind === 'truck' || kind === 'semi' || kind === 'bus' || kind === 'schoolbus')) (look.plate = 0xe8c21a), (look.ink = 0x14161c);
+  if (zone === 'cn' && (kind === 'truck' || kind === 'semi' || kind === 'trailer' || kind === 'bus' || kind === 'schoolbus')) (look.plate = 0xe8c21a), (look.ink = 0x14161c);
   return {
     geometry: e.geometry,
     len: e.len,
     front: e.l.front.map((p) => [...p] as V3),
     rear: e.l.rear.map((p) => [...p] as V3),
+    axles: e.axles,
+    pin: e.pin,
     beacon: e.beacon ? ([...e.beacon] as V3) : undefined,
     paint,
     look,

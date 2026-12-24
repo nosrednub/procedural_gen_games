@@ -115,6 +115,13 @@ export class Herd {
     return false;
   }
 
+  /** From setting off until the last one is off the road: nobody drives through where they go. */
+  get crossing(): boolean {
+    if (!this.started || this.done) return false;
+    for (const w of this.walkers) if (w.d > -7) return true;
+    return !!this.farmer && this.farmerD > -7;
+  }
+
   /** The animals are close to the road: still on their way. */
   get active(): boolean {
     return this.started && !this.done;

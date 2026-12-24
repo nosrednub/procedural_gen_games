@@ -94,6 +94,11 @@ export const SITE = {
   /** Half the crossing's width: the box where traffic mixes. */
   box: 4.0,
 };
+/**
+ * How far from the middle those coming in by the arm straight ahead stop: where the road turns, clear of its two lanes,
+ * which go round over the near end of that arm (route.ts lays a left turn wide).
+ */
+export const aheadStop = (turn: number) => (turn === 0 ? SITE.crossStop : turn > 0 ? 8.6 : 13);
 
 const RED = new THREE.Color(0xff2a14);
 const AMB = new THREE.Color(0xffb020);
@@ -226,7 +231,7 @@ export class Site {
     stopLine(SITE.stopX * f, 0.1, 4.4);
     for (let z = 0.4; z < 4.2; z += 1.0) this.ribbon(-6.6, z, -4.2, z, 0.5, y + 0.005, PAINT_W);
     for (let z = -3.2; z < 0; z += 1.0) this.ribbon(-6.6, z, -4.2, z, 0.5, y + 0.005, PAINT_W);
-    stopLine(SITE.oncomingX * f, -3.5, -0.1);
+    stopLine(Math.max(SITE.oncomingX, aheadStop(this.j.turn) - 0.5) * f, -3.5, -0.1);
     if (straight) {
       for (let z = -3.2; z < 4.2; z += 1.0) this.ribbon(4.2, z, 6.6, z, 0.5, y + 0.005, PAINT_W);
     }
