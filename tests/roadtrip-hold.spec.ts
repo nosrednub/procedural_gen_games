@@ -292,12 +292,16 @@ test('seen from outside too: it stands in the window, the glass up to it, and is
     mesh.visible = false;
     const b = shot();
     mesh.visible = true;
-    let seen = 0;
-    for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 60) seen++;
+    const back = shot();
+    // (Gone without it and there again with it; little is enough, it may be night. The grass moves too, but does not come back.)
+    const d = (p: Uint8ClampedArray, q: Uint8ClampedArray, i: number) => Math.abs(p[i] - q[i]) + Math.abs(p[i + 1] - q[i + 1]) + Math.abs(p[i + 2] - q[i + 2]);
+    let n = 0;
+    for (let i = 0; i < a.length; i += 4) if (d(a, back, i) < 6 && d(a, b, i) > 15) n++;
+    const seen = (n / (c.width * c.height)) * 1e6;
     key();
     rt.run(240);
     rt.step(2);
-    return { ...out, seen: (seen / (c.width * c.height)) * 1e6, after: [h.clip, h.have, rt.outside.active] };
+    return { ...out, seen, after: [h.clip, h.have, rt.outside.active] };
   });
   expect(r.clip).toBe(1);
   expect(r.stop).toBeLessThan(1);
