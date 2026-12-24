@@ -252,7 +252,7 @@ export const wreck: Part = function* (p) {
   for (let i = 0; i < 44; i++) {
     const s = rng.range(p.s0, p.s1), d = rng.chance(0.3) ? -rng.range(8.2, 40) : rng.range(6.9, 60), z = rng.next();
     if (rng.next() > plan.amount(s, 'wreck')) continue;
-    if (Math.abs(s - wreckAt(pl)) < 30 && d > 9 && d < 28) continue;
+    if (Math.abs(s - wreckAt(pl)) < 34 && d > 5 && d < 28) continue;
     if (i % 4 === 0) rock(solid, p.on(s, d, -0.4), 0.7 + z * 2.4, 0.6 + z * 2.2, rng, hex(0x6c7480), MOSS);
     else if (i % 4 === 1) grass(solid, p.on(s, d), 0.6 + z * 0.7, 9, 0.7, rng, WEED);
     else if (i % 4 === 2) fan(solid, p.on(s, d, -0.1), 0.8 + z, p.yaw(s) + rng.range(-0.6, 0.6), rng, i % 3 ? hex(0xa866c4) : hex(0xd8483c));

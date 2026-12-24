@@ -112,7 +112,7 @@ export const trip: TripMaker = {
           sound.update(dt, car, light.under, touch.tip ? Math.min(1, car.speed / 10) : 0);
           top.position.y = SEA - c.route.roadY(car.s);
           // (Slowly into the water: it is the best part.)
-          if (car.s > SHORE - 40 && car.s < UNDER) limitSpeed('into the sea', 5.5, 0.2, 3);
+          if (car.s > SHORE - 45 && car.s < UNDER) limitSpeed('into the sea', 6, 0.2, 3);
           // (And no hurry anywhere after: water is heavy, and there is a lot to see.)
           else if (car.s >= UNDER) limitSpeed('under the sea', 12, 0.5, 3);
         },

@@ -22,7 +22,7 @@ export interface Place {
 export const SEA = -2.4;
 /** Where the road meets the water's edge, and where the child's window is right under. */
 export const SHORE = 200;
-export const UNDER = 246;
+export const UNDER = 254;
 /** The road and its shoulders: nothing may stand between these (d), up to CLEAR_Y over it. */
 export const CLEAR = { left: -6.6, right: 3.9, y: 5 };
 
@@ -55,8 +55,11 @@ const LEN: Record<Exclude<PlaceKind, 'beach'>, [number, number]> = { coral: [880
 /** Over how many metres (each side of the line) one place becomes the next. */
 const EASE = 130;
 const BEACH = 430;
-/** The road's height down the beach: steep to the water's edge, then easy while the water closes over the car. */
-const DOWN: [number, number][] = [[0, 0], [96, 0], [SHORE, SEA - 0.02], [UNDER + 14, SEA - 2.5], [BEACH, SEA - 9]];
+/**
+ * The road's height down the beach: steep into the water as far as the window's sill, then all but level while
+ * the surface climbs the glass (the window is not a metre tall: any steeper and it would be over in a moment).
+ */
+const DOWN: [number, number][] = [[0, 0], [96, 0], [SHORE, SEA - 0.02], [217, SEA - 0.86], [UNDER, SEA - 1.8], [UNDER + 40, SEA - 4], [BEACH, SEA - 9]];
 
 /** A smooth line through rising (or falling) points: no bump, no overshoot. */
 function through(P: [number, number][], x: number): number {

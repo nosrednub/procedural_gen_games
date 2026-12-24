@@ -90,7 +90,7 @@ test('the way in: within the first half minute the surface climbs past the child
   expect(r.dry, 'on the beach it is air').toEqual({ under: 0, bubbles: 0, water: 0 });
   expect(r.all, 'right under').toBeGreaterThan(0);
   expect(r.all).toBeLessThan(30);
-  expect(r.all - r.first, 'long enough to be seen').toBeGreaterThan(1);
+  expect(r.all - r.first, 'the climb is long enough to be seen').toBeGreaterThan(3.5);
   expect(r.water, 'and the hand is in water').toBeGreaterThan(0.95);
   expect(r.made, 'bubbles from the fingers and the pipe').toBeGreaterThan(8);
   expect(r.n1, 'no new shader once the ride has begun').toBe(r.n0);
