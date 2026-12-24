@@ -612,7 +612,7 @@ function step(dt: number) {
   const day = trip?.day ?? fixedTime ?? (START + t / cycle) % 1;
   const look = p.h + LOOK;
   // (The shadows matter where the child looks, or round the car when seen from outside.)
-  outside.update(dt, drive.v, drive.brake, bend, drive.s);
+  outside.update(dt, drive.v, drive.brake, bend, drive.s, !!route.tunnelAt(drive.s, 60));
   const near = 14 * (1 - outside.k);
   sky.apply(day, new THREE.Vector3(Math.cos(look) * near, 0, Math.sin(look) * near), t);
   tripWorld?.light(sky, view, t);

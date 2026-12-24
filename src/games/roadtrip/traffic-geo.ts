@@ -86,6 +86,8 @@ const tmpP = new THREE.Vector3();
 const tmpQ = new THREE.Vector3();
 
 export class PGeo {
+  /** Where along it its front axle is, and the middle of its rear ones (traffic.ts has these follow the lane). */
+  axles: [number, number] | null = null;
   private pos: number[] = [];
   private nor: number[] = [];
   private clr: number[] = [];

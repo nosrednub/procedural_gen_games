@@ -17,7 +17,7 @@ import type { CarView } from './land';
 import type { Junction } from './route';
 import { hooks, stopSpeed, zoneSpeed, stopLog, Limit, levelGates } from './traffic-lib';
 import { lightState, crossLight } from './drive';
-import { Site, SITE, SITE_U, Arm } from './traffic-site';
+import { Site, SITE, aheadStop, SITE_U, Arm } from './traffic-site';
 import { makeVehicle, Built, VehicleKind, Zone, zoneOf } from './traffic-veh';
 import { lamp } from './traffic-geo';
 import { VEH_SHARED, syncSky, vehU, releaseVehicleMaterial } from './vehicle-mat';
@@ -45,8 +45,11 @@ interface Veh {
   role: Role;
   kind: VehicleKind;
   built: Built;
-  /** A wagon towed behind, if any. */
+  /** A wagon or a lorry's trailer towed behind, if any. */
   tow: Built | null;
+  /** What turns with the towed one about its pin (its mesh, shadow, lamps, spray); and where along the whole the front one's middle is, the towed one's, and the pin. */
+  tail: THREE.Group;
+  at: [number, number, number];
   len: number;
   obj: THREE.Group;
   glow: THREE.Sprite[];
@@ -165,6 +168,22 @@ const PICK: Record<Zone, Record<'oncoming' | 'cross' | 'lead', VehicleKind[]>> =
   },
 };
 
+/**
+ * How far past our own stop line those coming the other way have theirs: across the crossing where the road goes straight
+ * on; round the corner where it turns (route.ts lays it 4 m on, a quarter round, of 7.2 m to the right or 14.4 to the left), never in the middle of it.
+ */
+const farLine = (j: Junction) => (j.turn === 0 ? 17.1 : 5.8 + (Math.PI / 2) * (j.turn > 0 ? 7.2 : 14.4));
+/**
+ * How fast one may come up behind another at speed v with so much room (m) between: so that, if that one brakes
+ * to a stand, it can too. (The other's speed added on top was too much: a bus ran 2 m into a braking truck.)
+ */
+const behind = (v: number, room: number) => Math.sqrt(v * v + 2 * 1.6 * Math.max(0, room));
+/** Longer than this (m), a vehicle needs the whole width of a corner at a crossroads: it and our car go round it one at a time. */
+const LONG = 8;
+/** The sideways pull (m/s²) others take a bend at, and a long one, slower (our own car: drive.ts). */
+const LATERAL = 1.8;
+const LATERAL_LONG = 1.2;
+
 /** Which light a driver sees: the road's own (through) or the cross road's, by the way it approaches the crossing. */
 const through = (j: Junction, t: number, axis: boolean) => (axis ? lightState(j, t) : crossLight(j, t));
 
@@ -180,7 +199,7 @@ const keptSide = (x: number, z: number): [number, number] => [-z * lane.way, x *
  */
 const armFar = (a: Arm) => Math.max(40, Math.min(a.len - 6, 600));
 
-function crossPath(a: Arm, b: Arm, start: number): Path {
+function crossPath(a: Arm, b: Arm, start: number, turn: number): Path {
   const pts: [number, number][] = [];
   const o1 = keptSide(-a.dx, -a.dz).map((k) => k * 1.8) as [number, number];
   const o2 = keptSide(b.dx, b.dz).map((k) => k * 1.8) as [number, number];
@@ -210,24 +229,22 @@ function crossPath(a: Arm, b: Arm, start: number): Path {
   const cum = [0];
   for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
   const len = cum[cum.length - 1];
-  // The stop line is where the path comes within crossStop of the middle along the entry arm; the box ends at the same distance on the way out.
-  const at = (pr: (p: [number, number]) => boolean, from: number, to: number, step: number) => {
-    for (let u = from; u !== to; u += step) if (pr(pos(pts, cum, u))) return u;
-    return to;
+  // The stop line is where the path comes within the entry arm's stopping distance of the middle; the box ends at the exit arm's on the way out.
+  const stopR = (arm: Arm) => (arm.dx > 0.5 ? aheadStop(turn) : SITE.crossStop);
+  const near = (u: number, r: number) => {
+    const p = pos(pts, cum, u);
+    return Math.hypot(p[0], p[1]) < r;
   };
-  const near = (p: [number, number]) => Math.hypot(p[0], p[1]) < SITE.crossStop;
-  const stopU = at(near, 0, len, 0.5);
+  let stopU = 0;
+  while (stopU < len && !near(stopU, stopR(a))) stopU += 0.5;
   let boxEnd = len;
-  for (let u = len; u > 0; u -= 0.5) if (near(pos(pts, cum, u))) {
-    boxEnd = u;
-    break;
-  }
+  while (boxEnd > 0 && !near(boxEnd, stopR(b))) boxEnd -= 0.5;
+  if (boxEnd <= 0) boxEnd = len;
   return { pts, cum, len, stopU, boxEnd };
 }
 
+/** A place along a path (straight on past either end of it: a vehicle's rear axle comes on after its front one). */
 function pos(pts: [number, number][], cum: number[], u: number): [number, number] {
-  if (u <= 0) return pts[0];
-  if (u >= cum[cum.length - 1]) return pts[pts.length - 1];
   let i = 1;
   while (i < cum.length - 1 && cum[i] < u) i++;
   const f = (u - cum[i - 1]) / (cum[i] - cum[i - 1] || 1);
@@ -247,6 +264,8 @@ interface Ev {
   gone: boolean;
 }
 
+/** How far short of the middle of a herd a vehicle stops (m). */
+const HERD_ROOM = 9;
 const HERD_BIOMES = new Set(['farm', 'pasture', 'meadow', 'prairie', 'mountain', 'vineyard']);
 
 export default function traffic(c: DecorCtx): Decor {
@@ -259,6 +278,7 @@ export default function traffic(c: DecorCtx): Decor {
   const zoneAt = (s: number): Zone => zoneOf(R.stretchAt(s).region);
 
   let lastCarS = -1e9;
+  const last: { car: CarView | null; t: number } = { car: null, t: 0 };
   const road: Veh[] = [];
   const cross: Veh[] = [];
   const sites = new Map<number, Site>();
@@ -289,18 +309,23 @@ export default function traffic(c: DecorCtx): Decor {
     let w: Built | null = null;
     const m = built.mesh(true);
     const mats: THREE.Material[] = [m.material as THREE.Material];
+    const tail = new THREE.Group();
+    let at: [number, number, number] = [0, 0, 0];
+    extra ??= kind === 'semi' ? 'trailer' : undefined;
     if (extra) {
-      // A wagon towed behind: the pair is centred as one.
+      // One towed behind: the pair is centred as one. (A lorry's trailer lies over the tractor's rear wheels.)
       w = makeVehicle(extra, r, zone);
-      const total = built.len + 0.3 + w.len;
+      const total = built.len + (extra === 'trailer' ? -1 : 0.3) + w.len;
       m.position.x = total / 2 - built.len / 2;
       obj.add(m);
       underShadow(obj, built, m.position.x);
       const wm = w.mesh(true);
       mats.push(wm.material as THREE.Material);
       wm.position.x = -total / 2 + w.len / 2;
-      obj.add(wm);
-      underShadow(obj, w, wm.position.x);
+      tail.add(wm);
+      obj.add(tail);
+      underShadow(tail, w, wm.position.x);
+      at = [m.position.x, wm.position.x, wm.position.x + w.pin];
       for (const p of built.front) p[0] += total / 2 - built.len / 2;
       for (const p of built.rear) p[0] += total / 2 - built.len / 2;
       if (built.beacon) built.beacon[0] += total / 2 - built.len / 2;
@@ -322,7 +347,7 @@ export default function traffic(c: DecorCtx): Decor {
       const sp = new THREE.Sprite(redMat!);
       sp.position.set(extra ? -len / 2 - 0.1 : p[0] - 0.2, p[1], p[2]);
       sp.visible = false;
-      obj.add(sp);
+      (w ? tail : obj).add(sp);
       glow.push(sp);
     }
     // Spray behind the rear wheels (or the wagon's), hidden until the road is wet.
@@ -332,7 +357,7 @@ export default function traffic(c: DecorCtx): Decor {
         const sp = new THREE.Sprite(sprayMat!);
         sp.position.set(-len / 2 - 0.7, 0.45, side * 0.75);
         sp.visible = false;
-        obj.add(sp);
+        (w ? tail : obj).add(sp);
         spray.push(sp);
       }
     let beam: THREE.Mesh | null = null;
@@ -355,7 +380,7 @@ export default function traffic(c: DecorCtx): Decor {
     // (Turned over with the picture: the bus's door is by the kerb it stops at, the plates read.)
     obj.scale.z = lane.way;
     world.add(obj);
-    return { role, kind, built, tow: w, len, obj, glow, spray, beam, beacon, mats, brake: 0, turn: 0, dist: 0, s: 0, d: 0, v: 0, vt: 0, dir: 1, served: -1, wait: 0, why: '', runLeft: 0, pull: 0, hazard: false, u: 0, through: false };
+    return { role, kind, built, tow: w, tail, at, len, obj, glow, spray, beam, beacon, mats, brake: 0, turn: 0, dist: 0, s: 0, d: 0, v: 0, vt: 0, dir: 1, served: -1, wait: 0, why: '', runLeft: 0, pull: 0, hazard: false, u: 0, through: false };
   }
 
   function drop(v: Veh): void {
@@ -372,23 +397,57 @@ export default function traffic(c: DecorCtx): Decor {
     v.tow?.release();
   }
 
+  /** The world place of the lane v drives in (or its way through a crossing), x metres ahead of its middle. */
+  function along(v: Veh, x: number, out: { x: number; z: number }): void {
+    if (v.role === 'cross') {
+      const [px, pz] = pos(v.path!.pts, v.path!.cum, v.u + x);
+      const w = v.site!.world(px, pz);
+      out.x = w.x;
+      out.z = w.z;
+    } else R.worldOf(v.s + v.dir * x, v.d, out);
+  }
+  /** Which way a body points whose front axle (or pin) is at `front`, x metres ahead of v's middle, and whose rear axle, `base` metres behind that, is on the lane. */
+  function heading(v: Veh, front: { x: number; z: number }, x: number, base: number): number {
+    // (How far back along the lane that is: a little further than straight across, round a bend.)
+    let back = base;
+    for (let k = 0; k < 3; k++) {
+      along(v, x - back, REAR);
+      const l = Math.hypot(front.x - REAR.x, front.z - REAR.z);
+      if (l > 0.1) back *= base / l;
+    }
+    return Math.atan2(front.z - REAR.z, front.x - REAR.x);
+  }
+  const FRONT = { x: 0, z: 0 };
+  const REAR = { x: 0, z: 0 };
+
+  /**
+   * It takes a bend as it would: the axles keep to the lane, and the body lies between and beyond them, cutting a little
+   * inside it, its ends a little outside. A lorry's trailer bends at the pin and its own wheels follow. (Set square to the
+   * lane at its middle, a long one swung both ends out, over the other lane.)
+   */
   function place(v: Veh, night: number, t: number): void {
     const o = v.obj;
-    if (v.role === 'cross') {
-      const site = v.site!;
-      const [x, z] = pos(v.path!.pts, v.path!.cum, v.u);
-      const [x2, z2] = pos(v.path!.pts, v.path!.cum, v.u + 1.2);
-      const [x1, z1] = pos(v.path!.pts, v.path!.cum, Math.max(0, v.u - 1.2));
-      const w = site.world(x, z);
-      o.position.set(w.x, R.roadY(site.j.s) + 0.04, w.z);
-      o.rotation.y = -(site.h + Math.atan2(z2 - z1, x2 - x1));
-    } else {
-      const p = R.at(v.s);
-      o.position.set(p.x - Math.sin(p.h) * v.d, R.roadY(v.s) + 0.03, p.z + Math.cos(p.h) * v.d);
-      o.rotation.y = -(p.h + (v.dir < 0 ? Math.PI : 0));
+    const [front, rear] = v.built.axles;
+    const fx = v.at[0] + front;
+    along(v, fx, FRONT);
+    const h = heading(v, FRONT, fx, front - rear);
+    const c = Math.cos(h);
+    const q = Math.sin(h);
+    o.position.set(FRONT.x - c * fx, v.role === 'cross' ? R.roadY(v.site!.j.s) + 0.04 : R.roadY(v.s) + 0.03, FRONT.z - q * fx);
+    o.rotation.y = -h;
+    if (v.role !== 'cross') {
       // Lean with the grade (front up the hill).
       const half = Math.max(1, v.len / 2);
       o.rotation.z = Math.atan2(R.roadY(v.s + v.dir * half) - R.roadY(v.s - v.dir * half), 2 * half);
+    }
+    if (v.tow) {
+      const pin = v.at[2];
+      FRONT.x = o.position.x + c * pin;
+      FRONT.z = o.position.z + q * pin;
+      // (In the whole one's own frame, which is turned over with the picture on the left seat.)
+      const bend = (heading(v, FRONT, pin, v.tow.pin - v.tow.axles[1]) - h) * lane.way;
+      v.tail.rotation.y = -bend;
+      v.tail.position.set(pin - pin * Math.cos(bend), 0, -pin * Math.sin(bend));
     }
     // Wheels turn, brake lamps, indicators (and hazards).
     const blink = Math.sin(t * Math.PI * 3) > 0 ? 1 : 0;
@@ -427,12 +486,26 @@ export default function traffic(c: DecorCtx): Decor {
   function roadSpeed(v: Veh, t: number, dt: number): { v: number; why: string } {
     let allow = v.vt;
     let why = '';
+    // Bends, as tight as they come within braking distance: a lorry crawls round a hairpin.
+    const pull = v.len > LONG ? LATERAL_LONG : LATERAL;
+    for (let a = 0; a < (v.v * v.v) / 3.6 + 12; a += 6) {
+      const k = R.curve(v.s + v.dir * a);
+      if (k === 0) continue;
+      const vmax = Math.max(2.8, Math.sqrt(pull / Math.abs(k / (1 - k * v.d))));
+      const at = Math.sqrt(vmax * vmax + 3.6 * a);
+      if (at < allow) (allow = at), (why = 'bend');
+    }
     // The junction ahead: stop at its line for a red or a sign.
     const front = v.dir > 0 ? v.s + v.len / 2 : v.s - v.len / 2;
     for (const j of R.junctions) {
-      const line = v.dir > 0 ? j.s + 0.9 : j.s + 17.1;
+      const line = v.dir > 0 ? j.s + 0.9 : j.s + farLine(j);
       const gap = v.dir > 0 ? line - front : front - line;
       if (gap < -3 || gap > 140) continue;
+      // (A long one lets our car come round the corner first, if it has begun to.)
+      if (v.dir < 0 && j.turn !== 0 && v.len > LONG && gap > -1 && lastCarS > j.s - 0.8 && lastCarS < line + 3) {
+        const a = stopSpeed(Math.max(0, gap - 0.3), 1.8);
+        if (a < allow) (allow = a), (why = 'car on the corner');
+      }
       if (v.served === j.s) continue;
       let stop = true;
       // At a corner, traffic coming the other way arrives on the side road: it has the cross light (and no sign of its own to stop at).
@@ -466,23 +539,21 @@ export default function traffic(c: DecorCtx): Decor {
       const a = stopSpeed(Math.max(0, gap - 0.3), 1.8);
       if (a < allow) (allow = a), (why = 'level crossing');
     }
-    // A herd on the road: those coming wait for it too. (On the left seat, where they come by the child's own window; on
-    // the right one they have never minded it, and that seat's ride is kept as it was.)
-    if (lane.keepLeft && v.role === 'oncoming')
-      for (const ev of active) {
-        if (!ev.herd?.blocking) continue;
-        const gap = front - (ev.s + 9);
-        if (gap < -1 || gap > 160 || gap < (v.v * v.v) / 8 - 2) continue;
-        const a = stopSpeed(Math.max(0, gap - 0.3), 1.8);
-        if (a < allow) (allow = a), (why = 'herd crossing');
-      }
+    // A herd on the road, or on its way over: everybody waits for it, whichever way they go. (It sets off only once whoever is too close to stop has gone by: updateEvents.)
+    for (const ev of active) {
+      if (!ev.herd?.crossing) continue;
+      const gap = v.dir > 0 ? ev.s - HERD_ROOM - front : front - (ev.s + HERD_ROOM);
+      if (gap < -1 || gap > 160) continue;
+      const a = stopSpeed(Math.max(0, gap - 0.3), 1.8);
+      if (a < allow) (allow = a), (why = 'herd crossing');
+    }
     // Others ahead in the same lane.
     for (const o of road) {
       if (o === v || o.dir !== v.dir || o.role === 'cross') continue;
       if (Math.abs(o.d - v.d) > 1.6) continue;
       const gap = v.dir > 0 ? o.s - o.len / 2 - (v.s + v.len / 2) : v.s - v.len / 2 - (o.s + o.len / 2);
       if (gap < -1 || gap > 80) continue;
-      const a = o.v + stopSpeed(Math.max(0, gap - 6), 1.6);
+      const a = behind(o.v, gap - 6);
       if (a < allow) (allow = a), (why = 'queue');
     }
     return { v: allow, why };
@@ -496,8 +567,9 @@ export default function traffic(c: DecorCtx): Decor {
       const frontU = v.u + v.len / 2;
       const rearU = v.u - v.len / 2;
       if (v.v < 0.3 && frontU < p.stopU + 0.5) continue; // waiting at its line
-      // At a light the cross traffic holds its line on red: only cars already in the box matter.
-      const reach = j.kind === 'light' ? p.stopU - 0.2 : p.stopU - Math.max(6, v.v * 3);
+      // At a light the cross traffic holds its line on red: only cars already in the box matter. (And one that comes from
+      // straight ahead where our road turns, which has our own light: it gives way to us, but not if it can't stop any more.)
+      const reach = j.kind !== 'light' ? p.stopU - Math.max(6, v.v * 3) : v.through ? p.stopU - (v.v * v.v) / 5.2 - 0.6 : p.stopU - 0.2;
       if (frontU > reach && rearU < p.boxEnd + 2) return true;
     }
     return false;
@@ -528,13 +600,13 @@ export default function traffic(c: DecorCtx): Decor {
   }
 
   const spawnClock = new Map<Site, number>();
-  function newCross(site: Site, entry: Arm, exit: Arm, u0: number, t: number): Veh {
+  function newCross(site: Site, entry: Arm, exit: Arm, u0: number, t: number, asked?: VehicleKind): Veh {
     const r = new RNG(hash3(seed, Math.floor(t * 10), site.index + 99));
     const zone = zoneAt(site.j.s);
-    const kind = r.pick(PICK[zone].cross);
+    const kind = asked ?? r.pick(PICK[zone].cross);
     const v = mk(kind, 'cross', r, undefined, zone);
     v.site = site;
-    v.path = crossPath(entry, exit, armFar(entry));
+    v.path = crossPath(entry, exit, armFar(entry), site.j.turn);
     const cz = -entry.dx * exit.dz + entry.dz * exit.dx;
     v.turn = Math.abs(cz) > 0.5 ? Math.sign(cz) * lane.way : 0;
     v.through = Math.abs(entry.dx) > 0.5;
@@ -564,6 +636,7 @@ export default function traffic(c: DecorCtx): Decor {
       const v = newCross(site, arms[0], arms[1], 0, t + k * 3.1);
       v.u = r.range(0, Math.max(0, v.path!.stopU - 60));
       v.v = v.vt;
+      if (onAnother(v)) drop(v), cross.pop();
     }
     if (site.j.kind !== 'light') return;
     if (crossLight(site.j, t) === 'green') return;
@@ -574,6 +647,8 @@ export default function traffic(c: DecorCtx): Decor {
       const v = newCross(site, a, other, 0, t + a.dx * 7);
       v.u = v.path!.stopU - v.len / 2 - 0.6;
       v.v = 0;
+      // (Nor close before one already on its way, which could not stop behind it.)
+      if (onAnother(v)) drop(v), cross.pop();
     }
   }
   function spawnCross(site: Site, car: CarView, t: number): void {
@@ -597,12 +672,16 @@ export default function traffic(c: DecorCtx): Decor {
       return;
     }
     const v = newCross(site, arms[0], arms[1], 0, t);
-    // Don't pop up on top of another vehicle on the same arm.
-    for (const o of cross) if (o !== v && o.site === site && o.path!.pts[0][0] === v.path!.pts[0][0] && o.path!.pts[0][1] === v.path!.pts[0][1] && o.u < v.len + 8) {
-      drop(v);
-      cross.pop();
-      return;
-    }
+    if (onAnother(v)) drop(v), cross.pop();
+  }
+  /** Would it pop up on top of another vehicle on the same arm, or too close for the one behind to slow down in time? */
+  function onAnother(v: Veh): boolean {
+    const p = v.path!.pts[0];
+    return cross.some((o) => {
+      if (o === v || o.site !== v.site || o.path!.pts[0][0] !== p[0] || o.path!.pts[0][1] !== p[1]) return false;
+      const [back, front] = o.u > v.u ? [v, o] : [o, v];
+      return front.u - back.u < (v.len + o.len) / 2 + 4 + Math.max(0, back.v * back.v - front.v * front.v) / 3.2;
+    });
   }
 
   function updateCross(t: number, dt: number, night: number): void {
@@ -619,8 +698,10 @@ export default function traffic(c: DecorCtx): Decor {
           const st = through(j, t, v.through);
           if (st === 'red' || (st === 'amber' && gap > (v.v * v.v) / 6)) allow = Math.min(allow, stopSpeed(Math.max(0, gap - 0.4), 1.8));
         }
-        // Whoever is crossing the middle has the right of way: wait while our car is in the box.
-        if (lastCarS > j.s - 1 && lastCarS < j.s + 24 && lastCarS > j.s + 0.5 - 2) allow = Math.min(allow, stopSpeed(Math.max(0, gap - 0.4), 1.8));
+        // Whoever is crossing the middle has the right of way: wait while our car is in the box, or setting off into it.
+        // (With our own light, from straight ahead where our road turns: while we come up to it too.)
+        const from = j.kind === 'light' && v.through ? j.s - 45 : last.car!.speed > 0.1 ? j.s - 2.6 : j.s - 1;
+        if (lastCarS > from && lastCarS < j.s + (j.turn < 0 ? 30 : 24)) allow = Math.min(allow, stopSpeed(Math.max(0, gap - 0.4), 1.8));
       }
       // Cars ahead on the same path or the same arm.
       for (const o of cross) {
@@ -628,7 +709,7 @@ export default function traffic(c: DecorCtx): Decor {
         const same = Math.hypot(o.path!.pts[0][0] - p.pts[0][0], o.path!.pts[0][1] - p.pts[0][1]) < 1 && o.u > v.u;
         if (!same) continue;
         const gap = o.u - o.len / 2 - front;
-        if (gap < 30) allow = Math.min(allow, o.v + stopSpeed(Math.max(0, gap - 3), 1.6));
+        if (gap < 30) allow = Math.min(allow, behind(o.v, gap - 3));
       }
       v.brake += clamp((allow < v.v - 0.4 || (v.v < 0.3 && allow < 0.5) ? 1 : 0) - v.brake, -dt * 8, dt * 8);
       v.v += clamp(allow - v.v, -2.6 * dt, 1.6 * dt);
@@ -647,10 +728,10 @@ export default function traffic(c: DecorCtx): Decor {
 
   // ---- Road traffic ---------------------------------------------------------------------------
 
-  function spawnOncoming(car: CarView, t: number): void {
+  function newOncoming(car: CarView, t: number, asked?: VehicleKind): Veh {
     const r = new RNG(hash3(seed, Math.floor(t * 3), 31337));
     const zone = zoneAt(car.s + 700);
-    const kind = r.pick(PICK[zone].oncoming);
+    const kind = asked ?? r.pick(PICK[zone].oncoming);
     const big = kind === 'semi' || kind === 'truck' || kind === 'bus' || kind === 'schoolbus' || kind === 'camper';
     const v = mk(kind, 'oncoming', r, undefined, zone);
     v.dir = -1;
@@ -658,6 +739,10 @@ export default function traffic(c: DecorCtx): Decor {
     v.s = car.s + r.range(600, 800);
     v.vt = big ? r.range(13, 17) : kind === 'scooter' ? r.range(8, 12) : r.range(12, 19);
     v.v = v.vt;
+    return v;
+  }
+  function spawnOncoming(car: CarView, t: number): void {
+    const v = newOncoming(car, t);
     // Not on top of another, nor between a level crossing's gates while they're down.
     for (const o of road) if (o.dir < 0 && Math.abs(o.s - v.s) < o.len + v.len + 40) return drop(v);
     for (const g of levelGates) if (g.shut && v.s > g.ourStop - 10 && v.s < g.farStop + v.len + 10) return drop(v);
@@ -757,6 +842,15 @@ export default function traffic(c: DecorCtx): Decor {
     return ev;
   }
 
+  /** Is a vehicle on the road too near place s to stop short of it, or not yet clear of it? */
+  function tooClose(s: number): boolean {
+    for (const v of road) {
+      const gap = v.dir * (s - v.s) - HERD_ROOM - v.len / 2;
+      if (gap < (v.v * v.v) / 5 + 3 && gap > -2 * HERD_ROOM - v.len) return true;
+    }
+    return false;
+  }
+
   const active: Ev[] = [];
   function updateEvents(car: CarView, t: number, dt: number): void {
     // Wake events as the car comes within sight; put them away once passed.
@@ -791,7 +885,8 @@ export default function traffic(c: DecorCtx): Decor {
       const ev = active[i];
       if (ev.herd) {
         const dist = ev.s - (car.s + CARF);
-        if (!ev.herd.started && dist < 135) ev.herd.started = true;
+        // (Not out in front of somebody who can't stop any more; and not once our own car is as near as that itself.)
+        if (!ev.herd.started && dist < 135 && dist > 90 && !tooClose(ev.s)) ev.herd.started = true;
         ev.herd.update(dt, car);
         if (car.s > ev.s + 160) {
           ev.herd.dispose();
@@ -869,12 +964,16 @@ export default function traffic(c: DecorCtx): Decor {
     const site = sites.get(i);
     if (!site) return null;
     if (crossBusy(j)) return 'cross traffic';
-    // (Turning across the lane of those coming the other way.)
-    if (j.turn === -lane.way) {
+    if (j.turn !== 0) {
       const centre = j.s + 9;
+      const line = j.s + farLine(j);
       for (const o of road) {
         if (o.dir > 0 || o.role !== 'oncoming') continue;
         const f = o.s - o.len / 2;
+        // (A long one coming round the corner, or about to: not beside it.)
+        if (o.len > LONG && f + o.len > j.s && f < line + Math.max(6, o.v * 4) && !(o.v < 0.3 && f > line - 1)) return 'oncoming traffic';
+        // (Turning across the lane of those coming the other way.)
+        if (j.turn !== -lane.way) continue;
         if (f > centre - 6 && f < centre + 6 + Math.max(10, o.v * 4.5) && !(o.v < 0.3 && f > j.s + 16)) return 'oncoming traffic';
       }
     }
@@ -947,12 +1046,23 @@ export default function traffic(c: DecorCtx): Decor {
       VEH_SHARED.uTime.value = t;
       syncSky(world);
       lastCarS = car.s;
+      last.car = car;
+      last.t = t;
       updateSites(car, t, dt);
       updateEvents(car, t, dt);
       updateRoad(car, t, dt, car.night);
       updateCross(t, dt, car.night);
     },
   };
-  (window as unknown as Record<string, unknown>).__rtTraffic = { ...api, road, cross, sites, active, stopLog, events, levelGates, /** Testing: an oncoming vehicle now. */ oncoming: () => (nextOncoming = 0) };
+  (window as unknown as Record<string, unknown>).__rtTraffic = { ...api, road, cross, sites, active, stopLog, events, levelGates, /** Testing: an oncoming vehicle now. */ oncoming: () => (nextOncoming = 0),
+    /** Testing: one of a kind coming the other way, its middle at road position s; and one crossing at a site, in by arm a and out by arm b, u metres along its way. */
+    put(kind: VehicleKind, s: number) {
+      const v = newOncoming(last.car!, last.t, kind);
+      v.s = s;
+      road.push(v);
+      return v;
+    },
+    putCross: (site: Site, a: number, b: number, kind: VehicleKind, u: number) => newCross(site, site.arms[a], site.arms[b], u, last.t, kind),
+  };
   return api;
 }

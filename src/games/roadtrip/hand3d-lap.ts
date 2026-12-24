@@ -129,6 +129,8 @@ export class LapArm extends ArmRig {
   private lift = 0;
   /** Where it set off from, and that visit's own du, da, dy. */
   private from: LapPlace = 'thigh';
+  /** It set off before it had got there. */
+  private midway = false;
   private was3 = [0, 0, 0];
   private balked = false;
   private r0 = new Float64Array(6);
@@ -246,6 +248,9 @@ export class LapArm extends ArmRig {
     } else if (this.moveT < 0 && ((this.place === 'across' && o.lean > 0.112) || ((this.place === 'across' || this.place === 'knee' || this.place === 'thigh') && this.up > KNEES_UP + 0.04))) {
       // (The child leans over, or draws the knees up: the hand comes out from under the chest before it is down on it.)
       this.settle();
+    } else if (this.place === 'across' && this.crowded > 1.5) {
+      // (The chest is coming down over the arm that lies, or is on its way to lie, across the lap: it goes elsewhere at once, before the two meet.)
+      this.settle();
     } else if (this.moveT < 0 && this.strain > 0.35 && why !== 'tug') {
       // (It can't lie here as the body is now, too far off or something in the way: somewhere nearer, for a while.)
       this.settle();
@@ -325,6 +330,7 @@ export class LapArm extends ArmRig {
   /** Off to another place: what is left of this pose is carried along and fades (carry). */
   private go(to: LapPlace, quick = 1): void {
     this.from = this.place;
+    this.midway = this.moveT >= 0;
     this.was3[0] = this.du; this.was3[1] = this.da; this.was3[2] = this.dy;
     this.place = to;
     this.strain = 0;
@@ -484,9 +490,11 @@ export class LapArm extends ArmRig {
       const turn = Math.sqrt(r[3] * r[3] + r[4] * r[4] + r[5] * r[5]);
       this.moveLen *= clamp(0.42 + far * 1.7 + turn * 0.12, 0.45, 1.25);
       this.moveT = 0;
-      if (!this.over(Math.min(0.05, 0.018 + far * 0.16)) && !this.force && !this.balked && this.place !== 'thigh') {
+      const open = this.over(Math.min(0.05, 0.018 + far * 0.16)) && (this.place !== 'across' || this.room() < 1);
+      if (!open && !this.force && !this.balked && this.place !== 'thigh') {
         // (No clear way there, the chest or the other arm being over it: it stays, or lies on the thigh, which is always open.)
-        if (this.from === 'point') this.go(this.up > KNEES_UP ? 'edge' : 'thigh');
+        // (Nor can it stay where it had not got to.)
+        if (this.from === 'point' || this.midway) this.go(this.up > KNEES_UP ? 'edge' : 'thigh');
         else {
           this.place = this.from;
           this.du = this.was3[0]; this.da = this.was3[1]; this.dy = this.was3[2];
@@ -502,6 +510,8 @@ export class LapArm extends ArmRig {
       }
       this.moveLen *= 1 + 2 * this.lift;
     }
+    // (Asked again all the way there, the body moving meanwhile; lying there, the elbow itself knows.)
+    this.crowded = this.place !== 'across' ? 0 : this.moveT >= 0 ? this.room() : this.price;
     W.copy(this.wantW);
     Q.copy(this.wantQ);
     if (this.moveT >= 0) {
@@ -645,6 +655,28 @@ export class LapArm extends ArmRig {
     this.elbowAt(this.swivel, this.E);
     this.started = true;
   }
+  /**
+   * What it would cost the elbow to have the hand lie where it is going (wantW, wantQ), at the best: about 1 and there is no
+   * place left for the arm that is clear of everything. (Before the hand and the elbow of this frame are worked out: it uses their numbers.)
+   */
+  private room(): number {
+    const W = this.W.copy(this.wantW);
+    this.handQ.copy(this.wantQ);
+    const n = this.vN.subVectors(W, this.S);
+    const d = clamp(n.length(), NEAR, FAR);
+    n.normalize();
+    W.copy(this.S).addScaledVector(n, d);
+    const ca = clamp((UPPER * UPPER + d * d - FORE * FORE) / (2 * UPPER * d), -1, 1);
+    this.frame(this.S, n, ca, Math.sqrt(1 - ca * ca));
+    let least = 1e9;
+    for (let i = 0; i < TRIES; i++) {
+      this.trial(i, ((i / (TRIES - 1)) * 2 - 1) * SWEEP);
+      if (this.costs[i] < least) least = this.costs[i];
+    }
+    return least;
+  }
+  /** The same for the place it lies at or is going to, this frame (0 where the chest never comes over it). */
+  private crowded = 0;
   /** What this frame's elbow costs, and how far the wrist is short of where it should be (m). */
   price = 0;
   /** How steeply the near thigh goes up to the knee (0 flat, 1 straight up). */
