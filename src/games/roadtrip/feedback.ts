@@ -31,7 +31,7 @@ import { progress } from './progress';
 import { env } from './env';
 import { REF_W, REF_H } from './paint';
 import { LAYOUT } from './interior';
-import { takeMoments } from './moments';
+import { rideName, rideWord, takeMoments } from './moments';
 import { limitSpeed, CRUISE } from './drive';
 import { canSee, inWindow } from './sight';
 import { seasonW, dayParts, fair } from './wildlife-lib';
@@ -69,6 +69,8 @@ const STAY = 40;
 
 /** Labels for what the streak bonus was for. */
 const WORD: Record<Kind, string> = { wire: 'wire', fence: 'fence', bridge: 'bridge rail', trees: 'treetops', clouds: 'clouds', train: 'train roof', lamps: 'tunnel lamps' };
+/** (A special trip has its own words for its ropes and rails: there are no tunnel lamps under the sea.) */
+const wordOf = (k: Kind): string => (k === 'lamps' || k === 'bridge' || k === 'wire' ? rideWord[k] : WORD[k] ?? 'streak');
 /** Open, grassy landscapes where the verge has tall grass and flowers. */
 const VERGE = ['meadow', 'pasture', 'farm', 'prairie', 'vineyard'] as const;
 
@@ -582,7 +584,7 @@ export class Feedback {
         const p = this.o.play.bonus(Math.min(4, 1 + c.n / 20));
         this.o.sound('chime', clamp(i.handX, -1, 1) * 0.6);
         // (On the line still being ridden: the streak's points show there.)
-        const word = c.kind === 'fence' ? (env.snowCover > 0.3 ? 'snowy posts' : 'fence posts') : WORD[c.kind as Kind] ?? 'streak';
+        const word = c.kind === 'fence' ? (env.snowCover > 0.3 ? 'snowy posts' : 'fence posts') : wordOf(c.kind as Kind);
         if (p > 0 && this.contact.t > i.t - 0.5) this.add(word, p, this.contact.p, i.t);
       }
     }
@@ -591,7 +593,7 @@ export class Feedback {
     if (milestone && c.n !== c.sent) {
       c.sent = c.n;
       c.sentT = i.t;
-      progress.emit({ kind: 'combo', name: NAMES[c.kind], n: c.n });
+      progress.emit({ kind: 'combo', name: c.kind === 'lamps' || c.kind === 'bridge' ? rideName[c.kind] : NAMES[c.kind], n: c.n });
     }
   }
 

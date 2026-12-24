@@ -46,3 +46,5 @@ export function takeMoments(): Moment[] {
  * (train.ts: the car going by, "boxcars", "the engine"; a special trip: its lantern cables and rails).
  */
 export const rideWord = { train: 'train roof', wire: 'wire', lamps: 'tunnel lamps', bridge: 'bridge rail' };
+/** And what the cards call a long streak on it (feedback.ts), and the task of riding several rails (score.ts). */
+export const rideName = { lamps: 'Lamplighter', bridge: 'Bridge glider', bridges: 'Cross bridges' };

@@ -12,7 +12,7 @@ import type { HandIntent, HandPose } from './hand-intent';
 import { animalsNear, animalsLook } from './animals';
 import { canSee, waterBelow } from './sight';
 import { REF_W, REF_H } from './paint';
-import { rideWord } from './moments';
+import { rideName, rideWord } from './moments';
 import type { GameEvent } from './progress';
 import { clamp } from '../../engine/rng';
 
@@ -330,7 +330,7 @@ export class Play {
       if (done || (this.objSent <= 0 && v !== this.objLast)) {
         this.objSent = 0.4;
         this.objLast = v;
-        this.onEvent({ kind: 'objective', id: `${this.obj.id}${this.objN}`, title: this.obj.title, value: Math.min(this.obj.goal, Math.floor(this.objValue)), goal: this.obj.goal, unit: this.obj.unit, done });
+        this.onEvent({ kind: 'objective', id: `${this.obj.id}${this.objN}`, title: this.obj.id === 'bridge' ? rideName.bridges : this.obj.title, value: Math.min(this.obj.goal, Math.floor(this.objValue)), goal: this.obj.goal, unit: this.obj.unit, done });
       }
       if (done) {
         this.obj = null;

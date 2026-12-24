@@ -286,7 +286,7 @@ test('from outside the car both trips open on what there is to see, and a frame 
   w.check();
 });
 
-test('on the left seat, with the window up, and with the words off, the sea goes on without an error', async ({ page }) => {
+test('on the left seat, with the window up, the sea goes on without an error', async ({ page }) => {
   test.setTimeout(limit(240_000));
   const w = watchErrors(page);
   await openRoadTrip(page, `${TRIP}&side=left`);
@@ -307,5 +307,41 @@ test('on the left seat, with the window up, and with the words off, the sea goes
   expect(r.open).toBeGreaterThan(0);
   expect(r.shut, 'the window goes up under water too').toBeGreaterThan(0.95);
   expect(r.tip, 'and the hand is in').toBeNull();
+  w.check();
+});
+
+test('the points on the rope and the rail carry the sea\'s own words, and with the words off there are none', async ({ page }) => {
+  test.setTimeout(limit(240_000));
+  const w = watchErrors(page);
+  await openRoadTrip(page, TRIP);
+  await worldReady(page);
+  await start(page, 'ride');
+  const ride = (words: string) =>
+    page.evaluate((words) => {
+      const g = window as any;
+      const all = [...document.querySelectorAll('button')].find((b) => b.textContent === 'Just milestones')!;
+      ([...all.parentElement!.querySelectorAll('button')].find((b) => b.textContent === words) as HTMLElement).click();
+      const seen = new Set<string>();
+      // (Points and cards go away by the page's own clock, which may stand still here: what was already up,
+      // still saying the same, does not count.)
+      const up = () => [...document.querySelectorAll('.rtui-toast, .rtui-pop.on')];
+      const was = new Map(up().map((e) => [e, e.textContent]));
+      const look = () => up().forEach((e) => was.get(e) === e.textContent || seen.add(e.textContent ?? ''));
+      for (const s of [700, 2400]) {
+        g.__rt.goTo(s);
+        g.__rt.buildAll();
+        for (let i = 0; i < 60; i++) {
+          g.__rt.run(10, 1 / 30);
+          look();
+        }
+      }
+      return [...seen].join(' | ');
+    }, words);
+  const all = await ride('All');
+  expect(all).toContain('old rope');
+  expect(all).toContain('stone rail');
+  expect(all).toMatch(/Rope runner|Rail glider/);
+  expect(all, 'the open road\'s words').not.toMatch(/tunnel lamps|Lamplighter|bridge rail|bridges|Bridge glider/);
+  expect(await ride('Off')).toBe('');
   w.check();
 });

@@ -9,7 +9,7 @@ import { REF_W, REF_H } from './paint';
 import { env } from './env';
 import { inWindow } from './sight';
 import { TripHand } from './trip-hand';
-import { moment, rideWord } from './moments';
+import { moment, rideName, rideWord } from './moments';
 import { SEA_U } from './trip-sea-mat';
 import type { Stream } from './trip-sea-life';
 import type { Piece, Thing } from './trip-sea-piece';
@@ -47,6 +47,9 @@ export class SeaTouch extends TripHand {
     if (this.look(dt)) {
       rideWord.lamps = 'old rope';
       rideWord.bridge = 'stone rail';
+      rideName.lamps = 'Rope runner';
+      rideName.bridge = 'Rail glider';
+      rideName.bridges = 'Follow the stone rails';
       this.finger = null;
       if (this.tip) {
         const cam = this.c.car.camera;
