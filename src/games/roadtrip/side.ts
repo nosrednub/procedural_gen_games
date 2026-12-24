@@ -2,15 +2,16 @@
 // made), or the left, holding the left arm out of the left window. `?side=left` in the address
 // wins; otherwise the last choice is remembered on the device.
 //
-// On the left nothing in the game itself is different: the same world, the same car, the same right
-// arm. The finished picture is turned over, left to right, by one CSS rule on its canvas
-// (roadtrip.html, body.rt-left), so it all agrees by itself: a country that drives on the left, with
-// the wheel on the right. This file turns over what must not be, or what comes in from the player:
+// On the left the world is the same, and so is the right arm: the finished picture is turned over, left
+// to right, by one CSS rule on its canvas (roadtrip.html, body.rt-left). Turned over, a car that keeps
+// to the right keeps to the left; so for this seat the game drives in the other lane, with its traffic,
+// signs and wheel to match, and in the picture everyone still drives on the right (all decided in
+// lane.ts). This file turns over what must not be turned, or what comes in from the player:
 // - a place across the picture (`x`: a finger, a spot for a word) and a way across it (`dir`: an
 //   arrow key, a drag), on their way between the screen and the game;
 // - lettering out in the world (`lettering`), painted backwards so that it reads forwards.
 // The sound is turned over once, on its way out (engine/audio.ts turnSides).
-// Everything asks here; nothing else needs to know which side it is. No imports, so anything may use it.
+// Everything asks here (what is about the road or the driver asks lane.ts); nothing else needs to know which side it is. No imports, so anything may use it.
 
 export type Side = 'right' | 'left';
 const KEY = 'rt.side';

@@ -36,6 +36,17 @@ const DIST = [4.5, 26] as const;
 /** How far (m) the arm is drawn in, toward the middle of the car, before the glass comes up. */
 const TUCK = 0.9;
 
+/** What the view needs of a vehicle on the road (traffic.ts), and how tall the tall ones are (m). */
+interface Passing {
+  kind: string;
+  s: number;
+  d: number;
+  v: number;
+  dir: 1 | -1;
+  len: number;
+}
+const TALL: Record<string, number> = { semi: 4.1, truck: 3.6, bus: 3.4, van: 2.6, tractor: 2.9 };
+
 export interface OutsideHost {
   /** car.group: the camera and the body hang off it. */
   group: THREE.Object3D;
@@ -97,6 +108,8 @@ export class OutsideView {
   private brake = 0;
   private touch = touchy();
   private cardT = 0;
+  /** How far (m) the view is lifted over a lorry about to drive through it (eased). */
+  private lift = 0;
 
   /** Where a special trip has the view settle (trips.ts): it still steps out on the child's side, then goes round to there. */
   settle: Orbit | null = null;
@@ -186,6 +199,21 @@ export class OutsideView {
     );
   }
 
+  /** How much higher (m) the view must be to clear what is on the road there, or will be within a second (traffic.ts's own list). */
+  private toClear(p: THREE.Vector3, s: number, speed: number): number {
+    const road = (globalThis as unknown as { __rtTraffic?: { road?: Passing[] } }).__rtTraffic?.road;
+    let up = 0;
+    if (road)
+      for (const v of road) {
+        const tall = TALL[v.kind] ?? 1.7;
+        if (tall + 0.6 <= p.y + up || Math.abs(v.d - lane.d - p.z) > 1.9) continue;
+        const at = v.s - s - p.x;
+        const close = Math.abs(v.v * v.dir - speed);
+        if (Math.abs(at) < v.len / 2 + 2 + close * 0.9) up = tall + 0.6 - p.y;
+      }
+    return up;
+  }
+
   /** The child changed seats: the wheel is on the other side of the child (lane.ts). */
   reseat(): void {
     this.body.setDriver(lane.driver);
@@ -257,7 +285,7 @@ export class OutsideView {
     arm.position.y -= p * 0.06;
   }
 
-  update(dt: number, speed: number, brake: number, curve = 0): void {
+  update(dt: number, speed: number, brake: number, curve = 0, s = 0): void {
     // ---- The sequence: the arm draws in as the view steps out, then the glass winds up (seen from out here);
     // going back: the glass winds down, the arm goes out, then the view steps back in ----
     const want = this.want;
@@ -320,6 +348,10 @@ export class OutsideView {
     const dist = this.dist * clamp(0.95 / this.camera.aspect, 1, 2.4);
     this.orbitP.set(AIM.x + Math.cos(this.yaw) * cp * dist, AIM.y + Math.sin(this.pitch) * dist, AIM.z + Math.sin(this.yaw) * cp * dist);
     this.orbitP.y = Math.max(0.35, this.orbitP.y);
+    // A lorry in the lane the view stands over goes under it, never through it.
+    const over = this.k > 0.5 ? this.toClear(this.orbitP, s, speed) : 0;
+    this.lift += (over - this.lift) * (1 - Math.exp(-dt * (over > this.lift ? 7 : 1.8)));
+    this.orbitP.y += this.lift;
     this.m.lookAt(this.orbitP, AIM, new THREE.Vector3(0, 1, 0));
     this.orbitQ.setFromRotationMatrix(this.m);
     // The back seat's eye, in the same coordinates (its camera rides in car.body, which barely moves).

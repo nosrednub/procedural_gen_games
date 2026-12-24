@@ -86,7 +86,7 @@ export class Works {
     const flagZ = lane.across(2.9);
     person(flagger, -6, flagZ, VEST, 0xe8d02a, 0);
     const fm = flagger.mesh(true);
-    if (fm) this.group.add(fm);
+    if (fm) (fm.name = 'flagger'), this.group.add(fm);
     const pk = makeVehicle('pickup', rng);
     this.pickup = pk;
     const pm = pk.mesh(true);

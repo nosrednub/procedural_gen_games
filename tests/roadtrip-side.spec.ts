@@ -1,6 +1,6 @@
 // Which side of the car the child sits on (side.ts). From the left the finished picture is turned over by CSS
-// and the game underneath is the same: so what these check is all the rest, that the player's right is still
-// right, and words still read. Places are measured on the screen, by the canvas's own box and transform.
+// and the car drives in the other lane (roadtrip-lane.spec.ts): what these check is all the rest, that the player's
+// right is still right, and words still read. Places are measured on the screen, by the canvas's own box and transform.
 import type { Page } from '@playwright/test';
 import { test, expect, start, tap, isTouchProject, openRoadTrip, worldReady, limit, QUERY } from './helpers';
 
@@ -500,7 +500,7 @@ test('sounds with a place change ears on the left; speech does not, and nothing 
   expect(await heard('dryBus', 1), 'and back').toBeLessThan(-20);
 });
 
-test('the game itself is the same from either side: the road, the hand, the points', async ({ browser }, info) => {
+test('the world is the same from either side, and there is as much in it to touch', async ({ browser }, info) => {
   test.skip(isTouchProject(info), 'the same on every device');
   test.setTimeout(limit(180_000));
   const play = async (s: Side) => {
@@ -515,16 +515,19 @@ test('the game itself is the same from either side: the road, the hand, the poin
     await start(page, 'ride');
     const out = await page.evaluate(() => {
       const w = window as any;
-      const log: number[][] = [];
-      for (let i = 0; i < 20; i++) {
-        w.__rt.run(30);
-        log.push([w.__rt.drive.s, ...w.__rt.hand.tip, ...w.__rt.hand.drawn, w.__rt.hand.score, ...w.__rt.arm.motion.draw].map((v: number) => +v.toFixed(3)));
-      }
-      return log;
+      const R = w.__rt.route;
+      const world = JSON.stringify([R.stretches.slice(0, 12), R.poles.slice(0, 200), R.crossings.slice(0, 20)]);
+      const s0 = w.__rt.drive.s;
+      w.__rt.run(1800);
+      return { world, went: w.__rt.drive.s - s0, score: w.__rt.hand.score };
     });
     await ctx.close();
     return out;
   };
   const [r, l] = await Promise.all(SIDES.map(play));
-  expect(l).toEqual(r);
+  // (The car itself is in the other lane: roadtrip-lane.spec.ts.)
+  expect(l.world === r.world, 'the same world').toBe(true);
+  expect(Math.abs(l.went / r.went - 1), 'as far along it').toBeLessThan(0.15);
+  expect(r.score).toBeGreaterThan(20);
+  expect(l.score / r.score, 'the points from half a minute on either side').toBeGreaterThan(0.6);
 });

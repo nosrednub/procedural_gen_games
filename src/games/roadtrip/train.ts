@@ -537,7 +537,9 @@ export function buildRailway(c: DecorCtx, p: RailwayPlan): Sight {
     const [ourD, farD] = lane.keepLeft ? [-9, 5.4] : [5.4, -9];
     const ourS = Math.min(sAtD(ourD), sAtD(ROAD.centre)) - 3.5;
     const farS = Math.max(sAtD(farD), sAtD(ROAD.centre)) + 3.5;
-    const stopS = ourS - 2;
+    // (The car's place is its middle seats; its nose is 3.4 m on. From the right seat it has always stood with the boom
+    // over its bonnet, out of the child's sight, and is left so; from the left the boom is seen past the wheel.)
+    const stopS = ourS - (lane.keepLeft ? 4.6 : 2);
     // The panel over the road between and beside the rails.
     for (let i = q.i - 14; i < q.i + 14; i++) {
       if (i < 0 || i + 1 >= n) continue;
@@ -578,6 +580,7 @@ export function buildRailway(c: DecorCtx, p: RailwayPlan): Sight {
       g.box(-0.3, 0.3, 0, 1.4, lane.keepLeft ? -0.85 : 0.35, lane.keepLeft ? -0.35 : 0.85, 0x8a8a86, SK.plain);
       g.place(null);
       const holder = new THREE.Group();
+      holder.name = toward > 0 ? 'our gate' : 'their gate';
       holder.position.set(wp.x, y0, wp.z);
       holder.rotation.y = yaw;
       // (The boom reaches from the pivot in over its own lane, whichever side of it the post is.)

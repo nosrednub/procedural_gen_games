@@ -115,6 +115,8 @@ export class Site {
   readonly cross = [new THREE.MeshBasicMaterial({ color: DIM(RED) }), new THREE.MeshBasicMaterial({ color: DIM(AMB) }), new THREE.MeshBasicMaterial({ color: DIM(GRN) })];
   readonly arms: Arm[] = [];
   readonly h: number;
+  /** What faces the main road's traffic (site frame): where it stands, and the way it looks (+1 forward, -1 back at us). For the tests. */
+  readonly marks: { what: 'line' | 'light' | 'sign'; x: number; z: number; look: number }[] = [];
   /** Cross-traffic entries: a side road's direction toward the middle. */
   constructor(readonly route: Route, readonly j: Junction, readonly index: number, seed: number) {
     this.h = j.h;
@@ -217,10 +219,14 @@ export class Site {
     const straight = this.j.turn === 0;
     // (Which of the two lanes by the crossing is ours, and so which way each line, light and sign looks: lane.ts.)
     const f = lane.way;
-    this.ribbon(SITE.stopX * f, 0.1, SITE.stopX * f, 4.4, 0.4, y + 0.005, PAINT_W);
+    const stopLine = (x: number, z0: number, z1: number) => {
+      this.ribbon(x, z0, x, z1, 0.4, y + 0.005, PAINT_W);
+      this.marks.push({ what: 'line', x, z: (z0 + z1) / 2, look: Math.sign(x) });
+    };
+    stopLine(SITE.stopX * f, 0.1, 4.4);
     for (let z = 0.4; z < 4.2; z += 1.0) this.ribbon(-6.6, z, -4.2, z, 0.5, y + 0.005, PAINT_W);
     for (let z = -3.2; z < 0; z += 1.0) this.ribbon(-6.6, z, -4.2, z, 0.5, y + 0.005, PAINT_W);
-    this.ribbon(SITE.oncomingX * f, -3.5, SITE.oncomingX * f, -0.1, 0.4, y + 0.005, PAINT_W);
+    stopLine(SITE.oncomingX * f, -3.5, -0.1);
     if (straight) {
       for (let z = -3.2; z < 4.2; z += 1.0) this.ribbon(4.2, z, 6.6, z, 0.5, y + 0.005, PAINT_W);
     }
@@ -253,6 +259,7 @@ export class Site {
         const wz = Math.abs(dir[1]) > 0.5 ? 0.14 : 0.18;
         g.box(hx - wx, hx + wx, hy - 0.52, hy + 0.52, hz - wz, hz + wz, 0x1e2022, SK.plain);
         const set = through ? lamps : lampsX;
+        if (through) this.marks.push({ what: 'light', x, z, look: dir[0] });
         for (let c = 0; c < 3; c++) {
           const ly = hy + 0.34 - c * 0.34;
           const fx = hx + dir[0] * (Math.abs(dir[0]) > 0.5 ? 0.15 : 0);
@@ -276,6 +283,7 @@ export class Site {
         // The post reaches down to the ground here (the verge may fall away below the junction's pad).
         const base = Math.min(0, groundY(x, z)) - 0.3;
         g.post(x, z, 0.055, base, 2.4, 0x8a8e92, SK.plain, 6);
+        this.marks.push({ what: 'sign', x, z, look: fx });
         const r = 0.42;
         const face = (rr: number, c: number, off: number) => {
           for (const rot of [0, Math.PI / 4]) {

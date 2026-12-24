@@ -466,6 +466,16 @@ export default function traffic(c: DecorCtx): Decor {
       const a = stopSpeed(Math.max(0, gap - 0.3), 1.8);
       if (a < allow) (allow = a), (why = 'level crossing');
     }
+    // A herd on the road: those coming wait for it too. (On the left seat, where they come by the child's own window; on
+    // the right one they have never minded it, and that seat's ride is kept as it was.)
+    if (lane.keepLeft && v.role === 'oncoming')
+      for (const ev of active) {
+        if (!ev.herd?.blocking) continue;
+        const gap = front - (ev.s + 9);
+        if (gap < -1 || gap > 160 || gap < (v.v * v.v) / 8 - 2) continue;
+        const a = stopSpeed(Math.max(0, gap - 0.3), 1.8);
+        if (a < allow) (allow = a), (why = 'herd crossing');
+      }
     // Others ahead in the same lane.
     for (const o of road) {
       if (o === v || o.dir !== v.dir || o.role === 'cross') continue;
