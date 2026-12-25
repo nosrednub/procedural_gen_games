@@ -159,9 +159,9 @@ export interface Junction {
   town?: boolean;
 }
 
-/** Testing: ?town makes every crossroads in open country a town with a stop light. */
+/** "See more of" (the tablet's trip page, ui-pages.ts): ?town makes every crossroads in open country a town with a stop light. */
 const TOWN_ALL = typeof location !== 'undefined' && new URLSearchParams(location.search).has('town');
-/** Testing: ?train gives every landscape that can have one a railway; ?tunnel puts a tunnel on every pass and ridge that can have one. */
+/** ...?train gives every landscape that can have one a railway; ?tunnel puts a tunnel on every pass and ridge that can have one. */
 const RAIL_ALL = typeof location !== 'undefined' && new URLSearchParams(location.search).has('train');
 const TUNNEL_ALL = typeof location !== 'undefined' && new URLSearchParams(location.search).has('tunnel');
 /** Landscapes a railway runs through, and how often. */
@@ -1371,7 +1371,7 @@ export class Route {
     }
     runs.sort((p, q) => (q.b - q.a) * q.ex - (p.b - p.a) * p.ex);
     for (const r of runs.slice(0, mountain ? 2 : 1)) add(r.a, r.b, r.ex * 0.8);
-    // Over a pass (or when testing), a spur coming down the hillside the road would otherwise wind round.
+    // Over a pass (or with ?tunnel), a spur coming down the hillside the road would otherwise wind round.
     if (!made.length && (mountain || TUNNEL_ALL)) {
       const len = rng.range(TUNNEL_ALL ? 130 : 90, TUNNEL_ALL ? 320 : 260);
       const n = Math.ceil(len / step);

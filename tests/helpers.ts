@@ -108,6 +108,7 @@ export async function resetTrip(page: Page) {
     w.__finger?.('pointerup');
     w.__finger = undefined;
     document.querySelector('.rtui-quick')?.classList.remove('open');
+    document.querySelector<HTMLButtonElement>('.rtui-tab.open .rtui-x')?.click();
     // (The child and the car as the seed gives them, the part of the card that changes them folded.)
     document.querySelectorAll<HTMLButtonElement>('[data-look$=":"]:not(.on)').forEach((b) => b.click());
     document.querySelector<HTMLButtonElement>('#looks-fold[aria-expanded="true"]')?.click();

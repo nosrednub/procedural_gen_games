@@ -100,6 +100,7 @@ export function pocket(canvas: HTMLCanvasElement, rest: THREE.PerspectiveCamera,
   let k = 0;
   return {
     glow(dt) {
+      dt = Math.min(dt, 0.1); // (a frame long in coming is no mouse at rest)
       if (document.body.classList.contains('mouse') && (still += dt) > REST) show(false, false);
       const want = over && touch.enabled() ? 1 : 0;
       return (k += (want - k) * (1 - Math.exp(-dt * 9)));

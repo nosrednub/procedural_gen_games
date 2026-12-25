@@ -111,6 +111,6 @@ export function installStart(): void {
   mountCam(host, 'srow-prefs');
   const later = document.createElement('p');
   later.className = 'later';
-  later.textContent = 'All of this, and more, can be changed on the tablet as you ride.';
-  host.appendChild(later);
+  later.textContent = 'All of this, and more, can also be changed on the tablet as you ride.';
+  host.prepend(later);
 }

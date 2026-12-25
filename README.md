@@ -35,10 +35,11 @@ The scene menu is at the [main page](https://nosrednub.com/procedural_gen_games/
 **[Road Trip](https://nosrednub.com/procedural_gen_games/roadtrip.html)**: the back seat of the family car on an endless drive through the country.
 
 - You are a child in the back seat, on the right or the left (choose on the title card, or add `&side=left`), with your hand out of the window riding the lines going by, or drawing in the fog on the glass when the window is up. The car keeps to the right-hand side of the road from either seat.
-- "You and the car" on the title card (beside the seats) chooses the child's skin, the top (T-shirt, long sleeves, stripes, jumper, rain jacket) and its colour, the car (family wagon, little round car, camper van; each with an inside of its own) and its paint; "As it comes" leaves them to the seed, and the sleeve to the weather the trip starts in. Remembered on the device, or in the address: `&skin=1..10 &sleeve=jumper &cloth=navy &car=round &paint=yellow`.
+- **Everything can be changed as you ride**, on the child's tablet: press P, or the tablet in the pocket of the seat in front, or the corner button on a phone. "You and the car" has the seat, the skin, the clothes, the thing in the hand, the car and its paint. "The trip" has the hour, the length of a day, the weather and the season, which change at once, and a new trip: a special trip, a part of the world, a landscape, more towns, railways or tunnels, a new world or this one again, and a link to it. "Settings" has pixel art, the picture's quality, the sound, the words and the camera hand. The title card has most of it too.
+- "You and the car" on the title card (beside the seats) chooses the child's skin, the top (T-shirt, long sleeves, stripes, jumper, rain jacket) and its colour, the car (family wagon, little round car, camper van; each with an inside of its own) and its paint; "As it comes" leaves them to the seed, and the sleeve to the weather the trip starts in. Remembered on the device, also in the address: `&skin=1..10 &sleeve=jumper &cloth=navy &car=round &paint=yellow`.
 - The child can hold something out of the window for the wind to play with: a pinwheel that whirrs with the car, slows edge on and rocks to a stop when the car does, or a long ribbon on a stick that streams, ripples and draws what the hand draws, and hangs down when the car stands, or a bubble wand (little ones in a stream at speed, big ones when the car goes slowly, frozen ones on the moon), dipped again in its pot now and then. They are kept in the door's pocket, come in as the window goes up, and stand in the window when you step outside. G, the pinwheel button on a phone, "In the hand" on the title card, or `&hold=pinwheel`, `&hold=ribbon`, `&hold=bubbles`.
 - There are sixteen landscapes (farmland, prairie, pine woods, lakeside, coast, desert, canyon, mountain pass, vineyards, rice terraces, bamboo groves and more) in regions from New England to the Alps and southern China. Each has its own geology, towns, trains, tunnels, bridges, traffic, wildlife and weather through day and night.
-- Three special trips leave the open road: under the mountain (`?trip=cavern`), under the sea (`?trip=sea`) and on the moon (`?trip=moon`), chosen from the "Special trip" row on the title card.
+- Three special trips leave the open road: under the mountain (`?trip=cavern`), under the sea (`?trip=sea`) and on the moon (`?trip=moon`), chosen on the title card or on the tablet.
 - **Ride along** is a screensaver: the hand moves on its own. **Play** scores you for staying on the line.
 
 This one is full 3D at full resolution, with a pixel look you can switch on (K).
@@ -56,6 +57,8 @@ Controls (keyboard; on a phone, drag a finger to move the hand and use the corne
 | L | Look down at your feet |
 | O | Step outside the car |
 | N | Next landscape |
+| P | The tablet, or put it away (arrow keys and Enter go everywhere on it) |
+| M | The map |
 | R | Radio: music or stories |
 | H | Your own hand, on camera, moves the child's (on or off) |
 | K | Pixel-art look on or off |
@@ -91,7 +94,7 @@ Other commands:
 - `npm run typecheck`: type-checks the TypeScript.
 - `npm run package`: builds the last commit into `artifact/site`, the same build the website uses.
 - `npm run play`: builds the last commit and serves it on port 5200.
-- `npm test`: the automated checks (Playwright, in a hidden browser): every page loads without errors; Road Trip's title card, Ride along and Play; the hand's gestures, arrow keys, touch drag and the wind; camera control (with a made-up hand, never a real camera); the arm's joint limits; sitting on the left; driving on the right from either seat; the special trips; the animals; same seed, same world; the offline cache. `PW_PORT=5201 npm test` runs them on another port.
+- `npm test`: the automated checks (Playwright, in a hidden browser): every page loads without errors; Road Trip's title card, Ride along and Play; the hand's gestures, arrow keys, touch drag and the wind; camera control (with a made-up hand, never a real camera); the arm's joint limits; sitting on the left; driving on the right from either seat; the special trips; the tablet, with every option on it; the animals; same seed, same world; the offline cache. `PW_PORT=5201 npm test` runs them on another port.
 
 Useful URL options: `seed`, `scene`, `time` (0 to 1, frozen time of day), `silent` (no sound), `still` (no idle drift).
 
