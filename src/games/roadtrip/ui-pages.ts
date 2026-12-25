@@ -39,8 +39,8 @@ const STYLE = `
 #rtui .rtui-link input { flex: 1 1 100%; width: auto; min-width: 0; }
 #rtui .rtui-note { flex: 1 1 100%; font-size: .76em; line-height: 1.35; font-weight: 600; color: #a04a22; } #rtui .rtui-note:not(:empty) { margin: 2px 0 10px; }
 #rtui .rt-looks .pics, #rtui .rtui-view { position: sticky; top: calc(-8px * var(--u)); z-index: 2; }
-#rtui .rt-looks .pics { width: min(100%, 430px); margin: 0 auto 10px; padding: 6px; border-radius: 14px; background: #cfe6ec; box-shadow: 0 3px 8px rgba(70,46,22,.18); }
-#rtui .rtui-view { display: block; width: min(100%, 520px); aspect-ratio: 5 / 2; margin: 2px auto 10px; border-radius: 14px; border: 5px solid #cfe6ec; box-shadow: 0 3px 8px rgba(70,46,22,.18); }
+#rtui .rt-looks .pics { grid-template-columns: repeat(2, minmax(0, 210px)); justify-content: center; margin: 0 0 10px; padding: 6px; border-radius: 14px; background: #cfe6ec; box-shadow: 0 3px 8px rgba(70,46,22,.18); }
+#rtui .rtui-view { display: block; box-sizing: border-box; width: 100%; aspect-ratio: 5 / 2; max-height: 26vh; margin: 2px 0 10px; border-radius: 14px; border: 5px solid #cfe6ec; box-shadow: 0 3px 8px rgba(70,46,22,.18); }
 #rtui .rtui-next { margin-top: 18px; padding: 4px 14px 14px; border-radius: 18px 21px 17px 20px; background: rgba(255,255,255,.5); box-shadow: inset 0 0 0 2px rgba(122,92,58,.16); }
 #rtui .slim .rtui-next { margin-left: -6px; margin-right: -6px; padding: 2px 8px 12px; }
 #rtui .rtui-link, #rtui .rtui-go { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; font-size: .78em; line-height: 1.35; color: #6a4e34; margin-bottom: 14px; }
@@ -50,10 +50,10 @@ const STYLE = `
 /* Where the tablet is wider than high the pictures stand beside the rows, not over them. */
 #rtui .wide .rt-looks { display: grid; grid-template-columns: 10.5em minmax(0, 1fr); column-gap: 18px; align-items: start; }
 #rtui .wide .rt-looks > .srow, #rtui .wide .rt-looks > .rtui-pick { grid-column: 2; }
-#rtui .wide .rt-looks .pics { grid-row: 1 / span 8; grid-template-columns: 1fr; gap: 6px; width: auto; margin: 0; padding: 5px; }
+#rtui .wide .rt-looks .pics { grid-row: 1 / span 8; grid-template-columns: 1fr; justify-content: normal; gap: 6px; width: auto; margin: 0; padding: 5px; }
 #rtui .wide .rtui-now { display: grid; grid-template-columns: 11.5em minmax(0, 1fr); column-gap: 18px; align-items: start; }
 #rtui .wide .rtui-now > h3, #rtui .wide .rtui-now > .rtui-lead { grid-column: 1 / -1; }
-#rtui .wide .rtui-now .rtui-view { width: 100%; box-sizing: border-box; aspect-ratio: 1; margin: 0; }
+#rtui .wide .rtui-now .rtui-view { aspect-ratio: 1; max-height: none; margin: 0; }
 #rtui .wide .rtui-pick, #rtui .wide .rt-looks .srow { grid-template-columns: 5.4em minmax(0, 1fr); }
 #rtui .low .rt-looks { grid-template-columns: 128px minmax(0, 1fr); }
 #rtui .low .rtui-now { grid-template-columns: 170px minmax(0, 1fr); }

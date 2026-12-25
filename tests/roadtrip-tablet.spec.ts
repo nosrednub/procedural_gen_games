@@ -365,6 +365,23 @@ for (const [w, h] of [[390, 844], [844, 390]])
     errors.check();
   });
 
+test('on an upright iPad the pictures that stay in view are as wide as the rows: none shows beside them', async ({ page }, info) => {
+  test.skip(!isTouchProject(info), 'an iPad');
+  await page.setViewportSize({ width: 820, height: 1180 });
+  const errors = await ride(page);
+  for (const [id, stays, rows] of [['you', '.pics', '.srow'], ['trip', '.rtui-view', '.rtui-now .chips']]) {
+    await open(page, id);
+    const [pic, row] = await page.evaluate(([a, b]) => [a, b].map((q) => {
+      const page = document.querySelector('.rtui-page')!;
+      const all = [...page.querySelectorAll<HTMLElement>(q)].map((e) => [e.offsetLeft, e.offsetLeft + e.offsetWidth]);
+      return [Math.min(...all.map((v) => v[0])), Math.max(...all.map((v) => v[1]))];
+    }), [stays, rows]);
+    expect(pic[0], `${id}: from the left edge`).toBeLessThanOrEqual(row[0] + 2);
+    expect(pic[1], `${id}: to the right one`).toBeGreaterThanOrEqual(row[1] - 2);
+  }
+  errors.check();
+});
+
 test('the tablet in the seat pocket opens it, from either seat: a click or a tap, not a drag', async ({ page }, info) => {
   const finger = isTouchProject(info);
   if (finger) await page.setViewportSize({ width: 844, height: 390 });
