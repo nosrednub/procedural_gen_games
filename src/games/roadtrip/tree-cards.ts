@@ -28,6 +28,9 @@ const SIDES = [0.5, 2.9];
 export const VARIANTS = 3;
 /** How far the year may turn (0..4 is a year) before a picture is drawn again. */
 const STALE = 0.012;
+/** Further than this and the year didn't turn by itself, another season was chosen: the pictures are drawn again quickly, so many a frame. */
+const JUMP = 0.15;
+const HURRY = 5;
 
 /** One picture: which model from which side, and where it sits on a plant of height 1. */
 export interface Look {
@@ -159,12 +162,16 @@ export class TreeCards {
     for (const s of this.slots) if (Number.isNaN(s.drawn) || (!s.whole && barkReady(s.name))) due.push(s);
     const fresh = due.length > 0;
     if (!fresh) {
-      if (++this.wait < 6 || !this.slots.length) return;
+      if (!this.slots.length) return;
+      const gap = () => Math.abs(((this.slots[this.turn].drawn - season + 6) % 4) - 2);
+      const jump = gap() > JUMP;
+      if (++this.wait < 6 && !jump) return;
       this.wait = 0;
-      const s = this.slots[this.turn];
-      this.turn = (this.turn + 1) % this.slots.length;
-      const gap = Math.abs(((s.drawn - season + 6) % 4) - 2);
-      if (gap > STALE) due.push(s), (this.stale = true);
+      for (let i = jump ? HURRY : 1; i > 0; i--) {
+        if (gap() > STALE) due.push(this.slots[this.turn]), (this.stale = true);
+        this.turn = (this.turn + 1) % this.slots.length;
+        if (this.turn === 0) break;
+      }
       // (Mipmaps are made once a round, not for every picture: a round moves the year a hair.)
       if (!due.length && !(this.stale && this.turn === 0)) return;
     }

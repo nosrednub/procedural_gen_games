@@ -38,6 +38,11 @@ export interface Decor {
   update?(dt: number, t: number, car: CarView): void;
   /** Extra lines for the hand (in scene coordinates: world minus the car). */
   tracks?(car: CarView): Track[];
+  /**
+   * Something the player chose (another weather or season) comes on by `dt` seconds, though the ride may be waiting
+   * (the tablet up); true while it does. The modules are then updated with no time gone by, to show it (`shows`).
+   */
+  glide?(dt: number, car: CarView): boolean;
   /** A jolt at road position s, 0..1 (bridge joints, a pothole). */
   bump?(s: number): number;
   /**
@@ -61,6 +66,8 @@ const MODULES: ((c: DecorCtx) => Decor)[] = [scenery, animals, crossings, skylif
 /** Their names, for what each frame costs (perf.ts). */
 const NAMES: Part[] = ['scenery', 'animals', 'crossings', 'skylife', 'traffic', 'wildlife', 'soundscape'];
 
+const SHOWS: ReadonlySet<Part> = new Set<Part>(['scenery', 'skylife', 'traffic', 'soundscape']);
+
 /**
  * Every module, built one at a time with `between` awaited after each (a breath: the title card is up
  * meanwhile, and a phone takes half a second for some of them).
@@ -81,6 +88,17 @@ export async function decorations(c: DecorCtx, between: () => Promise<void> = as
         mods[i].update?.(dt, t, car);
         pt = lap(NAMES[i], pt);
       }
+    },
+    /** The ride waiting: is something chosen still coming on (glide)? */
+    glide(dt: number, car: CarView): boolean {
+      return mods.reduce((a, m) => m.glide?.(dt, car) || a, false);
+    },
+    /**
+     * The land under another sky, no time having gone by: only the modules that show the weather, the season and the
+     * hour on standing things. (Creatures are left alone: they work out their speed from the time gone by.)
+     */
+    shows(t: number, car: CarView): void {
+      if (!trip) mods.forEach((m, i) => SHOWS.has(NAMES[i]) && m.update?.(0, t, car));
     },
     reseat(): void {
       for (const m of mods) m.reseat?.();

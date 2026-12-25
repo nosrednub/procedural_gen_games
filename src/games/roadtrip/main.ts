@@ -26,6 +26,8 @@ import { Car, LOOK } from './car';
 import { Compose } from './compose';
 import { ui } from './ui';
 import { touch, touchStep } from './touch-input';
+import { pocket } from './pocket';
+import { prefs } from './ui-prefs';
 import { cam, camStep, toggleCam } from './cam-input';
 import { paintInterior, paintLight, paintGlow } from './interior';
 import { MIRROR } from './cabin-front';
@@ -36,7 +38,9 @@ import { tunnelLight } from './tunnel-light';
 import { OutsideView } from './outside-view';
 import { setFloraCamera } from './tree-pool';
 import { REF_W, REF_H } from './paint';
-import { Sky, START } from './sky';
+import { Sky } from './sky';
+import { Hours } from './hours';
+import { choices } from './choices';
 import { Drive, CRUISE, limitSpeed } from './drive';
 import { roadTracks, crossings, Track, Hit } from './track';
 import { visibleHits } from './sight';
@@ -74,7 +78,7 @@ const MOOD: Mood = { scale: 'major', roots: [48, 50, 53, 55], bpm: [62, 72], lea
 const VOL_KEY = 'pixel-scenes-volume-v2';
 const BEST_KEY = 'road-trip-best';
 
-// ---- URL options: ?seed=, ?time= (0..1, frozen), ?cycle= (seconds per day), ?s= (start further along), ?autoplay ----
+// ---- What the address asks for (every option there is: options.ts) ----
 const params = new URLSearchParams(location.search);
 let seed = parseInt(params.get('seed') ?? '', 10);
 if (Number.isNaN(seed)) {
@@ -86,8 +90,6 @@ const num = (k: string) => {
   const v = parseFloat(params.get(k) ?? '');
   return Number.isNaN(v) ? undefined : v;
 };
-const fixedTime = num('time');
-const cycle = num('cycle') ?? 1800;
 const $ = (id: string) => document.getElementById(id)!;
 
 // ---- Sound ----
@@ -114,9 +116,12 @@ for (const k of ['master', 'music', 'ambience'] as const) {
 }
 
 let tipT = 0;
-function tipFor(text: string, secs: number) {
+/** A line at the foot of the picture for so many seconds; `card`: on a card of its own, to be read and not only noticed. */
+function tipFor(text: string, secs: number, card = false) {
   $('tip').textContent = text;
-  $('tip').style.opacity = '0.85';
+  $('tip').classList.toggle('card', card);
+  $('tip').classList.toggle('now', card);
+  $('tip').style.opacity = card ? '1' : '0.85';
   tipT = secs;
 }
 
@@ -176,7 +181,7 @@ let lowW = 1;
 let lowH = 1;
 let scale = 1;
 /** The look: full resolution with a painted grade (default), or chunky pixel art (?pixel, or K). */
-let pixelLook = params.has('pixel') || localStorage.getItem('rt.pixel') === '1';
+let pixelLook = choices.get('pixel') === '1';
 function measure() {
   const px = num('px');
   scale = px && px > 0 ? Math.round(px) : pixelLook ? (innerHeight >= 900 ? 2 : 1) : 1;
@@ -233,7 +238,7 @@ const extra = await decorations(decorCtx, breathe, tripWorld?.decor);
 if (!trip) arm.sleeveComes = env.snow > 0.05 || env.snowCover > 0.3 ? 'jumper' : env.rain > 0.05 ? 'jacket' : 'tee';
 await arm.wear();
 // How much each frame draws, kept to what the device manages (quality.ts): ?quality=high|med|low|auto.
-const quality = new Quality({ level: params.get('quality'), coarse: coarse(), manual: params.has('manual') });
+const quality = new Quality({ level: params.get('quality') ?? choices.get('quality'), coarse: coarse(), manual: params.has('manual') });
 /** ms of each frame the land may build in (the work's rung; more when the ground near the car is behind). */
 let buildMs = 6;
 function applyQuality(p: Picture, w: Work) {
@@ -508,9 +513,7 @@ addEventListener('keydown', (e) => {
   if (k === 'h' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) toggleCam(); // your own hand, on camera
   if (radio.choice === 'stories' && (k === ',' || k === '.') && !e.repeat) k === ',' ? radio.prev() : radio.next();
   if (k === 'k') {
-    pixelLook = !pixelLook;
-    localStorage.setItem('rt.pixel', pixelLook ? '1' : '0');
-    resize();
+    choices.set('pixel', pixelLook ? '' : '1');
     tipFor(pixelLook ? 'pixel art look' : 'full resolution look', 3);
   }
 });
@@ -522,6 +525,19 @@ addEventListener('keyup', (e) => {
 });
 addEventListener('blur', () => (held.clear(), airKeys.clear(), play.clearKeys()));
 touch.enabled = () => mode !== 'title' && !outside.want && !ui.paused;
+/** The painted tablet in front of the child, pressed, is the tablet lifted. */
+const seatPocket = pocket(canvas, car.camera, car.view, car.body, () => ui.toggleTablet(true));
+/** The first ride on a device: once the line about the controls has gone, one about the tablet, never again. Seconds of riding till then. */
+let pointOut = 10.5;
+function pointOutTablet(dt: number) {
+  if (ui.known || prefs.words === 'off' || mode === 'title' || ui.paused || outside.want || (pointOut -= dt) > 0) return;
+  ui.knows();
+  const seen = seatPocket.inView();
+  const what = 'change the car, the weather, what you hold\u2026';
+  tipFor(document.body.classList.contains('touch') ? (seen ? `Tap the tablet in the seat pocket: ${what}` : `Tap, then the button in the corner: ${what}`) : `P${seen ? ', or the tablet in the seat pocket' : ' for your tablet'}: ${what}`, 10, true);
+  // (Its screen lights while the line is up.)
+  tabWake = 1.7;
+}
 
 function begin(m: Mode) {
   pending = null;
@@ -623,12 +639,13 @@ function step(dt: number) {
   easeGrass(dt);
   pt = perf.now();
   // Light: the day goes on, and the shadow box sits where the child is looking.
-  const day = trip?.day ?? fixedTime ?? (START + t / cycle) % 1;
+  hours.tick(dt);
   const look = p.h + LOOK;
   // (The shadows matter where the child looks, or round the car when seen from outside.)
   outside.update(dt, drive.v, drive.brake, bend, drive.s, !!route.tunnelAt(drive.s, 60));
   const near = 14 * (1 - outside.k);
-  sky.apply(day, sunAt.set(Math.cos(look) * near, 0, Math.sin(look) * near), t);
+  sunAt.set(Math.cos(look) * near, 0, Math.sin(look) * near);
+  light();
   tripWorld?.light(sky, view, t);
   pt = perf.lap('sky', pt);
   setFloraCamera(outside.active ? outside.camera : null);
@@ -697,6 +714,38 @@ function step(dt: number) {
   sounds(dt);
   hud(dt);
   perf.lap('play', pt);
+}
+
+/** The hour, as it comes or held (hours.ts); a special trip has its own. */
+const hours = new Hours();
+function light() {
+  sky.turned = hours.turning;
+  sky.apply(trip?.day ?? hours.at(t), sunAt, t);
+}
+/** Something chosen on the tablet that shows in the world outside is still coming on. */
+let coming = false;
+choices.on((k) => {
+  if (k === 'pixel') {
+    pixelLook = choices.get('pixel') === '1';
+    if (ready) resize();
+  } else if (k === 'quality') quality.choose(choices.get('quality'));
+  else {
+    if (k === 'time' || k === 'cycle') hours.changed(t);
+    coming = true;
+  }
+});
+/** The ride waits (the tablet is up), but another hour, weather or season comes over the land all the same, to be seen. */
+function comeOn(dt: number) {
+  if (!coming || trip) return;
+  hours.tick(dt);
+  const more = extra.glide(dt, view);
+  view.night = sky.night;
+  // (The car stands where it stood: only what the light, the snow and the wet are laid on is told of them.)
+  extra.shows(t, view);
+  strips.update(0, t, view);
+  land.update(0, t, view, 2);
+  light();
+  coming = more || hours.turning;
 }
 
 const WET = ['lake', 'wetland', 'coast', 'paddy'] as const;
@@ -798,7 +847,8 @@ function sounds(_dt: number) {
 }
 
 function hud(dt: number) {
-  if (tipT > 0 && (tipT -= dt) <= 0) $('tip').style.opacity = '0';
+  if (tipT > 0 && (tipT -= dt) <= 0) ($('tip').style.opacity = '0'), $('tip').classList.remove('now');
+  pointOutTablet(dt);
   if (false as boolean) {
     $('score').textContent = String(Math.floor(play.score));
     $('mult').textContent = play.mult > 1 ? `×${play.mult}` : best ? `best ${Math.floor(best)}` : '';
@@ -825,8 +875,8 @@ side.on(() => (ready && settleSeat(), looksDraw()));
 looks.on((k) => {
   // (A long sleeve's shape is fetched the first time.)
   if (k === 'sleeve') return void arm.wear().then(looksDraw);
-  // (So are the things to hold: on the card in the hand at once, on the way fetched from the door's pocket.)
-  if (k === 'hold') return void hold.sync(() => (mode === 'title' && ready && (atTitle(), hold.held?.settle()), looksDraw()));
+  // (So are the things to hold: on the card and the tablet in the hand at once, on the way fetched from the door's pocket.)
+  if (k === 'hold') return void hold.sync(() => (atOnce() && ready && (handOver(), hold.held?.settle()), looksDraw()));
   // (So is another car.)
   if (k === 'car') return void otherCar();
   if (k === 'paint') {
@@ -847,17 +897,17 @@ async function otherCar() {
 void otherCar();
 /** What the hand holds (hold.ts): nothing of it is here until something is chosen. */
 const hold = new Hold(arm, seed, () => pass.warmArm(car.view), () => audio.scapeRig());
-/** Behind the title card things change hands at once. */
-const atTitle = () => hold.held && (hold.held.atOnce = mode === 'title');
+/** Behind the title card, and while the ride waits under the tablet, things change hands at once. */
+const atOnce = () => mode === 'title' || ui.paused;
+const handOver = () => hold.held && (hold.held.atOnce = atOnce());
 void hold.sync();
 /**
- * The title card's two pictures (ui-looks.ts): from the seat, and of the car from outside; then the card's own frame again.
+ * The two pictures of "You and the car" (ui-looks.ts): from the seat, and of the car from outside; then the card's own frame again.
  * By the light of noon, whatever the hour of the ride: at night there was hardly a colour to see. (A special trip has a light of its own.)
  */
 function showLooks(take: (view: HTMLCanvasElement, which: 0 | 1) => void) {
   const both = () => {
-    draw();
-    take(canvas, 0);
+    outside.seat(() => (draw(), take(canvas, 0)));
     outside.still(() => (draw(), take(canvas, 1)));
   };
   if (tripWorld) both();
@@ -879,10 +929,13 @@ function frame(now: number) {
   last = now;
   if (!ready) settleSeat();
   // (The tablet up: the trip waits. The title card waits too: the world settles for a moment behind it, then holds still until a choice is made.)
-  if (!ui.paused && !(mode === 'title' && (titleT += dt) > 1.2)) step(dt);
+  const going = !ui.paused && !(mode === 'title' && (titleT += dt) > 1.2);
+  if (going) step(dt);
   // (Held behind the title card: the land around goes on being built meanwhile, the car standing still.)
   else if (mode === 'title' && !ui.paused) land.update(0, t, view, 10);
+  if (!going) comeOn(dt);
   draw();
+  ui.drawn?.(canvas);
   perf.endFrame();
   // (Only the drive's frames are judged: not hidden, not held behind the card or the tablet.)
   if (ready && !document.hidden && mode !== 'title' && !ui.paused) quality.frame(interval, performance.now() - f0);
@@ -904,7 +957,7 @@ const carQ = new THREE.Quaternion();
 /** The child's arm and head posed for this moment (each drawn frame; and each step of __rt.step, so a
  * test running many steps at once sees the arm follow as it would frame by frame). */
 function pose() {
-  atTitle();
+  handOver();
   hold.held?.from(outside);
   const n = sky.night;
   arm.update({ t, tip: handTip, lift: aim(handLift), speed: drive.v, vy: handV, onLine: handOn, steer: mode === 'play' || idle < 5, auto: mode === 'ride' && idle >= 5 && !play.holding, intent, night: n, glow: pass.u.glowK.value, tab: pass.u.tabK.value, sun: sky.light.sun, ambient: sky.light.ambient, camera: car.camera, view: car.view, outsideK: outside.reachK, tilt: handTilt, palm: handPalm, air: handAir, free: handFree, live: cam.live, swing: carCurve(route, drive.s) * drive.v * drive.v, event: awarded, beat: audio.beatNow });
@@ -938,8 +991,8 @@ function draw() {
   pass.u.glowK.value = smoothstep(0.35, 0.9, n);
   pass.u.shadowK.value = 0.55 * (1 - n * 0.7);
   tabWake = Math.max(ui.paused ? 1 : 0, tabWake - (performance.now() - tabLast) / 1000 / 6);
+  pass.u.tabK.value = Math.max(Math.min(1, tabWake * 1.5) * (0.35 + 0.65 * n), 0.9 * seatPocket.glow((performance.now() - tabLast) / 1000));
   tabLast = performance.now();
-  pass.u.tabK.value = Math.min(1, tabWake * 1.5) * (0.35 + 0.65 * n);
   pt = perf.lap('interior', pt);
   pose();
   head.apply(car.camera, car.view, ...pass.visX);
@@ -1025,6 +1078,7 @@ Object.assign(window, {
     arm,
     outside,
     hold,
+    pocket: seatPocket,
     land,
     strips,
     sky,
@@ -1079,6 +1133,12 @@ Object.assign(window, {
     },
     jump(s: number) {
       drive.s = s;
+    },
+    /** The ride waiting (the tablet up) for n frames: what was chosen comes on; drawn once at the end. */
+    wait(n = 1, dt = 1 / 60) {
+      for (let k = 0; k < n; k++) comeOn(dt);
+      draw();
+      ui.drawn?.(canvas);
     },
     skip: () => skipLandscape(),
     /** On to road position s, built at once (like N). */

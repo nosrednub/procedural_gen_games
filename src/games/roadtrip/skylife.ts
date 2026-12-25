@@ -10,6 +10,7 @@
 // the road and for the weather (drive.limitSpeed).
 import * as THREE from 'three';
 import type { DecorCtx, Decor } from './decor';
+import { choices } from './choices';
 import { env } from './env';
 import { Weather, WeatherName, clock, airLight } from './weather';
 import { limitSpeed, CRUISE } from './drive';
@@ -236,6 +237,9 @@ export default function skylife(c: DecorCtx): Decor {
   let gustV = 0;
   let limitT = 0;
 
+  // Another weather or season chosen (choices.ts): it starts to come over the land.
+  choices.on((k) => (k === 'weather' || k === 'season') && weather.chosen());
+
   Object.assign(window, {
     __wx: {
       env,
@@ -247,6 +251,11 @@ export default function skylife(c: DecorCtx): Decor {
   });
 
   return {
+    glide(dt, car) {
+      const was = weather.coming;
+      weather.glide(dt, car.s);
+      return was;
+    },
     update(dt, _t, car) {
       weather.update(dt, car.s, car.speed);
       const v = car.speed;

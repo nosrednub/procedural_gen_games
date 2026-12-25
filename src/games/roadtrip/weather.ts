@@ -10,6 +10,7 @@ import * as THREE from 'three';
 import { RNG, clamp, lerp, smoothstep } from '../../engine/rng';
 import { env } from './env';
 import type { Route, Biome } from './route';
+import { choices } from './choices';
 
 export type WeatherName = 'clear' | 'fair' | 'overcast' | 'drizzle' | 'lightrain' | 'rain' | 'heavyrain' | 'storm' | 'fog' | 'snow' | 'blizzard' | 'clearing';
 
@@ -70,9 +71,8 @@ export const airLight = new THREE.Color(1, 1, 1);
 /** The colour wet things reflect: the sky low down, through the haze (the sky sets it). */
 export const skyTint = new THREE.Color(0.6, 0.64, 0.7);
 
-const params = new URLSearchParams(location.search);
-const FORCED = (params.get('weather') ?? '') as string;
-const SEASON_Q = parseFloat(params.get('season') ?? '');
+/** Seconds a change the player asks for takes to come over the land (Weather.glide). */
+const QUICK = 2;
 /** Seconds of driving for a whole year. */
 const YEAR = 7200;
 /** How white a ploughed road stays in the cold (env.roadSnow): a dusting at the edges, too little to slow the car (skylife.ts). */
@@ -104,13 +104,20 @@ export class Weather {
   /** Seconds since the player asked for the window (the hand gets in before the glass moves). */
   private userFor = 0;
   private userWas = -1;
+  /** The player chose another weather or season (choices.ts): seconds left of its coming over the land. */
+  private quick = 0;
+  /** What was going on by itself before the player chose, to go back to: the weather, and the time of year (it goes on meanwhile). */
+  private wasOn: { name: WeatherName; left: number } | null = null;
+  private year: number | null = null;
 
-  constructor(seed: number, private route: Route, startS: number) {
+  constructor(private seed: number, private route: Route, startS: number) {
     this.rng = new RNG((seed ^ 0x5eaf00d) >>> 0);
     const r = this.rng;
-    this.fixedSeason = !Number.isNaN(SEASON_Q) ? clamp(SEASON_Q, 0, 3.999) : null;
+    const season = choices.num('season');
+    this.fixedSeason = season !== undefined ? clamp(season, 0, 3.999) : null;
     env.season = this.fixedSeason ?? r.range(0, 4);
-    if (FORCED in STATES) this.forced = FORCED as WeatherName;
+    const asked = choices.get('weather');
+    if (asked in STATES) this.forced = asked as WeatherName;
     this.name = this.forced ?? r.pick(['clear', 'fair', 'fair', 'clear', 'fair'] as WeatherName[]);
     this.target = STATES[this.name];
     this.left = r.range(...this.target.dur) * 0.6;
@@ -155,6 +162,70 @@ export class Weather {
     this.name = name;
     this.target = STATES[name];
     if (now) this.settle(s);
+  }
+
+  /** The player chose (choices.ts): the weather and the season asked for, or as they were going by themselves. */
+  chosen(): void {
+    const asked = choices.get('weather');
+    if (asked in STATES) {
+      if (!this.forced) this.wasOn = { name: this.name, left: this.left };
+      this.forced = this.name = asked as WeatherName;
+    } else if (this.forced) {
+      this.forced = null;
+      this.name = this.wasOn?.name ?? this.rng.pick(['clear', 'fair', 'overcast'] as WeatherName[]);
+      this.left = this.wasOn?.left ?? this.rng.range(...STATES[this.name].dur);
+      this.wasOn = null;
+    }
+    this.target = STATES[this.name];
+    const season = choices.num('season');
+    if (season !== undefined) {
+      if (this.fixedSeason === null) this.year ??= env.season;
+      this.fixedSeason = clamp(season, 0, 3.999);
+    } else if (this.fixedSeason !== null) {
+      // (Held by the address since the start: the season this seed would have had.)
+      this.year ??= new RNG((this.seed ^ 0x5eaf00d) >>> 0).range(0, 4);
+      this.fixedSeason = null;
+    }
+    this.quick = QUICK;
+  }
+
+  /** What the player chose is still coming over the land. */
+  get coming(): boolean {
+    return this.quick > 0;
+  }
+
+  /**
+   * A choice comes over the land in a couple of seconds, the ride waiting or not: clouds, rain, fog, the time of year,
+   * and what they leave on the ground. The window and the hand are not hurried: they follow the rain as ever, once the
+   * ride goes on.
+   */
+  glide(dt: number, s: number): void {
+    if (this.quick <= 0) return;
+    this.quick -= dt;
+    const k = this.quick <= 0 ? 1 : 1 - Math.exp(-dt / 0.4);
+    const to = (v: number, x: number) => v + (x - v) * k;
+    const year = this.fixedSeason ?? this.year;
+    if (year !== null) env.season = (env.season + (((year - env.season + 6) % 4) - 2) * k + 4) % 4;
+    if (this.quick <= 0 && this.fixedSeason === null) this.year = null;
+    this.cold = this.coldAt(s);
+    const st = this.target;
+    const frac = this.snowFrac(st);
+    env.weather = this.name;
+    env.cover = to(env.cover, st.cover);
+    env.storm = to(env.storm, st.dark);
+    env.rain = to(env.rain, st.precip * (1 - frac));
+    env.snow = to(env.snow, st.precip * frac);
+    env.fog = to(env.fog, this.fogTarget(st, s));
+    env.wind = this.windBase = to(this.windBase, st.wind);
+    env.rainbow = to(env.rainbow, st.rainbow ? 1 : 0);
+    // On the ground: snow lies while it snows and all winter, and is gone where it is warm; rain wets it, and it dries in its own time.
+    const snowing = st.precip * frac > 0.1;
+    const lies = snowing ? 0.75 : winterness(year ?? env.season) > 0.6 ? 0.6 : 0;
+    env.snowCover = to(env.snowCover, lies ? Math.max(lies, env.snowCover) : this.cold > 0.4 ? env.snowCover : 0);
+    if (st.precip * (1 - frac) > 0.1) env.wet = to(env.wet, 0.9);
+    this.sinceSnow = snowing ? 0 : 999;
+    env.roadSnow = to(env.roadSnow, this.roadSnowTarget());
+    this.caution();
   }
 
   /** How cold it is at s: winter, mountains, altitude. */
@@ -217,7 +288,9 @@ export class Weather {
   update(dt: number, s: number, speed: number): void {
     clock.t += dt;
     clock.speed = speed;
-    if (this.fixedSeason === null) env.season = (env.season + (dt * 4) / YEAR) % 4;
+    if (this.year !== null) this.year = (this.year + (dt * 4) / YEAR) % 4;
+    this.glide(dt, s);
+    if (this.fixedSeason === null && this.year === null) env.season = (env.season + (dt * 4) / YEAR) % 4;
     this.cold = lerp(this.cold, this.coldAt(s), Math.min(1, dt / 20));
     // The run of states.
     if (!this.forced && (this.left -= dt) <= 0) {

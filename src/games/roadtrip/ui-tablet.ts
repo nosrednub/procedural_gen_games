@@ -1,6 +1,8 @@
-// The tablet the child lifts into view: score, badges, the trip journal and the volume.
-// A teal foam kid's case, two thumbs holding it, big friendly tabs. Keyboard first:
-// ←/→ or 1–4 change page; on Settings ↑/↓ choose a slider and ←/→ move it.
+// The tablet the child lifts into view: score, everything there is to choose (you and the car, the trip), the map,
+// badges, the trip journal and the settings. A teal foam kid's case, two thumbs holding it, big friendly tabs.
+// All of it goes by keyboard: ←/→ or 1–7 change page; ↓ and ↑ go into the page and from row to row, ←/→ then along
+// the row (or move a slider), Enter chooses. The row gone to is simply the one with the focus in it, so a screen
+// reader and the eye are always at the same place.
 
 import { ACHIEVEMENTS, BIOMES, BIOME_NAMES } from './ui-achievements';
 import { iconEl, type Icon } from './ui-icons';
@@ -9,11 +11,14 @@ import { mountStrip } from './stories';
 import { TRIPS } from './trips';
 import { mountPrefs } from './ui-prefs';
 import { mountCam } from './ui-cam';
+import type { Shown } from './ui-pages';
 import { drawMap, mapFacts, type MapData } from './ui-map';
 
-type Page = 'score' | 'map' | 'badges' | 'journal' | 'settings';
+export type Page = 'score' | 'you' | 'trip' | 'map' | 'badges' | 'journal' | 'settings';
 const PAGES: { id: Page; label: string; icon: Icon }[] = [
   { id: 'score', label: 'Score', icon: 'star' },
+  { id: 'you', label: 'You and the car', icon: 'car' },
+  { id: 'trip', label: 'The trip', icon: 'trip' },
   { id: 'map', label: 'Map', icon: 'map' },
   { id: 'badges', label: 'Badges', icon: 'medal' },
   { id: 'journal', label: 'Journal', icon: 'journal' },
@@ -34,20 +39,42 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', parent?: HT
 }
 const km = (m: number) => (m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(m < 10000 ? 1 : 0)} km`);
 
+/** The pages of choices (ui-pages.ts), once fetched; null where that failed, and it is tried again on the next opening. */
+let pages: typeof import('./ui-pages') | null = null;
+let coming: Promise<void> | null = null;
+/** Fetch them (ui.ts does, when the ride has settled; else the first of them to be opened). */
+export const fetchPages = (): Promise<void> =>
+  (coming ??= import('./ui-pages').then(
+    (m) => void (pages = m),
+    () => void (coming = null),
+  ));
+
+/** What can be gone to with the keys: these, inside a page or the radio's strip under it, each a row. */
+const ROWS = '.chips, .rtui-prefs-chips, .rtui-row, .rtui-reset, .rtui-link, .rtui-go, .rt-strip';
+
 export class Tablet {
+  /** The page of choices that is up, if one is. */
+  shown: Shown | null = null;
+  /** Called each time it is lifted. */
+  onOpen = () => {};
+  private screen: HTMLDivElement;
+  private name: HTMLElement;
+  private away = 0;
   open = false;
   private wrap: HTMLDivElement;
   private tabs: HTMLButtonElement[] = [];
   private body: HTMLDivElement;
   private page = 0;
-  private row = -1;
   private live = 0;
   private armed = false;
   private armT = 0;
+  /** Settings: the reset's row again. */
+  private reset: (() => void) | null = null;
 
-  constructor(root: HTMLElement, private score: () => { score: number; best: number; streak: number; mode: string; tripM: number }, private trip: () => MapData | null = () => null) {
+  constructor(root: HTMLElement, private score: () => { score: number; best: number; streak: number; mode: string; tripM: number }, private trip: () => MapData | null = () => null, private save: () => void = () => {}) {
     this.wrap = el('div', 'rtui-tab', root);
     this.wrap.setAttribute('aria-hidden', 'true');
+    this.wrap.inert = true;
     this.wrap.addEventListener('pointerdown', (e) => {
       if (e.target === this.wrap) this.toggle(false);
     });
@@ -55,16 +82,21 @@ export class Tablet {
     dev.setAttribute('role', 'dialog');
     dev.setAttribute('aria-label', 'Tablet');
     const bezel = el('div', 'rtui-bezel', dev);
-    const screen = el('div', 'rtui-screen', bezel);
+    const screen = (this.screen = el('div', 'rtui-screen', bezel));
     const bar = el('div', 'rtui-tabs', screen);
     PAGES.forEach((p, i) => {
       const b = el('button', '', bar);
       b.type = 'button';
       b.appendChild(iconEl(p.icon));
       el('span', 'lab', b, p.label);
+      b.title = p.label;
+      b.dataset.page = p.id;
       b.addEventListener('click', () => this.go(i));
       this.tabs.push(b);
     });
+    // (Where there is no room for the names, the page's own stands under the icons.)
+    this.name = el('b', 'rtui-name', bar);
+    this.name.ariaHidden = 'true';
     const x = el('button', 'rtui-x', bar);
     x.type = 'button';
     x.textContent = '\u2715';
@@ -85,14 +117,28 @@ export class Tablet {
     this.go(0);
   }
 
+  /**
+   * Sized by the room there is, not only by the picture (`u`, its scale): on an upright phone the picture is far wider
+   * than the screen. `slim`: no room for the names on the tabs; `low`: little height;
+   * `wide`: wider than high, so pictures go beside the rows.
+   */
+  fit(w: number, h: number, u: number): void {
+    const s = this.wrap.style;
+    const tu = Math.min(u, (w * 0.96) / 800, Math.max((h * 0.94) / 560, 0.62));
+    s.setProperty('--u', tu.toFixed(4));
+    this.wrap.classList.toggle('slim', w < 700);
+    this.wrap.classList.toggle('low', h < 520 && w > h);
+    this.wrap.classList.toggle('tall', h > w);
+    this.wrap.classList.toggle('wide', w > h && w >= 700);
+  }
+
   /** Open on a page (by id), or put the tablet away if it is already showing that page. */
   openTo(id: Page): void {
     const i = PAGES.findIndex((p) => p.id === id);
     if (this.open && this.page === i) return this.toggle(false);
-    this.open = true;
-    this.wrap.classList.add('open');
-    this.wrap.setAttribute('aria-hidden', 'false');
-    this.go(i);
+    this.page = i;
+    if (this.open) this.go(i);
+    else this.toggle(true);
   }
 
   get pageId(): Page {
@@ -104,36 +150,70 @@ export class Tablet {
     this.open = open;
     this.wrap.classList.toggle('open', open);
     this.wrap.setAttribute('aria-hidden', String(!open));
-    if (open) this.render();
+    this.wrap.inert = !open;
+    clearTimeout(this.away);
+    if (open) {
+      this.onOpen();
+      this.go(this.page);
+    } else {
+      // (Its page is taken down once it is out of sight: nothing of it is left running, or in the page.)
+      this.leave();
+      this.away = window.setTimeout(() => this.body.replaceChildren(), 900);
+    }
+  }
+  private leave(): void {
+    this.shown?.gone();
+    this.shown = null;
   }
 
   go(i: number): void {
     this.page = (i + PAGES.length) % PAGES.length;
-    this.row = -1;
     this.armed = false;
-    this.tabs.forEach((b, k) => b.classList.toggle('on', k === this.page));
+    this.tabs.forEach((b, k) => (b.classList.toggle('on', k === this.page), b.setAttribute('aria-pressed', String(k === this.page))));
+    this.name.textContent = PAGES[this.page].label;
     this.render();
+    this.body.scrollTop = 0;
+  }
+
+  /** The rows there are now, each with what can be pressed or moved in it. */
+  private rows(): HTMLElement[][] {
+    return [...this.screen.querySelectorAll<HTMLElement>(ROWS)]
+      .filter((r) => !r.closest('[hidden]'))
+      .map((r) => [...r.querySelectorAll<HTMLElement>('button, input')].filter((x) => !x.hidden && !(x as HTMLButtonElement).disabled && x.clientWidth > 0))
+      .filter((r) => r.length);
   }
 
   /** Keys while open. Returns true if used. */
   key(k: string): boolean {
-    const settings = PAGES[this.page].id === 'settings';
     if (k >= '1' && k <= String(PAGES.length)) return this.go(+k - 1), true;
-    if (settings && (k === 'ArrowDown' || k === 'ArrowUp')) {
-      this.row = Math.max(-1, Math.min(VOLS.length - 1, this.row + (k === 'ArrowDown' ? 1 : -1)));
-      this.render();
+    const at = document.activeElement as HTMLElement | null;
+    const rows = this.rows();
+    const y = rows.findIndex((r) => at && r.includes(at));
+    const to = (e: HTMLElement | undefined) => {
+      e?.focus();
+      // (In the middle, clear of the pictures that stay at the top.)
+      if (e && this.body.contains(e)) e.scrollIntoView({ block: 'center' });
+    };
+    if (k === 'ArrowDown' || k === 'ArrowUp') {
+      const b = this.body;
+      // (A page with nothing to choose is read: it scrolls, and the radio under it comes after its end.)
+      if (y < 0 && !rows.some((x) => b.contains(x[0])) && (k === 'ArrowUp' || b.scrollTop + b.clientHeight < b.scrollHeight - 2)) return b.scrollBy({ top: k === 'ArrowDown' ? 60 : -60, behavior: 'smooth' }), true;
+      const next = y + (k === 'ArrowDown' ? 1 : -1);
+      if (next < 0) at?.blur(), (this.body.scrollTop = 0);
+      // (Into a row at what is chosen in it.)
+      else if (next < rows.length) to(rows[next].find((e) => e.getAttribute('aria-pressed') === 'true') ?? rows[next][0]);
       return true;
     }
     if (k === 'ArrowLeft' || k === 'ArrowRight') {
       const d = k === 'ArrowRight' ? 1 : -1;
-      if (settings && this.row >= 0) this.nudge(VOLS[this.row].id, d * 0.05);
-      else this.go(this.page + d);
+      if (y < 0) this.go(this.page + d);
+      else if (at instanceof HTMLInputElement && at.type === 'range') {
+        at.value = String(Math.max(0, Math.min(1, +at.value + d * 0.05)));
+        at.dispatchEvent(new Event('input', { bubbles: true }));
+      } else to(rows[y][rows[y].indexOf(at!) + d]);
       return true;
     }
-    if (k === 'ArrowUp' || k === 'ArrowDown') {
-      this.body.scrollBy({ top: k === 'ArrowDown' ? 60 : -60, behavior: 'smooth' });
-      return true;
-    }
+    if ((k === 'Enter' || k === ' ') && at && this.wrap.contains(at)) return at.click(), true;
     return false;
   }
 
@@ -142,7 +222,7 @@ export class Tablet {
     if (!this.open) return;
     if (this.armed && (this.armT -= dt) <= 0) {
       this.armed = false;
-      if (PAGES[this.page].id === 'settings') this.render();
+      this.reset?.();
     }
     if ((this.live += dt) > 1 && PAGES[this.page].id === 'score') {
       this.live = 0;
@@ -150,17 +230,9 @@ export class Tablet {
     }
   }
 
-  private nudge(id: string, d: number): void {
-    const inp = document.getElementById(id) as HTMLInputElement | null;
-    if (!inp) return;
-    inp.value = String(Math.max(0, Math.min(1, +inp.value + d)));
-    inp.dispatchEvent(new Event('input', { bubbles: true }));
-    this.render();
-  }
-
   private render(): void {
     const b = this.body;
-    const top = b.scrollTop;
+    this.leave();
     b.replaceChildren();
     b.classList.remove('map');
     const id = PAGES[this.page].id;
@@ -168,8 +240,20 @@ export class Tablet {
     else if (id === 'map') this.mapPage(b);
     else if (id === 'badges') this.badgesPage(b);
     else if (id === 'journal') this.journalPage(b);
-    else this.settingsPage(b);
-    b.scrollTop = top;
+    else if (id === 'settings') this.settingsPage(b);
+    else this.chosen(b, (m) => (id === 'you' ? m.youPage(b) : m.tripPage(b, this.save)));
+  }
+
+  /** Part of a page that is in ui-pages.ts, into `b`: at once if that is here, else when it has come. */
+  private chosen(b: HTMLElement, make: (m: NonNullable<typeof pages>) => Shown): void {
+    if (pages) return void (this.shown = make(pages));
+    const wait = el('div', 'rtui-hint', b, 'One moment\u2026');
+    void fetchPages().then(() => {
+      if (!wait.isConnected || !this.open) return;
+      if (!pages) return void (wait.textContent = 'This could not be fetched. Go online, then open this page again.');
+      wait.remove();
+      this.shown = make(pages);
+    });
   }
 
   private scorePage(b: HTMLElement): void {
@@ -192,7 +276,8 @@ export class Tablet {
     stat(String(Math.floor(s.streak)), 'streak');
     stat(km(store.stat('lifeM')), 'driven, all trips');
     stat(String(Object.keys(store.data.journal).length), 'things in the journal');
-    el('div', 'rtui-hint', b, 'The trip waits while you look. P, Tab or Esc to put the tablet away.');
+    const wait = el('div', 'rtui-hint', b, 'The trip waits while you look.');
+    el('span', 'kb', wait, ' P, Tab or Esc to put the tablet away.');
   }
 
   private mapPage(b: HTMLElement): void {
@@ -289,9 +374,9 @@ export class Tablet {
 
   private settingsPage(b: HTMLElement): void {
     el('h3', '', b, 'Sound');
-    VOLS.forEach((v, i) => {
+    VOLS.forEach((v) => {
       const src = document.getElementById(v.id) as HTMLInputElement | null;
-      const r = el('div', `rtui-row${i === this.row ? ' sel' : ''}`, b);
+      const r = el('div', 'rtui-row', b);
       el('label', '', r, v.label);
       const inp = el('input', '', r);
       inp.type = 'range';
@@ -300,6 +385,7 @@ export class Tablet {
       inp.step = '0.01';
       inp.value = src?.value ?? '0.5';
       inp.disabled = !src;
+      inp.setAttribute('aria-label', v.label);
       const out = el('output', '', r, `${Math.round(+inp.value * 100)}%`);
       inp.addEventListener('input', () => {
         if (!src) return;
@@ -309,6 +395,9 @@ export class Tablet {
       });
     });
     // (Music / Stories / Quiet live in the radio strip below, on every page.)
+    el('h3', '', b, 'The picture');
+    const pic = el('div', '', b);
+    this.chosen(pic, (m) => m.pictureRows(pic));
     el('h3', '', b, 'What shows');
     mountPrefs(b, 'rtui-prefs');
     el('div', 'rtui-hint', b, 'Words and scores: the +N points, combos, goals, place cards and badge pop-ups. Touch effects: the glints and sparks over things you touch. Wires still swing and birds still fly either way.');
@@ -316,28 +405,29 @@ export class Tablet {
     mountCam(b, 'rtui-prefs');
     el('h3', '', b, 'Progress');
     const rs = el('div', 'rtui-reset', b);
-    if (!this.armed) {
-      const btn = el('button', 'rtui-btn', rs, 'Reset progress');
-      btn.type = 'button';
-      btn.addEventListener('click', () => {
-        this.armed = true;
-        this.armT = 8;
-        this.render();
-      });
-      el('span', '', rs, 'clears score, best, badges, journal and trip stats. Volume and look stay.');
-    } else {
-      el('span', 'warn', rs, 'Really start from nothing?');
-      const yes = el('button', 'rtui-btn danger', rs, 'Yes, reset it all');
-      yes.type = 'button';
-      yes.addEventListener('click', () => resetProgress());
-      const no = el('button', 'rtui-btn', rs, 'Keep it');
-      no.type = 'button';
-      no.addEventListener('click', () => {
-        this.armed = false;
-        this.render();
-      });
-    }
-    const k = el('div', 'rtui-keys', b);
+    const btn = (text: string, act: () => void, cls = '') => {
+      const x = el('button', `rtui-btn${cls}`, rs, text);
+      x.type = 'button';
+      x.addEventListener('click', act);
+      return x;
+    };
+    this.reset = () => {
+      const had = rs.contains(document.activeElement);
+      rs.replaceChildren();
+      const arm = (on: boolean) => ((this.armed = on), (this.armT = 8), this.reset?.());
+      let first: HTMLElement;
+      if (!this.armed) {
+        first = btn('Reset progress', () => arm(true));
+        el('span', '', rs, 'clears score, best, badges, journal and trip stats. What you have chosen stays.');
+      } else {
+        el('span', 'warn', rs, 'Really start from nothing?');
+        btn('Yes, reset it all', resetProgress, ' danger');
+        first = btn('Keep it', () => arm(false));
+      }
+      if (had) first.focus();
+    };
+    this.reset();
+    const k = el('div', 'rtui-keys kb', b);
     const line = (keys: string[], text: string) => {
       const d = el('div', '', k);
       for (const x of keys) el('span', 'rtui-key', d, x);
@@ -347,8 +437,11 @@ export class Tablet {
     line(['M'], 'the map');
     line(['R'], 'the radio: music or stories');
     line(['H'], 'your own hand, on camera');
-    line(['←', '→'], 'change page (or move a chosen slider)');
-    line(['↑', '↓'], 'choose a slider');
+    line(['G'], 'the next thing to hold');
+    line(['K'], 'pixel art, or full resolution');
+    line(['←', '→'], 'change page; or go along the row you are on');
+    line(['↑', '↓'], 'go from row to row');
+    line(['Enter'], 'choose');
     line(['Esc'], 'put it away');
   }
 }

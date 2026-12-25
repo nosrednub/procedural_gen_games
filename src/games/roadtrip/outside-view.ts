@@ -249,11 +249,14 @@ export class OutsideView {
   }
 
   /**
-   * One picture of the car from its side, the arm out of the window, for the title card (ui-looks.ts): `draw`
-   * draws the frame with the view stood there, and all is as it was afterwards.
+   * One picture of the car from its side, the arm out of the window, for "You and the car" (ui-looks.ts): `draw`
+   * draws the frame with the view stood there, and all is as it was afterwards. (The view itself may be out here,
+   * with the tablet up and the ride waiting: the camera is put back too.)
    */
   still(draw: () => void): void {
     const { k, pull } = this;
+    const c = this.camera;
+    const was = { p: c.position.clone(), q: c.quaternion.clone(), fov: c.fov, near: c.near, mask: c.layers.mask };
     this.k = 1;
     this.pull = 0;
     const back = clamp(1.5 / this.camera.aspect, 1, 3);
@@ -268,7 +271,23 @@ export class OutsideView {
     draw();
     this.k = k;
     this.pull = pull;
-    // (Off the title card the view may be out here: then the next step puts the camera back.)
+    c.position.copy(was.p);
+    c.quaternion.copy(was.q);
+    c.fov = was.fov;
+    c.near = was.near;
+    c.layers.mask = was.mask;
+    c.updateProjectionMatrix();
+    this.body.setMode(smooth(k) > 0.02 ? 'outside' : 'shadow');
+    this.body.setWindow(Math.max(smooth(this.win) * this.stop, env.window));
+  }
+  /** One picture from the child's seat, wherever the view is just now. */
+  seat(draw: () => void): void {
+    const { k } = this;
+    if (!this.active) return draw();
+    this.k = 0;
+    this.body.setMode('shadow');
+    draw();
+    this.k = k;
     this.body.setMode(smooth(k) > 0.02 ? 'outside' : 'shadow');
   }
 

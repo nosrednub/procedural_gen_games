@@ -342,7 +342,8 @@ export function mountStrip(host: HTMLElement): void {
   root.append(modes, prev, pp, next, tr, vol, hint);
   host.appendChild(root);
   const draw = () => {
-    ORDER.forEach((c, i) => mb[i].classList.toggle('on', c === r.choice));
+    ORDER.forEach((c, i) => (mb[i].classList.toggle('on', c === r.choice), mb[i].setAttribute('aria-pressed', String(c === r.choice))));
+    root.dataset.c = r.choice;
     const off = r.choice === 'quiet' || r.paused;
     pp.textContent = off ? '\u25B6\uFE0E' : '\u275A\u275A\uFE0E';
     prev.disabled = next.disabled = r.choice !== 'stories';

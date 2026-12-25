@@ -358,6 +358,8 @@ export class Sky {
   private seed: number;
   private dayNo = -1;
   private lastP = -1;
+  /** The hour is being turned by the player (hours.ts): no new day, with a sun that comes up elsewhere, begins on the way. */
+  turned = false;
   private azOff = 0;
 
   constructor(scene: THREE.Scene) {
@@ -422,7 +424,7 @@ export class Sky {
   /** p: 0..1 through the day; `target` is where the shadows matter (the car). */
   apply(p: number, target: THREE.Vector3, t = 0): void {
     // A new day starts in the dead of night (the sun is off, so nothing jumps).
-    if (this.lastP >= 0 && this.lastP < 0.65 && p >= 0.65 && p - this.lastP < 0.2) this.newDay(this.dayNo + 1);
+    if (!this.turned && this.lastP >= 0 && this.lastP < 0.65 && p >= 0.65 && p - this.lastP < 0.2) this.newDay(this.dayNo + 1);
     this.lastP = p;
     env.day = p;
     this.shapeKeys();

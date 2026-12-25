@@ -8,6 +8,7 @@
 // - In Play the gestures come by themselves while the finger is down (score.ts `auto`): the
 //   hand pinches the wire, grips the rail, points, turns over for the rain, as fits what it's on.
 // - Two fingers tapped together: a wave.
+// - A tap on the tablet in the seat pocket lifts it (pocket.ts).
 //
 // Taps on the interface (the corner button, the tablet, the cards) never reach this: only
 // presses that land on the picture itself (the canvas) count.
@@ -25,11 +26,14 @@ export interface TouchState {
   wave: boolean;
   /** Turned off while the view is outside the car, on the title card or with the tablet up. */
   enabled: () => boolean;
+  /** Something in the car that a tap at this place on the screen would press (pocket.ts), if there is: what the tap does. */
+  press: (x: number, y: number) => (() => void) | null;
 }
 
-export const touch: TouchState = { down: false, target: null, since: 99, wave: false, enabled: () => true };
+export const touch: TouchState = { down: false, target: null, since: 99, wave: false, enabled: () => true, press: () => null };
 
-const fingers = new Map<number, { x: number; y: number; t: number; moved: boolean }>();
+/** `press`: what its tap would do, until it moves. */
+const fingers = new Map<number, { x: number; y: number; t: number; moved: boolean; press: (() => void) | null }>();
 let primary = -1;
 let twoAt = 0;
 
@@ -51,15 +55,19 @@ if (typeof window !== 'undefined') {
   addEventListener('pointerdown', (e) => {
     if (e.pointerType === 'mouse') return;
     if ((e.target as Element | null)?.tagName !== 'CANVAS' || !touch.enabled()) return;
-    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY, t: performance.now(), moved: false });
+    const press = fingers.size ? null : touch.press(e.clientX, e.clientY);
+    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY, t: performance.now(), moved: false, press });
     if (fingers.size === 2) {
       // A second finger: a wave if both lift soon without moving; the hand stops following.
       twoAt = performance.now();
+      for (const f of fingers.values()) f.press = null;
       lift();
       return;
     }
     if (fingers.size > 2) return;
     primary = e.pointerId;
+    // (On something to press, the hand waits to see whether it is a tap or a drag.)
+    if (press) return;
     touch.down = true;
     touch.target = toRef(e.clientX, e.clientY);
   });
@@ -68,7 +76,11 @@ if (typeof window !== 'undefined') {
     (e) => {
       const f = fingers.get(e.pointerId);
       if (!f) return;
-      if (Math.hypot(e.clientX - f.x, e.clientY - f.y) > 12) f.moved = true;
+      if (Math.hypot(e.clientX - f.x, e.clientY - f.y) > 12) {
+        f.moved = true;
+        if (f.press && e.pointerId === primary) touch.down = true;
+        f.press = null;
+      }
       if (e.pointerId === primary && touch.down) touch.target = toRef(e.clientX, e.clientY);
     },
     { passive: true },
@@ -82,6 +94,7 @@ if (typeof window !== 'undefined') {
       twoAt = 0;
     }
     if (e.pointerId === primary) lift();
+    if (f.press && e.type === 'pointerup' && performance.now() - f.t < 700 && touch.enabled()) f.press();
   };
   addEventListener('pointerup', up);
   addEventListener('pointercancel', up);

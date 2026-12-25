@@ -52,7 +52,7 @@ test('a bored child still does not look at his feet by himself in the first 100 
 
 // ---- the corner quick menu ----
 
-const ITEMS = ['Tablet', 'Map', 'Radio: music / stories', 'Wind the window up', 'Step outside the car', 'Next landscape', 'Look down at your feet', 'Pixel art look', 'Words and scores', 'Back to the start'];
+const ITEMS = ['Tablet', 'You and the car', 'The trip: weather, time, places', 'Map', 'Radio: music / stories', 'Wind the window up', 'Step outside the car', 'Next landscape', 'Look down at your feet', 'Pixel art look', 'Words and scores', 'Back to the start'];
 
 /** Brings the corner button and opens its quick menu (a tap on the picture under a finger; a desktop is made to act as touch). */
 async function openMenu(page: Page, info: Parameters<Parameters<typeof test>[2]>[1]) {

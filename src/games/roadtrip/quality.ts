@@ -11,7 +11,7 @@
 // first; a step up that had to come back down waits three times as long before it's tried again, so
 // it settles and never pumps.
 //
-// ?quality=high | med | low fixes the level; ?quality=auto (the default) lets the governor choose.
+// ?quality=high | med | low (or the same on the tablet, remembered) fixes the level; ?quality=auto (the default) lets the governor choose.
 // On battery and running low (where the browser says so), it keeps to the middle rungs.
 // The tests' ?manual pages draw only when stepped, so they stay at high unless asked otherwise.
 
@@ -86,7 +86,7 @@ const N = 240;
 export class Quality {
   picture: number;
   work: number;
-  readonly mode: 'auto' | 'fixed';
+  mode: 'auto' | 'fixed';
   /** Called with the new settings whenever a level changes (and once at the start). */
   onChange: (p: Picture, w: Work) => void = () => {};
   private iv = new Float32Array(N);
@@ -116,12 +116,23 @@ export class Quality {
   private last = 'start';
   private sorted = new Float32Array(N);
 
-  constructor(opts: { level?: string | null; coarse: boolean; manual: boolean }) {
-    const named = opts.level && NAMED[opts.level];
-    this.mode = named || (opts.manual && opts.level !== 'auto') ? 'fixed' : 'auto';
-    const start = named || (opts.manual ? NAMED.high : opts.coarse ? [3, 2] : NAMED.high);
-    this.picture = start[0];
-    this.work = start[1];
+  constructor(private opts: { level?: string | null; coarse: boolean; manual: boolean }) {
+    [this.mode, this.picture, this.work] = this.start(opts.level);
+  }
+
+  private start(level?: string | null): ['auto' | 'fixed', number, number] {
+    const { manual, coarse } = this.opts;
+    const named = level && NAMED[level];
+    return [named || (manual && level !== 'auto') ? 'fixed' : 'auto', ...(named || (manual || !coarse ? NAMED.high : ([3, 2] as [number, number])))];
+  }
+
+  /** The player chose a level (one of NAMED), or '' to leave it to the governor: at once. */
+  choose(level: string): void {
+    const [mode, p, w] = this.start(level || 'auto');
+    this.mode = mode;
+    this.behind = this.calm = 0;
+    this.rose = null;
+    this.set(mode === 'auto' ? Math.min(p, this.capP) : p, mode === 'auto' ? Math.min(w, this.capW) : w, 'chosen');
   }
 
   get settings(): [Picture, Work] {
@@ -137,9 +148,9 @@ export class Quality {
   private capW = TOP_W;
   /** Saving the battery (on battery and low): keep to the middle rungs. (Not when the level was fixed by ?quality=.) */
   saver(on: boolean): void {
-    if (this.mode !== 'auto') return;
     this.capP = on ? NAMED.med[0] : TOP_P;
     this.capW = on ? NAMED.med[1] : TOP_W;
+    if (this.mode !== 'auto') return;
     if (this.picture > this.capP || this.work > this.capW) this.set(Math.min(this.picture, this.capP), Math.min(this.work, this.capW), 'saving the battery');
   }
 

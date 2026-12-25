@@ -5,7 +5,7 @@ import type { IconName } from './ui-achievements';
 
 export type Icon =
   | IconName
-  | 'target' | 'pole' | 'check' | 'notebook' | 'leaf' | 'plane' | 'star' | 'medal' | 'journal' | 'gear' | 'tablet' | 'lock' | 'car' | 'water';
+  | 'target' | 'pole' | 'check' | 'notebook' | 'leaf' | 'plane' | 'star' | 'medal' | 'journal' | 'gear' | 'tablet' | 'lock' | 'car' | 'water' | 'trip';
 
 type Ctx = CanvasRenderingContext2D;
 const INK = '#5a4330';
@@ -293,6 +293,16 @@ const PAINT: Record<Icon, (g: Ctx) => void> = {
     poly(g, [5, 17, 8, 12, 10, 15, 13, 10, 16, 16, 19, 13, 19, 17], '#8fbf5a');
     line(g, [6, 9, 10, 11, 13, 9, 17, 12], '#d0503a', 1);
     disc(g, 17, 12, 1.3, '#d0503a');
+  },
+  // (The sun, a cloud with rain in it, and the road under them: the trip as it is.)
+  trip(g) {
+    badge(g, '#cfe9f6', '#8cc0dc');
+    disc(g, 9, 9, 4, '#ffd76a', '#e39a3a', 0.9);
+    for (const [x, y, r] of [[12, 13, 2.6], [15.4, 11.4, 3.3], [18, 13.4, 2.3]]) disc(g, x, y, r, '#fbfdff');
+    line(g, [10.6, 15.6, 19.2, 15.6], '#fbfdff', 1.6);
+    line(g, [12.6, 17.4, 12, 19.4], '#4a88b8', 1.1);
+    line(g, [15.6, 17.4, 15, 19.4], '#4a88b8', 1.1);
+    line(g, [18.4, 17.4, 17.8, 19.4], '#4a88b8', 1.1);
   },
   moon(g) {
     badge(g, '#4a5888', '#262e50');

@@ -100,10 +100,11 @@ body.outside #rtui .rtui-toast:not(.note) { display: none; }
 /* ---- The tablet ---- */
 #rtui .rtui-tab { position: absolute; inset: 0; pointer-events: none; background: rgba(24,16,30,0); transition: background .6s; cursor: default; }
 #rtui .rtui-tab.open { pointer-events: auto; background: rgba(24,16,30,.22); }
-#rtui .rtui-dev { position: absolute; left: 50%; bottom: calc(-26px * var(--u)); width: min(calc(800px * var(--u)), 96%); height: min(calc(540px * var(--u)), 94%);
+#rtui .rtui-tab { font-size: max(15px, calc(19px * var(--u))); }
+#rtui .rtui-dev { position: absolute; left: 50%; bottom: calc(-26px * var(--u)); width: min(calc(800px * var(--u)), 96%); height: min(calc(600px * var(--u)), 94%);
   padding: calc(26px * var(--u));
   border-radius: calc(46px * var(--u)) calc(50px * var(--u)) calc(44px * var(--u)) calc(48px * var(--u));
-  background: radial-gradient(120% 100% at 30% 0%, #6cc8bc, #43a59a 55%, #2f857c);
+  --in: 26px; background: radial-gradient(120% 100% at 30% 0%, #6cc8bc, #43a59a 55%, #2f857c);
   box-shadow: 0 calc(18px * var(--u)) calc(44px * var(--u)) rgba(20,10,20,.45), inset 0 calc(3px * var(--u)) calc(4px * var(--u)) rgba(255,255,255,.35), inset 0 calc(-6px * var(--u)) calc(10px * var(--u)) rgba(0,40,40,.35);
   transform: translate(-50%, 115%) rotate(4deg); transition: transform .75s cubic-bezier(.22,.9,.25,1); }
 #rtui .rtui-tab.open .rtui-dev { transform: translate(-50%, 0) rotate(-1.2deg); }
@@ -123,13 +124,13 @@ body.outside #rtui .rtui-toast:not(.note) { display: none; }
 #rtui .rtui-thumb.r { right: calc(-22px * var(--u)); transform: rotate(-18deg); }
 
 #rtui .rtui-tabs { display: flex; gap: calc(8px * var(--u)); padding: calc(10px * var(--u)) calc(12px * var(--u)) calc(6px * var(--u)); }
-#rtui .rtui-tabs button { flex: 1; display: flex; align-items: center; justify-content: center; gap: calc(6px * var(--u)); font: inherit; font-weight: 700; font-size: .86em;
-  color: #4b3a2a; border: 0; cursor: pointer; padding: calc(7px * var(--u)) 0 calc(8px * var(--u)); border-radius: calc(16px * var(--u)) calc(18px * var(--u)) calc(15px * var(--u)) calc(17px * var(--u));
+#rtui .rtui-tabs button { flex: 1 1 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: calc(2px * var(--u)); font: inherit; font-weight: 700; font-size: max(11.5px, .64em); line-height: 1.1;
+  color: #4b3a2a; border: 0; cursor: pointer; padding: calc(5px * var(--u)) 0 calc(6px * var(--u)); border-radius: calc(16px * var(--u)) calc(18px * var(--u)) calc(15px * var(--u)) calc(17px * var(--u));
   background: rgba(255,255,255,.55); box-shadow: 0 calc(3px * var(--u)) 0 rgba(90,67,48,.18); transition: transform .2s, background .2s; }
 #rtui .rtui-tabs button .rtui-ico { width: calc(28px * var(--u)); height: calc(28px * var(--u)); }
 #rtui .rtui-tabs button.on { background: #fff7e2; transform: translateY(calc(-2px * var(--u))); box-shadow: 0 calc(4px * var(--u)) 0 #e3a24f, 0 0 0 calc(2px * var(--u)) #e3a24f inset; }
 #rtui .rtui-tabs button:focus-visible { outline: calc(3px * var(--u)) solid #4fa3d8; }
-#rtui .rtui-page { flex: 1; overflow: auto; padding: calc(8px * var(--u)) calc(22px * var(--u)) calc(16px * var(--u)); scrollbar-width: thin; }
+#rtui .rtui-page { position: relative; flex: 1; min-height: 0; overscroll-behavior: contain; touch-action: pan-y; overflow: auto; padding: calc(8px * var(--u)) calc(22px * var(--u)) calc(16px * var(--u)); scrollbar-width: thin; }
 #rtui .rtui-page h3 { margin: calc(10px * var(--u)) 0 calc(6px * var(--u)); font-size: .8em; text-transform: uppercase; letter-spacing: .14em; color: #8a6a4a; display: flex; justify-content: space-between; }
 #rtui .rtui-big { display: flex; align-items: center; gap: calc(18px * var(--u)); margin-top: calc(10px * var(--u)); }
 #rtui .rtui-big .rtui-ico { width: calc(84px * var(--u)); height: calc(84px * var(--u)); animation: rtui-wob 3.2s ease-in-out infinite; }
@@ -158,7 +159,6 @@ body.outside #rtui .rtui-toast:not(.note) { display: none; }
 #rtui .rtui-chip.no { background: transparent; color: #a89478; box-shadow: none; border: calc(1.4px * var(--u)) dashed rgba(150,118,78,.45); }
 #rtui .rtui-row { display: grid; grid-template-columns: calc(150px * var(--u)) 1fr calc(48px * var(--u)); align-items: center; gap: calc(14px * var(--u)); margin: calc(14px * var(--u)) 0;
   padding: calc(8px * var(--u)) calc(12px * var(--u)); border-radius: 14px; font-weight: 600; }
-#rtui .rtui-row.sel { background: rgba(255,255,255,.6); box-shadow: 0 0 0 calc(2px * var(--u)) #4fa3d8 inset; }
 #rtui .rtui-row input { width: 100%; accent-color: #e3a24f; height: calc(20px * var(--u)); cursor: pointer; }
 #rtui .rtui-row output { text-align: right; color: #8a6a4a; font-size: .8em; }
 #rtui .rtui-keys { margin-top: calc(18px * var(--u)); font-size: .72em; color: #7a6450; line-height: 1.9; }
@@ -175,7 +175,7 @@ body.outside #rtui .rtui-toast:not(.note) { display: none; }
 #rtui .rtui-btn.danger { background: #e8745a; color: #fff; box-shadow: 0 calc(3px * var(--u)) 0 #a8432e; }
 /* Touch: big enough to tap (at least 40 px), nothing only on hover. */
 #rtui .rtui-tabs button { min-height: 40px; }
-#rtui .rtui-tabs .rtui-x { flex: none; width: max(40px, calc(44px * var(--u))); padding: 0; font-size: 1.1em; color: #8a5a3a; background: rgba(255,255,255,.7); }
+#rtui .rtui-tabs .rtui-x { flex: none; width: max(40px, calc(44px * var(--u))); padding: 0; font-size: .95em; color: #8a5a3a; background: rgba(255,255,255,.7); }
 #rtui .rtui-radio { flex: none; padding: calc(8px * var(--u)) calc(14px * var(--u)) calc(10px * var(--u)); border-top: calc(2px * var(--u)) solid rgba(122,92,58,.2); background: rgba(255,248,228,.7); }
 #rtui .rtui-radio .rt-strip { font-size: max(12px, calc(15px * var(--u))); }
 #rtui .rtui-row input { min-height: 40px; touch-action: none; }
@@ -187,25 +187,93 @@ body.outside #rtui .rtui-toast:not(.note) { display: none; }
 #rtui .rtui-prefs-chips button { font: inherit; font-weight: 700; font-size: .85em; color: #4b3a2a; background: #fff7e2; border: 0; border-radius: 12px; min-height: 40px; min-width: 40px; padding: 0 14px; cursor: pointer; box-shadow: 0 2px 0 rgba(90,67,48,.25); touch-action: manipulation; }
 #rtui .rtui-prefs-chips button.on { background: #e3a24f; color: #2a1c10; box-shadow: 0 2px 0 #b07a30; }
 body.rt-nowords #rtui .rtui-pop, body.rt-nowords #rtui .rtui-toast { display: none !important; }
-@media (max-width: 700px) { #rtui .rtui-prefs-row { grid-template-columns: 1fr; } }
-@media (max-width: 700px) {
-  #rtui .rtui-tabs { gap: 4px; padding-left: 8px; padding-right: 8px; }
-  #rtui .rtui-tabs button { padding: 0; min-width: 40px; }
-  #rtui .rtui-tabs button .lab { display: none; }
-  /* (The car sticker on the case's left edge would sit on the first tab: lower it onto the bezel beside the page.) */
-  #rtui .rtui-sticker.car { top: auto !important; bottom: 34%; }
-  #rtui .rtui-tabs button:not(.on):not(.rtui-x) { flex: 0 1 auto; width: 100%; }
-  #rtui .rtui-page { padding-left: 14px; padding-right: 14px; }
-  #rtui .rtui-radio .rt-strip .m { flex: 1 1 100%; }
-  #rtui .rtui-radio .rt-strip .m button { flex: 1; }
-  #rtui .rtui-radio .rt-strip .t { order: 6; flex: 1 1 100%; }
-  #rtui .rtui-radio .rt-strip .v { flex: 1 1 100px; }
-  #rtui .rtui-radio .rt-strip .h { order: 7; }
-  #rtui .rtui-row { grid-template-columns: 70px 1fr 40px; gap: 8px; }
-}
+#rtui .rtui-name { display: none; }
+/* No room for names on the tabs (an upright phone): the case is thinner, and the page's name and the ✕ go under the icons. */
+#rtui .slim .rtui-dev { width: 100%; padding: 0; }
+#rtui .slim .rtui-bezel { inset: 13px; padding: 5px; border-radius: 22px; }
+#rtui .slim .rtui-screen { border-radius: 16px; }
+#rtui .slim .rtui-tabs { flex-wrap: wrap; gap: 5px 4px; padding: 8px 6px 2px; }
+#rtui .slim .rtui-tabs button { min-width: 40px; border-radius: 13px; padding: 0; }
+#rtui .slim .rtui-tabs button .lab { display: none; }
+#rtui .slim .rtui-tabs button .rtui-ico { width: 28px; height: 28px; }
+#rtui .slim .rtui-name { display: block; flex: 1 1 calc(100% - 60px); align-self: center; padding-left: 8px; font-size: 1.05em; color: #b8642e; }
+#rtui .slim .rtui-tabs .rtui-x { flex: none; width: 44px; }
+#rtui .slim .rtui-prefs-row { grid-template-columns: 1fr; }
+#rtui .slim .rtui-grid { grid-template-columns: repeat(3, 1fr); font-size: 1.15em; }
+#rtui .slim .rtui-page { padding-left: 12px; padding-right: 12px; }
+#rtui .slim .rtui-row { grid-template-columns: 70px 1fr 40px; gap: 8px; margin: 4px 0; }
+/* (The car sticker on the case's left edge would sit on the first tab: lower it onto the case beside the page.) */
+#rtui .slim .rtui-sticker.car { top: auto !important; bottom: 34%; }
+#rtui .slim .rtui-thumb { width: 44px; height: 76px; bottom: 26px; }
+#rtui .slim .rtui-thumb.l { left: -22px; } #rtui .slim .rtui-thumb.r { right: -22px; }
+#rtui .tall .rtui-dev { height: min(84%, max(700px, calc(900px * var(--u)))); }
+/* The radio's strip in a small place: what works now, in one or two lines. */
+#rtui .slim .rt-strip .ic:disabled, #rtui .low .rt-strip .ic:disabled, #rtui .slim .rt-strip:not([data-c="stories"]) .t, #rtui .low .rt-strip:not([data-c="stories"]) .t { display: none; }
+#rtui .slim .rt-strip .m { flex: 1 1 60%; } #rtui .slim .rt-strip .m button { flex: 1; padding: 0 6px; }
+#rtui .slim .rt-strip .t { order: 6; flex: 1 1 100%; } #rtui .slim .rt-strip .h { order: 7; }
+#rtui .slim .rtui-radio { padding: 6px 26px 8px; }
+/* A phone on its side: as wide and high as it goes, the tabs in one line, the chosen one with its name. */
+#rtui .low .rtui-dev { width: 98%; height: 98%; bottom: -8px; border-radius: 26px; }
+#rtui .low.open .rtui-dev { transform: translate(-50%, 0) rotate(-.4deg); }
+#rtui .low .rtui-bezel { inset: 10px 14px 12px; padding: 5px; border-radius: 18px; }
+#rtui .low .rtui-tabs { padding: 5px 8px 3px; gap: 5px; }
+#rtui .low .rtui-tabs button { flex-direction: row; gap: 6px; font-size: 14px; padding: 0 6px; flex: 1 1 40px; }
+#rtui .low .rtui-tabs button .rtui-ico { width: 26px; height: 26px; }
+#rtui .low .rtui-tabs button.on { flex: 0 0 auto; padding: 0 14px 0 10px; }
+#rtui .low .rtui-tabs button:not(.on) .lab { display: none; }
+#rtui .low .rtui-radio { padding: 3px 44px 5px; }
+#rtui .low .rtui-thumb { width: 40px; height: 70px; bottom: 16px; }
+#rtui .low .rtui-sticker.car { display: none; }
+#rtui .low .rtui-page { padding: 4px 16px 10px; }
+
+/* ---- The pages of choices (ui-pages.ts, ui-looks.ts) ---- */
+body.touch #rtui .kb { display: none; }
+#rtui .n .rtui-key { margin-left: 6px; font-size: .85em; }
+#rtui .rtui-page [hidden] { display: none !important; }
+#rtui .rtui-page h3 span { text-transform: none; letter-spacing: 0; font-weight: 600; }
+#rtui .rtui-lead { margin: 4px 0 8px; font-size: .8em; line-height: 1.35; color: #6a4e34; }
+#rtui .rtui-pick, #rtui .rt-looks .srow { display: grid; grid-template-columns: 7.2em 1fr; gap: 4px 12px; align-items: start; margin: 0 0 11px; }
+#rtui .rtui-pick > .n, #rtui .rt-looks .srow > span { font-weight: 600; font-size: .88em; padding-top: 9px; line-height: 1.2; }
+#rtui .slim .rtui-pick, #rtui .slim .rt-looks .srow { grid-template-columns: 1fr; }
+#rtui .slim .rtui-pick > .n, #rtui .slim .rt-looks .srow > span { padding-top: 0; }
+#rtui .rtui-page .chips { display: flex; flex-wrap: wrap; gap: 7px; min-width: 0; }
+#rtui .rtui-page .chips button:not(.swatch) { font: inherit; font-weight: 700; font-size: max(13px, .78em); color: #4b3a2a; background: #fff7e2; border: 0; border-radius: 12px; min-height: 40px; min-width: 40px; padding: 0 13px; cursor: pointer;
+  box-shadow: 0 2px 0 rgba(90,67,48,.25); touch-action: manipulation; }
+#rtui .rtui-page .chips button.on:not(.swatch) { background: #e3a24f; color: #2a1c10; box-shadow: 0 2px 0 #b07a30; }
+#rtui .rtui-page .chips button.on:not(.swatch)::before, #rtui .rtui-prefs-chips button.on::before { content: '\\2713\\00a0'; }
+#rtui .rtui-page .chips .swatch { border: 2px solid rgba(90,67,48,.4); cursor: pointer; touch-action: manipulation; }
+#rtui .rtui-page .chips .swatch.on { border-color: #fffaf0; box-shadow: 0 0 0 3px #e3a24f, 0 0 0 4.5px #8a5a24; }
+#rtui .rt-looks i { border-color: rgba(90,67,48,.5); }
+#rtui .rtui-page .chips input, #rtui .rtui-link input { font: inherit; font-weight: 600; font-size: max(16px, .8em); color: #4b3a2a; width: 8.4em; min-height: 40px; padding: 0 12px; border: 2px dashed rgba(122,92,58,.5); border-radius: 12px; background: rgba(255,255,255,.7); user-select: text; -webkit-user-select: text; }
+#rtui .rtui-link input { flex: 1 1 100%; width: auto; min-width: 0; }
+#rtui .rtui-page button:focus-visible, #rtui .rtui-page input:focus-visible, #rtui .rt-strip button:focus-visible, #rtui .rt-strip input:focus-visible { outline: 3px solid #1f6fa8; outline-offset: 2px; }
+#rtui .rtui-row:focus-within { background: rgba(255,255,255,.6); }
+#rtui .rtui-note { flex: 1 1 100%; font-size: .76em; line-height: 1.35; font-weight: 600; color: #a04a22; } #rtui .rtui-note:not(:empty) { margin: 2px 0 10px; }
+#rtui .rt-looks .pics, #rtui .rtui-view { position: sticky; top: calc(-8px * var(--u)); z-index: 2; }
+#rtui .rt-looks .pics { width: min(100%, 430px); margin: 0 auto 10px; padding: 6px; border-radius: 14px; background: #cfe6ec; box-shadow: 0 3px 8px rgba(70,46,22,.18); }
+#rtui .rtui-view { display: block; width: min(100%, 520px); aspect-ratio: 5 / 2; margin: 2px auto 10px; border-radius: 14px; border: 5px solid #cfe6ec; box-shadow: 0 3px 8px rgba(70,46,22,.18); }
+#rtui .rtui-next { margin-top: 18px; padding: 4px 14px 14px; border-radius: 18px 21px 17px 20px; background: rgba(255,255,255,.5); box-shadow: inset 0 0 0 2px rgba(122,92,58,.16); }
+#rtui .slim .rtui-next { margin-left: -6px; margin-right: -6px; padding: 2px 8px 12px; }
+#rtui .rtui-link, #rtui .rtui-go { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; font-size: .78em; line-height: 1.35; color: #6a4e34; margin-bottom: 14px; }
+#rtui .rtui-link > span:first-child, #rtui .rtui-go > span { flex: 1 1 12em; }
+#rtui .rtui-go { margin: 0; }
+#rtui .rtui-btn.go { font-size: 1.35em; padding: 6px 30px; min-height: 48px; color: #fff; background: #35897e; box-shadow: 0 3px 0 #1f5a53; }
+/* Where the tablet is wider than high the pictures stand beside the rows, not over them. */
+#rtui .wide .rt-looks { display: grid; grid-template-columns: 10.5em minmax(0, 1fr); column-gap: 18px; align-items: start; }
+#rtui .wide .rt-looks > .srow, #rtui .wide .rt-looks > .rtui-pick { grid-column: 2; }
+#rtui .wide .rt-looks .pics { grid-row: 1 / span 8; grid-template-columns: 1fr; gap: 6px; width: auto; margin: 0; padding: 5px; }
+#rtui .wide .rtui-now { display: grid; grid-template-columns: 11.5em minmax(0, 1fr); column-gap: 18px; align-items: start; }
+#rtui .wide .rtui-now > h3, #rtui .wide .rtui-now > .rtui-lead { grid-column: 1 / -1; }
+#rtui .wide .rtui-now .rtui-view { width: 100%; box-sizing: border-box; aspect-ratio: 1; margin: 0; }
+#rtui .wide .rtui-pick, #rtui .wide .rt-looks .srow { grid-template-columns: 5.4em minmax(0, 1fr); }
+#rtui .low .rt-looks { grid-template-columns: 128px minmax(0, 1fr); }
+#rtui .low .rtui-now { grid-template-columns: 170px minmax(0, 1fr); }
+#rtui .low .rtui-row { margin: 0; }
+#rtui .low .rtui-lead { margin: 0 0 3px; }
 /* Under a finger: the corner clear of the notch and rounded corners, no key glyph; the quick menu below it. */
 #rtui .rtui-corner { left: max(1.6%, env(safe-area-inset-left)); top: max(2.6%, env(safe-area-inset-top)); }
 body.touch #rtui .rtui-corner .rtui-key { display: none; }
+body:has(.rtui-tab.open) #rt-hold { display: none !important; }
 body.touch #rtui .rtui-corner { min-width: 44px; min-height: 44px; justify-content: center; }
 body.touch #rtui .rtui-corner .rtui-ico { width: 26px; height: 26px; }
 #rtui .rtui-quick { position: absolute; z-index: 30; left: max(1.6%, env(safe-area-inset-left)); top: calc(max(2.6%, env(safe-area-inset-top)) + 52px); display: none;
@@ -233,7 +301,7 @@ body.touch #rtui .rtui-corner .rtui-ico { width: 26px; height: 26px; }
 #rtui .rtui-point.on { display: block; }
 #rtui .rtui-point.shut { background: #4b3a2a; border-width: 7px; }
 @media (max-height: 520px) { #rtui .rtui-quick.hand { gap: 5px; padding: 8px; } #rtui .rtui-quick.hand button { font-size: 14px; min-height: 40px; } }
-@media (max-height: 520px) { #rtui .rtui-quick { grid-template-columns: 1fr 1fr; } }
+@media (max-height: 520px) { #rtui .rtui-quick { grid-template-columns: repeat(3, auto); } #rtui .rtui-quick button { font-size: 14px; padding: 0 11px; } #rtui .rtui-quick.hand { grid-template-columns: 1fr 1fr 1fr; width: 96%; } }
 /* From the left seat (side.ts) the picture is turned over, so what lies in its corners changes sides with it. */
 body.rt-left #rtui .rtui-obj { right: auto; left: 2.6%; }
 body.rt-left #rtui .rtui-obj:not(.on) { transform: translateX(calc(-14px * var(--u))); }

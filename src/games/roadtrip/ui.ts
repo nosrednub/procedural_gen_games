@@ -13,7 +13,8 @@ import { stretchName, stretchKey, tripChosen } from './trips';
 import { store } from './ui-store';
 import { CSS } from './ui-style';
 import { Popups } from './ui-popups';
-import { Tablet } from './ui-tablet';
+import { Tablet, fetchPages, type Page } from './ui-tablet';
+import { choices } from './choices';
 import { iconEl } from './ui-icons';
 import { installStart } from './ui-start';
 import type { Route } from './route';
@@ -34,7 +35,16 @@ export const ui = {
   toggleTablet: (_open?: boolean) => {},
   /** Open the tablet on the map (M). */
   openMap: () => {},
+  /** main.ts hands over each frame it has drawn while the tablet is up (its page may show a picture of it). */
+  drawn: null as ((view: HTMLCanvasElement) => void) | null,
+  /** The tablet has been lifted on this device before, or pointed out (main.ts): no need to again. */
+  known: false,
+  knows: () => {},
 };
+const K_KNOWN = 'rt.tablet';
+try {
+  ui.known = !!localStorage.getItem(K_KNOWN);
+} catch {}
 
 // What main.ts exposes for testing; read loosely, so the interface never breaks the game.
 interface Rt {
@@ -91,7 +101,16 @@ function install(): typeof ui {
   const tablet = new Tablet(root, scoreNow, () => {
     const r = rt();
     return r?.route && r.drive ? { route: r.route, s: r.drive.s, tripM: store.stat('tripM') } : null;
-  });
+  }, () => store.save());
+  ui.knows = () => {
+    ui.known = true;
+    try {
+      localStorage.setItem(K_KNOWN, '1');
+    } catch {}
+  };
+  tablet.onOpen = () => ui.known || ui.knows();
+  // (An hour chosen is not a night sat through, or a sunrise watched.)
+  choices.on((k) => k === 'time' && Object.assign(tripStats, { dark: false, nightSeenFull: false }));
 
   // The corner affordance: shows while the mouse moves, fades after 2 s.
   const corner = document.createElement('button');
@@ -142,6 +161,8 @@ function install(): typeof ui {
   const QUICK: { label: () => string; act: () => void }[] = [
     { label: () => '✕  Close', act: () => {} },
     { label: () => 'Tablet', act: () => toggle(true) },
+    { label: () => 'You and the car', act: () => openPage('you') },
+    { label: () => 'The trip: weather, time, places', act: () => openPage('trip') },
     { label: () => 'Map', act: () => openMap() },
     { label: () => 'Radio: music / stories', act: () => press('r') },
     { label: () => (env.window > 0.5 ? 'Wind the window down' : 'Wind the window up'), act: () => (env.windowUser = env.window > 0.5 ? 0 : 1) },
@@ -150,7 +171,7 @@ function install(): typeof ui {
     { label: () => `In the hand: ${holdName()}`, act: holdNext },
     { label: () => 'Next landscape', act: () => press('n') },
     { label: () => 'Look down at your feet', act: () => press('l') },
-    { label: () => (localStorage.getItem('rt.pixel') === '1' ? 'Full resolution look' : 'Pixel art look'), act: () => press('k') },
+    { label: () => (choices.get('pixel') ? 'Full resolution look' : 'Pixel art look'), act: () => press('k') },
     {
       label: () => `Words and scores: ${WORDS_LABEL.find(([k]) => k === prefs.words)?.[1] ?? ''}`,
       act: () => prefs.setWords(WORDS_LABEL[(WORDS_LABEL.findIndex(([k]) => k === prefs.words) + 1) % WORDS_LABEL.length][0]),
@@ -255,18 +276,27 @@ function install(): typeof ui {
 
   function toggle(open = !tablet.open) {
     tablet.toggle(open);
-    ui.paused = open;
+    lifted(open);
     if (open) quickToggle(false);
     root.classList.toggle('hush', open || mode() === 'title');
     corner.classList.toggle('on', !open && (corner.classList.contains('stay') || corner.classList.contains('on')));
+  }
+  /** The ride waits while it is up, and its page may want each frame drawn meanwhile. */
+  function lifted(open: boolean) {
+    ui.paused = open;
+    ui.drawn = open ? (v) => tablet.shown?.drawn?.(v) : null;
   }
   ui.toggleTablet = toggle;
   /** M: the map. Opens the tablet on it (and so pauses the trip); M again puts it away. */
   function openMap() {
     if (tablet.open && tablet.pageId === 'map') return toggle(false);
-    if (tablet.open) return tablet.go(1);
-    tablet.openTo('map');
-    ui.paused = true;
+    openPage('map');
+  }
+  function openPage(id: Page) {
+    if (tablet.open && tablet.pageId === id) return;
+    tablet.openTo(id);
+    lifted(true);
+    quickToggle(false);
     root.classList.add('hush');
     corner.classList.remove('on');
   }
@@ -278,8 +308,14 @@ function install(): typeof ui {
     (e) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && (t as HTMLInputElement).type === 'text'))) return;
       const k = e.key;
+      if (t && (t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && (t as HTMLInputElement).type === 'text'))) {
+        // (Typing into the tablet is nobody else's; only the keys that leave the box are the tablet's.)
+        if (tablet.open) e.stopImmediatePropagation();
+        if (!tablet.open || !['ArrowUp', 'ArrowDown', 'Escape', 'Tab'].includes(k)) return;
+        e.preventDefault();
+        return void (k === 'Escape' || k === 'Tab' ? toggle(false) : tablet.key(k));
+      }
       const toggleKey = k === 'p' || k === 'P' || (k === 'Tab' && (tablet.open || mode() !== 'title'));
       if (k === 'm' || k === 'M') {
         if (e.repeat) return void e.preventDefault();
@@ -452,6 +488,7 @@ function install(): typeof ui {
     frame.ch = box.height;
     frame.u = box.width / REF_W;
     root.style.setProperty('--u', frame.u.toFixed(4));
+    tablet.fit(frame.w, frame.h, frame.u);
   }
   function handXY(): [number, number] | null {
     const tip = rt()?.hand?.tip;
@@ -464,6 +501,8 @@ function install(): typeof ui {
   let modeWas = 'title';
   let watchT = 0;
   let measureT = 0;
+  /** Seconds of riding till then. */
+  let settled = 12;
   function tick(now: number) {
     requestAnimationFrame(tick);
     const dt = Math.min(0.1, (now - last) / 1000);
@@ -483,6 +522,8 @@ function install(): typeof ui {
     // Setting off (from the title card) under a finger: the corner shows a while, so it's found.
     const m = mode();
     if (m !== modeWas && modeWas === 'title' && touchUI()) (cornerT = 8), corner.classList.add('on');
+    // The tablet's pages of choices are fetched once the ride has settled, out of everything's way: there when first wanted, and offline.
+    if (m !== 'title' && settled > 0 && (settled -= dt) <= 0) void fetchPages();
     modeWas = m;
     if ((cornerT -= dt) <= 0 && corner.classList.contains('on') && !corner.classList.contains('stay') && document.activeElement !== corner) corner.classList.remove('on');
     if ((watchT -= dt) <= 0) {
