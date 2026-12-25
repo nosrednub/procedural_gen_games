@@ -154,9 +154,15 @@ test('the hour, the weather and the season change at once, the ride waiting wher
   expect(back.s, 'the car stood still all the while').toBe(was.s);
   expect(back.same, 'the page was never loaded again').toBe(true);
   expect(new URL(page.url()).searchParams.has('weather')).toBe(false);
-  // The ride goes on, in good order.
+  // Chosen, and the tablet put away at once: the change goes on coming as the ride does.
+  for (const [k, v] of [['time', '0.6'], ['weather', 'heavyrain'], ['season', '1']]) await choose(page, k, v);
+  await come(page, 3);
   await page.keyboard.press('p');
-  await page.evaluate(() => (window as W).__rt.run(60));
+  await page.evaluate(() => (window as W).__rt.run(300));
+  const went = await world(page);
+  expect(went).toMatchObject({ night: 1, weather: 'heavyrain' });
+  expect(went.rain).toBeGreaterThan(0.8);
+  expect(went.season).toBeCloseTo(1, 1);
   expect((await world(page)).s).toBeGreaterThan(was.s + 5);
   expect(await page.evaluate(() => Object.entries((window as W).__rt.env).filter(([, v]) => typeof v === 'number' && !Number.isFinite(v)).map(([k]) => k))).toEqual([]);
   errors.check();
@@ -234,8 +240,11 @@ test('settings: pixel art and the picture\'s quality change at once and are kept
 test('a new trip begins only with "Set off", with what was asked for, and keeps what else was chosen', async ({ page }, info) => {
   test.skip(isTouchProject(info), 'the same on both');
   test.setTimeout(limit(150_000));
-  const errors = await ride(page, `${QUERY}&biome=farm`);
+  const errors = await ride(page, 'manual&weather=clear&quality=low&biome=farm');
   await open(page, 'trip');
+  // (A visit that asked for no world has one all the same, and says which.)
+  const seed = await page.evaluate(() => (window as W).__rt.route.seed as number);
+  await expect(page.locator('.rtui-link')).toContainText(`This trip is number ${seed}.`);
   await choose(page, 'season', '2');
   // A part of the world without this landscape: said in words, not refused.
   await choose(page, 'region', 'Alps');
@@ -256,7 +265,7 @@ test('a new trip begins only with "Set off", with what was asked for, and keeps 
   await page.waitForFunction(() => !(window as W).__same && !!document.getElementById('ride'), null, { timeout: limit(60_000) });
   const q = new URL(page.url()).searchParams;
   expect(Object.fromEntries([...q].filter(([k]) => ['region', 'biome', 'tunnel', 'weather', 'season', 'town', 'trip'].includes(k)))).toEqual({ region: 'alps', biome: 'mountain', tunnel: '1', weather: 'clear', season: '2' });
-  expect(q.get('seed'), 'another world').not.toBe('744106');
+  expect(q.get('seed'), 'another world').not.toBe(String(seed));
   await worldReady(page);
   // The card shows the same.
   const on = await page.evaluate(() => [...document.querySelectorAll('#start .chips button.on')].map((b) => b.textContent));
@@ -416,7 +425,7 @@ test('the tablet in the seat pocket opens it, from either seat: a click or a tap
   errors.check();
 });
 
-test('the first ride on a device points to the tablet once; never once it has been lifted', async ({ page }) => {
+test('the first ride on a device points to the tablet once; not with the words off, nor once it has been lifted', async ({ page }) => {
   test.setTimeout(limit(150_000));
   const tip = () => page.evaluate(() => { const t = document.getElementById('tip')!; return t.classList.contains('now') ? t.textContent! : ''; });
   await ride(page);
@@ -431,6 +440,17 @@ test('the first ride on a device points to the tablet once; never once it has be
   // Found without being told.
   await page.evaluate(() => localStorage.removeItem('rt.tablet'));
   await ride(page);
+  // With the words off there is no such line, and it is not used up.
+  const words = (label: string) =>
+    page.evaluate((t) => {
+      const row = [...document.querySelectorAll('#start > *')].find((r) => /^Words and scores/.test(r.textContent!))!;
+      [...row.querySelectorAll('button')].find((b) => b.textContent!.trim() === t)!.click();
+    }, label);
+  await words('Off');
+  await page.evaluate(() => (window as W).__rt.run(700));
+  expect(await tip()).toBe('');
+  expect(await page.evaluate(() => localStorage.getItem('rt.tablet'))).toBeNull();
+  await words('All');
   await open(page, 'map');
   await page.keyboard.press('p');
   await page.evaluate(() => (window as W).__rt.run(700));

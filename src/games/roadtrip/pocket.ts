@@ -21,7 +21,7 @@ const REST = 3;
 export interface Pocket {
   /** 0..1: how brightly the mouse over it lights the screen; call each frame. */
   glow(dt: number): number;
-  /** Whether it can be seen, and pressed, as the picture is now. */
+  /** Whether enough of it is in the picture to send a player to it (on an upright screen it may be half off the side, or all). */
   inView(): boolean;
   /** Its four corners on the screen, for testing. */
   corners(): [number, number][];
@@ -105,7 +105,11 @@ export function pocket(canvas: HTMLCanvasElement, rest: THREE.PerspectiveCamera,
       const want = over && touch.enabled() ? 1 : 0;
       return (k += (want - k) * (1 - Math.exp(-dt * 9)));
     },
-    inView: () => shows(box()),
+    inView() {
+      const xs = corners().map((p) => p[0]);
+      const b = box();
+      return shows(b) && b[2] - b[0] > (Math.max(...xs) - Math.min(...xs)) / 2;
+    },
     corners,
   };
 }

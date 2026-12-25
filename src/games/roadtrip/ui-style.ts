@@ -164,10 +164,6 @@ body.outside #rtui .rtui-toast:not(.note) { display: none; }
 #rtui .rtui-keys { margin-top: calc(18px * var(--u)); font-size: .72em; color: #7a6450; line-height: 1.9; }
 #rtui .rtui-keys .rtui-key { min-width: calc(22px * var(--u)); height: calc(22px * var(--u)); font-size: .9em; margin: 0 calc(3px * var(--u)); }
 #rtui .rtui-page.map { display: flex; flex-direction: column; overflow: hidden; padding-bottom: calc(10px * var(--u)); }
-#rtui .rtui-mapbar { display: flex; gap: calc(14px * var(--u)); align-items: baseline; flex-wrap: wrap; font-size: .8em; padding: calc(4px * var(--u)) 0 calc(6px * var(--u)); color: #7a6450; }
-#rtui .rtui-mapbar b { color: #b8642e; font-size: 1.1em; margin-right: auto; }
-#rtui .rtui-map { flex: 1; min-height: 0; width: 100%; border-radius: calc(14px * var(--u)) calc(17px * var(--u)) calc(13px * var(--u)) calc(16px * var(--u));
-  background: radial-gradient(110% 90% at 30% 10%, #fffaf0, #f6e9c8 70%, #ecd9ae); box-shadow: inset 0 0 0 calc(1.5px * var(--u)) rgba(122,92,58,.3), inset 0 0 calc(24px * var(--u)) rgba(190,150,90,.25); }
 #rtui .rtui-reset { display: flex; flex-wrap: wrap; align-items: center; gap: calc(12px * var(--u)); font-size: .78em; color: #7a6450; }
 #rtui .rtui-reset .warn { font-weight: 700; color: #b8442e; }
 #rtui .rtui-btn { font: inherit; font-weight: 700; font-size: .95em; color: #4b3a2a; border: 0; cursor: pointer; padding: calc(7px * var(--u)) calc(16px * var(--u)); border-radius: calc(14px * var(--u)) calc(16px * var(--u)) calc(13px * var(--u)) calc(15px * var(--u));
@@ -226,50 +222,13 @@ body.rt-nowords #rtui .rtui-pop, body.rt-nowords #rtui .rtui-toast { display: no
 #rtui .low .rtui-sticker.car { display: none; }
 #rtui .low .rtui-page { padding: 4px 16px 10px; }
 
-/* ---- The pages of choices (ui-pages.ts, ui-looks.ts) ---- */
+/* (The look of the pages of choices is with them: ui-pages.ts.) */
 body.touch #rtui .kb { display: none; }
-#rtui .n .rtui-key { margin-left: 6px; font-size: .85em; }
-#rtui .rtui-page [hidden] { display: none !important; }
 #rtui .rtui-page h3 span { text-transform: none; letter-spacing: 0; font-weight: 600; }
-#rtui .rtui-lead { margin: 4px 0 8px; font-size: .8em; line-height: 1.35; color: #6a4e34; }
-#rtui .rtui-pick, #rtui .rt-looks .srow { display: grid; grid-template-columns: 7.2em 1fr; gap: 4px 12px; align-items: start; margin: 0 0 11px; }
-#rtui .rtui-pick > .n, #rtui .rt-looks .srow > span { font-weight: 600; font-size: .88em; padding-top: 9px; line-height: 1.2; }
-#rtui .slim .rtui-pick, #rtui .slim .rt-looks .srow { grid-template-columns: 1fr; }
-#rtui .slim .rtui-pick > .n, #rtui .slim .rt-looks .srow > span { padding-top: 0; }
-#rtui .rtui-page .chips { display: flex; flex-wrap: wrap; gap: 7px; min-width: 0; }
-#rtui .rtui-page .chips button:not(.swatch) { font: inherit; font-weight: 700; font-size: max(13px, .78em); color: #4b3a2a; background: #fff7e2; border: 0; border-radius: 12px; min-height: 40px; min-width: 40px; padding: 0 13px; cursor: pointer;
-  box-shadow: 0 2px 0 rgba(90,67,48,.25); touch-action: manipulation; }
-#rtui .rtui-page .chips button.on:not(.swatch) { background: #e3a24f; color: #2a1c10; box-shadow: 0 2px 0 #b07a30; }
-#rtui .rtui-page .chips button.on:not(.swatch)::before, #rtui .rtui-prefs-chips button.on::before { content: '\\2713\\00a0'; }
-#rtui .rtui-page .chips .swatch { border: 2px solid rgba(90,67,48,.4); cursor: pointer; touch-action: manipulation; }
-#rtui .rtui-page .chips .swatch.on { border-color: #fffaf0; box-shadow: 0 0 0 3px #e3a24f, 0 0 0 4.5px #8a5a24; }
-#rtui .rt-looks i { border-color: rgba(90,67,48,.5); }
-#rtui .rtui-page .chips input, #rtui .rtui-link input { font: inherit; font-weight: 600; font-size: max(16px, .8em); color: #4b3a2a; width: 8.4em; min-height: 40px; padding: 0 12px; border: 2px dashed rgba(122,92,58,.5); border-radius: 12px; background: rgba(255,255,255,.7); user-select: text; -webkit-user-select: text; }
-#rtui .rtui-link input { flex: 1 1 100%; width: auto; min-width: 0; }
+#rtui .rtui-prefs-chips button.on::before { content: '\\2713\\00a0'; }
 #rtui .rtui-page button:focus-visible, #rtui .rtui-page input:focus-visible, #rtui .rt-strip button:focus-visible, #rtui .rt-strip input:focus-visible { outline: 3px solid #1f6fa8; outline-offset: 2px; }
 #rtui .rtui-row:focus-within { background: rgba(255,255,255,.6); }
-#rtui .rtui-note { flex: 1 1 100%; font-size: .76em; line-height: 1.35; font-weight: 600; color: #a04a22; } #rtui .rtui-note:not(:empty) { margin: 2px 0 10px; }
-#rtui .rt-looks .pics, #rtui .rtui-view { position: sticky; top: calc(-8px * var(--u)); z-index: 2; }
-#rtui .rt-looks .pics { width: min(100%, 430px); margin: 0 auto 10px; padding: 6px; border-radius: 14px; background: #cfe6ec; box-shadow: 0 3px 8px rgba(70,46,22,.18); }
-#rtui .rtui-view { display: block; width: min(100%, 520px); aspect-ratio: 5 / 2; margin: 2px auto 10px; border-radius: 14px; border: 5px solid #cfe6ec; box-shadow: 0 3px 8px rgba(70,46,22,.18); }
-#rtui .rtui-next { margin-top: 18px; padding: 4px 14px 14px; border-radius: 18px 21px 17px 20px; background: rgba(255,255,255,.5); box-shadow: inset 0 0 0 2px rgba(122,92,58,.16); }
-#rtui .slim .rtui-next { margin-left: -6px; margin-right: -6px; padding: 2px 8px 12px; }
-#rtui .rtui-link, #rtui .rtui-go { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; font-size: .78em; line-height: 1.35; color: #6a4e34; margin-bottom: 14px; }
-#rtui .rtui-link > span:first-child, #rtui .rtui-go > span { flex: 1 1 12em; }
-#rtui .rtui-go { margin: 0; }
-#rtui .rtui-btn.go { font-size: 1.35em; padding: 6px 30px; min-height: 48px; color: #fff; background: #35897e; box-shadow: 0 3px 0 #1f5a53; }
-/* Where the tablet is wider than high the pictures stand beside the rows, not over them. */
-#rtui .wide .rt-looks { display: grid; grid-template-columns: 10.5em minmax(0, 1fr); column-gap: 18px; align-items: start; }
-#rtui .wide .rt-looks > .srow, #rtui .wide .rt-looks > .rtui-pick { grid-column: 2; }
-#rtui .wide .rt-looks .pics { grid-row: 1 / span 8; grid-template-columns: 1fr; gap: 6px; width: auto; margin: 0; padding: 5px; }
-#rtui .wide .rtui-now { display: grid; grid-template-columns: 11.5em minmax(0, 1fr); column-gap: 18px; align-items: start; }
-#rtui .wide .rtui-now > h3, #rtui .wide .rtui-now > .rtui-lead { grid-column: 1 / -1; }
-#rtui .wide .rtui-now .rtui-view { width: 100%; box-sizing: border-box; aspect-ratio: 1; margin: 0; }
-#rtui .wide .rtui-pick, #rtui .wide .rt-looks .srow { grid-template-columns: 5.4em minmax(0, 1fr); }
-#rtui .low .rt-looks { grid-template-columns: 128px minmax(0, 1fr); }
-#rtui .low .rtui-now { grid-template-columns: 170px minmax(0, 1fr); }
 #rtui .low .rtui-row { margin: 0; }
-#rtui .low .rtui-lead { margin: 0 0 3px; }
 /* Under a finger: the corner clear of the notch and rounded corners, no key glyph; the quick menu below it. */
 #rtui .rtui-corner { left: max(1.6%, env(safe-area-inset-left)); top: max(2.6%, env(safe-area-inset-top)); }
 body.touch #rtui .rtui-corner .rtui-key { display: none; }
